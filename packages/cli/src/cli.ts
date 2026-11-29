@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { runServerInit, waitHealthy } from './server/init.js';
 import { runServerCredentials } from './server/credentials.js';
 import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
+import { runServerDoctor } from './server/doctor.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
 const USAGE = `Uso: sdlc <comando>
@@ -35,6 +36,7 @@ Comandos:
                          Re-ejecuta el paso guiado de esa credencial y reinicia el server
   server upgrade [X.Y.Z] --name N [--yes]
                          Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)
+  server doctor --name N  Chequea la instancia (sale 2 si algo falla)
   server rollback --name N [--restore-db ARCHIVO|latest]
                          Vuelve a la versión anterior; --restore-db restaura la base (pide confirmación)
 `;
@@ -211,6 +213,18 @@ export async function main(argv: string[]): Promise<number> {
         return h?.ok === true;
       },
     });
+  }
+  if (command === 'server' && args[0] === 'doctor') {
+    const rest = args.slice(1);
+    const { exitCode } = await runServerDoctor({
+      home: homedir(),
+      name: flag(rest, '--name') ?? 'sdlc',
+      ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
+      docker: systemDocker,
+      fetch,
+      log,
+    });
+    return exitCode;
   }
   if (command === 'server' && (args[0] === 'upgrade' || args[0] === 'rollback')) {
     const rest = args.slice(1);
