@@ -63,6 +63,12 @@ const ConfigSchema = z.object({
    * para todos, o vacía (default) para el comportamiento de antes.
    */
   approvalsRequired: z.array(z.string()).default([]),
+  /**
+   * create_epic/create_stories exigen el borrador de backlog con los criterios
+   * aprobados por el PM (RFC criterios-confirmados-por-pm). Prendido salvo
+   * BACKLOG_APPROVAL_REQUIRED=false.
+   */
+  backlogApprovalRequired: z.boolean().default(true),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -127,6 +133,7 @@ export function loadConfig(): Config {
     allowUnscopedCtx: allowsUnscopedCtx(),
     gateApiEnabled: !isFalseEnv(process.env.GATE_API_ENABLED),
     approvalsRequired: parseApprovalsRequired(process.env.APPROVALS_REQUIRED),
+    backlogApprovalRequired: !isFalseEnv(process.env.BACKLOG_APPROVAL_REQUIRED),
   });
 }
 

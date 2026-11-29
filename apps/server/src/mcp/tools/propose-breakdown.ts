@@ -67,7 +67,7 @@ export function makeProposeBreakdownTool(store: FlowStore, catalog: Catalog) {
         // Borrador: historias y criterios los revisa el PMO con la persona y los
         // confirma el PM. `criteria_sources[i]` dice de dónde salió cada criterio.
         data: { suggested_breakdown: suggested, criteria_sources, validation, template: template.content },
-        next_actions: ['create_epic', 'create_stories'],
+        next_actions: ['submit_backlog_draft'],
       };
     },
   };
