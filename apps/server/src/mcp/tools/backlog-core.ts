@@ -70,6 +70,8 @@ export async function crearStories(
   epicId: string,
   stories: StoryConComponente[],
   ctx: TenantCtx,
+  /** Quién confirmó los criterios (B3): queda en la story y en el issue. */
+  confirmation?: { by: string; at: string; self_signed: boolean },
 ): Promise<ExternalRef[]> {
   const refs: ExternalRef[] = [];
 
@@ -79,7 +81,7 @@ export async function crearStories(
         project_key: flow.project,
         epic_id: epicId,
         title: story.title,
-        description: story.description,
+        description: confirmation ? `${story.description}\n\n${confirmationLine(confirmation)}` : story.description,
         acceptance_criteria: story.acceptance_criteria,
         ...(story.labels ? { labels: story.labels } : {}),
         ...(story.estimate !== undefined ? { estimate: story.estimate } : {}),
@@ -96,6 +98,7 @@ export async function crearStories(
       ...(component
         ? { target_repo: component.repo, component: component.name, component_kind: component.kind }
         : {}),
+      ...(confirmation ? { criteria_confirmation: confirmation } : {}),
     });
     refs.push(ref);
   }
@@ -108,4 +111,9 @@ export async function crearStories(
   });
 
   return refs;
+}
+
+/** La línea que el issue muestra con la confirmación de los criterios. */
+export function confirmationLine(c: { by: string; at: string; self_signed: boolean }): string {
+  return `Criterios de aceptación confirmados por ${c.by} el ${c.at.slice(0, 10)}${c.self_signed ? ' (firma propia)' : ''}.`;
 }

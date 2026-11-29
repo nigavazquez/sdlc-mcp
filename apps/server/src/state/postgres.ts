@@ -211,6 +211,9 @@ export class PostgresFlowStore implements FlowStore {
         target_repo: input.target_repo ?? null,
         component: input.component ?? null,
         component_kind: input.component_kind ?? null,
+        criteria_confirmed_by: input.criteria_confirmation?.by ?? null,
+        criteria_confirmed_at: input.criteria_confirmation ? new Date(input.criteria_confirmation.at) : null,
+        criteria_self_signed: input.criteria_confirmation?.self_signed ?? null,
       })
       .returning();
     const row = rows[0];
@@ -461,6 +464,9 @@ function rowToStory(row: typeof stories.$inferSelect): Story {
     qa_results: (row.qa_results as StoryQaResult[] | null) ?? undefined,
     qa_envelope: (row.qa_envelope as StoryQaEnvelope | null) ?? undefined,
     review_envelope: (row.review_envelope as StoryReviewEnvelope | null) ?? undefined,
+    ...(row.criteria_confirmed_by ? { criteria_confirmed_by: row.criteria_confirmed_by } : {}),
+    ...(row.criteria_confirmed_at ? { criteria_confirmed_at: row.criteria_confirmed_at.toISOString() } : {}),
+    ...(row.criteria_self_signed !== null && row.criteria_self_signed !== undefined ? { criteria_self_signed: row.criteria_self_signed } : {}),
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };
