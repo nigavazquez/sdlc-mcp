@@ -63,22 +63,26 @@ describe('BACKLOG_APPROVAL_REQUIRED', () => {
     else process.env.BACKLOG_APPROVAL_REQUIRED = saved;
   });
 
-  it('prendido por default; sólo false/0 lo apagan', () => {
+  it('sin la variable o con true/1/* aplica a todos; con false/0/vacío a ninguno; una lista, a esos', () => {
     delete process.env.BACKLOG_APPROVAL_REQUIRED;
-    expect(loadConfig().backlogApprovalRequired).toBe(true);
-    for (const off of ['false', '0', 'FALSE']) {
-      process.env.BACKLOG_APPROVAL_REQUIRED = off;
-      expect(loadConfig().backlogApprovalRequired).toBe(false);
+    expect(loadConfig().backlogApprovalRequired).toEqual(['*']);
+    for (const all of ['true', '1', 'TRUE', '*']) {
+      process.env.BACKLOG_APPROVAL_REQUIRED = all;
+      expect(loadConfig().backlogApprovalRequired, all).toEqual(['*']);
     }
-    process.env.BACKLOG_APPROVAL_REQUIRED = 'true';
-    expect(loadConfig().backlogApprovalRequired).toBe(true);
+    for (const off of ['false', '0', 'FALSE', '', '  ']) {
+      process.env.BACKLOG_APPROVAL_REQUIRED = off;
+      expect(loadConfig().backlogApprovalRequired, JSON.stringify(off)).toEqual([]);
+    }
+    process.env.BACKLOG_APPROVAL_REQUIRED = ' sdlc-mcp, otro ';
+    expect(loadConfig().backlogApprovalRequired).toEqual(['sdlc-mcp', 'otro']);
   });
 
   const STORIES: StoryInput[] = [{ title: 'Plan', description: 'd', acceptance_criteria: ['a verificar', 'b verificar'] }];
-  const ctx = testCtx({ tenantId: 't1', userId: 'pmo@example.com', roles: ['pmo'], workspaces: ['p1'] });
+  const ctx = testCtx({ tenantId: 't1', userId: 'pmo@example.com', roles: ['pmo'], workspaces: ['p1', 'sdlc-mcp'] });
 
   /** El registry como lo arma el server: la política sale de la config. */
-  async function crearSinBorrador() {
+  async function crearSinBorrador(project = 'p1') {
     const config = loadConfig();
     const store = new InMemoryFlowStore();
     const registry = buildToolRegistry({
@@ -90,7 +94,7 @@ describe('BACKLOG_APPROVAL_REQUIRED', () => {
       }),
       approvals: approvalPolicyFrom(config.approvalsRequired, { backlogRequired: config.backlogApprovalRequired }),
     });
-    let flow = await store.createFlow({ tenant_id: 't1', project: 'p1', slug: 's', title: 'S' });
+    let flow = await store.createFlow({ tenant_id: 't1', project, slug: 's', title: 'S' });
     await store.updateFlow(flow.flow_id, { existing_repo: 'https://github.com/acme/x' });
     flow = await seedFlowStatus(store, flow.flow_id, { status: 'rfc_ready', current_phase: 'shaping' });
     const epic = (await registry.get('create_epic')!.handler({ flow_id: flow.flow_id, epic: { title: 'E', description: 'd' } } as never, ctx)) as {
@@ -112,10 +116,22 @@ describe('BACKLOG_APPROVAL_REQUIRED', () => {
     expect(await store.listStoriesByFlow(flow.flow_id)).toHaveLength(1);
   });
 
+  it('GIVEN BACKLOG_APPROVAL_REQUIRED=sdlc-mcp WHEN create_epic sin borrador THEN se rechaza en sdlc-mcp y se crea en otro workspace', async () => {
+    process.env.BACKLOG_APPROVAL_REQUIRED = 'sdlc-mcp';
+    const enSdlc = await crearSinBorrador('sdlc-mcp');
+    expect(enSdlc.epic.ok).toBe(false);
+    expect(enSdlc.epic.error).toContain('submit_backlog_draft');
+    const enOtro = await crearSinBorrador('p1');
+    expect(enOtro.epic.ok, enOtro.epic.error).toBe(true);
+    expect(enOtro.stories!.ok, enOtro.stories!.error).toBe(true);
+  });
+
   it('sin la variable, el mismo camino sin borrador se rechaza pidiendo submit_backlog_draft', async () => {
     delete process.env.BACKLOG_APPROVAL_REQUIRED;
-    const { epic } = await crearSinBorrador();
-    expect(epic.ok).toBe(false);
-    expect(epic.error).toContain('submit_backlog_draft');
+    for (const ws of ['p1', 'sdlc-mcp']) {
+      const { epic } = await crearSinBorrador(ws);
+      expect(epic.ok, ws).toBe(false);
+      expect(epic.error).toContain('submit_backlog_draft');
+    }
   });
 });

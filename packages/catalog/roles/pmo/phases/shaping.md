@@ -1,6 +1,6 @@
 ---
 id: roles.pmo.phases.shaping
-version: 0.3.0
+version: 0.3.1
 role: pmo
 phase: shaping
 inputs: [rfc_markdown]
@@ -36,7 +36,7 @@ Procedimiento:
    - `link_subtasks({flow_id, story_id, subtasks})` para cada historia que tenga sub-tareas
 8. Después de crear todo, llamá `sync_backlog({flow_id})` para que el server cachee las referencias externas.
 
-Si el server tiene la confirmación apagada (`BACKLOG_APPROVAL_REQUIRED=false`), los pasos 6 y 7 se reducen a crear directamente con `create_epic` y `create_stories`.
+Si el server tiene la confirmación apagada (`BACKLOG_APPROVAL_REQUIRED=false`) o el workspace no está en su lista, los pasos 6 y 7 se reducen a crear directamente con `create_epic` y `create_stories`. Si no sabés cuál es el caso, enviá el borrador igual: no hace daño, y `create_epic` te dice si hace falta la aprobación.
 
 Reglas de shaping:
 
