@@ -22,6 +22,8 @@ npx @nigav/sdlc init
 | `uninstall [--yes]` | Saca el gate del repo. |
 | `server init` | Crea una instancia del server en `~/.sdlc/servers/{nombre}/` (directorio 0700, archivos 0600, secretos generados), baja la imagen de GHCR, aplica las migraciones, la levanta con docker compose y espera a que responda healthy. Muestra el diff con los secretos tapados y pide confirmación. Con `http://localhost:{puerto}` queda en loopback; con `https://{dominio}` suma Caddy (Let's Encrypt, puertos 80 y 443); una URL pública sin https exige `--insecure`. Guía el login con Google (redirect exacto), Drive (scope `drive.file`) y GitHub (PAT fine-grained con Issues y Pull requests de lectura y escritura); cada paso se puede saltear. Pide Docker con compose v2.20 o mayor. Sin preguntas: `--name N --public-url URL --admin a@x.com --version X.Y.Z --yes`. |
 | `server credentials google\|drive\|github --name N` | Re-ejecuta el paso guiado de esa credencial sobre una instancia, guarda el `.env` (0600) y recrea el server. |
+| `server upgrade [X.Y.Z] --name N` | Baja la versión nueva (si el pull falla, la instancia queda igual), hace backup de la base en `backups/` (0600, se guardan los últimos 5), aplica las migraciones, recrea el server y espera a que responda healthy con esa versión. Si no llega, ofrece rollback y sale con 3. Sin versión, usa la última de GHCR. |
+| `server rollback --name N [--restore-db ARCHIVO\|latest]` | Vuelve a la versión anterior de `state.json` cambiando solo el tag de la imagen, sin build. Con `--restore-db` también restaura un backup de la base; antes pide escribir el nombre de la instancia, porque se pierde lo posterior al backup. |
 | `--version` | Versión del CLI. |
 
 ## Qué escribe `init`

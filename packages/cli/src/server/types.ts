@@ -18,3 +18,13 @@ export interface Docker {
    */
   composeAuth(dir: string, args: string[], env: Record<string, string>): Promise<{ code: number; stdout: string }>;
 }
+
+/** Lo que además usan `upgrade` y `rollback`: pull suelto y comandos con stdin/stdout binarios. */
+export interface DockerOps extends Docker {
+  /** `docker pull <imagen>`: no toca la instancia. */
+  pull(image: string): Promise<{ code: number; output: string }>;
+  /** `docker compose <args>` capturando stdout tal cual (el dump de la base). */
+  composeCapture(dir: string, args: string[]): Promise<{ code: number; stdout: Buffer; stderr: string }>;
+  /** `docker compose <args>` con `input` por stdin (la restauración). */
+  composeInput(dir: string, args: string[], input: Buffer): Promise<{ code: number; output: string }>;
+}
