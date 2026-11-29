@@ -1,0 +1,56 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline/promises';
+import { Writable } from 'node:stream';
+import type { Docker, ServerPrompter } from './init.js';
+
+/** Preguntas en la terminal; los secretos con eco apagado. */
+export function serverTerminalPrompter(): ServerPrompter {
+  if (!process.stdin.isTTY) {
+    throw new Error('`sdlc server init` es interactivo: corrélo en una terminal o pasá --name, --public-url, --admin, --version y --yes');
+  }
+  const ask = async (question: string, defaultValue?: string): Promise<string> => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const answer = await rl.question(defaultValue !== undefined && defaultValue !== '' ? `${question} [${defaultValue}]: ` : `${question}: `);
+      return answer.trim() === '' && defaultValue !== undefined ? defaultValue : answer;
+    } finally {
+      rl.close();
+    }
+  };
+  const secret = async (question: string): Promise<string> => {
+    process.stdout.write(`${question} (no se muestra): `);
+    // Salida muda: readline escribe el eco a un stream que lo descarta.
+    const mute = new Writable({ write: (_c, _e, cb) => cb() });
+    const rl = createInterface({ input: process.stdin, output: mute, terminal: true });
+    try {
+      return await rl.question('');
+    } finally {
+      rl.close();
+      process.stdout.write('\n');
+    }
+  };
+  return {
+    ask,
+    secret,
+    confirm: async (q) => /^(s|si|sí|y|yes)$/i.test((await ask(`${q} (s/N)`)).trim()),
+  };
+}
+
+function run(cmd: string, args: string[], cwd?: string): Promise<{ code: number; output: string }> {
+  return new Promise((resolveRun) => {
+    let output = '';
+    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', (d) => (output += String(d)));
+    child.stderr.on('data', (d) => (output += String(d)));
+    child.on('error', (err) => resolveRun({ code: 127, output: err.message }));
+    child.on('close', (code) => resolveRun({ code: code ?? 1, output }));
+  });
+}
+
+export const systemDocker: Docker = {
+  composeVersion: async () => {
+    const r = await run('docker', ['compose', 'version', '--short']);
+    return r.code === 0 ? r.output.trim() : undefined;
+  },
+  compose: (dir, args) => run('docker', ['compose', '--project-directory', dir, '-f', `${dir}/compose.yml`, ...args], dir),
+};

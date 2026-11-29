@@ -20,6 +20,7 @@ npx @nigav/sdlc init
 | `doctor` | Diagnostica la instalación (archivos, hooks, sesión, workspace) y simula decisiones del gate. |
 | `bypass --reason "…" [--ttl 30m]` | Permiso de emergencia sin historia, por ejemplo con el server caído. Sólo desde una terminal con una persona del otro lado: pide confirmación tipeada y el server lo registra. |
 | `uninstall [--yes]` | Saca el gate del repo. |
+| `server init` | Crea una instancia local del server en `~/.sdlc/servers/{nombre}/` (directorio 0700, archivos 0600, secretos generados), baja la imagen de GHCR, aplica las migraciones, la levanta con docker compose y espera a que responda healthy. Muestra el diff con los secretos tapados y pide confirmación. Pide Docker con compose v2.20 o mayor. Por ahora acepta sólo URLs `http://localhost:{puerto}`. Sin preguntas: `--name N --public-url URL --admin a@x.com --version X.Y.Z --yes`. |
 | `--version` | Versión del CLI. |
 
 ## Qué escribe `init`
