@@ -195,6 +195,7 @@ async function main() {
     directory: directoryHandle.store,
     adminStore: adminStoreHandle.store,
     sessionSecret: adminSessionSecret,
+    docStatus: { docs: docStoreProvider, resolveSecret: (ref: string) => secretResolver.resolve(ref) },
   });
 
   registerOAuthRoutes(app, {

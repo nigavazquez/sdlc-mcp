@@ -5,6 +5,7 @@ import { resolveFlowForCtx } from './flow-access.js';
 import type { AdminStore } from '../../admin/store.js';
 import { workspaceSelfSignoff } from '../../admin/self-signoff.js';
 import { approvalRefsOf, currentApprovals } from '@sdlc/core';
+import { docStatusOf } from '../../approvals/doc-status.js';
 import { APPROVALS_OFF, pendingApprovalOf, type ApprovalPolicy } from '../../approvals/policy.js';
 
 export const GetFlowStateInput = z.object({
@@ -33,7 +34,8 @@ export function makeGetFlowStateTool(
       // está denegado no se toca el store.
       const flow = resolved.flow;
 
-      const events = (await store.listEvents(flow.flow_id)).slice(-10);
+      const allEvents = await store.listEvents(flow.flow_id);
+      const events = allEvents.slice(-10);
       const workspace = {
         workspace_id: flow.project,
         self_signoff: await workspaceSelfSignoff(adminStore, flow.project),
@@ -43,7 +45,14 @@ export function makeGetFlowStateTool(
       const approvalsView = Object.fromEntries(
         Object.entries(vigentes).map(([artifact, a]) => [
           artifact,
-          { sha256: a.sha256, approved_by: a.approved_by, approved_at: a.approved_at, self_signed: a.self_signed },
+          {
+            sha256: a.sha256,
+            approved_by: a.approved_by,
+            approved_at: a.approved_at,
+            self_signed: a.self_signed,
+            // Si el documento en Drive ya muestra la aprobación (updated), o falló (failed).
+            doc_status: docStatusOf(allEvents, artifact, a.sha256) ?? null,
+          },
         ]),
       );
       const pending_approval = pendingApprovalOf(flow, vigentes, approvals);
