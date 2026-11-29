@@ -111,7 +111,12 @@ describe('métricas', () => {
     const s = setup();
     const flow = await s.store.createFlow({ tenant_id: 't1', project: 'p1', slug: 'm', title: 'M' });
     await s.submitPrd.handler({ flow_id: flow.flow_id, prd_markdown: PRD }, ctx);
-    // Sin aprobar el PRD, el RFC se rechaza.
+    // Con el PRD en revisión, el RFC se rechaza por el estado.
+    const enRevision = (await s.submitRfc.handler({ flow_id: flow.flow_id, rfc_markdown: RFC, repo_path: 'docs/rfc/x.md' }, ctx)) as {
+      ok: boolean;
+    };
+    expect(enRevision.ok).toBe(false);
+    // Un flow en prd_ready sin la aprobación (de antes de la exigencia) también.
     await seedFlowStatus(s.store, flow.flow_id, { status: 'prd_ready', current_phase: 'rfc' });
     const r = (await s.submitRfc.handler({ flow_id: flow.flow_id, rfc_markdown: RFC, repo_path: 'docs/rfc/x.md' }, ctx)) as {
       ok: boolean;
@@ -129,6 +134,7 @@ describe('métricas', () => {
     expect(st.ok).toBe(false);
 
     expect(s.metrics.rejected).toEqual([
+      { tool: 'submit_rfc', artifact: 'prd', workspace: 'p1' },
       { tool: 'submit_rfc', artifact: 'prd', workspace: 'p1' },
       { tool: 'create_epic', artifact: 'rfc', workspace: 'p1' },
       { tool: 'create_stories', artifact: 'rfc', workspace: 'p1' },
