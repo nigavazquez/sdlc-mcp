@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import type { Docker, ServerPrompter } from './init.js';
+import type { Docker, ServerPrompter } from './types.js';
 
 /** Preguntas en la terminal; los secretos con eco apagado. */
 export function serverTerminalPrompter(): ServerPrompter {
@@ -53,4 +53,16 @@ export const systemDocker: Docker = {
     return r.code === 0 ? r.output.trim() : undefined;
   },
   compose: (dir, args) => run('docker', ['compose', '--project-directory', dir, '-f', `${dir}/compose.yml`, ...args], dir),
+  composeAuth: (dir, args, env) =>
+    new Promise((resolveRun) => {
+      let stdout = '';
+      const child = spawn('docker', ['compose', '--project-directory', dir, '-f', `${dir}/compose.yml`, ...args], {
+        cwd: dir,
+        env: { ...process.env, ...env },
+        stdio: ['inherit', 'pipe', 'inherit'],
+      });
+      child.stdout.on('data', (d) => (stdout += String(d)));
+      child.on('error', () => resolveRun({ code: 127, stdout: '' }));
+      child.on('close', (code) => resolveRun({ code: code ?? 1, stdout }));
+    }),
 };

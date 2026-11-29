@@ -11,7 +11,8 @@ import { terminalPrompter } from './init/prompter.js';
 import { listWorkspaces } from './init/whoami.js';
 import { login } from './login.js';
 import { homedir } from 'node:os';
-import { runServerInit } from './server/init.js';
+import { runServerInit, waitHealthy } from './server/init.js';
+import { runServerCredentials } from './server/credentials.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
 const USAGE = `Uso: sdlc <comando>
@@ -25,9 +26,12 @@ Comandos:
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
   uninstall [--yes]      Quita el gate de este repo
-  server init            Crea y levanta una instancia local del server (docker compose)
-         [--name N] [--public-url http://localhost:PUERTO] [--admin a@x.com,...]
-         [--version X.Y.Z] [--root DIR] [--yes]
+  server init            Crea y levanta una instancia del server (docker compose)
+         [--name N] [--public-url http://localhost:PUERTO | https://DOMINIO]
+         [--admin a@x.com,...] [--version X.Y.Z] [--tls-email E] [--port P] [--insecure]
+         [--root DIR] [--yes]
+  server credentials google|drive|github --name N [--root DIR]
+                         Re-ejecuta el paso guiado de esa credencial y reinicia el server
 `;
 
 /** Abre la URL con el navegador del sistema. Si falla, el login ya imprimió la URL. */
@@ -157,6 +161,9 @@ export async function main(argv: string[]): Promise<number> {
         ...(admins ? { admins: admins.split(',') } : {}),
         ...(flag(rest, '--version') ? { version: flag(rest, '--version')! } : {}),
         ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
+        ...(flag(rest, '--tls-email') ? { tlsEmail: flag(rest, '--tls-email')! } : {}),
+        ...(flag(rest, '--port') ? { port: Number(flag(rest, '--port')) } : {}),
+        ...(rest.includes('--insecure') ? { insecure: true } : {}),
         ...(yes ? { yes: true } : {}),
       },
       prompter: yes
@@ -172,6 +179,32 @@ export async function main(argv: string[]): Promise<number> {
       docker: systemDocker,
       fetch,
       log,
+    });
+  }
+  if (command === 'server' && args[0] === 'credentials') {
+    const rest = args.slice(1);
+    const name = flag(rest, '--name') ?? 'sdlc';
+    return runServerCredentials({
+      home: homedir(),
+      kind: rest[0] ?? '',
+      name,
+      ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
+      prompter: serverTerminalPrompter(),
+      docker: systemDocker,
+      fetch,
+      log,
+      waitHealthy: async (dir) => {
+        const env = readFileSync(`${dir}/.env`, 'utf8');
+        const port = Number(/^SDLC_PORT=(\d+)$/m.exec(env)?.[1] ?? 3100);
+        const h = await waitHealthy({
+          fetch,
+          port,
+          now: () => new Date(),
+          sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+          timeoutMs: 90_000,
+        });
+        return h?.ok === true;
+      },
     });
   }
   if (command === 'login') {

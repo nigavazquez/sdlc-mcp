@@ -27,6 +27,9 @@ class FakeDocker implements Docker {
     if (this.failOn && args.includes(this.failOn)) return { code: 1, output: 'boom' };
     return { code: 0, output: '' };
   }
+  async composeAuth() {
+    return { code: 1, stdout: '' };
+  }
 }
 
 function healthFetch(body: object = { ok: true, version: '0.0.1', setup: { oidc: true } }): typeof fetch {
@@ -93,6 +96,9 @@ describe('sdlc server init', () => {
     expect(env).toContain('SDLC_DIAGRAMS_IMAGE=ghcr.io/nigavazquez/sdlc-diagrams:0.0.1');
     expect(env).toContain('PUBLIC_URL=http://localhost:3199');
     expect(env).toContain('SDLC_PORT=3199');
+    expect(env).toContain('SDLC_BIND=127.0.0.1');
+    expect(env).not.toContain('COMPOSE_PROFILES');
+    expect(existsSync(join(dir, 'Caddyfile'))).toBe(false);
     expect(env).toContain('ADMIN_EMAILS=admin@example.com');
     expect(env).toContain(`GOOGLE_CLIENT_SECRET=${GOOGLE_SECRET}`);
     const secrets = ['POSTGRES_PASSWORD', 'OAUTH_SIGNING_SECRET', 'ADMIN_SESSION_SECRET'].map(
@@ -176,7 +182,7 @@ describe('sdlc server init', () => {
   });
 
   it('rechaza una URL que no es localhost, un nombre inválido y admins vacíos o mal escritos', async () => {
-    expect(await runServerInit(deps({ flags: { ...deps().flags, publicUrl: 'https://sdlc.example.com' } }))).toBe(1);
+    expect(await runServerInit(deps({ flags: { ...deps().flags, publicUrl: 'http://sdlc.example.com' } }))).toBe(1);
     expect(await runServerInit(deps({ flags: { ...deps().flags, name: 'Nigav Prod' } }))).toBe(1);
     expect(await runServerInit(deps({ flags: { ...deps().flags, admins: [' '] } }))).toBe(1);
     expect(await runServerInit(deps({ flags: { ...deps().flags, admins: ['no-es-email'] } }))).toBe(1);
@@ -213,7 +219,7 @@ describe('archivos y versión', () => {
   it('el compose no publica Postgres y el server sólo escucha en loopback', () => {
     const c = renderCompose('nigav');
     expect(c).toContain('name: sdlc-nigav');
-    expect(c).toContain('"127.0.0.1:${SDLC_PORT:-3100}:3000"');
+    expect(c).toContain('"${SDLC_BIND:-127.0.0.1}:${SDLC_PORT:-3100}:3000"');
     const postgres = c.slice(c.indexOf('  postgres:'), c.indexOf('  migrate:'));
     expect(postgres).not.toContain('ports');
     expect(c).toContain('read_only: true');

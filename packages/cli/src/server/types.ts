@@ -1,0 +1,20 @@
+/** Lo que `init` y `credentials` comparten: el prompter y el acceso a docker. */
+
+export interface ServerPrompter {
+  ask(question: string, defaultValue?: string): Promise<string>;
+  /** Entrada con eco apagado. */
+  secret(question: string): Promise<string>;
+  confirm(question: string): Promise<boolean>;
+}
+
+export interface Docker {
+  /** `docker compose version --short`, o undefined si no hay docker/compose. */
+  composeVersion(): Promise<string | undefined>;
+  /** `docker compose <args>` con cwd en el directorio de la instancia. */
+  compose(dir: string, args: string[]): Promise<{ code: number; output: string }>;
+  /**
+   * `docker compose <args>` interactivo: stdin y stderr van a la terminal (ahí aparece
+   * la URL de login) y stdout se captura (la credencial). `env` se suma al entorno.
+   */
+  composeAuth(dir: string, args: string[], env: Record<string, string>): Promise<{ code: number; stdout: string }>;
+}

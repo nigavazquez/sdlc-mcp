@@ -22,6 +22,11 @@ export interface EnvValues {
   SDLC_VERSION: string;
   PUBLIC_URL: string;
   SDLC_PORT: string;
+  /** Interfaz donde publica el server: 127.0.0.1 salvo con --insecure. */
+  SDLC_BIND: string;
+  /** Con https: el dominio y el contacto ACME de Caddy. */
+  SDLC_DOMAIN?: string;
+  SDLC_TLS_EMAIL?: string;
   ADMIN_EMAILS: string;
   POSTGRES_PASSWORD: string;
   OAUTH_SIGNING_SECRET: string;
@@ -82,6 +87,15 @@ export function renderEnv(v: EnvValues): string {
     `SDLC_DIAGRAMS_IMAGE=${envValue(`${v.SDLC_DIAGRAMS_IMAGE}:${v.SDLC_VERSION}`)}`,
     `PUBLIC_URL=${envValue(v.PUBLIC_URL)}`,
     `SDLC_PORT=${envValue(v.SDLC_PORT)}`,
+    `SDLC_BIND=${envValue(v.SDLC_BIND)}`,
+    ...(v.SDLC_DOMAIN
+      ? [
+          '# https: Caddy saca el certificado (Let\'s Encrypt) y necesita los puertos 80 y 443.',
+          'COMPOSE_PROFILES=tls',
+          `SDLC_DOMAIN=${envValue(v.SDLC_DOMAIN)}`,
+          `SDLC_TLS_EMAIL=${envValue(v.SDLC_TLS_EMAIL ?? '')}`,
+        ]
+      : []),
     `ADMIN_EMAILS=${envValue(v.ADMIN_EMAILS)}`,
     `POSTGRES_PASSWORD=${envValue(v.POSTGRES_PASSWORD)}`,
     `OAUTH_SIGNING_SECRET=${envValue(v.OAUTH_SIGNING_SECRET)}`,
@@ -89,9 +103,8 @@ export function renderEnv(v: EnvValues): string {
     '# Login con Google: client OAuth "Web application", redirect URI = PUBLIC_URL/oauth/callback.',
     `GOOGLE_CLIENT_ID=${envValue(v.GOOGLE_CLIENT_ID)}`,
     `GOOGLE_CLIENT_SECRET=${envValue(v.GOOGLE_CLIENT_SECRET)}`,
-    '# Integraciones (secret_ref aws-sm://<name> → SECRET_<NAME>):',
-    "# SECRET_GDRIVE_USER='{\"type\":\"authorized_user\",...}'",
-    '# SECRET_GITHUB_TOKEN=',
+    '# Integraciones (secret_ref aws-sm://<name> → SECRET_<NAME>). Las completa',
+    '# `sdlc server credentials drive|github`.',
     '',
   ].join('\n');
 }
@@ -158,7 +171,7 @@ services:
       DATABASE_URL: postgresql://sdlc:\${POSTGRES_PASSWORD}@postgres:5432/sdlc
       DIAGRAMS_URL: http://diagrams:3100
     ports:
-      - "127.0.0.1:\${SDLC_PORT:-3100}:3000"
+      - "\${SDLC_BIND:-127.0.0.1}:\${SDLC_PORT:-3100}:3000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -179,8 +192,50 @@ services:
     restart: unless-stopped
     logging: *logging
 
+  # TLS, sólo con PUBLIC_URL https (COMPOSE_PROFILES=tls en .env). El login OIDC exige
+  # https en el redirect fuera de localhost.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SDLC_DOMAIN: \${SDLC_DOMAIN:-}
+      SDLC_TLS_EMAIL: \${SDLC_TLS_EMAIL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - server
+    logging: *logging
+
 volumes:
   pg-data:
+  # El certificado: si se borra, Let's Encrypt lo vuelve a emitir, pero hay rate limits.
+  caddy-data:
+  caddy-config:
+`;
+}
+
+/** El Caddyfile de la instancia con https: un solo upstream, el server. */
+export function renderCaddyfile(): string {
+  return `# Terminación TLS de la instancia. Generado por \`sdlc server init\`.
+# El puerto 80 tiene que estar abierto: el desafío ACME HTTP-01 entra por ahí.
+{
+\temail {$SDLC_TLS_EMAIL}
+}
+
+{$SDLC_DOMAIN} {
+\tencode gzip
+\treverse_proxy server:3000
+\tlog {
+\t\toutput stdout
+\t\tformat json
+\t}
+}
 `;
 }
 
@@ -203,7 +258,45 @@ export function initialState(input: {
   };
 }
 
-/** `http://localhost:{puerto}` o `http://127.0.0.1:{puerto}`: lo único que C3 levanta. */
+export type UrlPlan =
+  | { mode: 'local'; port: number; bind: '127.0.0.1' }
+  | { mode: 'tls'; port: number; bind: '127.0.0.1'; domain: string }
+  | { mode: 'insecure'; port: number; bind: '0.0.0.0' };
+
+/**
+ * Qué levanta init según la URL pública:
+ * - `http://localhost:{p}`: el server en loopback, sin TLS.
+ * - `https://{dominio}`: Caddy en 80/443 y el server en loopback (3100) para el health.
+ * - `http://{otro host}`: sólo con `--insecure` (el login OIDC exige https), en 0.0.0.0.
+ */
+export function urlPlan(publicUrl: string, insecure = false): UrlPlan | { error: string } {
+  let u: URL;
+  try {
+    u = new URL(publicUrl);
+  } catch {
+    return { error: `"${publicUrl}" no es una URL.` };
+  }
+  if (u.pathname !== '/' || u.search || u.hash || u.username) {
+    return { error: `"${publicUrl}" no puede tener path, query ni usuario: tiene que ser la raíz del server.` };
+  }
+  const local = localPort(publicUrl);
+  if (local !== undefined) return { mode: 'local', port: local, bind: '127.0.0.1' };
+  if (u.protocol === 'https:') {
+    if (u.port && u.port !== '443') return { error: `Con https, Caddy atiende en el 443: sacale el puerto ${u.port} a la URL.` };
+    return { mode: 'tls', port: 3100, bind: '127.0.0.1', domain: u.hostname };
+  }
+  if (u.protocol === 'http:') {
+    if (!insecure) {
+      return {
+        error: `"${publicUrl}" es pública y sin https: el login quedaría expuesto. Usá https://{dominio} (Caddy saca el certificado) o, si sabés lo que hacés, --insecure.`,
+      };
+    }
+    return { mode: 'insecure', port: u.port ? Number(u.port) : 80, bind: '0.0.0.0' };
+  }
+  return { error: `Protocolo no soportado en "${publicUrl}".` };
+}
+
+/** `http://localhost:{puerto}` o `http://127.0.0.1:{puerto}`. */
 export function localPort(publicUrl: string): number | undefined {
   let u: URL;
   try {
