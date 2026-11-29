@@ -1,0 +1,155 @@
+import type { TenantCtx } from '@sdlc/adapters-contracts';
+import type { Approval, Flow, FlowEvent } from '@sdlc/core';
+import type { FlowStore } from '../state/index.js';
+import type { DocStoreProvider } from '../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter } from '../adapters/doc-store-provider.js';
+
+/**
+ * Estado del documento en Drive después de aprobar (RFC aprobacion-de-fases, historia A5).
+ *
+ * La aprobación vale desde que se registra: Drive es sólo la cara visible. Por eso la
+ * actualización corre aparte, con reintentos, y si se agotan queda `failed` en el log
+ * de eventos (y en `get_flow_state`) sin tocar la aprobación.
+ */
+
+/** Esperas entre intentos: 5 intentos, de 1 s a 1 min. */
+export const DOC_STATUS_BACKOFF_MS = [1_000, 5_000, 20_000, 60_000] as const;
+export const DOC_STATUS_ATTEMPTS = DOC_STATUS_BACKOFF_MS.length + 1;
+
+export type DocStatus = 'updated' | 'failed';
+
+export interface DocStatusPayload {
+  artifact: 'prd' | 'rfc';
+  sha256: string;
+  status: DocStatus;
+  attempts: number;
+  error?: string;
+}
+
+/** `Aprobado por X el AAAA-MM-DD`, con la fecha de la aprobación (UTC). */
+export function approvedLabel(approval: Pick<Approval, 'approved_by' | 'approved_at'>): string {
+  return `Aprobado por ${approval.approved_by} el ${approval.approved_at.slice(0, 10)}`;
+}
+
+const TABLE_ROW = /^\|[ \t]*Estado[ \t]*\|[^\n]*\|[ \t]*$/m;
+const LINE = /^(\*\*Estado:\*\*|Estado:)[^\n]*$/m;
+const H1 = /^# [^\n]*$/m;
+
+/**
+ * Reescribe el estado del documento: la fila `| Estado | … |` del PRD o la línea
+ * `**Estado:** …` del RFC (la primera que aparezca). Si no encuentra ninguna, agrega
+ * la línea debajo del título, o al inicio si no hay título.
+ */
+export function rewriteEstado(markdown: string, label: string): string {
+  if (TABLE_ROW.test(markdown)) return markdown.replace(TABLE_ROW, () => `| Estado | ${label} |`);
+  if (LINE.test(markdown)) return markdown.replace(LINE, (_m, head: string) => `${head} ${label}`);
+  const line = `**Estado:** ${label}`;
+  const h1 = H1.exec(markdown);
+  if (h1) {
+    const end = h1.index + h1[0].length;
+    return `${markdown.slice(0, end)}\n\n${line}\n${markdown.slice(end)}`;
+  }
+  return `${line}\n\n${markdown}`;
+}
+
+export interface UpdateDocStatusDeps {
+  store: FlowStore;
+  docs: DocStoreProvider;
+  /** Contexto con el que se resuelve la credencial del doc store del workspace. */
+  ctx: TenantCtx;
+  sleep?: (ms: number) => Promise<void>;
+  log?: { info(o: object, msg: string): void; warn(o: object, msg: string): void };
+}
+
+/**
+ * Lleva el estado `Aprobado por X el Y` al documento del artefacto aprobado: lee el
+ * `.md` publicado, reescribe la línea Estado y lo vuelve a publicar en el mismo lugar
+ * (el adapter hace upsert por nombre, así que el id del documento no cambia).
+ *
+ * Devuelve el payload del `doc.status.updated` emitido, o `undefined` si no había nada
+ * que actualizar (sin doc store, criterios de aceptación, o un artefacto sin documento).
+ */
+export async function updateDocStatus(
+  deps: UpdateDocStatusDeps,
+  flowId: string,
+  approval: Approval,
+): Promise<DocStatusPayload | undefined> {
+  const artifact = approval.artifact;
+  if (artifact !== 'prd' && artifact !== 'rfc') return undefined;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+  let lastError = '';
+  for (let attempt = 1; attempt <= DOC_STATUS_ATTEMPTS; attempt++) {
+    try {
+      const flow = await deps.store.getFlow(flowId);
+      if (!flow) return undefined;
+      const ref = artifact === 'prd' ? flow.prd_ref : flow.rfc_ref;
+      // Se reenvió el documento mientras tanto: la aprobación ya no es la vigente y el
+      // documento nuevo tiene que mostrar su propio estado, no éste.
+      if (!ref?.external_id || ref.sha256 !== approval.sha256) return undefined;
+      const ds = await deps.docs.resolve(deps.ctx, flow);
+      if (isNoOpDocStoreAdapter(ds)) return undefined;
+
+      const { markdown } = await ds.fetch(ref.external_id, deps.ctx);
+      await ds.publish(
+        {
+          title: `${artifact === 'prd' ? 'PRD' : 'RFC'}: ${flow.title}`,
+          markdown: rewriteEstado(markdown, approvedLabel(approval)),
+          doc_kind: artifact,
+          flow_folder: flow.slug,
+          folder_path: folderOf(flow),
+        },
+        deps.ctx,
+      );
+      return await emit(deps, flowId, { artifact, sha256: approval.sha256, status: 'updated', attempts: attempt });
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      deps.log?.warn({ evt: 'doc.status.retry', flow_id: flowId, artifact, attempt, error: lastError }, 'doc status update failed');
+      const wait = DOC_STATUS_BACKOFF_MS[attempt - 1];
+      if (wait !== undefined) await sleep(wait);
+    }
+  }
+  return emit(deps, flowId, {
+    artifact,
+    sha256: approval.sha256,
+    status: 'failed',
+    attempts: DOC_STATUS_ATTEMPTS,
+    error: lastError.slice(0, 300),
+  });
+}
+
+function folderOf(flow: Flow): string[] {
+  return flow.doc_folder_path ?? [flow.project];
+}
+
+async function emit(deps: UpdateDocStatusDeps, flowId: string, payload: DocStatusPayload): Promise<DocStatusPayload> {
+  await deps.store.appendEvent({
+    flow_id: flowId,
+    type: 'doc.status.updated',
+    actor: 'sdlc-server',
+    payload: { ...payload },
+  });
+  deps.log?.info({ evt: 'doc.status.updated', flow_id: flowId, ...payload }, 'doc status updated');
+  return payload;
+}
+
+/** El último estado del documento de cada artefacto, para la versión (sha256) dada. */
+export function docStatusOf(
+  events: FlowEvent[],
+  artifact: string,
+  sha256: string,
+): { status: DocStatus; attempts: number; at: string; error?: string } | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.type !== 'doc.status.updated') continue;
+    const p = e.payload as Partial<DocStatusPayload>;
+    if (p.artifact !== artifact || p.sha256 !== sha256 || !p.status) continue;
+    return {
+      status: p.status,
+      attempts: p.attempts ?? 0,
+      at: e.ts,
+      ...(p.error ? { error: p.error } : {}),
+    };
+  }
+  return undefined;
+}

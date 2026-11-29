@@ -14,6 +14,9 @@ import { workspaceSelfSignoff } from '../admin/self-signoff.js';
 import { hashApprovalToken } from './links.js';
 import { APPROVAL_TOKEN_RE, approverEmail, csrfOk, csrfToken } from './session.js';
 import { advanceFlowIfStatus } from '../mcp/tools/abort-flow.js';
+import type { RoleId } from '@sdlc/core';
+import type { DocStoreProvider } from '../adapters/doc-store-provider.js';
+import { updateDocStatus } from './doc-status.js';
 
 /**
  * Página de aprobación `/approve/{token}` (RFC aprobacion-de-fases, historia A4).
@@ -34,6 +37,16 @@ export interface ApprovalRoutesDeps {
   adminStore?: AdminStore;
   sessionSecret: string;
   now?: () => Date;
+  /**
+   * Para llevar `Aprobado por X el Y` al documento en Drive (A5). Sin esto la
+   * aprobación se registra igual y el documento no se toca.
+   */
+  docStatus?: {
+    docs: DocStoreProvider;
+    resolveSecret: (ref: string) => Promise<string>;
+    /** Esperas entre reintentos; los tests la reemplazan. */
+    sleep?: (ms: number) => Promise<void>;
+  };
 }
 
 const NOMBRE: Record<ApprovalArtifact, string> = { prd: 'PRD', rfc: 'RFC', acceptance_criteria: 'criterios de aceptación' };
@@ -236,6 +249,30 @@ Aprobás como <b>${esc(c.email)}</b> (rol ${esc(OWNER_ROLE[c.req.artifact])})${c
     const avance = AVANCE[c.req.artifact];
     if (avance) {
       await advanceFlowIfStatus(deps.flowStore, c.flow.flow_id, avance.from, { status: avance.to, current_phase: avance.phase });
+    }
+
+    // El documento en Drive se actualiza aparte, con reintentos: la respuesta no espera
+    // a Drive y un Drive caído no deshace la aprobación (queda `failed` en el log).
+    if (deps.docStatus) {
+      const ds = deps.docStatus;
+      const roles = c.roles as RoleId[];
+      void updateDocStatus(
+        {
+          store: deps.flowStore,
+          docs: ds.docs,
+          ctx: {
+            tenantId: c.flow.tenant_id,
+            userId: c.email,
+            roles,
+            workspaces: { [c.flow.project]: roles },
+            resolveSecret: ds.resolveSecret,
+          },
+          ...(ds.sleep ? { sleep: ds.sleep } : {}),
+          log: req.log,
+        },
+        c.flow.flow_id,
+        approval,
+      ).catch((err: unknown) => req.log.error({ evt: 'doc.status.error', flow_id: c.flow.flow_id, err }, 'doc status task crashed'));
     }
 
     req.log.info(

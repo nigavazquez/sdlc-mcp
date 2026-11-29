@@ -175,6 +175,11 @@ export const FlowEventType = z.enum([
   'approval.requested',
   /** Una persona con el rol dueño aprobó una versión, desde la página de aprobación. */
   'approval.granted',
+  /**
+   * Resultado de llevar el estado `Aprobado por X el Y` al documento en Drive:
+   * `updated`, o `failed` si se agotaron los reintentos (la aprobación sigue vigente).
+   */
+  'doc.status.updated',
 ]);
 export type FlowEventType = z.infer<typeof FlowEventType>;
 
