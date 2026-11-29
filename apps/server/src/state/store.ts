@@ -21,6 +21,7 @@ import type {
   StoryQaPlan,
   StoryQaResult,
   StoryStatus,
+  BacklogDraft,
 } from '@sdlc/core';
 
 export interface CreateFlowInput {
@@ -65,6 +66,8 @@ export interface UpdateFlowInput {
    * del workspace o su group no parta los documentos del flow en dos carpetas.
    */
   doc_folder_path?: string[];
+  /** Borrador de backlog (submit_backlog_draft). Reenviarlo lo reemplaza entero. */
+  backlog_draft?: BacklogDraft;
 }
 
 /**

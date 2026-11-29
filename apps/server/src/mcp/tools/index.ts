@@ -19,6 +19,7 @@ import { makeSubmitChangeNoteTool } from './submit-change-note.js';
 import { makeValidatePrdTool } from './validate-prd.js';
 import { makeGenerateRfcSkeletonTool } from './generate-rfc-skeleton.js';
 import { makeSubmitRfcTool } from './submit-rfc.js';
+import { makeSubmitBacklogDraftTool } from './submit-backlog-draft.js';
 import { makeValidateRfcTool } from './validate-rfc.js';
 import { makeProposeBreakdownTool } from './propose-breakdown.js';
 import { makeCreateEpicTool } from './create-epic.js';
@@ -115,6 +116,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeSubmitRfcTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,
     makeValidateRfcTool(store) as unknown as ToolDef,
     makeProposeBreakdownTool(store, catalog) as unknown as ToolDef,
+    makeSubmitBacklogDraftTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,
     makeCreateEpicTool(store, taskSystemProvider, approvals) as unknown as ToolDef,
     makeCreateStoriesTool(store, taskSystemProvider, approvals) as unknown as ToolDef,
     makeLinkSubtasksTool(store, taskSystemProvider) as unknown as ToolDef,

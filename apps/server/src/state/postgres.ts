@@ -8,6 +8,7 @@ import type {
   ApprovalRequest,
   ApprovalInvalidationReason,
   ArchitectureMode,
+  BacklogDraft,
   ArtifactRef,
   CodebaseStatus,
   ComponentKind,
@@ -409,6 +410,7 @@ function flowUpdateSet(patch: UpdateFlowInput): Record<string, unknown> {
   if (patch.adr_count !== undefined) update.adr_count = patch.adr_count;
   if (patch.initiative_type !== undefined) update.initiative_type = patch.initiative_type;
   if (patch.doc_folder_path !== undefined) update.doc_folder_path = patch.doc_folder_path;
+  if (patch.backlog_draft !== undefined) update.backlog_draft = patch.backlog_draft;
   return update;
 }
 
@@ -433,6 +435,7 @@ function rowToFlow(row: typeof flows.$inferSelect): Flow {
     initiative_type: (row.initiative_type as InitiativeType | null) ?? undefined,
     adr_refs: (row.adr_refs as ArtifactRef[] | null) ?? undefined,
     adr_count: row.adr_count ?? undefined,
+    backlog_draft: (row.backlog_draft as BacklogDraft | null) ?? undefined,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };

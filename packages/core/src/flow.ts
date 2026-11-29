@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BacklogDraft } from './shaping.js';
 
 /**
  * `prd_in_review` y `rfc_in_review`: el documento está publicado como Draft y
@@ -127,6 +128,8 @@ export const Flow = z.object({
   doc_folder_path: z.array(z.string()).optional(),
   adr_refs:  z.array(ArtifactRef).optional(),
   adr_count: z.number().int().nonnegative().optional(),
+  /** Borrador de backlog con criterios en revisión del PM (submit_backlog_draft). */
+  backlog_draft: BacklogDraft.optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
@@ -180,6 +183,10 @@ export const FlowEventType = z.enum([
    * `updated`, o `failed` si se agotaron los reintentos (la aprobación sigue vigente).
    */
   'doc.status.updated',
+  /** Se envió (o reenvió) el borrador de backlog: { sha256, story_count, criteria_count }. */
+  'backlog.draft.submitted',
+  /** El PM aprobó los criterios del borrador: { sha256, approved_by, self_signed }. */
+  'backlog.criteria.confirmed',
 ]);
 export type FlowEventType = z.infer<typeof FlowEventType>;
 

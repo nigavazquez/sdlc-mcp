@@ -29,6 +29,8 @@ export const flows = pgTable('flows', {
   adr_refs:   jsonb('adr_refs').notNull().default([]),
   adr_count:  smallint('adr_count').notNull().default(0),
   initiative_type: text('initiative_type'),
+  /** Borrador de backlog con criterios en revisión del PM (0017). */
+  backlog_draft: jsonb('backlog_draft'),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

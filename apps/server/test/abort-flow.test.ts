@@ -31,6 +31,7 @@ import { makeRequestCodeReviewTool } from '../src/mcp/tools/request-code-review.
 import { makeSubmitReviewOutcomeTool } from '../src/mcp/tools/submit-review-outcome.js';
 import { makeDiscardStoryTool } from '../src/mcp/tools/discard-story.js';
 import { makeRequestApprovalTool } from '../src/mcp/tools/request-approval.js';
+import { makeSubmitBacklogDraftTool } from '../src/mcp/tools/submit-backlog-draft.js';
 import { approvalPolicyFrom } from '../src/approvals/policy.js';
 import { testCtx, type TestCtxOptions } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -338,6 +339,20 @@ const terminalCases: TerminalCase[] = [
       const flow = await seedFlow(store, { status: 'aborted' });
       return (await makeSubmitRfcTool(store, explodingProvider).handler(
         { flow_id: flow.flow_id, rfc_markdown: 'x'.repeat(60), repo_path: 'docs/rfc.md' },
+        leadCtx,
+      )) as Res;
+    },
+  },
+  {
+    tool: 'submit_backlog_draft',
+    run: async (store) => {
+      const flow = await seedFlow(store, { status: 'aborted' });
+      return (await makeSubmitBacklogDraftTool(store, explodingProvider).handler(
+        {
+          flow_id: flow.flow_id,
+          epic: { title: 'E', description: 'd' },
+          stories: [{ title: 't', description: 'd', acceptance_criteria: ['a', 'b'] }],
+        },
         leadCtx,
       )) as Res;
     },
