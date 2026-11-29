@@ -240,7 +240,13 @@ export async function runServerRollback(deps: RollbackDeps): Promise<number> {
       log('Cancelado: no se tocó nada.');
       return 1;
     }
-    restore = gunzipSync(readFileSync(join(inst.dir, 'backups', entry.file)));
+    // `pg_dump --clean` sólo borra lo que está en el dump: las tablas que creó una
+    // versión posterior (y sus datos) quedarían. Se vacía el schema antes, en la
+    // misma corrida de psql, así la base queda exactamente como en el backup.
+    restore = Buffer.concat([
+      Buffer.from('DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\n'),
+      gunzipSync(readFileSync(join(inst.dir, 'backups', entry.file))),
+    ]);
     restoreFile = entry.file;
   }
 

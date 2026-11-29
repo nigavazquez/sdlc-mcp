@@ -246,7 +246,8 @@ describe('sdlc server rollback', () => {
     const si = prompter(true, 'nigav');
     expect(await runServerRollback({ ...deps(docker, { prompter: si, healthTimeoutMs: 1_000 }), restoreDb: 'b1.sql.gz' })).toBe(0);
     expect(docker.calls).toEqual(['stop server', 'exec -T postgres psql', 'up -d server diagrams']);
-    expect(docker.restored[0]!.equals(DUMP)).toBe(true);
+    // Primero vacía el schema (lo que creó la versión nueva no queda) y después el dump.
+    expect(docker.restored[0]!.toString()).toBe(`DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\n${DUMP.toString()}`);
     expect(state().current).toBe('0.0.1');
   });
 
