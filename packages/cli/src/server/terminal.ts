@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import type { Docker, ServerPrompter } from './types.js';
+import type { DockerOps, ServerPrompter } from './types.js';
 
 /** Preguntas en la terminal; los secretos con eco apagado. */
 export function serverTerminalPrompter(): ServerPrompter {
@@ -47,7 +47,30 @@ function run(cmd: string, args: string[], cwd?: string): Promise<{ code: number;
   });
 }
 
-export const systemDocker: Docker = {
+const composeBase = (dir: string) => ['compose', '--project-directory', dir, '-f', `${dir}/compose.yml`];
+
+export const systemDocker: DockerOps = {
+  pull: (image) => run('docker', ['pull', '--quiet', image]),
+  composeCapture: (dir, args) =>
+    new Promise((resolveRun) => {
+      const chunks: Buffer[] = [];
+      let stderr = '';
+      const child = spawn('docker', [...composeBase(dir), ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+      child.stdout.on('data', (d: Buffer) => chunks.push(d));
+      child.stderr.on('data', (d) => (stderr += String(d)));
+      child.on('error', (err) => resolveRun({ code: 127, stdout: Buffer.alloc(0), stderr: err.message }));
+      child.on('close', (code) => resolveRun({ code: code ?? 1, stdout: Buffer.concat(chunks), stderr }));
+    }),
+  composeInput: (dir, args, input) =>
+    new Promise((resolveRun) => {
+      let output = '';
+      const child = spawn('docker', [...composeBase(dir), ...args], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+      child.stdout.on('data', (d) => (output += String(d)));
+      child.stderr.on('data', (d) => (output += String(d)));
+      child.on('error', (err) => resolveRun({ code: 127, output: err.message }));
+      child.on('close', (code) => resolveRun({ code: code ?? 1, output }));
+      child.stdin.end(input);
+    }),
   composeVersion: async () => {
     const r = await run('docker', ['compose', 'version', '--short']);
     return r.code === 0 ? r.output.trim() : undefined;

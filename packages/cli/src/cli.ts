@@ -13,6 +13,7 @@ import { login } from './login.js';
 import { homedir } from 'node:os';
 import { runServerInit, waitHealthy } from './server/init.js';
 import { runServerCredentials } from './server/credentials.js';
+import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
 const USAGE = `Uso: sdlc <comando>
@@ -32,6 +33,10 @@ Comandos:
          [--root DIR] [--yes]
   server credentials google|drive|github --name N [--root DIR]
                          Re-ejecuta el paso guiado de esa credencial y reinicia el server
+  server upgrade [X.Y.Z] --name N [--yes]
+                         Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)
+  server rollback --name N [--restore-db ARCHIVO|latest]
+                         Vuelve a la versión anterior; --restore-db restaura la base (pide confirmación)
 `;
 
 /** Abre la URL con el navegador del sistema. Si falla, el login ya imprimió la URL. */
@@ -206,6 +211,33 @@ export async function main(argv: string[]): Promise<number> {
         return h?.ok === true;
       },
     });
+  }
+  if (command === 'server' && (args[0] === 'upgrade' || args[0] === 'rollback')) {
+    const rest = args.slice(1);
+    const yes = rest.includes('--yes');
+    const ops = {
+      home: homedir(),
+      name: flag(rest, '--name') ?? 'sdlc',
+      ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
+      prompter: process.stdin.isTTY
+        ? serverTerminalPrompter()
+        : {
+            ask: async (q: string) => {
+              throw new Error(`hace falta una terminal para: ${q}`);
+            },
+            secret: async () => '',
+            confirm: async () => yes,
+          },
+      docker: systemDocker,
+      fetch,
+      log,
+      ...(yes ? { yes: true } : {}),
+    };
+    if (args[0] === 'upgrade') {
+      const version = rest[0] && !rest[0].startsWith('--') ? rest[0] : undefined;
+      return runServerUpgrade({ ...ops, ...(version ? { version } : {}) });
+    }
+    return runServerRollback({ ...ops, restoreDb: flag(rest, '--restore-db') });
   }
   if (command === 'login') {
     await login({
