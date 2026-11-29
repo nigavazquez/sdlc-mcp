@@ -43,6 +43,11 @@ export function backlogSha256(epic: EpicInput, stories: StoryInput[]): string {
   return createHash('sha256').update(canonicalBacklog(epic, stories)).digest('hex');
 }
 
+/** Cualquier valor en forma canónica (claves ordenadas, espacios normalizados). */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(canonical(value) ?? {});
+}
+
 /** Una historia en forma canónica, para comparar la que se crea con la aprobada (B3). */
 export function canonicalStory(story: StoryInput): string {
   return JSON.stringify(canonical(story) ?? {});

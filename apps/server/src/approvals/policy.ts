@@ -4,10 +4,13 @@ import {
   currentApprovals,
   type ApprovalArtifact,
   type ApprovalInvalidationReason,
+  type EpicInput,
   type Flow,
+  type StoryInput,
 } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
 import { otelApprovalMetrics, type ApprovalMetrics } from './metrics.js';
+import { canonicalJson, canonicalStory } from '../shaping/backlog-draft.js';
 
 /**
  * Qué workspaces exigen la aprobación humana de fases (RFC `aprobacion-de-fases`).
@@ -23,11 +26,17 @@ export interface ApprovalPolicy {
   publicUrl?: string;
   /** Dónde se cuentan los rechazos por falta de aprobación. Default: OTel. */
   metrics?: ApprovalMetrics;
+  /**
+   * Exige que create_epic/create_stories creen sólo el borrador de backlog con los
+   * criterios aprobados por el PM (RFC criterios-confirmados-por-pm). El server lo
+   * prende salvo BACKLOG_APPROVAL_REQUIRED=false; sin el flag, apagado.
+   */
+  backlogRequired?: boolean;
 }
 
 export function approvalPolicyFrom(
   workspaces: readonly string[],
-  opts: { publicUrl?: string; metrics?: ApprovalMetrics } = {},
+  opts: { publicUrl?: string; metrics?: ApprovalMetrics; backlogRequired?: boolean } = {},
 ): ApprovalPolicy {
   const set = new Set(workspaces.map((w) => w.trim()).filter(Boolean));
   const all = set.has('*');
@@ -35,6 +44,7 @@ export function approvalPolicyFrom(
     required: (ws) => all || set.has(ws),
     ...(opts.publicUrl !== undefined ? { publicUrl: opts.publicUrl } : {}),
     ...(opts.metrics ? { metrics: opts.metrics } : {}),
+    ...(opts.backlogRequired ? { backlogRequired: true } : {}),
   };
 }
 
@@ -140,4 +150,62 @@ export function pendingApprovalOf(
   // Con el RFC aprobado (o sin exigencia), lo que falta es confirmar los criterios.
   if (flow.status === 'rfc_ready' && flow.backlog_draft && !vigentes.acceptance_criteria) return of('acceptance_criteria');
   return null;
+}
+
+export interface CriteriaConfirmation {
+  by: string;
+  at: string;
+  self_signed: boolean;
+}
+
+/**
+ * Guarda de creación del backlog (historia B3): con `backlogRequired`, create_epic y
+ * create_stories sólo crean lo que el PM aprobó. Corre antes de tocar el sistema de
+ * tareas, que no tiene rollback.
+ *
+ * Devuelve el motivo del rechazo, o la confirmación con la que se crea (quién aprobó
+ * los criterios, cuándo y si fue firma propia). Sin la exigencia, `{}`.
+ */
+export async function backlogGuard(
+  store: FlowStore,
+  flow: Flow,
+  policy: ApprovalPolicy,
+  tool: 'create_epic' | 'create_stories',
+  input: { epic?: EpicInput; stories?: StoryInput[] },
+): Promise<{ error: string } | { confirmation?: CriteriaConfirmation }> {
+  if (!policy.backlogRequired) return {};
+  const draft = flow.backlog_draft;
+  if (!draft) {
+    return {
+      error:
+        'Primero enviá el borrador con submit_backlog_draft: el product-manager confirma los criterios ' +
+        'antes de crear nada en el sistema de tareas.',
+    };
+  }
+  const vigente = currentApprovals(await store.listApprovals(flow.flow_id), approvalRefsOf(flow)).acceptance_criteria;
+  if (!vigente) {
+    (policy.metrics ?? otelApprovalMetrics).rejectedMissingApproval({ tool, artifact: 'acceptance_criteria', workspace: flow.project });
+    return {
+      error:
+        `Los criterios del borrador de backlog (versión ${draft.sha256.slice(0, 12)}) no tienen una aprobación vigente. ` +
+        `Los aprueba una persona con rol product-manager en el workspace "${flow.project}" desde el link de aprobación ` +
+        '(request_approval con artifact acceptance_criteria genera uno nuevo); quien envió el borrador puede aprobarlo ' +
+        'sólo si el workspace permite la firma propia.',
+    };
+  }
+  if (input.epic && canonicalJson(input.epic) !== canonicalJson(draft.epic)) {
+    return { error: 'Esta épica no es la del borrador aprobado: reenviá el borrador con submit_backlog_draft y pedí la aprobación de nuevo.' };
+  }
+  if (input.stories) {
+    const aprobadas = new Set(draft.stories.map(canonicalStory));
+    const distintas = input.stories.filter((s) => !aprobadas.has(canonicalStory(s)));
+    if (distintas.length > 0) {
+      return {
+        error:
+          `Estas historias no son las aprobadas: ${distintas.map((s) => `"${s.title}"`).join(', ')}. ` +
+          'Reenviá el borrador con submit_backlog_draft y pedí la aprobación de nuevo.',
+      };
+    }
+  }
+  return { confirmation: { by: vigente.approved_by, at: vigente.approved_at, self_signed: vigente.self_signed } };
 }

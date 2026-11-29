@@ -110,6 +110,10 @@ export const stories = pgTable(
     qa_results: jsonb('qa_results'),
     qa_envelope: jsonb('qa_envelope'),
     review_envelope: jsonb('review_envelope'),
+    /** Confirmación de los criterios por el PM (0017). */
+    criteria_confirmed_by: text('criteria_confirmed_by'),
+    criteria_confirmed_at: timestamp('criteria_confirmed_at', { withTimezone: true }),
+    criteria_self_signed: boolean('criteria_self_signed'),
     created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

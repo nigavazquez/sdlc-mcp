@@ -218,6 +218,8 @@ export interface CreateStoryInput {
   target_repo?: string;
   component?: string;
   component_kind?: ComponentKind;
+  /** La confirmación de los criterios por el PM, si la historia se creó con una. */
+  criteria_confirmation?: { by: string; at: string; self_signed: boolean };
 }
 
 export interface UpdateStoryInput {

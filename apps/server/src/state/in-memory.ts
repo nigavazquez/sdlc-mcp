@@ -142,6 +142,13 @@ export class InMemoryFlowStore implements FlowStore {
       ...(input.target_repo !== undefined ? { target_repo: input.target_repo } : {}),
       ...(input.component !== undefined ? { component: input.component } : {}),
       ...(input.component_kind !== undefined ? { component_kind: input.component_kind } : {}),
+      ...(input.criteria_confirmation
+        ? {
+            criteria_confirmed_by: input.criteria_confirmation.by,
+            criteria_confirmed_at: input.criteria_confirmation.at,
+            criteria_self_signed: input.criteria_confirmation.self_signed,
+          }
+        : {}),
       created_at: now,
       updated_at: now,
     };

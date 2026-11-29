@@ -6,7 +6,7 @@ import type { FlowStore } from '../../state/index.js';
 import { resolveFlowForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { crearEpic } from './backlog-core.js';
-import { APPROVALS_OFF, missingApproval, type ApprovalPolicy } from '../../approvals/policy.js';
+import { APPROVALS_OFF, backlogGuard, missingApproval, type ApprovalPolicy } from '../../approvals/policy.js';
 
 export const CreateEpicInput = z.object({
   flow_id: z.string().min(1),
@@ -22,7 +22,7 @@ export function makeCreateEpicTool(
   return {
     name: 'create_epic',
     description:
-      'Creates the epic for the flow in the external task system and persists its external id on the flow. Requires status=rfc_ready and, if the workspace requires phase approval, a current approval of the RFC.',
+      'Creates the epic for the flow in the external task system and persists its external id on the flow. Requires status=rfc_ready and, if the workspace requires phase approval, a current approval of the RFC. With backlog approval on, the epic must be the one in the backlog draft whose acceptance criteria the product-manager approved (submit_backlog_draft).',
     inputSchema: CreateEpicInput,
     handler: async (input: CreateEpicInput, ctx: TenantCtx) => {
       const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
@@ -61,6 +61,9 @@ export function makeCreateEpicTool(
         const sinRfc = await missingApproval(store, flow, 'rfc', 'create_epic', approvals.metrics);
         if (sinRfc) return { ok: false, error: `No se creó la épica. ${sinRfc}`, next_actions: ['get_flow_state'] };
       }
+
+      const guard = await backlogGuard(store, flow, approvals, 'create_epic', { epic: input.epic });
+      if ('error' in guard) return { ok: false, error: `No se creó la épica. ${guard.error}`, next_actions: ['get_flow_state'] };
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
       const { ref, flow: updated } = await crearEpic(store, taskSystem, flow, input.epic, ctx);

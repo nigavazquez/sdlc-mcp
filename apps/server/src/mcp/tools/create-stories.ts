@@ -7,7 +7,7 @@ import { resolveFlowForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { crearStories } from './backlog-core.js';
-import { APPROVALS_OFF, missingApproval, type ApprovalPolicy } from '../../approvals/policy.js';
+import { APPROVALS_OFF, backlogGuard, missingApproval, type ApprovalPolicy } from '../../approvals/policy.js';
 import { acceptanceCriteriaSinContenido } from '../../validation/acceptance-criteria.js';
 // El texto de "declará el repo en el RFC" vive junto al gate que lo exige, para
 // que las dos mitades del chequeo nombren la misma salida ejecutable.
@@ -28,7 +28,7 @@ export function makeCreateStoriesTool(
   return {
     name: 'create_stories',
     description:
-      'Creates user stories under the epic in the external task system and links them to the epic. Requires create_epic to have run (flow.epic_external_id present) and, if the workspace requires phase approval, a current approval of the RFC.',
+      'Creates user stories under the epic in the external task system and links them to the epic. Requires create_epic to have run (flow.epic_external_id present) and, if the workspace requires phase approval, a current approval of the RFC. With backlog approval on, only the stories of the approved backlog draft can be created (compared canonically: whitespace and key order do not count), and each story records who confirmed its criteria and when.',
     inputSchema: CreateStoriesInput,
     handler: async (input: CreateStoriesInput, ctx: TenantCtx) => {
       const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
@@ -143,6 +143,11 @@ export function makeCreateStoriesTool(
         }
       }
 
+      // Sólo las historias del borrador aprobado, comparadas en forma canónica: un
+      // espacio o el orden de las claves no cuentan, el contenido sí.
+      const guard = await backlogGuard(store, flow, approvals, 'create_stories', { stories: input.stories });
+      if ('error' in guard) return { ok: false, error: `No se creó ninguna story. ${guard.error}`, next_actions: ['get_flow_state'] };
+
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
       const refs = await crearStories(
         store,
@@ -154,11 +159,12 @@ export function makeCreateStoriesTool(
           component: story.component ? byName.get(story.component) : soleComponent,
         })),
         ctx,
+        guard.confirmation,
       );
 
       return {
         ok: true,
-        data: { story_refs: refs },
+        data: { story_refs: refs, ...(guard.confirmation ? { criteria_confirmed: guard.confirmation } : {}) },
         next_actions: ['link_subtasks', 'sync_backlog'],
       };
     },

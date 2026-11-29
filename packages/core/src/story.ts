@@ -282,6 +282,14 @@ export const Story = z.object({
    * recupera qué se miró.
    */
   review_envelope: StoryReviewEnvelope.optional(),
+  /**
+   * Quién confirmó los criterios de aceptación y cuándo (RFC
+   * criterios-confirmados-por-pm): la aprobación vigente del borrador de backlog
+   * con la que se creó la historia.
+   */
+  criteria_confirmed_by: z.string().optional(),
+  criteria_confirmed_at: z.string().optional(),
+  criteria_self_signed: z.boolean().optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
