@@ -17,7 +17,7 @@ export function makeProposeBreakdownTool(store: FlowStore, catalog: Catalog) {
   return {
     name: 'propose_breakdown',
     description:
-      'Suggests an epic + stories breakdown from the RFC markdown (deterministic heuristic — NOT authoritative). Requires the flow to be in status=rfc_ready. Returns the suggested breakdown and the breakdown template. Does not create anything external.',
+      'Suggests an epic + stories breakdown from the RFC markdown (deterministic heuristic — NOT authoritative): one story per Design subsection (or per listed operation), each with 2-5 draft acceptance criteria tagged with their source (goal, risk, contract, default). Requires the flow to be in status=rfc_ready. Returns the suggested breakdown and the breakdown template. Does not create anything external.',
     inputSchema: ProposeBreakdownInput,
     handler: async (input: ProposeBreakdownInput, ctx: TenantCtx) => {
       const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
@@ -47,7 +47,7 @@ export function makeProposeBreakdownTool(store: FlowStore, catalog: Catalog) {
       }
 
       const rfcRef = flow.rfc_ref?.repo_path ?? flow.rfc_ref?.url ?? flow.flow_id;
-      const suggested = proposeBreakdown(input.rfc_markdown, flow.title, rfcRef);
+      const { suggested, criteria_sources } = proposeBreakdown(input.rfc_markdown, flow.title, rfcRef);
       const template = await catalog.getTemplate('breakdown-template');
 
       const validation = validateBreakdown(suggested);
@@ -56,12 +56,17 @@ export function makeProposeBreakdownTool(store: FlowStore, catalog: Catalog) {
         flow_id: flow.flow_id,
         type: 'breakdown.proposed',
         actor: ctx.userId,
-        payload: { story_count: suggested.stories.length },
+        payload: {
+          story_count: suggested.stories.length,
+          criteria_count: criteria_sources.reduce((n, c) => n + c.length, 0),
+        },
       });
 
       return {
         ok: true,
-        data: { suggested_breakdown: suggested, validation, template: template.content },
+        // Borrador: historias y criterios los revisa el PMO con la persona y los
+        // confirma el PM. `criteria_sources[i]` dice de dónde salió cada criterio.
+        data: { suggested_breakdown: suggested, criteria_sources, validation, template: template.content },
         next_actions: ['create_epic', 'create_stories'],
       };
     },

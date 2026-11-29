@@ -32,6 +32,16 @@ export const Breakdown = z.object({
 });
 export type Breakdown = z.infer<typeof Breakdown>;
 
+/**
+ * Un criterio de aceptación en borrador, con de dónde salió (RFC
+ * criterios-confirmados-por-pm). `edited` es el que el PMO o el PM reescribieron.
+ */
+export const DraftCriterion = z.object({
+  text: z.string().min(1),
+  source: z.enum(['goal', 'risk', 'contract', 'default', 'edited']),
+});
+export type DraftCriterion = z.infer<typeof DraftCriterion>;
+
 export const ExternalRefZ = z.object({
   external_id: z.string(),
   url: z.string(),

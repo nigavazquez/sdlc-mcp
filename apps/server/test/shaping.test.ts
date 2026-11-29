@@ -302,13 +302,20 @@ describe('shaping flow', () => {
     ).rejects.toThrow();
   });
 
-  it('propose_breakdown returns advisory validation issues for the incomplete suggestion', async () => {
+  it('propose_breakdown devuelve un borrador con criterios y su source, y la validación de la estructura', async () => {
     const { call } = await setup();
     const flow_id = await toRfcReady(call);
-    const res = await call<{ validation: { ok: boolean; issues: unknown[] } }>('propose_breakdown', { flow_id, rfc_markdown: RFC });
+    const res = await call<{
+      suggested_breakdown: { status: string; stories: { acceptance_criteria: string[] }[] };
+      criteria_sources: { text: string; source: string }[][];
+      validation: { ok: boolean; issues: unknown[] };
+    }>('propose_breakdown', { flow_id, rfc_markdown: RFC });
     expect(res.ok).toBe(true);
-    // suggested stories have empty AC by design → validation reports issues
-    expect(res.data?.validation.ok).toBe(false);
-    expect((res.data?.validation.issues.length ?? 0)).toBeGreaterThan(0);
+    // Heurística v2 (B1): cada historia sale con 2 a 5 criterios en borrador.
+    expect(res.data?.suggested_breakdown.status).toBe('draft');
+    const stories = res.data!.suggested_breakdown.stories;
+    for (const st of stories) expect(st.acceptance_criteria.length).toBeGreaterThanOrEqual(2);
+    expect(res.data?.criteria_sources).toHaveLength(stories.length);
+    expect(Array.isArray(res.data?.validation.issues)).toBe(true);
   });
 });
