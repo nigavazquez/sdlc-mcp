@@ -1,6 +1,6 @@
 ---
 id: roles.tech-lead.phases.rfc-validate
-version: 0.1.1
+version: 0.1.2
 role: tech-lead
 phase: rfc-validate
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el
@@ -27,3 +27,5 @@ Procedimiento:
 4. Si encontrás gaps, volvé a fase `rfc-draft`.
 
 Criterio de aprobación: cero `error`s estructurales y revisión manual con sign-off explícito del usuario.
+
+Si el workspace exige aprobación de fases, el sign-off es el del link de aprobación, no el del chat: una persona con rol `tech-lead` aprueba el RFC desde su navegador (`skill-approval-link`). Mostrá el link (si venció, pedí otro con `request_approval`) y no lo abras vos. Sin esa aprobación, `create_epic` y `create_stories` rechazan.

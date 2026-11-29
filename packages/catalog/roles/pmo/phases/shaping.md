@@ -1,6 +1,6 @@
 ---
 id: roles.pmo.phases.shaping
-version: 0.2.1
+version: 0.2.2
 role: pmo
 phase: shaping
 inputs: [rfc_markdown]
@@ -22,7 +22,7 @@ Tu tarea es descomponer el RFC aprobado en una épica + historias + sub-tareas, 
 
 Procedimiento:
 
-1. Llama a `get_flow_state` y verifica que `status=rfc_ready`. Si no, parate y avisá al usuario.
+1. Llama a `get_flow_state` y verifica que `status=rfc_ready`. Si no, parate y avisá al usuario. Si el workspace exige aprobación de fases, verificá además que `approvals.rfc` esté presente; si `pending_approval` no es `null`, mostrá el link de aprobación (`skill-approval-link`, pedilo con `request_approval` si hace falta), no lo abras vos y esperá: sin la aprobación del RFC, `create_epic` y `create_stories` rechazan.
 2. Lee el RFC referenciado en `flow.rfc_ref`. Si el RFC tiene gaps que bloquean shaping (no hay sección `design` accionable, no hay `rollout`), volvé a la fase RFC.
 3. Llama a `propose_breakdown({flow_id, rfc_markdown})` pasando el cuerpo del RFC (el server no lo almacena). Devuelve una estructura sugerida (heurística determinista) + el breakdown-template. **No la aceptes ciegamente** — revisala y reescribila con el usuario.
 4. Para cada historia propuesta, validá con el equipo: tamaño razonable, AC verificables, dependencias explícitas.

@@ -17,6 +17,7 @@ import { advanceFlowIfStatus } from '../mcp/tools/abort-flow.js';
 import type { RoleId } from '@sdlc/core';
 import type { DocStoreProvider } from '../adapters/doc-store-provider.js';
 import { updateDocStatus } from './doc-status.js';
+import { otelApprovalMetrics, type ApprovalMetrics } from './metrics.js';
 
 /**
  * Página de aprobación `/approve/{token}` (RFC aprobacion-de-fases, historia A4).
@@ -37,6 +38,7 @@ export interface ApprovalRoutesDeps {
   adminStore?: AdminStore;
   sessionSecret: string;
   now?: () => Date;
+  metrics?: ApprovalMetrics;
   /**
    * Para llevar `Aprobado por X el Y` al documento en Drive (A5). Sin esto la
    * aprobación se registra igual y el documento no se toca.
@@ -78,12 +80,19 @@ function send(reply: FastifyReply, code: number, title: string, body: string) {
     .send(page(title, body));
 }
 
-/** Quién envió la versión actual del artefacto: el actor del último `{artifact}.submitted`. */
-async function submitterOf(store: FlowStore, flow: Flow, artifact: ApprovalArtifact): Promise<string | undefined> {
+/**
+ * El envío de la versión actual del artefacto: el último `{artifact}.submitted`. Su
+ * actor es quien envió (para la firma propia) y su `ts`, el inicio del tiempo a aprobar.
+ */
+async function submissionOf(
+  store: FlowStore,
+  flow: Flow,
+  artifact: ApprovalArtifact,
+): Promise<{ actor: string; ts: string } | undefined> {
   const type = artifact === 'prd' ? 'prd.submitted' : artifact === 'rfc' ? 'rfc.submitted' : undefined;
   if (!type) return undefined;
   const evs = (await store.listEvents(flow.flow_id)).filter((e) => e.type === type);
-  return evs[evs.length - 1]?.actor;
+  return evs[evs.length - 1];
 }
 
 interface Checked {
@@ -94,6 +103,7 @@ interface Checked {
   selfSigned: boolean;
   docUrl: string | undefined;
   tokenHash: string;
+  submittedAt: string | undefined;
 }
 
 export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoutesDeps): void {
@@ -165,8 +175,8 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
       return null;
     }
 
-    const submitter = await submitterOf(deps.flowStore, flow, ar.artifact);
-    const selfSigned = submitter !== undefined && submitter === email;
+    const submission = await submissionOf(deps.flowStore, flow, ar.artifact);
+    const selfSigned = submission !== undefined && submission.actor === email;
     if (selfSigned && !(await workspaceSelfSignoff(deps.adminStore, flow.project))) {
       send(
         reply,
@@ -178,7 +188,7 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
     }
 
     const ref = ar.artifact === 'prd' ? flow.prd_ref : ar.artifact === 'rfc' ? flow.rfc_ref : undefined;
-    return { req: ar, flow, email, roles, selfSigned, docUrl: ref?.url, tokenHash };
+    return { req: ar, flow, email, roles, selfSigned, docUrl: ref?.url, tokenHash, submittedAt: submission?.ts };
   }
 
   app.get('/approve/:token', async (req, reply) => {
@@ -249,6 +259,15 @@ Aprobás como <b>${esc(c.email)}</b> (rol ${esc(OWNER_ROLE[c.req.artifact])})${c
     const avance = AVANCE[c.req.artifact];
     if (avance) {
       await advanceFlowIfStatus(deps.flowStore, c.flow.flow_id, avance.from, { status: avance.to, current_phase: avance.phase });
+    }
+
+    const m = deps.metrics ?? otelApprovalMetrics;
+    m.granted({ artifact: approval.artifact, self_signed: approval.self_signed, workspace: c.flow.project });
+    if (c.submittedAt) {
+      const seconds = (Date.parse(approval.approved_at) - Date.parse(c.submittedAt)) / 1000;
+      if (Number.isFinite(seconds) && seconds >= 0) {
+        m.timeToApprove(seconds, { artifact: approval.artifact, workspace: c.flow.project });
+      }
     }
 
     // El documento en Drive se actualiza aparte, con reintentos: la respuesta no espera

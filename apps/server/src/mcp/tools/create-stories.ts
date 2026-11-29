@@ -66,7 +66,7 @@ export function makeCreateStoriesTool(
       // La épica pudo crearse antes de prender la exigencia: se vuelve a mirar acá,
       // antes del loop que escribe en el sistema de tareas.
       if (approvals.required(flow.project)) {
-        const sinRfc = await missingApproval(store, flow, 'rfc');
+        const sinRfc = await missingApproval(store, flow, 'rfc', 'create_stories', approvals.metrics);
         if (sinRfc) {
           return { ok: false, error: `No se creó ninguna story. ${sinRfc}`, next_actions: ['get_flow_state'] };
         }

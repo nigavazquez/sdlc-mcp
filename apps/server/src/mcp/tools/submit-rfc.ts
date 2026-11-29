@@ -18,6 +18,7 @@ import {
   missingApproval,
   type ApprovalPolicy,
 } from '../../approvals/policy.js';
+import { otelApprovalMetrics } from '../../approvals/metrics.js';
 import { issueApprovalLink } from '../../approvals/links.js';
 
 export const SubmitRfcInput = z.object({
@@ -94,6 +95,12 @@ export function makeSubmitRfcTool(
       //  - `rfc_in_review`: re-submit de un RFC que todavía espera aprobación.
       if (flow.status !== 'prd_ready' && flow.status !== 'rfc_ready' && flow.status !== 'rfc_in_review') {
         if (flow.status === 'prd_in_review') {
+          // También es una transición frenada por falta de aprobación: cuenta igual.
+          (approvals.metrics ?? otelApprovalMetrics).rejectedMissingApproval({
+            tool: 'submit_rfc',
+            artifact: 'prd',
+            workspace: flow.project,
+          });
           return {
             ok: false,
             error:
@@ -135,7 +142,7 @@ export function makeSubmitRfcTool(
       // algo que nadie aprobó.
       const approvalRequired = approvals.required(flow.project);
       if (approvalRequired) {
-        const sinPrd = await missingApproval(store, flow, 'prd');
+        const sinPrd = await missingApproval(store, flow, 'prd', 'submit_rfc', approvals.metrics);
         if (sinPrd) {
           return { ok: false, error: `No se puede enviar el RFC. ${sinPrd}`, next_actions: ['get_flow_state'] };
         }

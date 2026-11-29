@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.prd-validate
-version: 0.1.1
+version: 0.1.2
 role: product-manager
 phase: prd-validate
 inputs: [prd_markdown]
@@ -32,6 +32,8 @@ Procedimiento:
    - Dependencias con referente identificado (aunque la resolución esté pendiente).
 7. **Gate APROBADO**: una vez sin `error`s y con `warning`s aceptados, presentá el resumen al usuario y preguntá:
    > El PRD está validado. Escribí **APROBADO** para cerrar la fase, o pedí "Generar JSON" si necesitás el export estructurado.
+
+Si el workspace exige aprobación de fases, el **APROBADO** del chat no alcanza para avanzar: el PRD lo aprueba una persona con rol `product-manager` desde el link de aprobación (`skill-approval-link`). Mostrá el link (si venció, pedí otro con `request_approval`) y no lo abras vos.
 
 Criterio de aprobación: cero `error`s, máximo 2 `warning`s no bloqueantes documentados como aceptados.
 

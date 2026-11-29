@@ -7,6 +7,7 @@ import {
   type Flow,
 } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
+import { otelApprovalMetrics, type ApprovalMetrics } from './metrics.js';
 
 /**
  * Qué workspaces exigen la aprobación humana de fases (RFC `aprobacion-de-fases`).
@@ -20,17 +21,20 @@ export interface ApprovalPolicy {
   required(workspaceId: string): boolean;
   /** Base de los links de aprobación (`PUBLIC_URL` del server). */
   publicUrl?: string;
+  /** Dónde se cuentan los rechazos por falta de aprobación. Default: OTel. */
+  metrics?: ApprovalMetrics;
 }
 
 export function approvalPolicyFrom(
   workspaces: readonly string[],
-  opts: { publicUrl?: string } = {},
+  opts: { publicUrl?: string; metrics?: ApprovalMetrics } = {},
 ): ApprovalPolicy {
   const set = new Set(workspaces.map((w) => w.trim()).filter(Boolean));
   const all = set.has('*');
   return {
     required: (ws) => all || set.has(ws),
     ...(opts.publicUrl !== undefined ? { publicUrl: opts.publicUrl } : {}),
+    ...(opts.metrics ? { metrics: opts.metrics } : {}),
   };
 }
 
@@ -59,9 +63,13 @@ export async function missingApproval(
   store: FlowStore,
   flow: Flow,
   artifact: ApprovalArtifact,
+  /** La tool que intenta la transición, para la métrica de rechazos. */
+  tool: string,
+  metrics: ApprovalMetrics = otelApprovalMetrics,
 ): Promise<string | null> {
   const vigentes = currentApprovals(await store.listApprovals(flow.flow_id), approvalRefsOf(flow));
   if (vigentes[artifact]) return null;
+  metrics.rejectedMissingApproval({ tool, artifact, workspace: flow.project });
   return (
     `${NOMBRE[artifact][0]!.toUpperCase()}${NOMBRE[artifact].slice(1)} de este flow no tiene una aprobación vigente. ` +
     `Lo aprueba una persona con rol ${OWNER_ROLE[artifact]} en el workspace "${flow.project}", ` +

@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.prd-draft
-version: 0.1.1
+version: 0.1.2
 role: product-manager
 phase: prd-draft
 inputs: [discovery_summary]
@@ -37,7 +37,8 @@ Procedimiento:
    - **Hipótesis**: formato "Creemos que al hacer [X] para [Usuario], lograremos [Resultado], lo sabremos cuando [Métrica]".
    - **Dependencias**: tabla con Equipo/Servicio, Referente y estado de resolución.
 6. Cuando termines, llamá a la tool `submit_prd` con `flow_id` y el markdown completo.
-7. Después de `submit_prd`, llamá a `validate_prd`. Si retorna issues `error`, corregí y reenviá; si retorna `warning`, proponé mejoras al usuario.
+7. Si la respuesta de `submit_prd` trae `data.approval`, el workspace exige aprobación: mostrale el link a la persona como dice `skill-approval-link` y **no lo abras vos**.
+8. Después de `submit_prd`, llamá a `validate_prd`. Si retorna issues `error`, corregí y reenviá; si retorna `warning`, proponé mejoras al usuario.
 8. **Gate APROBADO**: presentá el draft validado al usuario y preguntá:
    > ¿Deseás ajustar algo o escribís **APROBADO** para finalizar el PRD?
    No cierres la fase sin esa confirmación.

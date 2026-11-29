@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.12.3
+catalog_version: 0.13.0
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.12.3
-  digest: sha256:849fa3e34dfb9344ee42f6334385873e3841ce5c8665098c20b288e42b3e58a6
+  sealed_version: 0.13.0
+  digest: sha256:119f4c88d170a9fbba98ad14a013811de2403a10a291fcfefcac46d20329af49
 
 roles:
   product-manager:
@@ -21,15 +21,17 @@ roles:
         templates: []
       prd-draft:
         path: roles/product-manager/phases/prd-draft.md
-        version: 0.1.1
+        version: 0.1.2
         skills:
           - skill-prd-template
+          - skill-approval-link
         templates:
           - prd-template
       prd-validate:
         path: roles/product-manager/phases/prd-validate.md
-        version: 0.1.1
-        skills: []
+        version: 0.1.2
+        skills:
+          - skill-approval-link
         templates: []
 
   tech-lead:
@@ -38,15 +40,17 @@ roles:
     phases:
       rfc-draft:
         path: roles/tech-lead/phases/rfc-draft.md
-        version: 0.2.2
+        version: 0.2.3
         skills:
           - skill-rfc-template
+          - skill-approval-link
         templates:
           - rfc-template
       rfc-validate:
         path: roles/tech-lead/phases/rfc-validate.md
-        version: 0.1.1
-        skills: []
+        version: 0.1.2
+        skills:
+          - skill-approval-link
         templates: []
 
   pmo:
@@ -55,9 +59,10 @@ roles:
     phases:
       shaping:
         path: roles/pmo/phases/shaping.md
-        version: 0.2.1
+        version: 0.2.2
         skills:
           - skill-story-shaping
+          - skill-approval-link
         templates:
           - breakdown-template
 
@@ -106,6 +111,9 @@ skills:
   skill-review-dos-ejes:
     path: skills/skill-review-dos-ejes.md
     version: 0.1.1
+  skill-approval-link:
+    path: skills/skill-approval-link.md
+    version: 0.1.0
   skill-grilling:
     path: skills/skill-grilling.md
     version: 0.1.1
