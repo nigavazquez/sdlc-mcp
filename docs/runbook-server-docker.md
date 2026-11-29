@@ -1,0 +1,141 @@
+# Runbook: instancia del server con `sdlc server` (local o nube)
+
+Cómo crear, actualizar, volver atrás y diagnosticar una instancia del server sdlc con el CLI `@nigav/sdlc`. Sirve igual en una laptop y en una VM: el CLI genera un directorio con un `docker compose` y usa las imágenes publicadas en GHCR.
+
+Para las credenciales externas (Google, Drive, GitHub), ver [runbook-credenciales.md](runbook-credenciales.md).
+
+## Qué hace falta
+
+- Docker con compose v2.20 o mayor. Comprobarlo con `docker compose version`.
+- Node 20 o mayor, para `npx @nigav/sdlc`.
+- **En la nube, además:**
+  - una VM con Docker (alcanza 2 vCPU y 2 GB);
+  - un dominio cuyo DNS (registro A o AAAA) apunte a la VM;
+  - los puertos 80 y 443 abiertos al mundo. Let's Encrypt valida por el 80 (ACME HTTP-01).
+
+## Dónde queda la instancia
+
+```
+~/.sdlc/servers/{nombre}/        0700
+├── compose.yml                  0600  generado; la imagen sale del .env
+├── .env                         0600  secretos, PUBLIC_URL, versión de la imagen
+├── state.json                   0600  versión actual y anterior, backups, historial
+├── Caddyfile                    0600  sólo con https
+└── backups/                     0700  {fecha}-{versión}.sql.gz (0600), los últimos 5
+```
+
+- El proyecto de compose se llama `sdlc-{nombre}`. Dos instancias en el mismo host no comparten red ni volumen, así que conviene usar una por cliente.
+- `init` se niega a crear el directorio adentro de un repo git, para que los secretos nunca terminen versionados.
+
+## Crear una instancia
+
+### Local
+
+```
+npx @nigav/sdlc server init --name nigav --public-url http://localhost:3100 --admin vos@ejemplo.com
+```
+
+- El server queda en `127.0.0.1:3100` y Postgres no publica puertos.
+- Sin `--version` usa la última versión de GHCR.
+- Muestra el diff de los archivos, con los secretos tapados (solo los últimos 4 caracteres), y pide confirmación.
+- Después baja las imágenes, migra, levanta y espera a que responda healthy.
+- Por último guía las credenciales. Cada paso se puede saltear.
+
+### Nube (https con Caddy)
+
+En la VM:
+
+```
+npx @nigav/sdlc server init --name nigav --public-url https://sdlc.ejemplo.com --admin vos@ejemplo.com
+```
+
+- Con `https://` se suma el servicio `caddy` (profile `tls`). Caddy saca y renueva el certificado solo, y el server queda en loopback (`127.0.0.1:3100`, cambiable con `--port`).
+- El contacto de Let's Encrypt por default es el primer admin. Se cambia con `--tls-email`.
+- Una URL pública sin https no avanza si no se pasa `--insecure`. Con ese flag el panel tampoco anda, porque la cookie de sesión es `Secure`, así que solo sirve para pruebas en una red cerrada.
+
+> Estado: el compose y el Caddyfile están validados (`docker compose config` y `caddy validate`). La emisión de un certificado real de Let's Encrypt todavía no se probó en una VM: hacelo la primera vez con `curl -v https://{dominio}/health`.
+
+### Sin preguntas (scripts)
+
+```
+npx @nigav/sdlc server init --name N --public-url URL --admin a@x.com --version 0.0.2 --yes
+```
+
+`--yes` saltea las credenciales: se cargan después con `sdlc server credentials`.
+
+### Baseline
+
+El 2026-11-29 se midió en Docker Desktop sobre macOS, sin imágenes en local: **51 s** desde `init` hasta healthy, sin contar las credenciales.
+
+## Conectar un repo
+
+Al final, `init` imprime el comando:
+
+```
+npx @nigav/sdlc init --server {PUBLIC_URL}
+```
+
+Los workspaces y grupos se crean desde el panel (`{PUBLIC_URL}/admin`). Los admins son los emails de `--admin`, que van en `ADMIN_EMAILS` del `.env`.
+
+## Diagnosticar
+
+```
+npx @nigav/sdlc server doctor --name nigav
+```
+
+No cambia nada. Tarda menos de 10 s. Sale con 0 si está todo bien (las advertencias no cuentan) y con 2 nombrando los chequeos que fallan.
+
+| Chequeo | Falla cuando | Arreglo |
+|---|---|---|
+| docker | no hay `docker compose` | instalar Docker |
+| contenedores | alguno no corre o no está healthy. `starting` es solo una advertencia. Con https, también exige `caddy` | `docker compose -p sdlc-{n} ps` y `logs server` |
+| health / versión | `/health` no responde, o su versión no es la de `state.json` | `sdlc server upgrade {versión}` o `rollback` |
+| migraciones | `migrate --check` lista pendientes | `docker compose -p sdlc-{n} --profile migrate run --rm migrate` |
+| configuración | falta el login. Sin doc store o sin PRs es solo una advertencia | `sdlc server credentials google`; integraciones en el panel |
+| https | la URL es pública y no es https | recrear la instancia con `https://` |
+| permisos | el directorio no es 0700 o los archivos no son 0600 | el `chmod` que imprime el chequeo |
+| backups | advertencia: no hay backups o el último tiene más de 30 días | `sdlc server upgrade` hace uno |
+
+El doctor también imprime el comando para verificar la procedencia de la imagen:
+
+```
+gh attestation verify oci://ghcr.io/nigavazquez/sdlc-mcp:{versión} --owner nigavazquez
+```
+
+## Actualizar
+
+```
+npx @nigav/sdlc server upgrade 0.0.3 --name nigav     # sin versión: la última de GHCR
+```
+
+1. Baja las imágenes nuevas. Si el pull falla, la instancia queda igual y no se tocó nada.
+2. Hace un backup de la base en `backups/` (`pg_dump --clean`, gzip, 0600) y guarda los últimos 5.
+3. Cambia la versión en el `.env` y aplica las migraciones con la imagen nueva. Si fallan, el `.env` vuelve a la versión anterior y el server no se toca.
+4. Recrea `server` y `diagrams` y espera hasta 90 s a que respondan healthy con la versión nueva.
+5. Si no llegan, ofrece el rollback en el momento y sale con **3**.
+
+Medido entre 0.0.1 y 0.0.2: 51 s con el pull y unos 5 s con las imágenes ya bajadas.
+
+## Volver atrás
+
+```
+npx @nigav/sdlc server rollback --name nigav
+```
+
+- Vuelve a la versión `previous` de `state.json` cambiando solo el tag de la imagen, sin build, en unos 3 a 6 s.
+- La base queda como está, con el esquema de la versión nueva. Mientras las migraciones sean aditivas, la versión anterior funciona igual.
+
+Si la versión nueva traía una migración destructiva, o si hay que deshacer datos:
+
+```
+npx @nigav/sdlc server rollback --name nigav --restore-db latest        # o el archivo de backups/
+```
+
+- Pide escribir el nombre de la instancia, aunque se pase `--yes`, porque **se pierde todo lo que pasó en la base después del backup**.
+- Frena el server, vacía el schema, restaura el dump y lo vuelve a levantar.
+
+## Problemas conocidos
+
+- **Si `init` falla a mitad de camino (pull, migraciones o up):** los archivos quedan escritos. Corregí la causa y borrá el directorio para volver a empezar, o seguí con `docker compose` en ese directorio.
+- **El paso de Drive usa el puerto 8765 del host:** si está ocupado, el paso se saltea.
+- **Métricas:** el server todavía no exporta métricas a ningún lado (no registra un MeterProvider). Hoy las fuentes son los eventos de los flows y los logs (`docker compose -p sdlc-{n} logs server`).
