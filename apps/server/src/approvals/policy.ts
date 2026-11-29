@@ -132,8 +132,12 @@ export function pendingApprovalOf(
   const of = (artifact: ApprovalArtifact): PendingApproval => ({ artifact, owner_role: OWNER_ROLE[artifact] });
   if (flow.status === 'prd_in_review') return of('prd');
   if (flow.status === 'rfc_in_review') return of('rfc');
-  if (!policy.required(flow.project)) return null;
+  if (!policy.required(flow.project)) {
+    return flow.status === 'rfc_ready' && flow.backlog_draft && !vigentes.acceptance_criteria ? of('acceptance_criteria') : null;
+  }
   if (flow.status === 'prd_ready' && !vigentes.prd) return of('prd');
   if (flow.status === 'rfc_ready' && !vigentes.rfc) return of('rfc');
+  // Con el RFC aprobado (o sin exigencia), lo que falta es confirmar los criterios.
+  if (flow.status === 'rfc_ready' && flow.backlog_draft && !vigentes.acceptance_criteria) return of('acceptance_criteria');
   return null;
 }

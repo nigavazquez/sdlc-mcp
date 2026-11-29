@@ -9,7 +9,7 @@ import { issueApprovalLink } from '../../approvals/links.js';
 
 export const RequestApprovalInput = z.object({
   flow_id: z.string().min(1),
-  artifact: z.enum(['prd', 'rfc']),
+  artifact: z.enum(['prd', 'rfc', 'acceptance_criteria']),
 });
 export type RequestApprovalInput = z.infer<typeof RequestApprovalInput>;
 
@@ -25,7 +25,7 @@ export function makeRequestApprovalTool(store: FlowStore, approvals: ApprovalPol
   return {
     name: 'request_approval',
     description:
-      'Issues a new single-use approval link (valid 7 days) for the current version of the flow PRD or RFC, when the previous link expired or was lost. Does NOT approve anything: approval only happens when a person with the owner role (product-manager for the PRD, tech-lead for the RFC) opens the link with their web session. Any workspace member can request it. Requires the workspace to have phase approval enabled.',
+      'Issues a new single-use approval link (valid 7 days) for the current version of the flow PRD, RFC or backlog draft (acceptance_criteria), when the previous link expired or was lost. Does NOT approve anything: approval only happens when a person with the owner role (product-manager for the PRD and the acceptance criteria, tech-lead for the RFC) opens the link with their web session. Any workspace member can request it. PRD and RFC links require the workspace to have phase approval enabled.',
     inputSchema: RequestApprovalInput,
     handler: async (input: RequestApprovalInput, ctx: TenantCtx) => {
       const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
@@ -35,7 +35,9 @@ export function makeRequestApprovalTool(store: FlowStore, approvals: ApprovalPol
       const abortedDenied = assertFlowNotAborted(flow, 'request_approval');
       if (abortedDenied) return { ok: false, error: abortedDenied };
 
-      if (!approvals.required(flow.project)) {
+      // Los criterios del borrador de backlog se aprueban siempre (los apaga
+      // BACKLOG_APPROVAL_REQUIRED, B4); PRD y RFC, según APPROVALS_REQUIRED.
+      if (input.artifact !== 'acceptance_criteria' && !approvals.required(flow.project)) {
         return {
           ok: false,
           error: `El workspace "${flow.project}" no exige aprobación de fases (APPROVALS_REQUIRED): no hay nada que aprobar.`,
@@ -45,14 +47,17 @@ export function makeRequestApprovalTool(store: FlowStore, approvals: ApprovalPol
       if (!sha) {
         return {
           ok: false,
-          error: `El flow todavía no tiene ${input.artifact.toUpperCase()}: envialo con submit_${input.artifact} y la respuesta trae el link.`,
+          error:
+            input.artifact === 'acceptance_criteria'
+              ? 'El flow todavía no tiene borrador de backlog: envialo con submit_backlog_draft y la respuesta trae el link.'
+              : `El flow todavía no tiene ${input.artifact.toUpperCase()}: envialo con submit_${input.artifact} y la respuesta trae el link.`,
         };
       }
       const vigente = currentApprovals(await store.listApprovals(flow.flow_id), approvalRefsOf(flow))[input.artifact];
       if (vigente) {
         return {
           ok: false,
-          error: `El ${input.artifact.toUpperCase()} actual ya está aprobado (por ${vigente.approved_by} el ${vigente.approved_at}).`,
+          error: `${input.artifact === 'acceptance_criteria' ? 'El borrador de backlog' : `El ${input.artifact.toUpperCase()}`} actual ya está aprobado (por ${vigente.approved_by} el ${vigente.approved_at}).`,
         };
       }
 

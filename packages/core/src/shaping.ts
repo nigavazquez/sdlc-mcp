@@ -47,3 +47,26 @@ export const ExternalRefZ = z.object({
   url: z.string(),
 });
 export type ExternalRefZ = z.infer<typeof ExternalRefZ>;
+
+/** Documento "Backlog" publicado en el doc store (como el PRD y el RFC). */
+export const BacklogDocRef = z.object({
+  url: z.string().optional(),
+  external_id: z.string().optional(),
+  gdoc_id: z.string().optional(),
+});
+export type BacklogDocRef = z.infer<typeof BacklogDocRef>;
+
+/**
+ * Borrador de backlog que el PM confirma en bloque (RFC criterios-confirmados-por-pm).
+ * `sha256` es el de la serialización canónica de épica e historias: la aprobación de
+ * `acceptance_criteria` queda atada a él, y `create_*` sólo crea lo que coincide.
+ */
+export const BacklogDraft = z.object({
+  epic: EpicInput,
+  stories: z.array(StoryInput).min(1),
+  sha256: z.string(),
+  submitted_by: z.string(),
+  submitted_at: z.string(),
+  doc_ref: BacklogDocRef.optional(),
+});
+export type BacklogDraft = z.infer<typeof BacklogDraft>;

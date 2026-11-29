@@ -89,8 +89,8 @@ async function submissionOf(
   flow: Flow,
   artifact: ApprovalArtifact,
 ): Promise<{ actor: string; ts: string } | undefined> {
-  const type = artifact === 'prd' ? 'prd.submitted' : artifact === 'rfc' ? 'rfc.submitted' : undefined;
-  if (!type) return undefined;
+  const type =
+    artifact === 'prd' ? 'prd.submitted' : artifact === 'rfc' ? 'rfc.submitted' : 'backlog.draft.submitted';
   const evs = (await store.listEvents(flow.flow_id)).filter((e) => e.type === type);
   return evs[evs.length - 1];
 }
@@ -187,7 +187,7 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
       return null;
     }
 
-    const ref = ar.artifact === 'prd' ? flow.prd_ref : ar.artifact === 'rfc' ? flow.rfc_ref : undefined;
+    const ref = ar.artifact === 'prd' ? flow.prd_ref : ar.artifact === 'rfc' ? flow.rfc_ref : flow.backlog_draft?.doc_ref;
     return { req: ar, flow, email, roles, selfSigned, docUrl: ref?.url, tokenHash, submittedAt: submission?.ts };
   }
 
@@ -253,6 +253,15 @@ Aprobás como <b>${esc(c.email)}</b> (rol ${esc(OWNER_ROLE[c.req.artifact])})${c
         user_agent: userAgent,
       },
     });
+
+    if (approval.artifact === 'acceptance_criteria') {
+      await deps.flowStore.appendEvent({
+        flow_id: c.flow.flow_id,
+        type: 'backlog.criteria.confirmed',
+        actor: c.email,
+        payload: { sha256: approval.sha256, approved_by: approval.approved_by, self_signed: approval.self_signed },
+      });
+    }
 
     // Avanza el flow sólo si sigue en la revisión de este artefacto. La escritura es
     // condicional: si mientras tanto se reenvió el documento o se abortó, no pisa nada.

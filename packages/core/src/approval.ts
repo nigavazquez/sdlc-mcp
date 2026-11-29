@@ -51,16 +51,14 @@ export const OWNER_ROLE = {
 export type ApprovalRefs = Partial<Record<ApprovalArtifact, string | undefined>>;
 
 /**
- * Las referencias de un flow contra las que se mide la vigencia.
- *
- * `acceptance_criteria` no sale del flow todavía: su referencia es el borrador de
- * backlog, que agrega `criterios-confirmados-por-pm`. Hasta entonces ninguna
- * aprobación de criterios puede estar vigente, que es el default seguro.
+ * Las referencias de un flow contra las que se mide la vigencia. La de
+ * `acceptance_criteria` es el `sha256` canónico del borrador de backlog.
  */
-export function approvalRefsOf(flow: Pick<Flow, 'prd_ref' | 'rfc_ref'>): ApprovalRefs {
+export function approvalRefsOf(flow: Pick<Flow, 'prd_ref' | 'rfc_ref' | 'backlog_draft'>): ApprovalRefs {
   return {
     prd: flow.prd_ref?.sha256,
     rfc: flow.rfc_ref?.sha256,
+    acceptance_criteria: flow.backlog_draft?.sha256,
   };
 }
 

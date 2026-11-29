@@ -19,7 +19,7 @@ export const DOC_STATUS_ATTEMPTS = DOC_STATUS_BACKOFF_MS.length + 1;
 export type DocStatus = 'updated' | 'failed';
 
 export interface DocStatusPayload {
-  artifact: 'prd' | 'rfc';
+  artifact: 'prd' | 'rfc' | 'acceptance_criteria';
   sha256: string;
   status: DocStatus;
   attempts: number;
@@ -75,7 +75,6 @@ export async function updateDocStatus(
   approval: Approval,
 ): Promise<DocStatusPayload | undefined> {
   const artifact = approval.artifact;
-  if (artifact !== 'prd' && artifact !== 'rfc') return undefined;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   let lastError = '';
@@ -83,7 +82,15 @@ export async function updateDocStatus(
     try {
       const flow = await deps.store.getFlow(flowId);
       if (!flow) return undefined;
-      const ref = artifact === 'prd' ? flow.prd_ref : flow.rfc_ref;
+      // El documento de los criterios es el "Backlog" del borrador.
+      const ref =
+        artifact === 'prd'
+          ? flow.prd_ref
+          : artifact === 'rfc'
+            ? flow.rfc_ref
+            : flow.backlog_draft
+              ? { ...flow.backlog_draft.doc_ref, sha256: flow.backlog_draft.sha256 }
+              : undefined;
       // Se reenvió el documento mientras tanto: la aprobación ya no es la vigente y el
       // documento nuevo tiene que mostrar su propio estado, no éste.
       if (!ref?.external_id || ref.sha256 !== approval.sha256) return undefined;
@@ -93,9 +100,9 @@ export async function updateDocStatus(
       const { markdown } = await ds.fetch(ref.external_id, deps.ctx);
       await ds.publish(
         {
-          title: `${artifact === 'prd' ? 'PRD' : 'RFC'}: ${flow.title}`,
+          title: `${artifact === 'prd' ? 'PRD' : artifact === 'rfc' ? 'RFC' : 'Backlog'}: ${flow.title}`,
           markdown: rewriteEstado(markdown, approvedLabel(approval)),
-          doc_kind: artifact,
+          doc_kind: artifact === 'acceptance_criteria' ? 'backlog' : artifact,
           flow_folder: flow.slug,
           folder_path: folderOf(flow),
         },
