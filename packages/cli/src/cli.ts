@@ -10,6 +10,9 @@ import { DEFAULT_SERVER, runInit, type Prompter } from './init/init.js';
 import { terminalPrompter } from './init/prompter.js';
 import { listWorkspaces } from './init/whoami.js';
 import { login } from './login.js';
+import { homedir } from 'node:os';
+import { runServerInit } from './server/init.js';
+import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
 const USAGE = `Uso: sdlc <comando>
 
@@ -22,6 +25,9 @@ Comandos:
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
   uninstall [--yes]      Quita el gate de este repo
+  server init            Crea y levanta una instancia local del server (docker compose)
+         [--name N] [--public-url http://localhost:PUERTO] [--admin a@x.com,...]
+         [--version X.Y.Z] [--root DIR] [--yes]
 `;
 
 /** Abre la URL con el navegador del sistema. Si falla, el login ya imprimió la URL. */
@@ -138,6 +144,35 @@ export async function main(argv: string[]): Promise<number> {
       listWorkspaces,
     });
     return exitCode;
+  }
+  if (command === 'server' && args[0] === 'init') {
+    const rest = args.slice(1);
+    const admins = flag(rest, '--admin');
+    const yes = rest.includes('--yes');
+    return runServerInit({
+      home: homedir(),
+      flags: {
+        ...(flag(rest, '--name') ? { name: flag(rest, '--name')! } : {}),
+        ...(flag(rest, '--public-url') ? { publicUrl: flag(rest, '--public-url')! } : {}),
+        ...(admins ? { admins: admins.split(',') } : {}),
+        ...(flag(rest, '--version') ? { version: flag(rest, '--version')! } : {}),
+        ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
+        ...(yes ? { yes: true } : {}),
+      },
+      prompter: yes
+        ? {
+            ask: async (q, d) => {
+              if (d !== undefined) return d;
+              throw new Error(`falta un flag para: ${q}`);
+            },
+            secret: async () => '',
+            confirm: async () => true,
+          }
+        : serverTerminalPrompter(),
+      docker: systemDocker,
+      fetch,
+      log,
+    });
   }
   if (command === 'login') {
     await login({
