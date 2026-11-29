@@ -58,7 +58,7 @@ export function makeCreateEpicTool(
       }
       // Antes de tocar el sistema de tareas, que no tiene rollback.
       if (approvals.required(flow.project)) {
-        const sinRfc = await missingApproval(store, flow, 'rfc');
+        const sinRfc = await missingApproval(store, flow, 'rfc', 'create_epic', approvals.metrics);
         if (sinRfc) return { ok: false, error: `No se creó la épica. ${sinRfc}`, next_actions: ['get_flow_state'] };
       }
 

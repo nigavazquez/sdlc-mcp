@@ -135,7 +135,7 @@ export function makeSubmitRfcTool(
       // algo que nadie aprobó.
       const approvalRequired = approvals.required(flow.project);
       if (approvalRequired) {
-        const sinPrd = await missingApproval(store, flow, 'prd');
+        const sinPrd = await missingApproval(store, flow, 'prd', 'submit_rfc', approvals.metrics);
         if (sinPrd) {
           return { ok: false, error: `No se puede enviar el RFC. ${sinPrd}`, next_actions: ['get_flow_state'] };
         }
