@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { lineDiff } from '../init/diff.js';
+import { applyEnvUpdates, driveStep, githubStep, googleStep } from './credentials.js';
 import {
   DEFAULT_IMAGE,
   DIAGRAMS_IMAGE,
@@ -9,10 +10,10 @@ import {
   composeVersionOk,
   initialState,
   latestSemver,
-  localPort,
   maskEnv,
-  maskSecret,
+  renderCaddyfile,
   renderCompose,
+  urlPlan,
   renderEnv,
   type ServerState,
 } from './files.js';
@@ -21,23 +22,14 @@ import {
  * `sdlc server init` (RFC cli-sdlc-server, historia C3): crea una instancia local del
  * server en `~/.sdlc/servers/{nombre}/` y la levanta con docker compose.
  *
- * Esta versión levanta sólo URLs localhost. El https con Caddy y los pasos guiados de
- * Drive y GitHub son la historia C4 (`sdlc server credentials`).
+ * Con `http://localhost:{puerto}` el server queda en loopback; con `https://{dominio}`
+ * se suma Caddy (Let's Encrypt) en 80/443; una URL pública sin https exige --insecure.
+ * Las credenciales de Google, Drive y GitHub se guían acá y cada una se puede saltear y
+ * completar después con `sdlc server credentials` (historia C4).
  */
 
-export interface ServerPrompter {
-  ask(question: string, defaultValue?: string): Promise<string>;
-  /** Entrada con eco apagado. */
-  secret(question: string): Promise<string>;
-  confirm(question: string): Promise<boolean>;
-}
-
-export interface Docker {
-  /** `docker compose version --short`, o undefined si no hay docker/compose. */
-  composeVersion(): Promise<string | undefined>;
-  /** `docker compose <args>` con cwd en el directorio de la instancia. */
-  compose(dir: string, args: string[]): Promise<{ code: number; output: string }>;
-}
+export type { Docker, ServerPrompter } from './types.js';
+import type { Docker, ServerPrompter } from './types.js';
 
 export interface ServerInitFlags {
   name?: string;
@@ -46,6 +38,12 @@ export interface ServerInitFlags {
   version?: string;
   /** Raíz de las instancias; default `~/.sdlc/servers`. */
   root?: string;
+  /** Para levantar una URL pública sin https. */
+  insecure?: boolean;
+  /** Con https: puerto de loopback del server (para el health); default 3100. */
+  port?: number;
+  /** Contacto ACME de Let's Encrypt; default, el primer admin. */
+  tlsEmail?: string;
   yes?: boolean;
 }
 
@@ -122,12 +120,15 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
     return fail(`${dir} queda adentro de un repo git: los secretos de la instancia terminarían versionados. Usá otro --root.`);
   }
 
-  // 3. URL pública: en esta versión, sólo localhost.
+  // 3. URL pública: localhost, https con Caddy, o http público con --insecure.
   const publicUrl = (flags.publicUrl ?? (await prompter.ask('URL pública', 'http://localhost:3100'))).trim().replace(/\/$/, '');
-  const port = localPort(publicUrl);
-  if (port === undefined) {
-    return fail(`"${publicUrl}" no es una URL http://localhost:{puerto}. Por ahora init levanta sólo instancias locales; https llega con \`sdlc server credentials\`.`);
+  const plan = urlPlan(publicUrl, flags.insecure === true);
+  if ('error' in plan) return fail(plan.error);
+  if (flags.port !== undefined && plan.mode === 'tls') {
+    if (!Number.isInteger(flags.port) || flags.port < 1 || flags.port > 65535) return fail(`Puerto inválido: ${flags.port}`);
+    plan.port = flags.port;
   }
+  const port = plan.port;
 
   // 4. Administradores.
   const adminsRaw = flags.admins ?? (await prompter.ask('Emails de administradores (separados por coma)')).split(',');
@@ -147,14 +148,21 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
   }
   if (!/^\d+\.\d+\.\d+$/.test(version)) return fail(`Versión inválida "${version}" (formato X.Y.Z).`);
 
+  let tlsEmail: string | undefined;
+  if (plan.mode === 'tls') {
+    tlsEmail = (flags.tlsEmail ?? (flags.yes ? admins[0]! : await prompter.ask("Email de contacto para Let's Encrypt", admins[0]))).trim();
+    if (!EMAIL_RE.test(tlsEmail)) return fail(`"${tlsEmail}" no es un email.`);
+    log('');
+    log(`https con Caddy: el DNS de ${plan.domain} tiene que apuntar a este host y los puertos 80 y 443 estar abiertos.`);
+  }
+  if (plan.mode === 'insecure') {
+    log('');
+    log(`! --insecure: el server queda en 0.0.0.0:${port} sin TLS. Los tokens viajan en claro y el login de Google no acepta este redirect.`);
+  }
+
   // 6. Google OAuth (opcional acá: sin esto el server arranca, pero nadie puede entrar).
-  log('');
-  log('Login con Google: creá un client OAuth "Web application" con este redirect URI:');
-  log(`  ${publicUrl}/oauth/callback`);
-  log('Dejalo vacío para configurarlo después.');
-  const googleId = flags.yes ? '' : (await prompter.ask('Google client id', '')).trim();
-  const googleSecret = googleId ? (await prompter.secret('Google client secret')).trim() : '';
-  if (googleSecret) log(`  client secret: ${maskSecret(googleSecret)}`);
+  const stepCtx = { dir, publicUrl, prompter, docker, fetch: deps.fetch, log };
+  const google = flags.yes ? null : await googleStep(stepCtx);
 
   // 7. Archivos.
   const env = renderEnv({
@@ -163,12 +171,14 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
     SDLC_VERSION: version,
     PUBLIC_URL: publicUrl,
     SDLC_PORT: String(port),
+    SDLC_BIND: plan.bind,
+    ...(plan.mode === 'tls' ? { SDLC_DOMAIN: plan.domain, SDLC_TLS_EMAIL: tlsEmail! } : {}),
     ADMIN_EMAILS: admins.join(','),
     POSTGRES_PASSWORD: random(32),
     OAUTH_SIGNING_SECRET: random(32),
     ADMIN_SESSION_SECRET: random(32),
-    GOOGLE_CLIENT_ID: googleId,
-    GOOGLE_CLIENT_SECRET: googleSecret,
+    GOOGLE_CLIENT_ID: google?.GOOGLE_CLIENT_ID ?? '',
+    GOOGLE_CLIENT_SECRET: google?.GOOGLE_CLIENT_SECRET ?? '',
   });
   const compose = renderCompose(name);
   const state: ServerState = initialState({ name, image: DEFAULT_IMAGE, version, publicUrl, now: now() });
@@ -177,6 +187,7 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
     // Del .env se muestra la versión con los secretos tapados, nunca la real.
     { file: '.env', content: env, shown: maskEnv(env) },
     { file: 'state.json', content: `${JSON.stringify(state, null, 2)}\n`, shown: `${JSON.stringify(state, null, 2)}\n` },
+    ...(plan.mode === 'tls' ? [{ file: 'Caddyfile', content: renderCaddyfile(), shown: renderCaddyfile() }] : []),
   ];
 
   log('');
@@ -217,20 +228,7 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
   }
 
   // 9. Healthy.
-  const deadline = now().getTime() + (deps.healthTimeoutMs ?? 90_000);
-  let health: { ok?: boolean; version?: string; setup?: Record<string, boolean> } | undefined;
-  while (now().getTime() < deadline) {
-    try {
-      const r = await deps.fetch(`http://127.0.0.1:${port}/health`);
-      if (r.ok) {
-        health = (await r.json()) as typeof health;
-        if (health?.ok) break;
-      }
-    } catch {
-      // Todavía arrancando.
-    }
-    await sleep(2_000);
-  }
+  const health = await waitHealthy({ fetch: deps.fetch, port, now, sleep, timeoutMs: deps.healthTimeoutMs ?? 90_000 });
   const ms = now().getTime() - started;
   if (!health?.ok) {
     await record(dir, state, { ok: false, version, ms, at: now() });
@@ -245,6 +243,22 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
   if (!health.setup?.oidc) {
     log('! Falta el login con Google: sin GOOGLE_CLIENT_ID/SECRET en el .env nadie puede entrar al panel.');
   }
+
+  // 10. Drive y GitHub, con el server ya arriba (el script de Drive corre en su imagen).
+  if (!flags.yes) {
+    const extra: Record<string, string> = {};
+    for (const step of [driveStep, githubStep]) Object.assign(extra, (await step(stepCtx)) ?? {});
+    if (Object.keys(extra).length > 0) {
+      const envNow = readFileSync(join(dir, '.env'), 'utf8');
+      await applyEnvUpdates({
+        dir, env: envNow, updates: extra, prompter, docker, log,
+        waitHealthy: async () => (await waitHealthy({ fetch: deps.fetch, port, now, sleep, timeoutMs: deps.healthTimeoutMs ?? 90_000 }))?.ok === true,
+      });
+    }
+  }
+  if (plan.mode === 'tls') {
+    log(`Cuando el DNS apunte acá, Caddy saca el certificado solo. Probá: curl ${publicUrl}/health`);
+  }
   log('');
   log(`Panel: ${publicUrl}/admin`);
   log(`Para conectar un repo: npx @nigav/sdlc init --server ${publicUrl}`);
@@ -258,4 +272,28 @@ async function record(
 ): Promise<void> {
   state.history = [...state.history, { op: 'init' as const, to: r.version, ok: r.ok, ms: r.ms, at: r.at.toISOString() }].slice(-20);
   writeFileSync(join(dir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+}
+
+/** Espera a que `/health` en loopback responda ok. */
+export async function waitHealthy(input: {
+  fetch: typeof fetch;
+  port: number;
+  now: () => Date;
+  sleep: (ms: number) => Promise<void>;
+  timeoutMs: number;
+}): Promise<{ ok?: boolean; version?: string; setup?: Record<string, boolean> } | undefined> {
+  const deadline = input.now().getTime() + input.timeoutMs;
+  while (input.now().getTime() < deadline) {
+    try {
+      const r = await input.fetch(`http://127.0.0.1:${input.port}/health`);
+      if (r.ok) {
+        const h = (await r.json()) as { ok?: boolean; version?: string; setup?: Record<string, boolean> };
+        if (h.ok) return h;
+      }
+    } catch {
+      // Todavía arrancando.
+    }
+    await input.sleep(2_000);
+  }
+  return undefined;
 }

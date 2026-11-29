@@ -20,7 +20,8 @@ npx @nigav/sdlc init
 | `doctor` | Diagnostica la instalación (archivos, hooks, sesión, workspace) y simula decisiones del gate. |
 | `bypass --reason "…" [--ttl 30m]` | Permiso de emergencia sin historia, por ejemplo con el server caído. Sólo desde una terminal con una persona del otro lado: pide confirmación tipeada y el server lo registra. |
 | `uninstall [--yes]` | Saca el gate del repo. |
-| `server init` | Crea una instancia local del server en `~/.sdlc/servers/{nombre}/` (directorio 0700, archivos 0600, secretos generados), baja la imagen de GHCR, aplica las migraciones, la levanta con docker compose y espera a que responda healthy. Muestra el diff con los secretos tapados y pide confirmación. Pide Docker con compose v2.20 o mayor. Por ahora acepta sólo URLs `http://localhost:{puerto}`. Sin preguntas: `--name N --public-url URL --admin a@x.com --version X.Y.Z --yes`. |
+| `server init` | Crea una instancia del server en `~/.sdlc/servers/{nombre}/` (directorio 0700, archivos 0600, secretos generados), baja la imagen de GHCR, aplica las migraciones, la levanta con docker compose y espera a que responda healthy. Muestra el diff con los secretos tapados y pide confirmación. Con `http://localhost:{puerto}` queda en loopback; con `https://{dominio}` suma Caddy (Let's Encrypt, puertos 80 y 443); una URL pública sin https exige `--insecure`. Guía el login con Google (redirect exacto), Drive (scope `drive.file`) y GitHub (PAT fine-grained con Issues y Pull requests de lectura y escritura); cada paso se puede saltear. Pide Docker con compose v2.20 o mayor. Sin preguntas: `--name N --public-url URL --admin a@x.com --version X.Y.Z --yes`. |
+| `server credentials google\|drive\|github --name N` | Re-ejecuta el paso guiado de esa credencial sobre una instancia, guarda el `.env` (0600) y recrea el server. |
 | `--version` | Versión del CLI. |
 
 ## Qué escribe `init`
