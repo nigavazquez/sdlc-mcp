@@ -16,6 +16,8 @@ export const PhaseId = z.enum([
   'rfc-draft',
   'rfc-validate',
   'shaping',
+  // El PM confirma los criterios del borrador de backlog antes de crear las historias.
+  'acceptance-review',
   // Track liviano: reemplaza a las fases prd-* y rfc-* para un fix o una mejora chica.
   'change-note',
   'implement',

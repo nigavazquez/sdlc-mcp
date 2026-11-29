@@ -117,6 +117,7 @@ async function main() {
   const gateStoreHandle = createGateStore({ databaseUrl: config.databaseUrl });
   app.log.info({ enabled: config.gateApiEnabled, kind: gateStoreHandle.kind }, 'gate configured');
   app.log.info({ workspaces: config.approvalsRequired }, 'phase approvals required');
+  app.log.info({ enabled: config.backlogApprovalRequired }, 'backlog approval required');
   const taskSystemProvider = new ConfigBackedTaskSystemProvider({
     configStore: integrationConfig.store,
     inMemory: new InMemoryTaskSystemAdapter(),
@@ -147,7 +148,10 @@ async function main() {
       adminStore: adminStoreHandle.store,
       signoffLogger: app.log,
       gate: { store: gateStoreHandle.store, enabled: config.gateApiEnabled },
-      approvals: approvalPolicyFrom(config.approvalsRequired, { publicUrl: config.publicUrl }),
+      approvals: approvalPolicyFrom(config.approvalsRequired, {
+        publicUrl: config.publicUrl,
+        backlogRequired: config.backlogApprovalRequired,
+      }),
     }),
     { enabled: telemetry.enabled },
   );
