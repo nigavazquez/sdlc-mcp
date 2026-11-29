@@ -27,16 +27,21 @@ export interface ApprovalPolicy {
   /** Dónde se cuentan los rechazos por falta de aprobación. Default: OTel. */
   metrics?: ApprovalMetrics;
   /**
-   * Exige que create_epic/create_stories creen sólo el borrador de backlog con los
-   * criterios aprobados por el PM (RFC criterios-confirmados-por-pm). El server lo
-   * prende salvo BACKLOG_APPROVAL_REQUIRED=false; sin el flag, apagado.
+   * ¿Exige este workspace que create_epic/create_stories creen sólo el borrador de
+   * backlog con los criterios aprobados por el PM (RFC criterios-confirmados-por-pm)?
+   * El server lo arma desde BACKLOG_APPROVAL_REQUIRED; sin esto, apagado.
    */
-  backlogRequired?: boolean;
+  backlogRequired?: (workspaceId: string) => boolean;
 }
 
 export function approvalPolicyFrom(
   workspaces: readonly string[],
-  opts: { publicUrl?: string; metrics?: ApprovalMetrics; backlogRequired?: boolean } = {},
+  opts: {
+    publicUrl?: string;
+    metrics?: ApprovalMetrics;
+    /** `true` = todos los workspaces; una lista = esos (`*` = todos). */
+    backlogRequired?: boolean | readonly string[];
+  } = {},
 ): ApprovalPolicy {
   const set = new Set(workspaces.map((w) => w.trim()).filter(Boolean));
   const all = set.has('*');
@@ -44,8 +49,17 @@ export function approvalPolicyFrom(
     required: (ws) => all || set.has(ws),
     ...(opts.publicUrl !== undefined ? { publicUrl: opts.publicUrl } : {}),
     ...(opts.metrics ? { metrics: opts.metrics } : {}),
-    ...(opts.backlogRequired ? { backlogRequired: true } : {}),
+    ...backlogOpt(opts.backlogRequired),
   };
+}
+
+function backlogOpt(v: boolean | readonly string[] | undefined): Pick<ApprovalPolicy, 'backlogRequired'> {
+  if (v === undefined || v === false) return {};
+  if (v === true) return { backlogRequired: () => true };
+  const set = new Set(v.map((w) => w.trim()).filter(Boolean));
+  if (set.size === 0) return {};
+  const all = set.has('*');
+  return { backlogRequired: (ws) => all || set.has(ws) };
 }
 
 /** Parseo de `APPROVALS_REQUIRED`. */
@@ -159,7 +173,8 @@ export interface CriteriaConfirmation {
 }
 
 /**
- * Guarda de creación del backlog (historia B3): con `backlogRequired`, create_epic y
+ * Guarda de creación del backlog (historia B3): si el workspace del flow está en
+ * `backlogRequired`, create_epic y
  * create_stories sólo crean lo que el PM aprobó. Corre antes de tocar el sistema de
  * tareas, que no tiene rollback.
  *
@@ -173,7 +188,7 @@ export async function backlogGuard(
   tool: 'create_epic' | 'create_stories',
   input: { epic?: EpicInput; stories?: StoryInput[] },
 ): Promise<{ error: string } | { confirmation?: CriteriaConfirmation }> {
-  if (!policy.backlogRequired) return {};
+  if (!policy.backlogRequired?.(flow.project)) return {};
   const draft = flow.backlog_draft;
   if (!draft) {
     return {

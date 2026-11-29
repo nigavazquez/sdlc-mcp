@@ -64,11 +64,11 @@ const ConfigSchema = z.object({
    */
   approvalsRequired: z.array(z.string()).default([]),
   /**
-   * create_epic/create_stories exigen el borrador de backlog con los criterios
-   * aprobados por el PM (RFC criterios-confirmados-por-pm). Prendido salvo
-   * BACKLOG_APPROVAL_REQUIRED=false.
+   * Workspaces donde create_epic/create_stories exigen el borrador de backlog con
+   * los criterios aprobados por el PM (RFC criterios-confirmados-por-pm). `*` son
+   * todos. Ver parseBacklogApprovalRequired.
    */
-  backlogApprovalRequired: z.boolean().default(true),
+  backlogApprovalRequired: z.array(z.string()).default(['*']),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -109,6 +109,21 @@ export function selfSignoffKilled(): boolean {
   return v === 'false' || v === '0';
 }
 
+/**
+ * `BACKLOG_APPROVAL_REQUIRED`: prendido por default para todos los workspaces.
+ *  - sin la variable, `true`, `1` o `*` → todos (`['*']`);
+ *  - `false`, `0` o vacío → ninguno;
+ *  - `sdlc-mcp,otro` → esos workspaces (la misma sintaxis que APPROVALS_REQUIRED),
+ *    que es lo que permite el rollout por fases.
+ */
+export function parseBacklogApprovalRequired(raw: string | undefined): string[] {
+  if (raw === undefined) return ['*'];
+  const v = raw.trim().toLowerCase();
+  if (v === 'true' || v === '1') return ['*'];
+  if (v === '' || v === 'false' || v === '0') return [];
+  return parseApprovalsRequired(raw);
+}
+
 export function loadConfig(): Config {
   return ConfigSchema.parse({
     port: process.env.PORT,
@@ -133,7 +148,7 @@ export function loadConfig(): Config {
     allowUnscopedCtx: allowsUnscopedCtx(),
     gateApiEnabled: !isFalseEnv(process.env.GATE_API_ENABLED),
     approvalsRequired: parseApprovalsRequired(process.env.APPROVALS_REQUIRED),
-    backlogApprovalRequired: !isFalseEnv(process.env.BACKLOG_APPROVAL_REQUIRED),
+    backlogApprovalRequired: parseBacklogApprovalRequired(process.env.BACKLOG_APPROVAL_REQUIRED),
   });
 }
 
