@@ -20,10 +20,12 @@ export { withCommonInput, splitCommonInput, CommonInputShape, type CommonInput }
 export {
   applyCatalogRefs,
   catalogRefSourceFrom,
+  countCatalogInline,
   hasCatalogContent,
   LOCAL_CATALOG_ROOT,
   type CatalogRef,
   type CatalogRefSource,
+  type CatalogRefStats,
   type RolePromptIndex,
 } from './catalog-refs.js';
 
@@ -168,6 +170,20 @@ export function workspaceOf(result: unknown, input: unknown): string | undefined
     workspaceOfId(fields.story_id) ??
     (typeof fields.project === 'string' ? fields.project : undefined)
   );
+}
+
+/**
+ * `flow_id` y `story_id` de la llamada, para el log `evt:"response"`: primero el input
+ * (lo que pidió el cliente), después lo que devolvió el handler. Sólo ids, nunca contenido.
+ */
+export function responseIds(result: unknown, input: unknown): { flow_id?: string; story_id?: string } {
+  const fields = asRecord(input) ?? {};
+  const data = asRecord(asRecord(result)?.data) ?? {};
+  const s = story(data);
+  const str = (...vs: unknown[]) => vs.find((v): v is string => typeof v === 'string' && v.length > 0);
+  const story_id = str(fields.story_id, s.story_id, data.story_id);
+  const flow_id = str(fields.flow_id, s.flow_id, asRecord(data.flow)?.flow_id, data.flow_id);
+  return pick({ flow_id, story_id }) as { flow_id?: string; story_id?: string };
 }
 
 /** Lista de `VERBOSE_RESPONSES` (`*`, ids separados por comas, vacío = nadie) como predicado. */

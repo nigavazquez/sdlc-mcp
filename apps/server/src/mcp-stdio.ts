@@ -117,6 +117,12 @@ function stdioWorkspaces(roles: RoleId[]): Record<string, RoleId[]> {
   return Object.fromEntries(ids.map((id) => [id, roles]));
 }
 
+const stderrLine = (level: string) => (obj: Record<string, unknown>, msg?: string) => {
+  const err = obj.err instanceof Error ? { type: obj.err.constructor.name, message: obj.err.message } : obj.err;
+  process.stderr.write(JSON.stringify({ level, ...obj, ...(err !== undefined ? { err } : {}), msg }) + '\n');
+};
+const stderrLogger = { info: stderrLine('info'), warn: stderrLine('warn') };
+
 async function main() {
   const denied = assertStdioBoot();
   if (denied) {
@@ -168,6 +174,8 @@ async function main() {
     resolveCtx: () => ctx,
     verboseWorkspace: verbosePolicyFrom(config.verboseResponses),
     catalogRefs: catalogRefSourceFrom(catalog),
+    // stdout es del protocolo: el `evt:"response"` va a stderr, una línea JSON por llamada.
+    logger: stderrLogger,
   });
   const transport = new StdioServerTransport();
 

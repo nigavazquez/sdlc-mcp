@@ -57,6 +57,8 @@ export function registerMcpTransport(app: FastifyInstance, deps: McpTransportDep
       resolveCtx,
       ...(deps.verboseWorkspace ? { verboseWorkspace: deps.verboseWorkspace } : {}),
       ...(deps.catalogRefs ? { catalogRefs: deps.catalogRefs } : {}),
+      // El logger del request: el `evt:"response"` sale con el reqId de Fastify.
+      logger: req.log,
     });
     reply.raw.on('close', () => {
       void transport.close();

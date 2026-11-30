@@ -202,6 +202,20 @@ function rolePromptIndex(data: Data, r: Resolver, source: CatalogRefSource): Rol
 }
 
 /**
+ * Cuántas piezas de catálogo viajan inline cuando no hay refs: las skills de
+ * `claim_story` / `get_implementation_context`, y en `get_role_prompt` las skills, los
+ * templates y el system prompt (rol + fase, una pieza). Para `sdlc.catalog.inline`.
+ */
+export function countCatalogInline(toolName: string, result: unknown): number {
+  const r0 = asRecord(result);
+  const data = asRecord(r0?.data);
+  if (!r0 || r0.ok !== true || !data || !hasCatalogContent(toolName)) return 0;
+  const len = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+  if (TOOLS_WITH_SKILLS.has(toolName)) return len(data.skills);
+  return len(data.skills) + len(data.templates) + 1;
+}
+
+/**
  * Pasa a refs el contenido de catálogo que el cliente declaró tener. Nunca modifica
  * `result`; un rechazo, una tool sin contenido de catálogo o un `catalog` que no aplica
  * devuelven `result` tal cual.
@@ -212,13 +226,13 @@ export function applyCatalogRefs(
   declared: CommonInput['catalog'],
   source: CatalogRefSource,
 ): { result: unknown; stats: CatalogRefStats } {
-  const stats: CatalogRefStats = { hit: false, refs: 0, inline: 0 };
   const r0 = asRecord(result);
   const data = asRecord(r0?.data);
-  if (!declared || !r0 || r0.ok !== true || !data || !hasCatalogContent(toolName)) return { result, stats };
+  const miss = () => ({ result, stats: { hit: false, refs: 0, inline: countCatalogInline(toolName, result) } });
+  if (!declared || !r0 || r0.ok !== true || !data || !hasCatalogContent(toolName)) return miss();
   const r = resolverFor(declared, source.manifest);
-  if (!r) return { result, stats };
-  stats.hit = true;
+  if (!r) return miss();
+  const stats: CatalogRefStats = { hit: true, refs: 0, inline: 0 };
 
   if (TOOLS_WITH_SKILLS.has(toolName)) {
     return { result: { ...r0, data: { ...data, skills: refItems(data.skills, 'skill', r, stats) } }, stats };

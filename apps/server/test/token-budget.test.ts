@@ -1,0 +1,487 @@
+import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { Flow } from '@sdlc/core';
+import type { TenantCtx, PullRequestAdapter } from '@sdlc/adapters-contracts';
+import { Catalog, type CatalogSnapshot } from '@sdlc/catalog';
+import { InMemoryFlowStore } from '../src/state/in-memory.js';
+import { InMemoryTaskSystemAdapter } from '../src/adapters/in-memory-task-system.js';
+import { ConfigBackedTaskSystemProvider } from '../src/adapters/task-system-provider.js';
+import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
+import { InMemoryGateStore } from '../src/gate/index.js';
+import { buildToolRegistry, type ToolRegistry } from '../src/mcp/tools/index.js';
+import { buildMcpServer } from '../src/mcp/server.js';
+import { catalogRefSourceFrom } from '../src/mcp/shape/index.js';
+import { testCtx } from './helpers/tenant-ctx.js';
+import { reviewOk } from './helpers/review-envelope.js';
+
+/**
+ * Test de presupuesto de tokens (historia #112, épica #105, RFC optimizer-tokens § Observability).
+ * Sucesor de la medición descartable `zz-measure-tokens`.
+ *
+ * Seam: el borde MCP (`buildMcpServer` con `catalogRefs`) con un cliente MCP real sobre un
+ * transport en memoria. Se mide el texto que recibe Claude Code, con `catalog` declarado
+ * en cada llamada como lo inyecta el hook del CLI (digest vigente y todos los sha).
+ *
+ * Conversión: **3,5 bytes por token**, la misma de la medición que fijó el baseline del PRD
+ * (21,6k tokens). Se cuentan bytes UTF-8 y no caracteres: con acentos el byte es más que el
+ * carácter, así que la estimación queda del lado conservador. Los topes por tool van en
+ * bytes, que es determinístico (Open Question del RFC).
+ *
+ * `TOKEN_BUDGET_OUT=/ruta.json` escribe el reporte completo.
+ */
+
+const CATALOG_ROOT = resolve(__dirname, '../../../packages/catalog');
+
+/** North Star del PRD: tokens de respuesta por historia completa. */
+const STORY_BUDGET_TOKENS = 3_000;
+const BYTES_PER_TOKEN = 3.5;
+const tokensOf = (bytes: number) => Math.ceil(bytes / BYTES_PER_TOKEN);
+
+/**
+ * Baseline de cada tool que cambia estado en la historia de referencia, en bytes:
+ * resultado crudo del handler con `JSON.stringify(result, null, 2)`, el shape que viajaba
+ * por MCP antes de la épica (catálogo 0.14.2, gate prendido). Lo recalcula el propio test
+ * en `baseline` y falla si el baseline vivo se aleja: así el tope no queda fijado contra
+ * un número que ya no describe nada.
+ *
+ * El tope es el 10% (Goal del RFC: ≥ 90% menos bytes en modo compacto).
+ */
+const BASELINE_BYTES: Record<string, number> = {
+  claim_story: 8_389,
+  'report_progress in_progress': 1_239,
+  'report_progress in_review': 1_304,
+  generate_qa_plan: 4_457,
+  submit_qa_results: 4_735,
+  request_code_review: 5_292,
+  submit_review_outcome: 5_564,
+};
+const capOf = (key: string) => Math.floor(BASELINE_BYTES[key]! * 0.1);
+
+/** Llamadas de la historia de referencia: las 13 de hoy. Un compacto que obliga a más consultas, falla. */
+const MAX_CALLS = 13;
+
+/** Fases de planificación: el prompt de rol se pide una vez por flow. */
+const PLANNING_PHASES = [
+  ['product-manager', 'prd-draft'],
+  ['product-manager', 'prd-validate'],
+  ['tech-lead', 'rfc-draft'],
+  ['tech-lead', 'rfc-validate'],
+  ['pmo', 'shaping'],
+  ['product-manager', 'acceptance-review'],
+] as const;
+
+const base = { tenantId: 't1', workspaces: ['demo'] } as const;
+const pm = (): TenantCtx => testCtx({ ...base, userId: 'pam', roles: ['product-manager', 'tech-lead', 'pmo'] });
+const dev = (): TenantCtx => testCtx({ ...base, userId: 'alice', roles: ['developer'] });
+const qa = (): TenantCtx => testCtx({ ...base, userId: 'quincy', roles: ['qa'] });
+const rev = (): TenantCtx => testCtx({ ...base, userId: 'lead', roles: ['tech-lead', 'reviewer'] });
+
+const RFC = `---
+architecture_mode: hybrid
+codebase_status: existing
+components:
+  - name: web
+    kind: app
+    repo: https://github.com/acme/web
+---
+
+# RFC: Galería de casos
+
+## Context
+Implementa el feature del PRD sobre la web existente.
+
+## Architecture context
+
+### Architecture mode
+Hybrid: extendemos la web existente.
+
+### Existing components reused
+- src/components/Navigation
+
+### Codebase context
+Astro + TS, convenciones kebab-case.
+
+### Integration points
+- Navegación principal.
+
+## Goals
+- Galería navegable, LCP < 2.5s.
+
+## Non-goals
+- CMS.
+
+## Design
+Páginas estáticas por caso con imágenes optimizadas.
+Componente de galería reutilizable.
+Rutas por slug.
+
+## Risks
+Peso de imágenes: M/M, mitigado con formatos modernos.
+SEO: L/M, mitigado con metadatos.
+Accesibilidad: M/M, mitigado con test de contraste.
+
+## Rollout
+Deploy directo, sin flag.
+
+## Rollback
+Revertir el PR.
+`;
+const PRD = `# PRD: Galería de casos
+
+## Problem
+Los visitantes no pueden ver casos de éxito porque la web no los muestra.
+
+## Users
+- Prospecto B2B evaluando proveedores.
+
+## Success Metrics
+| Métrica | Baseline | Target | Plazo |
+|---|---|---|---|
+| Leads desde casos | 0 | 10/mes | 60 días |
+
+## Scope
+- Galería de casos.
+
+## Out of Scope
+- Blog.
+
+## Risks
+| Riesgo | Probabilidad | Impacto | Mitigación |
+| Peso | M | M | WebP |
+`;
+
+/** La historia de referencia: 5 criterios con el largo típico de una historia real. */
+const ACS = [
+  'Dado un visitante en la home, cuando hace click en "Casos", entonces ve la galería con al menos 3 casos y su miniatura.',
+  'Dado un caso publicado, cuando se abre su página, entonces se muestran título, cliente anonimizado, problema, solución y resultados.',
+  'Las imágenes se sirven en formato moderno con ancho máximo de 1440px y texto alternativo descriptivo.',
+  'El contraste de texto sobre fondo cumple WCAG AA (4.5:1) en todos los componentes nuevos.',
+  'La navegación principal marca el ítem activo y funciona con teclado.',
+];
+const DESC =
+  'Como prospecto B2B quiero ver casos de éxito anonimizados con capturas reales para evaluar la calidad del trabajo antes de contactar. La página de cada caso sigue la estructura problema → solución → resultados y enlaza a la galería. '.repeat(
+    2,
+  );
+const PR_URL = 'https://github.com/acme/web/pull/7';
+
+const fakePr: PullRequestAdapter = {
+  kind: 'github',
+  parsePrUrl: (url: string) => {
+    const m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(url)!;
+    return { url, pr_id: m[3]!, _parsed: { owner: m[1]!, repo: m[2]!, number: m[3]! } };
+  },
+  requestReview: async () => {},
+  submitOutcome: async () => {},
+  getPullRequest: async (ref) => ({ pr_id: ref.pr_id, url: ref.url, title: 'PR', status: 'open', created_by: 'alice' }),
+};
+
+interface Row {
+  /** Tool y, si hace falta distinguir, el paso (`report_progress in_review`). */
+  key: string;
+  bytes: number;
+  tokens: number;
+}
+
+interface Report {
+  catalog_version: string;
+  story: Row[];
+  story_bytes: number;
+  story_tokens: number;
+  calls: number;
+  baseline: Row[];
+  baseline_tokens: number;
+  caps: Array<{ key: string; bytes: number; cap: number; baseline_live: number }>;
+  read_first: Array<{ phase: string; read_first_tokens: number; bundle_tokens: number; saving: number }>;
+  logs: Array<Record<string, unknown>>;
+}
+
+/** Flow con PRD, RFC, épica y una historia lista para implementar (no se mide). */
+async function seedFlow(reg: ToolRegistry, store: InMemoryFlowStore): Promise<{ flowId: string; sid: string }> {
+  const h = (name: string, input: unknown, ctx: TenantCtx) => reg.get(name)!.handler(input as never, ctx) as Promise<any>;
+  const started = await h('start_flow', { project: 'demo', title: 'Galería', initiative_type: 'feature' }, pm());
+  const flowId = (started.data as Flow).flow_id;
+  await h('submit_prd', { flow_id: flowId, prd_markdown: PRD, repo_path: 'docs/prd.md' }, pm());
+  await h('submit_rfc', { flow_id: flowId, rfc_markdown: RFC, repo_path: 'docs/rfc.md' }, pm());
+  await h('create_epic', { flow_id: flowId, epic: { title: 'Galería', description: 'epic' } }, pm());
+  const epicId = (await store.getFlow(flowId))!.epic_external_id!;
+  await h(
+    'create_stories',
+    {
+      flow_id: flowId,
+      epic_id: epicId,
+      stories: [{ title: 'Galería de casos', description: DESC, acceptance_criteria: ACS, component: 'web' }],
+    },
+    pm(),
+  );
+  const sid = (await store.listStoriesByFlow(flowId))[0]!.story_id;
+  return { flowId, sid };
+}
+
+/** Un paso de la historia de referencia: quién llama, qué tool y con qué input. */
+type Step = { key: string; tool: string; as: () => TenantCtx; input: (s: StoryState) => Record<string, unknown> };
+interface StoryState {
+  flowId: string;
+  sid: string;
+  cases: string[];
+}
+
+/** claim → QA → review → merge, como la lleva el agente. */
+const STORY: Step[] = [
+  { key: 'get_flow_state', tool: 'get_flow_state', as: dev, input: (s) => ({ flow_id: s.flowId }) },
+  {
+    key: 'get_role_prompt developer/implement',
+    tool: 'get_role_prompt',
+    as: dev,
+    input: (s) => ({ role: 'developer', phase: 'implement', flow_id: s.flowId }),
+  },
+  { key: 'claim_story', tool: 'claim_story', as: dev, input: (s) => ({ story_id: s.sid, developer_id: 'alice' }) },
+  { key: 'get_implementation_context', tool: 'get_implementation_context', as: dev, input: (s) => ({ story_id: s.sid }) },
+  {
+    key: 'report_progress in_progress',
+    tool: 'report_progress',
+    as: dev,
+    input: (s) => ({ story_id: s.sid, status: 'in_progress' }),
+  },
+  {
+    key: 'report_progress in_review',
+    tool: 'report_progress',
+    as: dev,
+    input: (s) => ({ story_id: s.sid, status: 'in_review', pr_url: PR_URL }),
+  },
+  {
+    key: 'get_role_prompt qa/qa',
+    tool: 'get_role_prompt',
+    as: qa,
+    input: (s) => ({ role: 'qa', phase: 'qa', flow_id: s.flowId }),
+  },
+  { key: 'generate_qa_plan', tool: 'generate_qa_plan', as: qa, input: (s) => ({ story_id: s.sid }) },
+  {
+    key: 'submit_qa_results',
+    tool: 'submit_qa_results',
+    as: qa,
+    input: (s) => ({
+      story_id: s.sid,
+      results: s.cases.map((id) => ({
+        case_id: id,
+        status: 'passed',
+        evidence_url: `https://ci.acme-corp.dev/runs/${id.toLowerCase()}`,
+      })),
+      envelope: {
+        schema: 'sdlc.qa-result/v1',
+        test_command: 'pnpm test',
+        test_exit_code: 0,
+        test_output_hash: `sha256:${'a'.repeat(64)}`,
+        acceptance_criteria: `${ACS.length}/${ACS.length}`,
+      },
+      verdict: 'passed',
+    }),
+  },
+  {
+    key: 'request_code_review',
+    tool: 'request_code_review',
+    as: qa,
+    input: (s) => ({ story_id: s.sid, reviewer_ids: ['rob'] }),
+  },
+  {
+    key: 'get_role_prompt reviewer/review',
+    tool: 'get_role_prompt',
+    as: rev,
+    input: (s) => ({ role: 'reviewer', phase: 'review', flow_id: s.flowId }),
+  },
+  {
+    key: 'submit_review_outcome',
+    tool: 'submit_review_outcome',
+    as: rev,
+    input: (s) => ({ story_id: s.sid, outcome: 'approved', review: reviewOk() }),
+  },
+  { key: 'get_flow_state (cierre)', tool: 'get_flow_state', as: rev, input: (s) => ({ flow_id: s.flowId }) },
+];
+
+function newRegistry(catalog: Catalog) {
+  const store = new InMemoryFlowStore();
+  const registry = buildToolRegistry({
+    catalog,
+    store,
+    taskSystemProvider: new ConfigBackedTaskSystemProvider({
+      configStore: new InMemoryIntegrationConfigStore(),
+      inMemory: new InMemoryTaskSystemAdapter(),
+    }),
+    pullRequestProvider: { resolve: async () => fakePr },
+    // Como en producción: claim_story emite gate_lease, y el compacto lo conserva.
+    gate: { store: new InMemoryGateStore(), enabled: true },
+  });
+  return { store, registry };
+}
+
+/** La historia por el borde MCP, con `catalog` declarado en cada llamada. */
+async function runOverMcp(catalog: Catalog, snapshot: CatalogSnapshot) {
+  const { store, registry } = newRegistry(catalog);
+  const { flowId, sid } = await seedFlow(registry, store);
+  let as: () => TenantCtx = dev;
+  const logs: Array<Record<string, unknown>> = [];
+  const server = buildMcpServer({
+    registry,
+    resolveCtx: () => as(),
+    catalogRefs: catalogRefSourceFrom(catalog),
+    logger: { info: (obj) => logs.push(obj), warn: (obj) => logs.push(obj) },
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: 'token-budget', version: '0' });
+  await client.connect(clientTransport);
+
+  const declared = { digest: snapshot.manifest.digest, have: snapshot.manifest.entries.map((e) => e.sha256) };
+  const state: StoryState = { flowId, sid, cases: [] };
+  const rows: Row[] = [];
+  for (const step of STORY) {
+    as = step.as;
+    const res = await client.callTool({ name: step.tool, arguments: { ...step.input(state), catalog: declared } });
+    const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
+    const body = JSON.parse(text) as { ok: boolean; error?: string; data?: any };
+    if (!body.ok) throw new Error(`${step.key}: ${body.error}`);
+    if (step.tool === 'generate_qa_plan') state.cases = body.data.qa_plan.cases.map((c: { case_id: string }) => c.case_id);
+    const bytes = Buffer.byteLength(text, 'utf8');
+    rows.push({ key: step.key, bytes, tokens: tokensOf(bytes) });
+  }
+  await client.close();
+  return { rows, logs };
+}
+
+/** La misma historia contra el handler crudo, serializada como antes de la épica. */
+async function runBaseline(catalog: Catalog): Promise<Row[]> {
+  const { store, registry } = newRegistry(catalog);
+  const { flowId, sid } = await seedFlow(registry, store);
+  const state: StoryState = { flowId, sid, cases: [] };
+  const rows: Row[] = [];
+  for (const step of STORY) {
+    const out = (await registry.get(step.tool)!.handler(step.input(state) as never, step.as())) as any;
+    if (!out.ok) throw new Error(`${step.key}: ${out.error}`);
+    if (step.tool === 'generate_qa_plan') state.cases = out.data.qa_plan.cases.map((c: { case_id: string }) => c.case_id);
+    const bytes = Buffer.byteLength(JSON.stringify(out, null, 2), 'utf8');
+    rows.push({ key: step.key, bytes, tokens: tokensOf(bytes) });
+  }
+  return rows;
+}
+
+/** KPI 5 del PRD: tokens de `read_first` (rol + fase) frente al bundle completo, por fase. */
+async function readFirstKpi(catalog: Catalog, snapshot: CatalogSnapshot) {
+  const { store, registry } = newRegistry(catalog);
+  const { flowId } = await seedFlow(registry, store);
+  const out: Report['read_first'] = [];
+  for (const [role, phase] of PLANNING_PHASES) {
+    const bundle = (await registry.get('get_role_prompt')!.handler({ role, phase, flow_id: flowId } as never, pm())) as any;
+    if (!bundle.ok) throw new Error(`get_role_prompt ${role}/${phase}: ${bundle.error}`);
+    // El bundle completo de hoy, como viaja sin catálogo local (sin indentación).
+    const bundleBytes = Buffer.byteLength(JSON.stringify(bundle), 'utf8');
+    const files = [`roles/${role}/role.md`, `roles/${role}/phases/${phase}.md`];
+    let readFirstBytes = 0;
+    for (const f of files) {
+      const content = snapshot.files[f];
+      if (content === undefined) throw new Error(`falta ${f} en el snapshot del catálogo`);
+      readFirstBytes += Buffer.byteLength(content, 'utf8');
+    }
+    const read_first_tokens = tokensOf(readFirstBytes);
+    const bundle_tokens = tokensOf(bundleBytes);
+    out.push({
+      phase: `${role}/${phase}`,
+      read_first_tokens,
+      bundle_tokens,
+      saving: Math.round((1 - read_first_tokens / bundle_tokens) * 1000) / 1000,
+    });
+  }
+  return out;
+}
+
+describe('presupuesto de tokens de la historia de referencia (#112)', () => {
+  let report: Report;
+
+  beforeAll(async () => {
+    const catalog = await Catalog.load(CATALOG_ROOT);
+    const snapshot = await catalog.snapshot();
+    const [{ rows, logs }, baseline, readFirst] = await Promise.all([
+      runOverMcp(catalog, snapshot),
+      runBaseline(catalog),
+      readFirstKpi(catalog, snapshot),
+    ]);
+    const storyBytes = rows.reduce((a, r) => a + r.bytes, 0);
+    report = {
+      catalog_version: snapshot.manifest.version,
+      story: rows,
+      story_bytes: storyBytes,
+      story_tokens: tokensOf(storyBytes),
+      calls: rows.length,
+      baseline,
+      baseline_tokens: tokensOf(baseline.reduce((a, r) => a + r.bytes, 0)),
+      caps: Object.keys(BASELINE_BYTES).map((key) => ({
+        key,
+        bytes: rows.find((r) => r.key === key)!.bytes,
+        cap: capOf(key),
+        baseline_live: baseline.find((r) => r.key === key)!.bytes,
+      })),
+      read_first: readFirst,
+      logs,
+    };
+
+    // El reporte es la salida del test: se lee en el log de CI.
+    const lines = [
+      `catálogo ${report.catalog_version} · ${BYTES_PER_TOKEN} bytes/token`,
+      `historia de referencia: ${report.story_tokens} tokens (${report.story_bytes} B) en ${report.calls} llamadas · baseline ${report.baseline_tokens} tokens · presupuesto ${STORY_BUDGET_TOKENS}`,
+      ...rows.map((r) => `  ${r.key.padEnd(38)} ${String(r.bytes).padStart(6)} B ${String(r.tokens).padStart(5)} tok`),
+      'topes por tool (bytes, ≤ 10% del baseline):',
+      ...report.caps.map((c) => `  ${c.key.padEnd(38)} ${String(c.bytes).padStart(6)} / ${c.cap} (baseline ${c.baseline_live})`),
+      'read_first vs bundle completo (KPI 5):',
+      ...readFirst.map(
+        (k) => `  ${k.phase.padEnd(38)} ${String(k.read_first_tokens).padStart(5)} / ${k.bundle_tokens} tok (−${(k.saving * 100).toFixed(1)}%)`,
+      ),
+    ];
+    console.log(`[token-budget]\n${lines.join('\n')}`);
+    if (process.env.TOKEN_BUDGET_OUT) writeFileSync(process.env.TOKEN_BUDGET_OUT, JSON.stringify(report, null, 2));
+  });
+
+  it(`el total de la historia con catalog declarado no supera ${STORY_BUDGET_TOKENS} tokens estimados (AC1)`, () => {
+    expect(report.story_tokens).toBeLessThanOrEqual(STORY_BUDGET_TOKENS);
+  });
+
+  it('cada tool que cambia estado queda en su tope en bytes, ≤ 10% del baseline (AC2)', () => {
+    const over = report.caps.filter((c) => c.bytes > c.cap).map((c) => `${c.key}: ${c.bytes} B > ${c.cap} B`);
+    expect(over).toEqual([]);
+  });
+
+  it('el baseline de los topes sigue describiendo el shape crudo de hoy (±15%)', () => {
+    // Si el handler crece o se achica mucho, el tope fijo deja de ser "10% del baseline":
+    // hay que volver a medir y actualizar BASELINE_BYTES a propósito.
+    for (const c of report.caps) {
+      expect(c.baseline_live, c.key).toBeGreaterThan(BASELINE_BYTES[c.key]! * 0.85);
+      expect(c.baseline_live, c.key).toBeLessThan(BASELINE_BYTES[c.key]! * 1.15);
+    }
+  });
+
+  it(`la historia de referencia se completa en ≤ ${MAX_CALLS} llamadas (AC2)`, () => {
+    expect(report.calls).toBeLessThanOrEqual(MAX_CALLS);
+  });
+
+  it('reporta read_first frente al bundle completo en cada fase de planificación (AC3)', () => {
+    expect(report.read_first.map((k) => k.phase)).toEqual(PLANNING_PHASES.map(([r, p]) => `${r}/${p}`));
+    for (const k of report.read_first) {
+      expect(k.read_first_tokens, k.phase).toBeGreaterThan(0);
+      expect(k.read_first_tokens, k.phase).toBeLessThan(k.bundle_tokens);
+    }
+  });
+
+  it('cada llamada deja su evt:"response" con los bytes que viajaron y catalog_hit (AC4)', () => {
+    const responses = report.logs.filter((l) => l.evt === 'response');
+    expect(responses).toHaveLength(report.calls);
+    responses.forEach((l, i) => {
+      expect(l.tool).toBe(STORY[i]!.tool);
+      expect(l.bytes).toBe(report.story[i]!.bytes);
+      expect(l.workspace).toBe('demo');
+      expect(l.mode).toBe('compact');
+    });
+    const withCatalog = responses.filter((l) => ['claim_story', 'get_implementation_context', 'get_role_prompt'].includes(l.tool as string));
+    expect(withCatalog.length).toBeGreaterThan(0);
+    for (const l of withCatalog) expect(l.catalog_hit, l.tool as string).toBe(true);
+  });
+});
