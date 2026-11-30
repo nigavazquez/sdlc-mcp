@@ -59,8 +59,10 @@ afterAll(async () => {
   await app.close();
 });
 
-const get = (url: string, headers: Record<string, string> = { authorization: `Bearer ${token()}` }) =>
-  app.inject({ method: 'GET', url, headers });
+const get = (
+  url: string,
+  headers: Record<string, string> = { authorization: `Bearer ${token()}` },
+) => app.inject({ method: 'GET', url, headers });
 
 async function current(): Promise<{ digest: string; version: string }> {
   const res = await get('/catalog/current');
@@ -116,7 +118,14 @@ describe('GET /catalog/:digest', () => {
 
     const paths = new Set<string>();
     for (const entry of body.manifest.entries) {
-      expect(Object.keys(entry).sort()).toEqual(['id', 'kind', 'path', 'sha256', 'summary', 'version']);
+      expect(Object.keys(entry).sort()).toEqual([
+        'id',
+        'kind',
+        'path',
+        'sha256',
+        'summary',
+        'version',
+      ]);
       expect(['role', 'phase', 'skill', 'template']).toContain(entry.kind);
       expect(entry.id).not.toBe('');
       expect(entry.version).toMatch(/^\d+\.\d+\.\d+$/);
@@ -145,8 +154,13 @@ describe('GET /catalog/:digest', () => {
       const heading = /^# .+$/m.exec(body.files[rel]!.replace(/^---\n[\s\S]*?\n---\n/, ''))![0];
       expect(bundle.system_prompt, rel).toContain(heading);
     }
-    const phase = body.manifest.entries.find((e) => e.kind === 'phase' && e.id === 'tech-lead.rfc-draft');
-    expect(phase).toMatchObject({ path: 'roles/tech-lead/phases/rfc-draft.md', version: bundle.version });
+    const phase = body.manifest.entries.find(
+      (e) => e.kind === 'phase' && e.id === 'tech-lead.rfc-draft',
+    );
+    expect(phase).toMatchObject({
+      path: 'roles/tech-lead/phases/rfc-draft.md',
+      version: bundle.version,
+    });
   });
 
   it('con el vigente manda ETag = digest y Cache-Control inmutable; If-None-Match da 304', async () => {
@@ -209,9 +223,15 @@ describe('summary por entrada del catálogo', () => {
       expect(entry.summary, `${entry.kind} ${entry.id}`).not.toMatch(/\n/);
     }
     // Las skills y las fases toman el H1; los templates, el summary de catalog.yaml.
-    expect(manifest.entries.find((e) => e.id === 'skill-rfc-template')?.summary).toBe('Skill: Redacción de RFC');
-    expect(manifest.entries.find((e) => e.id === 'tech-lead.rfc-draft')?.summary).toBe('Fase: Redacción del RFC');
-    expect(manifest.entries.find((e) => e.id === 'rfc-template')?.summary).toMatch(/^Esqueleto del RFC/);
+    expect(manifest.entries.find((e) => e.id === 'skill-rfc-template')?.summary).toBe(
+      'Skill: Redacción de RFC',
+    );
+    expect(manifest.entries.find((e) => e.id === 'tech-lead.rfc-draft')?.summary).toBe(
+      'Fase: Redacción del RFC',
+    );
+    expect(manifest.entries.find((e) => e.id === 'rfc-template')?.summary).toMatch(
+      /^Esqueleto del RFC/,
+    );
   });
 
   describe('con un catálogo de fixture', () => {
@@ -255,12 +275,18 @@ describe('summary por entrada del catálogo', () => {
           '',
         ].join('\n'),
       );
-      write('roles/pm/role.md', '---\nid: roles.product-manager\nversion: 1.0.0\n---\n\n# Rol: PM\n');
+      write(
+        'roles/pm/role.md',
+        '---\nid: roles.product-manager\nversion: 1.0.0\n---\n\n# Rol: PM\n',
+      );
       write(
         'roles/pm/phases/prd-draft.md',
         '---\nid: roles.product-manager.phases.prd-draft\nversion: 1.0.0\n# comentario: no es un H1\n---\n\nIntro.\n\n# Fase: Borrador ##\n',
       );
-      write('skills/x.md', `---\nid: skill-x\nversion: 1.0.0\ndescription: Hace X.\n---\n${opts.skillBody}`);
+      write(
+        'skills/x.md',
+        `---\nid: skill-x\nversion: 1.0.0\ndescription: Hace X.\n---\n${opts.skillBody}`,
+      );
       write('templates/x.md', opts.template);
       return root;
     }
@@ -288,7 +314,11 @@ describe('summary por entrada del catálogo', () => {
     });
 
     it('un summary vacío en catalog.yaml no carga', async () => {
-      const root = fixture({ skillSummary: '"  "', skillBody: '\n# Skill: X\n', template: '# T\n' });
+      const root = fixture({
+        skillSummary: '"  "',
+        skillBody: '\n# Skill: X\n',
+        template: '# T\n',
+      });
       await expect(Catalog.load(root)).rejects.toThrow();
     });
   });

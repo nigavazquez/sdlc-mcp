@@ -164,7 +164,10 @@ export interface CatalogManifestEntry {
   version: string;
   /** sha256 en hex (sin prefijo) de los bytes de `files[path]`. */
   sha256: string;
-  /** Ruta relativa canónica: `roles/{role}/role.md`, `roles/{role}/phases/{phase}.md`, `skills/{id}.md`, `templates/{id}.md`. */
+  /**
+   * Ruta relativa canónica: `roles/{role}/role.md`, `roles/{role}/phases/{phase}.md`,
+   * `skills/{id}.md` o `templates/{id}.md`.
+   */
   path: string;
   /** El `summary` de `catalog.yaml`, o el H1 del archivo si no está definido. */
   summary: string;
@@ -328,10 +331,26 @@ export class Catalog {
       }
     }
     for (const [id, s] of Object.entries(this.index.skills)) {
-      sources.push({ kind: 'skill', id, version: s.version, source: s.path, path: `skills/${id}.md`, summary: s.summary });
+      const path = `skills/${id}.md`;
+      sources.push({
+        kind: 'skill',
+        id,
+        version: s.version,
+        source: s.path,
+        path,
+        summary: s.summary,
+      });
     }
     for (const [id, t] of Object.entries(this.index.templates)) {
-      sources.push({ kind: 'template', id, version: t.version, source: t.path, path: `templates/${id}.md`, summary: t.summary });
+      const path = `templates/${id}.md`;
+      sources.push({
+        kind: 'template',
+        id,
+        version: t.version,
+        source: t.path,
+        path,
+        summary: t.summary,
+      });
     }
 
     const files: Record<string, string> = {};
@@ -340,7 +359,9 @@ export class Catalog {
       const content = await readFile(join(this.rootDir, src.source), 'utf8');
       const summary = src.summary ?? firstHeading(content);
       if (!summary) {
-        throw new Error(`${src.source}: sin summary en catalog.yaml y sin título H1 del que tomarlo`);
+        throw new Error(
+          `${src.source}: sin summary en catalog.yaml y sin título H1 del que tomarlo`,
+        );
       }
       files[src.path] = content;
       entries.push({

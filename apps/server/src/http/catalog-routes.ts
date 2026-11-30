@@ -47,9 +47,12 @@ export function registerCatalogRoutes(app: FastifyInstance, deps: CatalogRoutesD
     }
     reply.header('etag', `"${snapshot.manifest.digest}"`);
     reply.header('cache-control', CATALOG_CACHE_CONTROL);
-    if (matchesEtag(req.headers['if-none-match'], snapshot.manifest.digest)) {
-      return reply.code(304).send();
-    }
+    const notModified = matchesEtag(req.headers['if-none-match'], snapshot.manifest.digest);
+    req.log.info(
+      { evt: 'catalog.sync', catalog_digest: snapshot.manifest.digest, not_modified: notModified },
+      'catalog sync',
+    );
+    if (notModified) return reply.code(304).send();
     return snapshot;
   });
 }
@@ -57,9 +60,12 @@ export function registerCatalogRoutes(app: FastifyInstance, deps: CatalogRoutesD
 /** `If-None-Match` con el digest, con o sin comillas, o `*`. */
 function matchesEtag(header: string | string[] | undefined, digest: string): boolean {
   if (!header) return false;
-  const values = (Array.isArray(header) ? header.join(',') : header)
-    .split(',')
-    .map((v) => v.trim().replace(/^W\//, '').replace(/^"(.*)"$/, '$1'));
+  const values = (Array.isArray(header) ? header.join(',') : header).split(',').map((v) =>
+    v
+      .trim()
+      .replace(/^W\//, '')
+      .replace(/^"(.*)"$/, '$1'),
+  );
   return values.includes('*') || values.includes(digest);
 }
 
