@@ -1,6 +1,6 @@
 ---
 id: roles.developer.phases.implement
-version: 0.3.0
+version: 0.3.1
 role: developer
 phase: implement
 inputs: [story_id]
@@ -46,7 +46,7 @@ Procedimiento:
 
 Cuando QA pase y Reviewer apruebe, el PR puede mergearse. No mergees vos directamente.
 
-Si QA bloquea (`status=blocked` en `get_implementation_context({story_id})` o en el `get_flow_state` del flow):
+Si QA bloquea (la historia vuelve a `status=blocked` y el work item a `Active`):
 - Leé en `get_implementation_context({story_id})` la historia: `qa_block_reason` y los `qa_results` con `status:"failed"` + sus `evidence_url`. Las respuestas compactas no los traen.
 - Arreglá el problema. Llamá `report_progress({story_id, status:"in_progress"})` para indicar que estás re-trabajando.
 - Cuando esté listo de nuevo, `report_progress({story_id, status:"in_review", pr_url})` con el PR actualizado (mismo o nuevo).
