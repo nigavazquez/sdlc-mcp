@@ -195,6 +195,17 @@ describe('verbose por llamada y VERBOSE_RESPONSES (AC3)', () => {
     expect(body.detail).toBe('get_implementation_context');
   });
 
+  it('catalog.have con más de 500 entradas se rechaza en la validación del input', async () => {
+    const { story, client } = await setup();
+    const have = Array.from({ length: 501 }, (_, i) => `sha-${i}`);
+    const res = await client.callTool({
+      name: 'claim_story',
+      arguments: { story_id: story.story_id, developer_id: 'alice', catalog: { digest: 'sha256:d', have } },
+    });
+    expect(res.isError).toBe(true);
+    expect((res.content as Array<{ text: string }>)[0]!.text).toMatch(/validation/i);
+  });
+
   it('verbose:true devuelve el shape completo, sin indentación y sin detail', async () => {
     const { story, registry, call } = await setup();
     const { text, body } = await call('claim_story', { story_id: story.story_id, developer_id: 'alice', verbose: true });
@@ -285,6 +296,16 @@ describe('get_flow_state y rechazos (AC4)', () => {
     expect(body.data).toHaveProperty('approvals');
     expect(body.data).toHaveProperty('pending_approval');
     expect(body.next_actions.length).toBeGreaterThan(0);
+  });
+
+  it('compacto con menos de 5 eventos los devuelve todos', async () => {
+    const { flow, store, call } = await setup();
+    await store.appendEvent({ flow_id: flow.flow_id, type: 'story.claimed', actor: 'solo', payload: {} });
+    const { body } = await call('get_flow_state', { flow_id: flow.flow_id });
+    const events = await store.listEvents(flow.flow_id);
+    expect(events.length).toBeLessThan(5);
+    expect(body.data.recent_events).toHaveLength(events.length);
+    expect(body.data.recent_events.at(-1)).toEqual({ type: 'story.claimed', ts: expect.any(String), actor: 'solo' });
   });
 
   it('verbose: los últimos 10 eventos completos', async () => {
