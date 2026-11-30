@@ -5,8 +5,8 @@ import { z } from 'zod';
  *
  *  - `verbose`: pide el shape completo de la respuesta en esta llamada.
  *  - `catalog`: el catálogo local que declara el hook del CLI (digest vigente y los
- *    sha256 que verificó). Lo inyecta el hook, el agente no lo escribe. Hoy se acepta y
- *    se descarta: las refs de catálogo llegan en la historia del índice.
+ *    sha256 que verificó). Lo inyecta el hook, el agente no lo escribe. Con el digest
+ *    vigente, lo que el cliente tiene viaja como ref (ver catalog-refs.ts).
  *
  * Los dos son opcionales: una llamada de antes, sin ellos, valida igual.
  */

@@ -12,11 +12,24 @@ export const GetRolePromptInput = z.object({
 });
 export type GetRolePromptInput = z.infer<typeof GetRolePromptInput>;
 
+/**
+ * La instrucción de lectura del índice vive acá y en la skill común del agente (RFC
+ * optimizer-tokens, § API / Contracts): es lo que el agente ve antes de llamar.
+ */
+export const GET_ROLE_PROMPT_DESCRIPTION = [
+  'Returns the system prompt, skills and templates that the IDE-side agent must inject for the given role+phase.',
+  'If flow_id is supplied and the flow has architecture_mode/codebase_status set (populated at submit_rfc), additional scenario skills are merged into the bundle.',
+  'When the call carries `catalog` (injected by the sdlc CLI hook) with the current catalog digest and every file of the bundle in `have`, it returns an index instead of markdown:',
+  '{role, phase, version, read_first, on_demand[{id, kind, path, summary, when}], base_path}. Paths are relative to base_path (the local catalog).',
+  'ALWAYS read every `read_first` file before acting. Read an `on_demand` entry only when the phase asks for it (see its `when`).',
+  'Catalog refs ({id, version, sha256, path, summary}, here or in claim_story/get_implementation_context) point at local files: after your context is compacted, re-read them by `path` instead of calling the server again.',
+  'Without `catalog`, or with another digest, the full bundle is returned as before.',
+].join(' ');
+
 export function makeGetRolePromptTool(catalog: Catalog, store: FlowStore) {
   return {
     name: 'get_role_prompt',
-    description:
-      'Returns the system prompt, skills and templates that the IDE-side agent must inject for the given role+phase. If flow_id is supplied and the flow has architecture_mode/codebase_status set (populated at submit_rfc), additional scenario skills are merged into the bundle.',
+    description: GET_ROLE_PROMPT_DESCRIPTION,
     inputSchema: GetRolePromptInput,
     handler: async (input: GetRolePromptInput, ctx: TenantCtx) => {
       let scenario: ScenarioContext | undefined;

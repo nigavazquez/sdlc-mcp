@@ -7,7 +7,7 @@ import { loadConfig } from './config.js';
 import { buildToolRegistry } from './mcp/tools/index.js';
 import { instrumentRegistry, resolveTelemetryConfig, startTelemetry } from './telemetry/tracing.js';
 import { buildMcpServer } from './mcp/server.js';
-import { verbosePolicyFrom } from './mcp/shape/index.js';
+import { catalogRefSourceFrom, verbosePolicyFrom } from './mcp/shape/index.js';
 import { createFlowStore } from './state/index.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { createSecretResolver } from './secrets/index.js';
@@ -167,6 +167,7 @@ async function main() {
     registry,
     resolveCtx: () => ctx,
     verboseWorkspace: verbosePolicyFrom(config.verboseResponses),
+    catalogRefs: catalogRefSourceFrom(catalog),
   });
   const transport = new StdioServerTransport();
 

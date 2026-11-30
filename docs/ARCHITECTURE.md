@@ -466,6 +466,17 @@ con el mismo bearer que `/mcp` (401 sin uno válido):
 | `GET /catalog/current` | `{ digest, version }`; el digest es el de `whoami.catalog_digest` |
 | `GET /catalog/:digest` | `{ manifest, files }`: manifest `sdlc.catalog-manifest/v1` con `{kind, id, version, sha256, path, summary}` por entrada y el contenido de cada archivo por `path`. 404 si el digest no es el vigente; con el vigente, `ETag` = digest y `Cache-Control: private, max-age=31536000, immutable` |
 
+**Refs de catálogo** (`src/mcp/shape/catalog-refs.ts`). Cuando una llamada trae
+`catalog: {digest, have}` con el digest vigente, lo que el cliente tiene verificado (su sha256
+del manifest está en `have`) viaja como ref `{id, version, sha256, path, summary}`, con `path`
+bajo `~/.@nigav-sdlc-mcp/catalog/{digest}/`: las skills de `claim_story` y
+`get_implementation_context`, y en `get_role_prompt` el índice `{role, phase, version,
+read_first, on_demand[{id, kind, path, summary, when}], base_path}` si tiene todo el bundle (si le
+falta algo, el bundle de siempre con refs de lo que sí tiene). Sin `catalog`, con otro digest o con
+sha desconocidos va el contenido completo; nunca es un error. Es independiente de `verbose`:
+`verbose` decide qué campos viajan y `catalog` cómo viaja el contenido. Como el proyector, sólo
+pasa por `/mcp` y stdio; la debug surface devuelve el resultado crudo.
+
 **`/mcp` es stateless** (`src/http/mcp-transport.ts`): un transport y un `McpServer` efímeros por
 request, sin `Mcp-Session-Id`, con respuesta JSON y no SSE. `GET` y `DELETE /mcp` contestan 405.
 Encaja porque ninguna tool notifica ni streamea, y sobrevive a un reinicio sin que el cliente lo

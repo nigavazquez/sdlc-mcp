@@ -6,12 +6,15 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { AuthError, type AuthRequestLike } from '../auth/oauth-bearer.js';
 import { buildMcpServer } from '../mcp/server.js';
 import type { ToolRegistry } from '../mcp/tools/index.js';
+import type { CatalogRefSource } from '../mcp/shape/catalog-refs.js';
 
 export interface McpTransportDeps {
   registry: ToolRegistry;
   authenticate: (req: AuthRequestLike) => Promise<TenantCtx>;
   /** `VERBOSE_RESPONSES` como predicado (ver mcp/shape). Sin esto, compacto para todos. */
   verboseWorkspace?: (workspaceId: string | undefined) => boolean;
+  /** Manifest del catálogo para las refs (ver mcp/shape/catalog-refs). Sin esto, inline. */
+  catalogRefs?: () => Promise<CatalogRefSource>;
 }
 
 /**
@@ -53,6 +56,7 @@ export function registerMcpTransport(app: FastifyInstance, deps: McpTransportDep
       registry: deps.registry,
       resolveCtx,
       ...(deps.verboseWorkspace ? { verboseWorkspace: deps.verboseWorkspace } : {}),
+      ...(deps.catalogRefs ? { catalogRefs: deps.catalogRefs } : {}),
     });
     reply.raw.on('close', () => {
       void transport.close();
