@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.prd-discovery
-version: 0.2.1
+version: 0.3.0
 role: product-manager
 phase: prd-discovery
 inputs: [initiative_brief]

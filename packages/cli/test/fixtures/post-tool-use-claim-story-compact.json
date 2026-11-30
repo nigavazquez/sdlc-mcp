@@ -1,0 +1,27 @@
+{
+  "session_id": "00000000-0000-0000-0000-000000000000",
+  "transcript_path": "/home/dev/.claude/projects/repo/00000000-0000-0000-0000-000000000000.jsonl",
+  "cwd": "/home/dev/repo",
+  "prompt_id": "00000000-0000-0000-0000-000000000001",
+  "permission_mode": "acceptEdits",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__sdlc__claim_story",
+  "tool_input": {
+    "story_id": "s-1"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "{\"ok\":true,\"data\":{\"story_id\":\"s-1\",\"status\":\"claimed\",\"target_repo\":\"https://github.com/owner/repo\",\"component_kind\":\"app\",\"gate_lease\":{\"lease_id\":\"gl_compact\",\"expires_at\":\"2026-12-01T00:00:00.000Z\"},\"skills\":[{\"id\":\"skill-implementation-checklist\",\"version\":\"0.2.1\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"path\":\"~/.@nigav-sdlc-mcp/catalog/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/skills/skill-implementation-checklist.md\",\"summary\":\"Skill: Checklist de implementación\"},{\"id\":\"skill-catalogo-local\",\"version\":\"0.1.0\",\"markdown\":\"\\n# Skill: Catálogo local y respuestas compactas\\n\"}]},\"next_actions\":[\"report_progress({status:\\\"in_progress\\\"})\"],\"detail\":\"get_implementation_context\"}"
+    }
+  ],
+  "tool_use_id": "toolu_compact",
+  "duration_ms": 1,
+  "mcp_server": {
+    "name": "sdlc",
+    "source": "project"
+  }
+}

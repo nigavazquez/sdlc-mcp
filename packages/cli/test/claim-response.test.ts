@@ -9,6 +9,15 @@ const fixture = JSON.parse(
   readFileSync(new URL('./fixtures/post-tool-use-claim-story.json', import.meta.url), 'utf8'),
 ) as { tool_response: unknown };
 
+// El mismo evento con la respuesta compacta de claim_story (historia #113, contrato de
+// #107): sin la story, con skills como refs y `detail`, en JSON sin indentar.
+const compactFixture = JSON.parse(
+  readFileSync(
+    new URL('./fixtures/post-tool-use-claim-story-compact.json', import.meta.url),
+    'utf8',
+  ),
+) as { tool_response: unknown };
+
 const textBlock = (body: unknown) => [{ type: 'text', text: JSON.stringify(body) }];
 
 describe('extractGateLease', () => {
@@ -17,6 +26,16 @@ describe('extractGateLease', () => {
       lease_id: 'gl_spike',
       expires_at: '2026-12-01T00:00:00.000Z',
     });
+  });
+
+  it('saca el lease de la respuesta compacta igual que de la completa', () => {
+    const compact = extractGateLease(compactFixture.tool_response);
+    expect(compact).toEqual({ lease_id: 'gl_compact', expires_at: '2026-12-01T00:00:00.000Z' });
+    // La única diferencia con la completa es el lease: el resto del shape no lo toca.
+    const text = (compactFixture.tool_response as Array<{ text: string }>)[0]!.text;
+    const full = JSON.parse(text) as { data: Record<string, unknown> };
+    full.data.story = { story_id: 's-1', status: 'claimed', acceptance_criteria: ['a'] };
+    expect(extractGateLease(textBlock(full))).toEqual(compact);
   });
 
   it('devuelve null si claim_story respondió ok:false', () => {

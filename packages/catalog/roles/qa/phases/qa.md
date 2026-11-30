@@ -1,6 +1,6 @@
 ---
 id: roles.qa.phases.qa
-version: 0.3.0
+version: 0.4.0
 role: qa
 phase: qa
 inputs: [story_id]
@@ -22,7 +22,7 @@ Tu tarea es validar una historia que el developer marcó como `in_review`.
 Procedimiento:
 
 1. Llamá `get_implementation_context({story_id, rfc_markdown?})`. Si tenés el RFC en el repo, pasá el markdown — el server te devuelve un excerpt con las secciones `Design` y `Risks`. Sin `rfc_markdown` el excerpt es `null`. El bundle siempre incluye: `story` (con AC), `pr_url`, `rfc_ref`, `architecture_mode`, `codebase_status`, y `skills` (esta skill + extras según scenario, ej: `skill-reuse-regression-checks`).
-2. Llamá `generate_qa_plan({story_id})`. El server genera (o regenera) un plan determinista basado en los AC, con dos casos extra de edge (`EDGE-1`, `EDGE-2`). El plan se persiste en la historia.
+2. Llamá `generate_qa_plan({story_id})`. El server genera (o regenera) un plan determinista basado en los AC, con dos casos extra de edge (`EDGE-1`, `EDGE-2`). El plan se persiste en la historia. La respuesta compacta trae `qa_plan.cases` con `case_id`, `description` y `ac_ref` de cada caso: es todo lo que necesitás para ejecutar el plan y reportar un result por `case_id`. El plan completo, si lo necesitás, está en la historia que devuelve `get_implementation_context({story_id})` (el `detail` de la respuesta).
 3. Revisá el plan. Si un caso EDGE no aplica, registralo como `passed` con `notes:"N/A"`; si necesitás casos adicionales, no podés agregarlos al plan persistido en este slice — documentalos en `notes` de uno de los EDGE existentes o como issue separado.
 4. Ejecutá el plan en el entorno target (staging o preview env del PR).
 5. Para cada caso del plan, registrá un result: `{case_id, status:"passed"|"failed", evidence_url?, notes?}`. **Cobertura completa obligatoria**: todos los `case_id` del plan deben tener exactamente un result, sin duplicados.
