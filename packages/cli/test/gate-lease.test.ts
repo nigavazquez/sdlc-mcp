@@ -59,6 +59,30 @@ beforeAll(() => {
 
 const claimResponse = (body: unknown) => [{ type: 'text', text: JSON.stringify(body) }];
 
+/** El PostToolUse de claim_story con la respuesta compacta (historia #113). */
+const compactEvent = JSON.parse(
+  readFileSync(
+    new URL('./fixtures/post-tool-use-claim-story-compact.json', import.meta.url),
+    'utf8',
+  ),
+) as { tool_name: string; tool_input: unknown; tool_response: unknown };
+
+/** La misma respuesta con el shape completo (`verbose`): la story entera en vez de los ids. */
+function verboseResponseOf(event: typeof compactEvent) {
+  const text = (event.tool_response as Array<{ text: string }>)[0]!.text;
+  const { data, ...rest } = JSON.parse(text) as { data: Record<string, unknown> };
+  const { story_id, status, ...others } = data;
+  return claimResponse({
+    ...rest,
+    data: {
+      story: { story_id, status, title: 'S', acceptance_criteria: ['a'] },
+      rfc_ref: null,
+      architecture_mode: 'reuse',
+      ...others,
+    },
+  });
+}
+
 describe('PostToolUse de claim_story', () => {
   beforeEach(() => {
     rmSync(leasePath(wt), { force: true });
@@ -99,6 +123,23 @@ describe('PostToolUse de claim_story', () => {
       ),
     ).toBeUndefined();
     expect(existsSync(leasePath(wt))).toBe(false);
+  });
+
+  it('la respuesta compacta escribe el mismo lease.json que la completa', () => {
+    const run = (tool_response: unknown) => {
+      rmSync(leasePath(wt), { force: true });
+      const root = handlePost({ ...compactEvent, tool_response, cwd: wt }, repo);
+      return { root, lease: JSON.parse(readFileSync(leasePath(wt), 'utf8')) as unknown };
+    };
+    const compact = run(compactEvent.tool_response);
+    expect(compact.root).toBe(wt);
+    expect(compact.lease).toEqual({
+      lease_id: 'gl_compact',
+      kind: 'story',
+      story_id: 's-1',
+      expires_at: '2026-12-01T00:00:00.000Z',
+    });
+    expect(run(verboseResponseOf(compactEvent))).toEqual(compact);
   });
 
   it('otra tool no escribe nada', () => {
@@ -323,7 +364,7 @@ describe('gate de punta a punta (bundle + server HTTP falso)', () => {
         const ok = (d: unknown) => res.end(JSON.stringify({ ok: true, data: d }));
         if (req.url === '/gate/v1/check') {
           return ok(
-            body.lease_id === 'gl_real'
+            body.lease_id === 'gl_real' || body.lease_id === 'gl_compact'
               ? { valid: true, kind: 'story', valid_until: '2026-12-31T00:00:00Z' }
               : {
                   valid: false,
@@ -399,6 +440,36 @@ describe('gate de punta a punta (bundle + server HTTP falso)', () => {
     expect(received.at(-1)?.body.events[0]).toMatchObject({
       kind: 'commit.blocked',
       reason: 'unknown',
+    });
+  });
+
+  it('el claim compacto habilita el gate igual que el completo: commit permitido y registrado', async () => {
+    const xdg = mkdtempSync(join(tmpdir(), 'sdlc-xdg-'));
+    writeServerCredential(
+      serverUrl,
+      {
+        client_id: 'c',
+        token_endpoint: `${serverUrl}/oauth/token`,
+        access_token: 'at',
+        refresh_token: 'rt',
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+      { XDG_CONFIG_HOME: xdg },
+    );
+    rmSync(leasePath(wt), { force: true });
+    rmSync(cachePath(wt), { force: true });
+
+    expect(await runGate('post', { ...compactEvent, cwd: wt }, xdg)).toBe('');
+    expect(JSON.parse(readFileSync(leasePath(wt), 'utf8'))).toMatchObject({
+      lease_id: 'gl_compact',
+      story_id: 's-1',
+    });
+
+    const commit = { tool_name: 'Bash', tool_input: { command: 'git commit -am x' }, cwd: wt };
+    expect(await runGate('pre', commit, xdg)).toBe('');
+    expect(received.at(-1)?.body.events[0]).toMatchObject({
+      kind: 'commit.allowed',
+      branch: 'feat/a',
     });
   });
 

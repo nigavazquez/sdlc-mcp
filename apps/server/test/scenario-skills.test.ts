@@ -86,7 +86,7 @@ describe('catalog — scenario_skills', () => {
     const catalog = await Catalog.load(CATALOG_ROOT);
     const bundle = await catalog.getRolePrompt('developer', 'implement');
     const ids = bundle.skills.map((s) => s.id);
-    expect(ids).toEqual(['skill-implementation-checklist']);
+    expect(ids).toEqual(['skill-implementation-checklist', 'skill-catalogo-local']);
   });
 
   it('developer.implement with component_kind=infra adds skill-terraform-implementation', async () => {
@@ -112,7 +112,7 @@ describe('catalog — scenario_skills', () => {
     const catalog = await Catalog.load(CATALOG_ROOT);
     const bundle = await catalog.getRolePrompt('qa', 'qa', { architecture_mode: 'new' });
     const ids = bundle.skills.map((s) => s.id);
-    expect(ids).toEqual(['skill-qa-plan']);
+    expect(ids).toEqual(['skill-qa-plan', 'skill-catalogo-local']);
   });
 
   it('qa.qa with component_kind=infra adds skill-terraform-implementation', async () => {

@@ -139,6 +139,7 @@ pnpm --filter @sdlc/server test         # 5. la suite que cruza el catálogo con
 | `Catalog.load` (cualquier test que cargue el catálogo) | Un `id`, una `version` o una `description` de skill que no coinciden con `catalog.yaml`. El catálogo directamente no carga, y el error enumera todo lo que hay que corregir |
 | `catalog-version.test.ts` | El sello no corresponde al contenido (tocaste algo y no reselaste) |
 | `catalog-tool-calls.test.ts` | Una llamada a tool narrada con un nombre, argumento o valor que no existe, o sin un obligatorio |
+| `catalog-compact-fields.test.ts` | Un bloque que lee de la respuesta compacta de una tool un campo que el compacto quita, sin apuntar a `detail` (`get_implementation_context` / `get_flow_state`) ni a `verbose` |
 | `required-sections-catalogo.test.ts` | `required_sections` de una fase distinto de lo que exige su validador |
 | `catalog-routes.test.ts` | Una entrada sin `summary` ni H1, o un manifest cuyo sha256 no coincide con el archivo servido |
 | `catalog.smoke.test.ts` | Contenido con referencias a una organización concreta: el catálogo es genérico |

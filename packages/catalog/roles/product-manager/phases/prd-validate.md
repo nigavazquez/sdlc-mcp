@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.prd-validate
-version: 0.1.2
+version: 0.2.0
 role: product-manager
 phase: prd-validate
 inputs: [prd_markdown]

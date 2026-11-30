@@ -1,6 +1,6 @@
 ---
 id: roles.reviewer.phases.review
-version: 0.3.0
+version: 0.4.0
 role: reviewer
 phase: review
 inputs: [story_id]

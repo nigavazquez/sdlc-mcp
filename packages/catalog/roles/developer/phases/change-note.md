@@ -1,6 +1,6 @@
 ---
 id: roles.developer.phases.change-note
-version: 0.2.0
+version: 0.3.0
 role: developer
 phase: change-note
 inputs: [flow_id]
