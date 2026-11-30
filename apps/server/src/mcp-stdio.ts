@@ -7,6 +7,7 @@ import { loadConfig } from './config.js';
 import { buildToolRegistry } from './mcp/tools/index.js';
 import { instrumentRegistry, resolveTelemetryConfig, startTelemetry } from './telemetry/tracing.js';
 import { buildMcpServer } from './mcp/server.js';
+import { verbosePolicyFrom } from './mcp/shape/index.js';
 import { createFlowStore } from './state/index.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { createSecretResolver } from './secrets/index.js';
@@ -162,7 +163,11 @@ async function main() {
     resolveSecret: (ref: string) => secretResolver.resolve(ref),
   };
 
-  const server = buildMcpServer({ registry, resolveCtx: () => ctx });
+  const server = buildMcpServer({
+    registry,
+    resolveCtx: () => ctx,
+    verboseWorkspace: verbosePolicyFrom(config.verboseResponses),
+  });
   const transport = new StdioServerTransport();
 
   process.on('SIGINT', () => void telemetry.shutdown().finally(() => process.exit(0)));

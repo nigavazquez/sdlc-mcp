@@ -437,6 +437,8 @@ describe('submit_review_outcome', () => {
     expect(out.ok).toBe(true);
     expect(out.data?.story.status).toBe('in_progress');
     expect(out.data?.flow.current_phase).toBe('implementation');
+    // La story vuelve a implementación: sigue pendiente.
+    expect((out.data as { stories_pending?: number }).stories_pending).toBe(1);
   });
 
   it('rejects changes_requested without comment', async () => {
@@ -895,6 +897,8 @@ describe('submit_review_outcome — cierre del flow', () => {
     expect(out.data?.story.status).toBe('merged');
     expect(out.data?.flow.current_phase).not.toBe('done');
     expect(out.data?.flow.status).not.toBe('merged');
+    // Las dos hermanas siguen vivas: es el dato que deja el compacto (RFC optimizer-tokens).
+    expect((out.data as { stories_pending?: number }).stories_pending).toBe(2);
 
     const persisted = await store.getFlow(flow.flow_id);
     expect(persisted?.current_phase).toBe('qa'); // el flow se quedó donde estaba
@@ -916,6 +920,7 @@ describe('submit_review_outcome — cierre del flow', () => {
     expect(out.ok).toBe(true);
     expect(out.data?.flow.status).toBe('merged');
     expect(out.data?.flow.current_phase).toBe('done');
+    expect((out.data as { stories_pending?: number }).stories_pending).toBe(0);
     expect((await store.getFlow(flow.flow_id))?.current_phase).toBe('done');
   });
 

@@ -10,6 +10,8 @@ import type { ToolRegistry } from '../mcp/tools/index.js';
 export interface McpTransportDeps {
   registry: ToolRegistry;
   authenticate: (req: AuthRequestLike) => Promise<TenantCtx>;
+  /** `VERBOSE_RESPONSES` como predicado (ver mcp/shape). Sin esto, compacto para todos. */
+  verboseWorkspace?: (workspaceId: string | undefined) => boolean;
 }
 
 /**
@@ -47,7 +49,11 @@ export function registerMcpTransport(app: FastifyInstance, deps: McpTransportDep
       // Ninguna tool streamea: JSON plano es más simple de leer y de debuggear que SSE.
       enableJsonResponse: true,
     });
-    const server = buildMcpServer({ registry: deps.registry, resolveCtx });
+    const server = buildMcpServer({
+      registry: deps.registry,
+      resolveCtx,
+      ...(deps.verboseWorkspace ? { verboseWorkspace: deps.verboseWorkspace } : {}),
+    });
     reply.raw.on('close', () => {
       void transport.close();
       void server.close();
@@ -94,4 +100,43 @@ async function authenticateOrReply(
     reply.code(err.status).send({ ok: false, error: err.message });
     return undefined;
   }
+}
+
+/**
+ * Superficie de debug: un tool call con curl, sin handshake ni JSON-RPC. Es lo que usan
+ * los runbooks para verificar un deploy y el CLI para `whoami`. No es un duplicado de
+ * `/mcp` (ver ARCHITECTURE) y **no pasa por el proyector**: devuelve el resultado crudo
+ * del handler, con o sin `verbose` (RFC optimizer-tokens).
+ */
+export function registerDebugToolRoute(
+  app: FastifyInstance,
+  deps: Pick<McpTransportDeps, 'registry' | 'authenticate'>,
+) {
+  app.post('/mcp/tools/:name', async (req, reply) => {
+    let ctx: TenantCtx;
+    try {
+      ctx = await deps.authenticate(req);
+    } catch (err) {
+      if (err instanceof AuthError) {
+        if (err.wwwAuthenticate) reply.header('www-authenticate', err.wwwAuthenticate);
+        return reply.code(err.status).send({ ok: false, error: err.message });
+      }
+      throw err;
+    }
+
+    const { name } = req.params as { name: string };
+    const tool = deps.registry.get(name);
+    if (!tool) {
+      return reply.code(404).send({ ok: false, error: `Unknown tool: ${name}` });
+    }
+
+    const parsed = tool.inputSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply
+        .code(400)
+        .send({ ok: false, error: 'Invalid input', issues: parsed.error.issues });
+    }
+
+    return tool.handler(parsed.data, ctx);
+  });
 }

@@ -1,0 +1,433 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { resolve } from 'node:path';
+import Fastify from 'fastify';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { TenantCtx } from '@sdlc/adapters-contracts';
+import type { RoleId } from '@sdlc/core';
+import { Catalog } from '@sdlc/catalog';
+import { InMemoryFlowStore } from '../src/state/in-memory.js';
+import { InMemoryTaskSystemAdapter } from '../src/adapters/in-memory-task-system.js';
+import { ConfigBackedTaskSystemProvider } from '../src/adapters/task-system-provider.js';
+import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
+import { buildToolRegistry } from '../src/mcp/tools/index.js';
+import { buildMcpServer } from '../src/mcp/server.js';
+import { InMemoryGateStore } from '../src/gate/index.js';
+import { registerDebugToolRoute } from '../src/http/mcp-transport.js';
+import { shapeResponse, splitCommonInput, verbosePolicyFrom, workspaceOf } from '../src/mcp/shape/index.js';
+import { loadConfig } from '../src/config.js';
+import { testCtx } from './helpers/tenant-ctx.js';
+import { seedFlowStatus } from './helpers/flow-status.js';
+
+/**
+ * Historia #107 (épica #105, RFC optimizer-tokens): el proyector de respuestas compactas.
+ *
+ * Seams:
+ *  - El borde MCP (`buildMcpServer`), con un cliente MCP real sobre un transport en
+ *    memoria: lo que ve Claude Code.
+ *  - `shapeResponse`, para el contrato por tool de las tools cuyo camino feliz exige un
+ *    PR provider real (submit_qa_results, request_code_review, submit_review_outcome).
+ *  - La debug surface REST (`registerDebugToolRoute`), que sigue cruda.
+ */
+
+const CATALOG_ROOT = resolve(__dirname, '../../../packages/catalog');
+
+const ctxAs = (userId: string, roles: RoleId[]): TenantCtx =>
+  testCtx({ tenantId: 't1', userId, roles, workspaces: ['demo'] });
+
+async function setup(opts: { verboseResponses?: string[] } = {}) {
+  const catalog = await Catalog.load(CATALOG_ROOT);
+  const store = new InMemoryFlowStore();
+  const taskSystem = new InMemoryTaskSystemAdapter();
+  const registry = buildToolRegistry({
+    catalog,
+    store,
+    taskSystemProvider: new ConfigBackedTaskSystemProvider({
+      configStore: new InMemoryIntegrationConfigStore(),
+      inMemory: taskSystem,
+    }),
+    gate: { store: new InMemoryGateStore(), enabled: true },
+  });
+
+  const flow = await store.createFlow({ tenant_id: 't1', project: 'demo', slug: 'compact', title: 'Compact' });
+  await seedFlowStatus(store, flow.flow_id, { status: 'backlog_ready', current_phase: 'implementation' });
+  const epic = await taskSystem.createEpic({ project_key: 'demo', title: 'E', description: 'x' }, ctxAs('alice', ['developer']));
+  const newStory = async (title: string) => {
+    const ref = await taskSystem.createStory(
+      { project_key: 'demo', epic_id: epic.external_id, title, description: 'd', acceptance_criteria: ['a', 'b'] },
+      ctxAs('alice', ['developer']),
+    );
+    return store.createStory({
+      flow_id: flow.flow_id,
+      external_id: ref.external_id,
+      external_url: ref.url,
+      title,
+      acceptance_criteria: ['a', 'b'],
+      target_repo: 'https://github.com/owner/repo',
+    });
+  };
+  const story = await newStory('S');
+
+  let ctx = ctxAs('alice', ['developer']);
+  const server = buildMcpServer({
+    registry,
+    resolveCtx: () => ctx,
+    ...(opts.verboseResponses ? { verboseWorkspace: verbosePolicyFrom(opts.verboseResponses) } : {}),
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: 'test', version: '0' });
+  await client.connect(clientTransport);
+
+  /** Llama la tool por MCP y devuelve el texto crudo y el JSON parseado. */
+  const call = async (name: string, args: Record<string, unknown>, as?: TenantCtx) => {
+    if (as) ctx = as;
+    const res = await client.callTool({ name, arguments: args });
+    const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
+    return { text, body: JSON.parse(text) as Record<string, any>, isError: res.isError === true };
+  };
+
+  return { store, registry, flow, story, newStory, call, client };
+}
+
+/** Una respuesta compacta de story: exactamente estas claves en `data`. */
+function expectCompact(body: Record<string, any>, keys: string[], detail: string) {
+  expect(body.ok).toBe(true);
+  expect(Object.keys(body.data).sort()).toEqual([...keys].sort());
+  expect(Array.isArray(body.next_actions)).toBe(true);
+  expect(body.detail).toBe(detail);
+}
+
+describe('borde MCP: respuestas compactas por defecto (AC1, AC2)', () => {
+  it('claim_story compacto trae story_id, status, target_repo, component_kind, gate_lease y skills', async () => {
+    const { story, call } = await setup();
+    const { text, body } = await call('claim_story', { story_id: story.story_id, developer_id: 'alice' });
+
+    expect(text).not.toMatch(/\n/); // sin indentación
+    expectCompact(
+      body,
+      ['story_id', 'status', 'target_repo', 'component_kind', 'gate_lease', 'skills'],
+      'get_implementation_context',
+    );
+    expect(body.data.story_id).toBe(story.story_id);
+    expect(body.data.status).toBe('claimed');
+    expect(body.next_actions).toEqual(['report_progress({status:"in_progress"})']);
+    expect(body).not.toHaveProperty('data.story');
+    expect(body).not.toHaveProperty('data.rfc_ref');
+  });
+
+  it('claim_story compacto conserva gate_lease también en el re-claim idempotente', async () => {
+    const { story, call } = await setup();
+    await call('claim_story', { story_id: story.story_id, developer_id: 'alice' });
+    const { body } = await call('claim_story', { story_id: story.story_id, developer_id: 'alice' });
+
+    expect(body.data.idempotent).toBe(true);
+    expect(body.data.gate_lease).toEqual({ lease_id: expect.any(String), expires_at: expect.any(String) });
+  });
+
+  it('report_progress, generate_qa_plan, block_story y discard_story devuelven su contrato compacto', async () => {
+    const { story, newStory, call } = await setup();
+    await call('claim_story', { story_id: story.story_id, developer_id: 'alice' });
+
+    const progress = await call('report_progress', {
+      story_id: story.story_id,
+      status: 'in_review',
+      pr_url: 'https://github.com/owner/repo/pull/1',
+    });
+    expect(progress.text).not.toMatch(/\n/);
+    expectCompact(progress.body, ['story_id', 'status', 'pr_url'], 'get_implementation_context');
+    expect(progress.body.data).toEqual({
+      story_id: story.story_id,
+      status: 'in_review',
+      pr_url: 'https://github.com/owner/repo/pull/1',
+    });
+    expect(progress.body.next_actions.length).toBeGreaterThan(0);
+
+    const qa = ctxAs('quincy', ['qa']);
+    const plan = await call('generate_qa_plan', { story_id: story.story_id }, qa);
+    expectCompact(plan.body, ['story_id', 'qa_plan'], 'get_implementation_context');
+    expect(plan.body.data.qa_plan).not.toHaveProperty('generated_at');
+    expect(plan.body.data.qa_plan.cases[0]).toEqual({ case_id: 'AC-1', description: 'a', ac_ref: 'AC-1' });
+    expect(plan.body.data.qa_plan.cases.at(-1)).toEqual({
+      case_id: 'EDGE-2',
+      description: 'Concurrent or duplicate request handling',
+    });
+    expect(plan.body.next_actions).toEqual(['submit_qa_results']);
+
+    const blocked = await call('block_story', { story_id: story.story_id, reason: 'smoke falla' }, qa);
+    expectCompact(blocked.body, ['story_id', 'status'], 'get_implementation_context');
+    expect(blocked.body.data.status).toBe('blocked');
+
+    const extra = await newStory('De más');
+    const discarded = await call(
+      'discard_story',
+      { story_id: extra.story_id, reason: 'duplicada' },
+      ctxAs('tina', ['tech-lead']),
+    );
+    expectCompact(discarded.body, ['story_id', 'status'], 'get_flow_state');
+    expect(discarded.body.data).toEqual({ story_id: extra.story_id, status: 'discarded' });
+  });
+});
+
+describe('verbose por llamada y VERBOSE_RESPONSES (AC3)', () => {
+  it('todas las tools anuncian verbose y catalog como opcionales', async () => {
+    const { client } = await setup();
+    const { tools } = await client.listTools();
+    expect(tools.length).toBeGreaterThan(20);
+    for (const t of tools) {
+      const props = t.inputSchema.properties as Record<string, unknown>;
+      expect(props, t.name).toHaveProperty('verbose');
+      expect(props, t.name).toHaveProperty('catalog');
+      expect(t.inputSchema.required ?? [], t.name).not.toContain('verbose');
+      expect(t.inputSchema.required ?? [], t.name).not.toContain('catalog');
+    }
+  });
+
+  it('una llamada con catalog y verbose:false valida y responde compacto', async () => {
+    const { story, call } = await setup();
+    const { body } = await call('claim_story', {
+      story_id: story.story_id,
+      developer_id: 'alice',
+      verbose: false,
+      catalog: { digest: 'sha256:abc', have: [] },
+    });
+    expect(body.ok).toBe(true);
+    expect(body.detail).toBe('get_implementation_context');
+  });
+
+  it('verbose:true devuelve el shape completo, sin indentación y sin detail', async () => {
+    const { story, registry, call } = await setup();
+    const { text, body } = await call('claim_story', { story_id: story.story_id, developer_id: 'alice', verbose: true });
+
+    expect(text).not.toMatch(/\n/);
+    expect(body).not.toHaveProperty('detail');
+    // El mismo shape que devuelve el handler (lo que ve la debug surface REST); el
+    // re-claim de abajo sólo agrega `idempotent`.
+    const raw = (await registry
+      .get('claim_story')!
+      .handler({ story_id: story.story_id, developer_id: 'alice' }, ctxAs('alice', ['developer']))) as Record<string, any>;
+    expect([...Object.keys(body.data), 'idempotent'].sort()).toEqual(Object.keys(raw.data).sort());
+    expect(body.data.story.story_id).toBe(story.story_id);
+    expect(body.data.rfc_ref).toBeDefined();
+  });
+
+  it.each([
+    ['*', ['*']],
+    ['lista con el workspace', ['otro', 'demo']],
+  ])('VERBOSE_RESPONSES %s devuelve el shape completo', async (_label, list) => {
+    const { story, call } = await setup({ verboseResponses: list });
+    const { text, body } = await call('claim_story', { story_id: story.story_id, developer_id: 'alice' });
+    expect(text).not.toMatch(/\n/);
+    expect(body.data.story.story_id).toBe(story.story_id);
+    expect(body).not.toHaveProperty('detail');
+  });
+
+  it.each([
+    ['vacía', []],
+    ['con otros workspaces', ['otro', 'kanso']],
+  ])('VERBOSE_RESPONSES %s deja el compacto', async (_label, list) => {
+    const { story, call } = await setup({ verboseResponses: list });
+    const { body } = await call('claim_story', { story_id: story.story_id, developer_id: 'alice' });
+    expect(body).not.toHaveProperty('data.story');
+    expect(body.detail).toBe('get_implementation_context');
+  });
+
+  it('loadConfig parsea VERBOSE_RESPONSES con la sintaxis de APPROVALS_REQUIRED', () => {
+    const prev = process.env.VERBOSE_RESPONSES;
+    try {
+      delete process.env.VERBOSE_RESPONSES;
+      expect(loadConfig().verboseResponses).toEqual([]);
+      process.env.VERBOSE_RESPONSES = '';
+      expect(loadConfig().verboseResponses).toEqual([]);
+      process.env.VERBOSE_RESPONSES = '*';
+      expect(loadConfig().verboseResponses).toEqual(['*']);
+      process.env.VERBOSE_RESPONSES = ' nigav-web, kanso ,';
+      expect(loadConfig().verboseResponses).toEqual(['nigav-web', 'kanso']);
+    } finally {
+      if (prev === undefined) delete process.env.VERBOSE_RESPONSES;
+      else process.env.VERBOSE_RESPONSES = prev;
+    }
+  });
+
+  it('el input común se separa del de la tool antes del handler', () => {
+    const { common, rest } = splitCommonInput({
+      story_id: 's',
+      verbose: true,
+      catalog: { digest: 'sha256:d', have: ['x'] },
+    });
+    expect(common).toEqual({ verbose: true, catalog: { digest: 'sha256:d', have: ['x'] } });
+    expect(rest).toEqual({ story_id: 's' });
+    expect(splitCommonInput({ story_id: 's' })).toEqual({ common: {}, rest: { story_id: 's' } });
+  });
+});
+
+describe('get_flow_state y rechazos (AC4)', () => {
+  async function withEvents() {
+    const s = await setup();
+    for (let i = 0; i < 12; i++) {
+      await s.store.appendEvent({ flow_id: s.flow.flow_id, type: 'story.claimed', actor: `u${i}`, payload: { i } });
+    }
+    return s;
+  }
+
+  it('compacto: los últimos 5 eventos con {type, ts, actor}, sin payload', async () => {
+    const { flow, call } = await withEvents();
+    const { text, body } = await call('get_flow_state', { flow_id: flow.flow_id });
+
+    expect(text).not.toMatch(/\n/);
+    expect(body.ok).toBe(true);
+    expect(body.data.recent_events).toHaveLength(5);
+    for (const e of body.data.recent_events) expect(Object.keys(e).sort()).toEqual(['actor', 'ts', 'type']);
+    expect(body.data.recent_events.map((e: { actor: string }) => e.actor)).toEqual(['u7', 'u8', 'u9', 'u10', 'u11']);
+    // El resto del estado, igual que hoy.
+    expect(body.data.flow.flow_id).toBe(flow.flow_id);
+    expect(body.data).toHaveProperty('workspace');
+    expect(body.data).toHaveProperty('approvals');
+    expect(body.data).toHaveProperty('pending_approval');
+    expect(body.next_actions.length).toBeGreaterThan(0);
+  });
+
+  it('verbose: los últimos 10 eventos completos', async () => {
+    const { flow, call } = await withEvents();
+    const { body } = await call('get_flow_state', { flow_id: flow.flow_id, verbose: true });
+    expect(body.data.recent_events).toHaveLength(10);
+    expect(body.data.recent_events.at(-1)).toMatchObject({ actor: 'u11', payload: { i: 11 } });
+  });
+
+  it.each([false, true])('un ok:false sale sin cambios (verbose=%s)', async (verbose) => {
+    const { story, registry, call } = await setup();
+    const args = { story_id: story.story_id, developer_id: 'otra-persona' };
+    const raw = await registry.get('claim_story')!.handler(args, ctxAs('alice', ['developer']));
+    const { text, body, isError } = await call('claim_story', { ...args, verbose });
+
+    expect(isError).toBe(true);
+    expect(body).toEqual(raw);
+    expect(text).toBe(JSON.stringify(raw));
+    expect(body).not.toHaveProperty('detail');
+  });
+
+  it('un ok:false en get_flow_state también sale tal cual', async () => {
+    const { call } = await setup();
+    const { body, isError } = await call('get_flow_state', { flow_id: 't1:demo:no-existe' });
+    expect(isError).toBe(true);
+    expect(Object.keys(body).sort()).toEqual(['error', 'ok']);
+  });
+});
+
+describe('debug surface REST (AC5)', () => {
+  const apps: Array<{ close: () => Promise<unknown> }> = [];
+  afterEach(async () => {
+    while (apps.length) await apps.pop()!.close();
+  });
+
+  it('POST /mcp/tools/:name devuelve el resultado crudo del handler, también con verbose:false', async () => {
+    const { story, registry } = await setup();
+    const app = Fastify();
+    apps.push(app);
+    registerDebugToolRoute(app, { registry, authenticate: async () => ctxAs('alice', ['developer']) });
+    await app.ready();
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/mcp/tools/claim_story',
+      payload: { story_id: story.story_id, developer_id: 'alice', verbose: false },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.ok).toBe(true);
+    expect(body.data.story.story_id).toBe(story.story_id);
+    expect(body.data.gate_lease).toBeDefined();
+    expect(body).not.toHaveProperty('detail');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Contrato por tool de las que necesitan un PR provider real para el camino feliz.
+// El fixture tiene el shape que devuelven los handlers (ver review-tools.test.ts).
+// ---------------------------------------------------------------------------
+
+const fullStory = {
+  story_id: 't1:demo:f::7',
+  flow_id: 't1:demo:f',
+  external_id: '7',
+  external_url: 'https://github.com/owner/repo/issues/7',
+  title: 'S',
+  acceptance_criteria: ['a', 'b'],
+  status: 'qa_passed',
+  assignee: 'alice',
+  pr_url: 'https://github.com/owner/repo/pull/9',
+  qa_plan: { cases: [{ case_id: 'AC-1', description: 'a', ac_ref: 'AC-1', type: 'ac' }], generated_at: 'x' },
+  created_at: 'x',
+  updated_at: 'x',
+};
+const fullFlow = { flow_id: 't1:demo:f', project: 'demo', status: 'impl_in_review', current_phase: 'review', title: 'F' };
+
+describe('contrato compacto por tool (AC1)', () => {
+  it('submit_qa_results: story_id, status, verdict', () => {
+    const { response } = shapeResponse('submit_qa_results', {
+      ok: true,
+      data: { story: fullStory, verdict: 'passed', envelope: { schema: 'sdlc.qa-result/v1' } },
+      next_actions: ['request_code_review'],
+    });
+    expect(response).toEqual({
+      ok: true,
+      data: { story_id: fullStory.story_id, status: 'qa_passed', verdict: 'passed' },
+      next_actions: ['request_code_review'],
+      detail: 'get_implementation_context',
+    });
+  });
+
+  it('request_code_review: story_id, status, pr_url, reviewer_ids (del input)', () => {
+    const { response } = shapeResponse(
+      'request_code_review',
+      { ok: true, data: { story: fullStory, flow: fullFlow }, next_actions: ['submit_review_outcome'] },
+      { input: { story_id: fullStory.story_id, reviewer_ids: ['bob'] } },
+    );
+    expect(response).toEqual({
+      ok: true,
+      data: { story_id: fullStory.story_id, status: 'qa_passed', pr_url: fullStory.pr_url, reviewer_ids: ['bob'] },
+      next_actions: ['submit_review_outcome'],
+      detail: 'get_implementation_context',
+    });
+  });
+
+  it('submit_review_outcome: story_id, status, flow_status, stories_pending', () => {
+    const { response } = shapeResponse('submit_review_outcome', {
+      ok: true,
+      data: { story: { ...fullStory, status: 'merged' }, flow: fullFlow, stories_pending: 2 },
+      next_actions: ['get_flow_state({flow_id:"t1:demo:f"})'],
+    });
+    expect(response).toEqual({
+      ok: true,
+      data: { story_id: fullStory.story_id, status: 'merged', flow_status: 'impl_in_review', stories_pending: 2 },
+      next_actions: ['get_flow_state({flow_id:"t1:demo:f"})'],
+      detail: 'get_flow_state',
+    });
+  });
+
+  it('una tool sin compacto sale tal cual', () => {
+    const result = { ok: true, data: { user_id: 'alice', catalog_digest: 'sha256:x' }, next_actions: [] };
+    expect(shapeResponse('whoami', result).response).toBe(result);
+  });
+
+  it('no compacta submit_prd, submit_rfc ni submit_backlog_draft', () => {
+    for (const tool of ['submit_prd', 'submit_rfc', 'submit_backlog_draft']) {
+      const result = { ok: true, data: { flow: fullFlow, doc: { url: 'https://x' } }, next_actions: ['x'] };
+      expect(shapeResponse(tool, result).response).toBe(result);
+    }
+  });
+
+  it('VERBOSE_RESPONSES se evalúa contra el workspace del flow que devolvió el handler', () => {
+    expect(workspaceOf({ ok: true, data: { story: fullStory } }, {})).toBe('demo');
+    expect(workspaceOf({ ok: true, data: { flow: { project: 'kanso' } } }, {})).toBe('kanso');
+    expect(workspaceOf({ ok: false, error: 'x' }, { story_id: 't1:nigav-web:s::1' })).toBe('nigav-web');
+    expect(workspaceOf({ ok: true, data: {} }, { project: 'p' })).toBe('p');
+
+    const policy = verbosePolicyFrom(['demo']);
+    const result = { ok: true, data: { story: fullStory, flow: fullFlow, stories_pending: 0 }, next_actions: [] };
+    expect(shapeResponse('submit_review_outcome', result, { workspaceVerbose: policy })).toEqual({
+      response: result,
+      mode: 'verbose',
+    });
+  });
+});

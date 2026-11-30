@@ -69,6 +69,13 @@ const ConfigSchema = z.object({
    * todos. Ver parseBacklogApprovalRequired.
    */
   backlogApprovalRequired: z.array(z.string()).default(['*']),
+  /**
+   * Workspaces que reciben el shape completo de las respuestas MCP en vez del compacto
+   * (RFC optimizer-tokens). `VERBOSE_RESPONSES` usa la sintaxis de APPROVALS_REQUIRED:
+   * lista separada por comas, `*` para todos, vacía (default) para nadie. `*` es el
+   * rollback del compacto sin redeploy.
+   */
+  verboseResponses: z.array(z.string()).default([]),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -149,6 +156,7 @@ export function loadConfig(): Config {
     gateApiEnabled: !isFalseEnv(process.env.GATE_API_ENABLED),
     approvalsRequired: parseApprovalsRequired(process.env.APPROVALS_REQUIRED),
     backlogApprovalRequired: parseBacklogApprovalRequired(process.env.BACKLOG_APPROVAL_REQUIRED),
+    verboseResponses: parseApprovalsRequired(process.env.VERBOSE_RESPONSES),
   });
 }
 

@@ -1,0 +1,216 @@
+/**
+ * Proyector de respuestas del borde MCP (RFC optimizer-tokens, ADR-0001).
+ *
+ * Corre en `mcp/server.ts` **después** del handler: las guardas de rol y de workspace ya
+ * decidieron, y acá sólo se quitan campos. Reglas:
+ *
+ *  - Compacto por defecto en las tools de la tabla del RFC (`COMPACT`); el resto sale con
+ *    su shape de siempre.
+ *  - `verbose: true` en la llamada, o el workspace en `VERBOSE_RESPONSES`, devuelve el
+ *    shape completo actual.
+ *  - Un rechazo (`ok: false`) sale sin tocar en los dos modos.
+ *  - `next_actions` se conserva siempre; la respuesta compacta agrega `detail`, la tool
+ *    donde está el resto.
+ *
+ * La debug surface REST (`POST /mcp/tools/:name`) no pasa por acá: devuelve el resultado
+ * crudo del handler.
+ */
+
+export { withCommonInput, splitCommonInput, CommonInputShape, type CommonInput } from './common-input.js';
+
+type Data = Record<string, unknown>;
+
+interface ToolProjection {
+  /** Los campos de `data` que quedan en la respuesta compacta. */
+  project: (data: Data, input: Data) => Data;
+  /** Dónde está el resto de la información. */
+  detail: string;
+}
+
+const COMPACT_EVENTS = 5;
+
+/** Sólo las claves con valor: un `undefined` no se serializa, pero así el shape es explícito. */
+function pick(entries: Record<string, unknown>): Data {
+  return Object.fromEntries(Object.entries(entries).filter(([, v]) => v !== undefined));
+}
+
+function asRecord(v: unknown): Data | undefined {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Data) : undefined;
+}
+
+function story(data: Data): Data {
+  return asRecord(data.story) ?? {};
+}
+
+const storyIdAndStatus = (data: Data): Data => {
+  const s = story(data);
+  return pick({ story_id: s.story_id, status: s.status });
+};
+
+/** Tabla "Respuesta compacta por tool" del RFC. */
+const COMPACT: Record<string, ToolProjection> = {
+  claim_story: {
+    project: (data) => {
+      const s = story(data);
+      return pick({
+        story_id: s.story_id,
+        status: s.status,
+        target_repo: data.target_repo,
+        component_kind: data.component_kind,
+        idempotent: data.idempotent,
+        // El hook PostToolUse del CLI lee el lease de acá: el compacto lo conserva siempre.
+        gate_lease: data.gate_lease,
+        // Hasta la historia del índice viajan completas; ahí pasan a refs del catálogo.
+        skills: data.skills,
+      });
+    },
+    detail: 'get_implementation_context',
+  },
+  report_progress: {
+    project: (data) => {
+      const s = story(data);
+      return pick({ story_id: s.story_id, status: s.status, pr_url: s.pr_url ?? undefined });
+    },
+    detail: 'get_implementation_context',
+  },
+  generate_qa_plan: {
+    project: (data) => {
+      const plan = asRecord(data.qa_plan);
+      const cases = Array.isArray(plan?.cases) ? plan.cases : [];
+      return pick({
+        story_id: story(data).story_id,
+        qa_plan: {
+          cases: cases.map((c) => {
+            const qaCase = asRecord(c) ?? {};
+            return pick({ case_id: qaCase.case_id, description: qaCase.description, ac_ref: qaCase.ac_ref });
+          }),
+        },
+      });
+    },
+    detail: 'get_implementation_context',
+  },
+  submit_qa_results: {
+    project: (data) => ({ ...storyIdAndStatus(data), ...pick({ verdict: data.verdict }) }),
+    detail: 'get_implementation_context',
+  },
+  request_code_review: {
+    project: (data, input) => {
+      const s = story(data);
+      return pick({
+        story_id: s.story_id,
+        status: s.status,
+        pr_url: s.pr_url ?? undefined,
+        reviewer_ids: input.reviewer_ids,
+      });
+    },
+    detail: 'get_implementation_context',
+  },
+  submit_review_outcome: {
+    project: (data) => {
+      const flow = asRecord(data.flow) ?? {};
+      return { ...storyIdAndStatus(data), ...pick({ flow_status: flow.status, stories_pending: data.stories_pending }) };
+    },
+    detail: 'get_flow_state',
+  },
+  block_story: { project: storyIdAndStatus, detail: 'get_implementation_context' },
+  discard_story: { project: storyIdAndStatus, detail: 'get_flow_state' },
+  get_flow_state: {
+    // Igual que hoy salvo los eventos: los últimos 5, sin payload.
+    project: (data) => {
+      const events = Array.isArray(data.recent_events) ? data.recent_events : [];
+      return {
+        ...data,
+        recent_events: events.slice(-COMPACT_EVENTS).map((e) => {
+          const ev = asRecord(e) ?? {};
+          return pick({ type: ev.type, ts: ev.ts, actor: ev.actor });
+        }),
+      };
+    },
+    detail: 'get_flow_state({verbose:true})',
+  },
+};
+
+/** Las tools que tienen respuesta compacta. */
+export const COMPACT_TOOLS: readonly string[] = Object.keys(COMPACT);
+
+/** Workspace del flow id `tenant:workspace:slug` (o de un story id, que lo lleva adelante). */
+function workspaceOfId(id: unknown): string | undefined {
+  if (typeof id !== 'string') return undefined;
+  const ws = id.split(':')[1];
+  return ws ? ws : undefined;
+}
+
+/**
+ * El workspace de la llamada, para `VERBOSE_RESPONSES`. Primero lo que devolvió el
+ * handler (ya pasó las guardas: es el workspace real del flow), después el input.
+ */
+export function workspaceOf(result: unknown, input: unknown): string | undefined {
+  const data = asRecord(asRecord(result)?.data) ?? {};
+  const flow = asRecord(data.flow);
+  const ws = asRecord(data.workspace);
+  const fromResult =
+    (typeof flow?.project === 'string' ? flow.project : undefined) ??
+    (typeof ws?.workspace_id === 'string' ? ws.workspace_id : undefined) ??
+    workspaceOfId(story(data).flow_id);
+  if (fromResult) return fromResult;
+  const fields = asRecord(input) ?? {};
+  return (
+    workspaceOfId(fields.flow_id) ??
+    workspaceOfId(fields.story_id) ??
+    (typeof fields.project === 'string' ? fields.project : undefined)
+  );
+}
+
+/** Lista de `VERBOSE_RESPONSES` (`*`, ids separados por comas, vacío = nadie) como predicado. */
+export function verbosePolicyFrom(workspaces: readonly string[]): (workspaceId: string | undefined) => boolean {
+  const set = new Set(workspaces.map((w) => w.trim()).filter(Boolean));
+  const all = set.has('*');
+  return (ws) => all || (ws !== undefined && set.has(ws));
+}
+
+export interface ShapeOptions {
+  /** `verbose` del input de la llamada. */
+  verbose?: boolean | undefined;
+  /** Input de la tool (sin el común), para los campos que el contrato toma de ahí. */
+  input?: unknown;
+  /** ¿El workspace pidió el shape completo? (`VERBOSE_RESPONSES`). */
+  workspaceVerbose?: (workspaceId: string | undefined) => boolean;
+}
+
+export type ResponseMode = 'compact' | 'verbose';
+
+/**
+ * Devuelve la respuesta que viaja por MCP y en qué modo salió. Nunca modifica `result`.
+ * `mode` es `verbose` cuando se pidió el shape completo, aunque la tool no tenga compacto.
+ */
+export function shapeResponse(
+  toolName: string,
+  result: unknown,
+  opts: ShapeOptions = {},
+): { response: unknown; mode: ResponseMode } {
+  const verbose = opts.verbose === true || (opts.workspaceVerbose?.(workspaceOf(result, opts.input)) ?? false);
+  const mode: ResponseMode = verbose ? 'verbose' : 'compact';
+  const projection = COMPACT[toolName];
+  const r = asRecord(result);
+  // Rechazos, resultados sin el envelope `{ ok: true, data }` y tools sin compacto: tal cual.
+  if (verbose || !projection || !r || r.ok !== true) return { response: result, mode };
+  const data = asRecord(r.data);
+  if (!data) return { response: result, mode };
+
+  const { ok: _ok, data: _data, next_actions, ...rest } = r;
+  return {
+    response: {
+      ...rest,
+      ok: true,
+      data: projection.project(data, asRecord(opts.input) ?? {}),
+      next_actions: Array.isArray(next_actions) ? next_actions : [],
+      detail: projection.detail,
+    },
+    mode,
+  };
+}
+
+/** Texto del bloque MCP: JSON sin indentación, en los dos modos. */
+export function serializeResponse(response: unknown): string {
+  return JSON.stringify(response);
+}

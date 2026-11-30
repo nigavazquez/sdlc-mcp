@@ -20,7 +20,7 @@ import {
   validateReviewEnvelope,
   verdictContradice,
 } from '../../validation/review-envelope.js';
-import { closeFlowIfSettled } from './flow-closure.js';
+import { closeFlowIfSettled, countPending } from './flow-closure.js';
 import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 import { declaredRepoIdentity, prRepoIdentity, DECLARA_EL_REPO } from '../../repos/identity.js';
 
@@ -613,6 +613,8 @@ export function makeSubmitReviewOutcomeTool(
       let updatedStory: typeof story;
       let updatedFlow: typeof flow;
       let nextActions: string[];
+      // Stories del flow que faltan mergear: el dato que el compacto deja (RFC optimizer-tokens).
+      let storiesPending: number;
 
       if (input.outcome === 'approved') {
         updatedStory = await store.updateStory(story.story_id, {
@@ -634,6 +636,7 @@ export function makeSubmitReviewOutcomeTool(
         // La story ya está persistida como `merged`, así que el helper la cuenta.
         const closure = await closeFlowIfSettled(store, flow);
         updatedFlow = closure.flow;
+        storiesPending = closure.pending;
         // El flow se queda donde está mientras queden stories en vuelo: la fase
         // del flow describe al conjunto, no a esta story.
         nextActions = closure.closed ? [] : [`get_flow_state({flow_id:"${flow.flow_id}"})`];
@@ -667,6 +670,7 @@ export function makeSubmitReviewOutcomeTool(
         );
         if (!written.ok) return { ok: false, error: written.error };
         updatedFlow = written.flow;
+        storiesPending = countPending(await store.listStoriesByFlow(flow.flow_id));
         nextActions = ['report_progress({status:"in_progress"})'];
       }
 
@@ -691,7 +695,7 @@ export function makeSubmitReviewOutcomeTool(
 
       return {
         ok: true,
-        data: { story: updatedStory, flow: updatedFlow },
+        data: { story: updatedStory, flow: updatedFlow, stories_pending: storiesPending },
         next_actions: nextActions,
       };
     },
