@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline/promises';
 import { runBypass } from './bypass/bypass.js';
 import { runDoctor } from './doctor/doctor.js';
 import { runUninstall } from './uninstall/uninstall.js';
+import { runCatalogCommand } from './catalog/command.js';
 import { DEFAULT_SERVER, runInit, type Prompter } from './init/init.js';
 import { terminalPrompter } from './init/prompter.js';
 import { listWorkspaces } from './init/whoami.js';
@@ -28,6 +29,8 @@ Comandos:
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
   uninstall [--yes]      Quita el gate de este repo
+  catalog sync [--force] [--server URL]
+                         Baja y verifica el catálogo local (~/.@nigav-sdlc-mcp/catalog)
   server init            Crea y levanta una instancia del server (docker compose)
          [--name N] [--public-url http://localhost:PUERTO | https://DOMINIO]
          [--admin a@x.com,...] [--version X.Y.Z] [--tls-email E] [--port P] [--insecure]
@@ -109,6 +112,9 @@ export async function main(argv: string[]): Promise<number> {
       log,
     });
     return applied ? 0 : 1;
+  }
+  if (command === 'catalog') {
+    return runCatalogCommand({ cwd: process.cwd(), args, log });
   }
   if (command === 'doctor') {
     const { exitCode } = await runDoctor({

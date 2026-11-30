@@ -20,6 +20,7 @@ npx @nigav/sdlc init
 | `doctor` | Diagnostica la instalación (archivos, hooks, sesión, workspace) y simula decisiones del gate. |
 | `bypass --reason "…" [--ttl 30m]` | Permiso de emergencia sin historia, por ejemplo con el server caído. Sólo desde una terminal con una persona del otro lado: pide confirmación tipeada y el server lo registra. |
 | `uninstall [--yes]` | Saca el gate del repo. |
+| `catalog sync [--force] [--server URL]` | Baja el catálogo vigente del server (roles, fases, skills, templates) a `~/.@nigav-sdlc-mcp/catalog/{digest}/`, verifica el sha256 de cada archivo contra el manifest y deja la lista en `.verified`. Con el mismo digest no descarga: sólo reverifica. Un archivo alterado queda fuera de `.verified` y el comando sale con 2; `--force` lo vuelve a bajar. El server sale de `--server`, si no del `config.json` del repo. |
 | `server init` | Crea una instancia del server en `~/.sdlc/servers/{nombre}/` (directorio 0700, archivos 0600, secretos generados), baja la imagen de GHCR, aplica las migraciones, la levanta con docker compose y espera a que responda healthy. Muestra el diff con los secretos tapados y pide confirmación. Con `http://localhost:{puerto}` queda en loopback; con `https://{dominio}` suma Caddy (Let's Encrypt, puertos 80 y 443); una URL pública sin https exige `--insecure`. Guía el login con Google (redirect exacto), Drive (scope `drive.file`) y GitHub (PAT fine-grained con Issues y Pull requests de lectura y escritura); cada paso se puede saltear. Pide Docker con compose v2.20 o mayor. Sin preguntas: `--name N --public-url URL --admin a@x.com --version X.Y.Z --yes`. |
 | `server credentials google\|drive\|github --name N` | Re-ejecuta el paso guiado de esa credencial sobre una instancia, guarda el `.env` (0600) y recrea el server. |
 | `server upgrade [X.Y.Z] --name N` | Baja la versión nueva (si el pull falla, la instancia queda igual), hace backup de la base en `backups/` (0600, se guardan los últimos 5), aplica las migraciones, recrea el server y espera a que responda healthy con esa versión. Si no llega, ofrece rollback y sale con 3. Sin versión, usa la última de GHCR. |
@@ -33,7 +34,7 @@ npx @nigav/sdlc init
 |---|---|
 | `.claude/sdlc/config.json` | Server, workspace, branch por defecto y exclusiones. |
 | `.claude/hooks/sdlc-gate.mjs` | El gate: un único archivo, sin dependencias ni red para arrancar. |
-| `.claude/settings.json` | Los hooks `PreToolUse` y `PostToolUse` que lo llaman. |
+| `.claude/settings.json` | Los hooks `PreToolUse` y `PostToolUse` que lo llaman, y `SessionStart`, que sincroniza el catálogo local (sin red avisa y la sesión arranca igual). |
 | `.mcp.json` | El server sdlc-mcp como server MCP del repo. |
 | `CLAUDE.md` | Un bloque (`<!-- sdlc:begin -->` … `<!-- sdlc:end -->`) que le explica al agente cómo trabajar con el gate. |
 | `.gitignore` | Lo local de cada sesión: `.claude/sdlc/lease.json`, `.claude/sdlc/cache.json` y `.claude/worktrees/`. |
@@ -88,6 +89,25 @@ Verificado con Claude Code 2.1.308 en un repo real:
   (`permissionDecision: "deny"`) con exit 0. Si el script tira una excepción sin
   capturar o falta `node`, el `|| exit 2` del comando del hook bloquea igual (ver
   `src/hooks.ts`).
+
+### Catálogo local
+
+```
+~/.@nigav-sdlc-mcp/              0700
+  catalog/                       0700
+    current                      digest del último sync exitoso
+    {hex del digest}/            0700
+      manifest.json              el del server + synced_at
+      .verified                  {schema: sdlc.catalog-verified/v1, digest, verified_at, files: [{path, sha256}]}
+      roles/… skills/… templates/…
+```
+
+Una descarga se verifica completa antes de escribir, se arma en una carpeta temporal y se
+mueve con un rename; `current` y `.verified` también se escriben con archivo temporal +
+rename. Un `current`, `manifest.json` o `.verified` que no tiene la forma esperada es
+"no hay catálogo": no se declara nada y el server manda el contenido completo.
+`localCatalogClaim()` (`src/catalog/store.ts`) devuelve lo que el hook `PreToolUse` declara:
+el digest y los sha256 de `.verified` cuyos archivos no cambiaron después de verificarse.
 
 ### Sesión
 

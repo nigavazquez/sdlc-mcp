@@ -11,3 +11,11 @@ export type GateMode = 'pre' | 'post';
 export function hookCommand(mode: GateMode): string {
   return `node "$CLAUDE_PROJECT_DIR/.claude/hooks/sdlc-gate.mjs" ${mode} || exit 2`;
 }
+
+/**
+ * Hook `SessionStart` (historia #109): sincroniza el catálogo local. Sin `|| exit 2`: un
+ * SessionStart no bloquea nada, y si falta node la sesión tiene que arrancar igual.
+ */
+export function sessionStartCommand(): string {
+  return 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/sdlc-gate.mjs" session-start';
+}
