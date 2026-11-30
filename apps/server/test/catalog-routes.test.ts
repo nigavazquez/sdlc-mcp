@@ -165,13 +165,24 @@ describe('GET /catalog/:digest', () => {
     expect(again.body).toBe('');
   });
 
+  it('pedidos concurrentes reciben el mismo catálogo, armado una sola vez', async () => {
+    const { digest } = await current();
+    const responses = await Promise.all(Array.from({ length: 8 }, () => get(`/catalog/${digest}`)));
+    for (const res of responses) expect(res.statusCode).toBe(200);
+    expect(new Set(responses.map((r) => r.body)).size).toBe(1);
+    expect(catalog.snapshot()).toBe(catalog.snapshot());
+  });
+
   it('con un digest que no es el vigente responde 404, sin manifest ni headers de cache', async () => {
     const { digest } = await current();
     const otros = [
       `sha256:${'0'.repeat(64)}`,
       'sha256:900882cdcd19178a05c39ff6340e2e685e5c86187de173edcc267d9fa9b96743',
       digest.replace(/^sha256:/, ''),
+      `${digest}0`,
+      digest.toUpperCase(),
       'cualquier-cosa',
+      `sha256:${'f'.repeat(90)}`,
     ];
     for (const d of otros) {
       const res = await get(`/catalog/${encodeURIComponent(d)}`);
@@ -258,14 +269,14 @@ describe('summary por entrada del catálogo', () => {
       const root = fixture({
         skillSummary: 'Resumen explícito',
         skillBody: '\n# Skill: X\n',
-        template: '# Template X\n\n## Sección\n',
+        template: '# Template C#\n\n## Sección\n',
       });
       const { manifest, files } = await (await Catalog.load(root)).snapshot();
       const by = Object.fromEntries(manifest.entries.map((e) => [`${e.kind}:${e.id}`, e]));
       expect(by['role:product-manager']?.summary).toBe('El PM del flujo');
       expect(by['phase:product-manager.prd-draft']?.summary).toBe('Fase: Borrador');
       expect(by['skill:skill-x']?.summary).toBe('Resumen explícito');
-      expect(by['template:tpl-x']?.summary).toBe('Template X');
+      expect(by['template:tpl-x']?.summary).toBe('Template C#');
       expect(by['skill:skill-x']?.path).toBe('skills/skill-x.md');
       expect(files['skills/skill-x.md']).toContain('# Skill: X');
       expect(manifest.digest).toBe(await (await Catalog.load(root)).contentDigest());

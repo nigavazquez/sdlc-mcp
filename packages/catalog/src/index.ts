@@ -562,7 +562,8 @@ async function assertFrontmatter(index: CatalogIndex, root: string): Promise<voi
 /** El texto del primer H1 (`# …`) del cuerpo, sin el frontmatter; `undefined` si no hay. */
 function firstHeading(raw: string): string | undefined {
   const body = matter.test(raw) ? matter(raw).content : raw;
-  const match = /^#[ \t]+(.+?)[ \t#]*$/m.exec(body);
+  // El cierre opcional (`# Título ##`) necesita un espacio antes: `# Skill: C#` conserva el `#`.
+  const match = /^#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/m.exec(body);
   return match?.[1]?.trim() || undefined;
 }
 
