@@ -246,6 +246,25 @@ describe('malformados y escritura atómica (AC4)', () => {
   });
 });
 
+describe('bordes', () => {
+  it('un catálogo sin entradas se instala igual (carpeta con manifest y .verified vacío)', async () => {
+    server.publish({}, '0.0.0');
+    const r = await sync();
+    expect(r).toMatchObject({ downloaded: true, verified: 0, failed: [] });
+    expect(localCatalogClaim(home)).toMatchObject({ digest: server.digest, have: [] });
+  });
+
+  it('dos syncs a la vez (dos sesiones) terminan con un catálogo válido y sin restos', async () => {
+    const [a, b] = await Promise.all([sync(), sync()]);
+    expect(a.digest).toBe(b.digest);
+    expect(localCatalogClaim(home)!.have).toHaveLength(4);
+    expect(readdirSync(catalogRoot(home)).sort()).toEqual(
+      ['current', server.digest.slice(7)].sort(),
+    );
+    expect((await sync()).downloaded).toBe(false);
+  });
+});
+
 describe('hook SessionStart (AC3)', () => {
   let project: string;
   beforeEach(() => {
