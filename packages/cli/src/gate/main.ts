@@ -8,6 +8,7 @@ import { handlePost, type PostToolUseEvent } from './post.js';
 import { repoId } from './remote.js';
 import { httpGateServer } from './server.js';
 import { SDLC_VERSION } from '../version.js';
+import { runSessionStart } from '../catalog/session-start.js';
 
 /**
  * Punto de entrada del gate (`node sdlc-gate.mjs pre|post`).
@@ -16,7 +17,10 @@ import { SDLC_VERSION } from '../version.js';
  *   el lease validado contra el server.
  * - `post`: guarda el lease que devolvió `claim_story`.
  *
- * Cualquier error termina en deny.
+ * - `session-start`: sincroniza el catálogo local (historia #109). No decide nada y nunca
+ *   falla: sin red avisa y la sesión arranca igual.
+ *
+ * Cualquier error de `pre`/`post` termina en deny.
  */
 async function main(): Promise<string> {
   const mode = process.argv[2];
@@ -52,10 +56,20 @@ async function main(): Promise<string> {
   return outcome.allow ? '' : denyOutput(outcome.reason, outcome.next);
 }
 
-main()
-  .catch((err: unknown) => {
-    // Un error no pasa en silencio: deny con el motivo, y en debug también a stderr.
-    if (process.env.SDLC_GATE_DEBUG === '1') process.stderr.write(`${String(err)}\n`);
-    return denyOutput('error interno del gate', 'corré `sdlc doctor`');
-  })
-  .then((out) => process.stdout.write(out));
+async function sessionStart(): Promise<string> {
+  const projectDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+  try {
+    return await runSessionStart({ projectDir });
+  } catch (err) {
+    return JSON.stringify({ systemMessage: `sdlc: el hook SessionStart falló (${String(err)})` });
+  }
+}
+
+(process.argv[2] === 'session-start'
+  ? sessionStart()
+  : main().catch((err: unknown) => {
+      // Un error no pasa en silencio: deny con el motivo, y en debug también a stderr.
+      if (process.env.SDLC_GATE_DEBUG === '1') process.stderr.write(`${String(err)}\n`);
+      return denyOutput('error interno del gate', 'corré `sdlc doctor`');
+    })
+).then((out) => process.stdout.write(out));

@@ -1,5 +1,5 @@
 import { CONFIG_PATH, DEFAULT_EXCLUDE } from '../gate/config.js';
-import { hookCommand } from '../hooks.js';
+import { hookCommand, sessionStartCommand } from '../hooks.js';
 
 /**
  * Qué escribe `sdlc init` en el repo (historia #13, RFC sdlc-repo-onboarding § CLI init).
@@ -95,6 +95,7 @@ export function mergeSettings(before: string | undefined): string {
   const hooks = asObject(obj.hooks);
   hooks.PreToolUse = [...withoutGate(hooks.PreToolUse), hookEntry(PRE_MATCHER, 'pre')];
   hooks.PostToolUse = [...withoutGate(hooks.PostToolUse), hookEntry(POST_MATCHER, 'post')];
+  hooks.SessionStart = [...withoutGate(hooks.SessionStart), SESSION_START_ENTRY];
   obj.hooks = hooks;
 
   const permissions = asObject(obj.permissions);
@@ -107,6 +108,14 @@ export function mergeSettings(before: string | undefined): string {
 function hookEntry(matcher: string, mode: 'pre' | 'post') {
   return { matcher, hooks: [{ type: 'command', command: hookCommand(mode) }] };
 }
+
+/**
+ * Sin matcher: corre en startup, resume, clear y compact. Con el digest al día es un GET
+ * y una verificación local. El timeout (segundos) acota lo que la sesión espera.
+ */
+const SESSION_START_ENTRY = {
+  hooks: [{ type: 'command', command: sessionStartCommand(), timeout: 30 }],
+};
 
 /** Las entradas de hooks que no son del gate quedan tal cual; las del gate se reemplazan. */
 function withoutGate(list: unknown): unknown[] {
