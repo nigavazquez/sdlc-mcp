@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -327,6 +327,35 @@ describe('have desconocido o digest viejo: contenido completo, nunca error (AC3)
       },
     });
     for (const s of body.data.skills) expect(s).not.toHaveProperty('markdown');
+  });
+
+  it('have vacío con el digest vigente: todo inline, sin error', async () => {
+    const { call, full, catalog } = await setup();
+    const bundle = await catalog.getRolePrompt('tech-lead', 'rfc-draft');
+    const { body, isError } = await call('get_role_prompt', {
+      role: 'tech-lead',
+      phase: 'rfc-draft',
+      catalog: { digest: full.digest, have: [] },
+    });
+    expect(isError).toBe(false);
+    expect(body.data).toEqual(bundle);
+  });
+
+  it('llamadas concurrentes: el manifest se arma una sola vez y todas responden el índice', async () => {
+    const catalog = await Catalog.load(CATALOG_ROOT);
+    const spy = vi.spyOn(catalog, 'getSkillDescription');
+    const source = catalogRefSourceFrom(catalog);
+    const sources = await Promise.all(Array.from({ length: 5 }, () => source()));
+    for (const s of sources) expect(s).toBe(sources[0]);
+    const skills = sources[0]!.manifest.entries.filter((e) => e.kind === 'skill').length;
+    expect(spy).toHaveBeenCalledTimes(skills); // una vez por skill, no por llamada
+
+    const { call, full } = await setup();
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => call('get_role_prompt', { role: 'tech-lead', phase: 'rfc-draft', catalog: full })),
+    );
+    for (const r of responses) expect(r.body).toEqual(responses[0]!.body);
+    expect(responses[0]!.body.data).toHaveProperty('read_first');
   });
 
   it('un rechazo sale tal cual aunque venga catalog', async () => {
