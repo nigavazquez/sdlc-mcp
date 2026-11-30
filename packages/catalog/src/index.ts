@@ -7,9 +7,16 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import type { PhaseId, RoleId } from '@sdlc/core';
 
+/**
+ * `summary`: una línea que describe la entrada en el índice del catálogo local
+ * (RFC optimizer-tokens, REQ-10). Opcional: si falta, se usa el H1 del archivo.
+ */
+const Summary = z.string().trim().min(1).optional();
+
 const PhaseEntry = z.object({
   path: z.string(),
   version: z.string(),
+  summary: Summary,
   skills: z.array(z.string()).default([]),
   templates: z.array(z.string()).default([]),
 });
@@ -17,12 +24,14 @@ const PhaseEntry = z.object({
 const RoleEntry = z.object({
   role_prompt: z.string(),
   version: z.string(),
+  summary: Summary,
   phases: z.record(PhaseEntry),
 });
 
 const SimpleEntry = z.object({
   path: z.string(),
   version: z.string(),
+  summary: Summary,
 });
 
 const ScenarioSkillMap = z
@@ -143,7 +152,41 @@ export interface ScenarioContext {
   initiative_type?: 'improvement' | 'feature' | 'refactor' | 'fix';
 }
 
+/** Esquema del manifest que sirve `GET /catalog/:digest` y guarda el CLI. */
+export const CATALOG_MANIFEST_SCHEMA = 'sdlc.catalog-manifest/v1';
+
+export type CatalogEntryKind = 'role' | 'phase' | 'skill' | 'template';
+
+export interface CatalogManifestEntry {
+  kind: CatalogEntryKind;
+  /** `role`, `role.phase`, id de skill o id de template. */
+  id: string;
+  version: string;
+  /** sha256 en hex (sin prefijo) de los bytes de `files[path]`. */
+  sha256: string;
+  /** Ruta relativa canónica: `roles/{role}/role.md`, `roles/{role}/phases/{phase}.md`, `skills/{id}.md`, `templates/{id}.md`. */
+  path: string;
+  /** El `summary` de `catalog.yaml`, o el H1 del archivo si no está definido. */
+  summary: string;
+}
+
+export interface CatalogManifest {
+  schema: typeof CATALOG_MANIFEST_SCHEMA;
+  /** `sha256:…`, el mismo que `contentDigest()`. */
+  digest: string;
+  version: string;
+  entries: CatalogManifestEntry[];
+}
+
+/** El catálogo entero como lo baja el CLI: manifest + contenido de cada archivo por `path`. */
+export interface CatalogSnapshot {
+  manifest: CatalogManifest;
+  files: Record<string, string>;
+}
+
 export class Catalog {
+  private snapshotPromise: Promise<CatalogSnapshot> | undefined;
+
   private constructor(
     private readonly index: CatalogIndex,
     private readonly rootDir: string,
@@ -236,6 +279,88 @@ export class Catalog {
       digest,
       sealed,
       message: `Catálogo ${version} sellado y sin drift.`,
+    };
+  }
+
+  /**
+   * El catálogo empaquetado para el sync del CLI: un manifest `sdlc.catalog-manifest/v1`
+   * con una entrada por rol, fase, skill y template, y el contenido crudo de cada archivo
+   * (frontmatter incluido) bajo su ruta canónica.
+   *
+   * Se arma una sola vez por proceso y queda en memoria: el catálogo no cambia mientras
+   * el server corre, y el digest que lo identifica tampoco.
+   */
+  snapshot(): Promise<CatalogSnapshot> {
+    this.snapshotPromise ??= this.buildSnapshot().catch((err: unknown) => {
+      this.snapshotPromise = undefined;
+      throw err;
+    });
+    return this.snapshotPromise;
+  }
+
+  private async buildSnapshot(): Promise<CatalogSnapshot> {
+    const sources: Array<{
+      kind: CatalogEntryKind;
+      id: string;
+      version: string;
+      source: string;
+      path: string;
+      summary?: string | undefined;
+    }> = [];
+    for (const [role, entry] of Object.entries(this.index.roles)) {
+      sources.push({
+        kind: 'role',
+        id: role,
+        version: entry.version,
+        source: entry.role_prompt,
+        path: `roles/${role}/role.md`,
+        summary: entry.summary,
+      });
+      for (const [phase, p] of Object.entries(entry.phases)) {
+        sources.push({
+          kind: 'phase',
+          id: `${role}.${phase}`,
+          version: p.version,
+          source: p.path,
+          path: `roles/${role}/phases/${phase}.md`,
+          summary: p.summary,
+        });
+      }
+    }
+    for (const [id, s] of Object.entries(this.index.skills)) {
+      sources.push({ kind: 'skill', id, version: s.version, source: s.path, path: `skills/${id}.md`, summary: s.summary });
+    }
+    for (const [id, t] of Object.entries(this.index.templates)) {
+      sources.push({ kind: 'template', id, version: t.version, source: t.path, path: `templates/${id}.md`, summary: t.summary });
+    }
+
+    const files: Record<string, string> = {};
+    const entries: CatalogManifestEntry[] = [];
+    for (const src of sources) {
+      const content = await readFile(join(this.rootDir, src.source), 'utf8');
+      const summary = src.summary ?? firstHeading(content);
+      if (!summary) {
+        throw new Error(`${src.source}: sin summary en catalog.yaml y sin título H1 del que tomarlo`);
+      }
+      files[src.path] = content;
+      entries.push({
+        kind: src.kind,
+        id: src.id,
+        version: src.version,
+        sha256: createHash('sha256').update(content, 'utf8').digest('hex'),
+        path: src.path,
+        summary,
+      });
+    }
+
+    return {
+      manifest: {
+        schema: CATALOG_MANIFEST_SCHEMA,
+        digest: await this.contentDigest(),
+        version: this.index.catalog_version,
+        entries,
+      },
+      files,
     };
   }
 
@@ -432,6 +557,13 @@ async function assertFrontmatter(index: CatalogIndex, root: string): Promise<voi
   if (problems.length > 0) {
     throw new Error(`Frontmatter del catálogo inconsistente con catalog.yaml:\n- ${problems.join('\n- ')}`);
   }
+}
+
+/** El texto del primer H1 (`# …`) del cuerpo, sin el frontmatter; `undefined` si no hay. */
+function firstHeading(raw: string): string | undefined {
+  const body = matter.test(raw) ? matter(raw).content : raw;
+  const match = /^#[ \t]+(.+?)[ \t#]*$/m.exec(body);
+  return match?.[1]?.trim() || undefined;
 }
 
 /**

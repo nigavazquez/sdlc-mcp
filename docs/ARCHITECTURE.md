@@ -458,6 +458,14 @@ tres de la mañana contra un transport MCP real requiere un cliente que haga el 
 el endpoint de debug alcanza con `curl`. Borrar el segundo por parecer redundante deja a los
 runbooks sin su verificación.
 
+Aparte de las tools, el server sirve el catálogo para el sync del CLI (RFC optimizer-tokens),
+con el mismo bearer que `/mcp` (401 sin uno válido):
+
+| Ruta | Respuesta |
+|---|---|
+| `GET /catalog/current` | `{ digest, version }`; el digest es el de `whoami.catalog_digest` |
+| `GET /catalog/:digest` | `{ manifest, files }`: manifest `sdlc.catalog-manifest/v1` con `{kind, id, version, sha256, path, summary}` por entrada y el contenido de cada archivo por `path`. 404 si el digest no es el vigente; con el vigente, `ETag` = digest y `Cache-Control: private, max-age=31536000, immutable` |
+
 **`/mcp` es stateless** (`src/http/mcp-transport.ts`): un transport y un `McpServer` efímeros por
 request, sin `Mcp-Session-Id`, con respuesta JSON y no SSE. `GET` y `DELETE /mcp` contestan 405.
 Encaja porque ninguna tool notifica ni streamea, y sobrevive a un reinicio sin que el cliente lo
