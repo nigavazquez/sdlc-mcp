@@ -103,6 +103,14 @@ trabajo.
 Los templates **no** llevan frontmatter: `getTemplate` devuelve el archivo crudo y se filtraría
 al artefacto. Su versión vive sólo en `catalog.yaml`.
 
+### `summary` en `catalog.yaml`
+
+Cada entrada (rol, fase, skill, template) acepta un `summary` opcional: una línea que describe
+la entrada en el manifest del catálogo local (`GET /catalog/:digest`, RFC optimizer-tokens). Si
+falta, se usa el título H1 del archivo (sin frontmatter). Definilo cuando el H1 no sirve como
+descripción, como en los templates, cuyo H1 es un placeholder (`# RFC: <Título técnico>`).
+Agregar o cambiar un `summary` cambia el digest: bumpeá `catalog_version` y reselá.
+
 ## Versionado
 
 Cada entrada (`role`, `phase`, `skill`, `template`) tiene su propio semver en `catalog.yaml`, y
@@ -132,6 +140,7 @@ pnpm --filter @sdlc/server test         # 5. la suite que cruza el catálogo con
 | `catalog-version.test.ts` | El sello no corresponde al contenido (tocaste algo y no reselaste) |
 | `catalog-tool-calls.test.ts` | Una llamada a tool narrada con un nombre, argumento o valor que no existe, o sin un obligatorio |
 | `required-sections-catalogo.test.ts` | `required_sections` de una fase distinto de lo que exige su validador |
+| `catalog-routes.test.ts` | Una entrada sin `summary` ni H1, o un manifest cuyo sha256 no coincide con el archivo servido |
 | `catalog.smoke.test.ts` | Contenido con referencias a una organización concreta: el catálogo es genérico |
 
 Lo que ninguno de esos puede medir —si una descripción hace trabajo, si un paso tiene criterio

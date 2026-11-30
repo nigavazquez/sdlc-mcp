@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.14.1
+catalog_version: 0.14.2
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.14.1
-  digest: sha256:900882cdcd19178a05c39ff6340e2e685e5c86187de173edcc267d9fa9b96743
+  sealed_version: 0.14.2
+  digest: sha256:f9413e2b4566299d04d0c90c876cbb677b34a646f9beb08222123ccd5eb539c7
 
 roles:
   product-manager:
@@ -170,18 +170,23 @@ templates:
   prd-template:
     path: templates/prd-template.md
     version: 0.1.0
+    summary: Esqueleto del PRD — problema, usuarios, métricas de éxito, requisitos, alcance y riesgos
   rfc-template:
     path: templates/rfc-template.md
     version: 0.2.0
+    summary: Esqueleto del RFC — contexto, diseño, alternativas, riesgos, rollout, rollback y observabilidad
   qa-plan-template:
     path: templates/qa-plan-template.md
     version: 0.1.0
+    summary: Esqueleto del plan de QA — criterios a validar, casos de prueba, performance y verdict
   breakdown-template:
     path: templates/breakdown-template.md
     version: 0.1.0
+    summary: Esqueleto del breakdown de un RFC — épica, historias y diagrama de dependencias
   change-note-template:
     path: templates/change-note-template.md
     version: 0.2.1
+    summary: Esqueleto de la nota de cambio de un fix o mejora — qué pasa, cómo lo sé, qué cambio y cómo se verifica
 
 scenario_skills:
   developer.implement:
