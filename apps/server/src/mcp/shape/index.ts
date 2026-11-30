@@ -17,6 +17,15 @@
  */
 
 export { withCommonInput, splitCommonInput, CommonInputShape, type CommonInput } from './common-input.js';
+export {
+  applyCatalogRefs,
+  catalogRefSourceFrom,
+  hasCatalogContent,
+  LOCAL_CATALOG_ROOT,
+  type CatalogRef,
+  type CatalogRefSource,
+  type RolePromptIndex,
+} from './catalog-refs.js';
 
 type Data = Record<string, unknown>;
 
@@ -60,7 +69,7 @@ const COMPACT: Record<string, ToolProjection> = {
         idempotent: data.idempotent,
         // El hook PostToolUse del CLI lee el lease de acá: el compacto lo conserva siempre.
         gate_lease: data.gate_lease,
-        // Hasta la historia del índice viajan completas; ahí pasan a refs del catálogo.
+        // Ya resueltas a refs por catalog-refs (server.ts) si el cliente declaró el catálogo.
         skills: data.skills,
       });
     },

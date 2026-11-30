@@ -521,6 +521,17 @@ export class Catalog {
     return { id, version: entry.version, markdown: doc.content };
   }
 
+  /**
+   * La `description` del frontmatter de una skill: cuándo aplica. Es el `when` de la
+   * skill en el índice de `get_role_prompt` (RFC optimizer-tokens, REQ-10).
+   */
+  async getSkillDescription(id: string): Promise<string> {
+    const entry = this.index.skills[id];
+    if (!entry) throw new Error(`Unknown skill: ${id}`);
+    const description = (await this.readDoc(entry.path)).frontmatter.description;
+    return typeof description === 'string' ? description.trim() : '';
+  }
+
   async getTemplate(id: string): Promise<{ id: string; content: string }> {
     const entry = this.index.templates[id];
     if (!entry) throw new Error(`Unknown template: ${id}`);

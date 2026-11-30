@@ -18,7 +18,7 @@ import {
 } from './oauth/index.js';
 import { buildToolRegistry } from './mcp/tools/index.js';
 import { describeTools } from './mcp/server.js';
-import { verbosePolicyFrom } from './mcp/shape/index.js';
+import { catalogRefSourceFrom, verbosePolicyFrom } from './mcp/shape/index.js';
 import { createFlowStore } from './state/index.js';
 import { createSecretResolver } from './secrets/index.js';
 import { createIntegrationConfigStore } from './integrations/index.js';
@@ -277,6 +277,7 @@ async function main() {
     registry,
     authenticate,
     verboseWorkspace: verbosePolicyFrom(config.verboseResponses),
+    catalogRefs: catalogRefSourceFrom(catalog),
   });
 
   // Sync del catálogo local del CLI (RFC optimizer-tokens), con el mismo bearer que /mcp.
