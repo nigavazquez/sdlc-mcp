@@ -40,6 +40,7 @@ import { makeSubmitReviewOutcomeTool } from './submit-review-outcome.js';
 import { makeAbortFlowTool } from './abort-flow.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { SignoffLogger } from './self-signoff.js';
+import { splitCommonInput, withCommonInput } from '../shape/common-input.js';
 
 export interface ToolDef<
   Shape extends z.ZodRawShape = z.ZodRawShape,
@@ -138,9 +139,22 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeSubmitReviewOutcomeTool(store, pullRequestProvider, { taskSystemProvider, signoff }) as unknown as ToolDef,
     makeAbortFlowTool(store) as unknown as ToolDef,
   ];
-  const byName = new Map(tools.map((t) => [t.name, t]));
+  const all = tools.map(withCommonTool);
+  const byName = new Map(all.map((t) => [t.name, t]));
   return {
-    list: () => tools,
+    list: () => all,
     get: (name) => byName.get(name),
+  };
+}
+
+/**
+ * Todas las tools aceptan el input común (`verbose`, `catalog`; RFC optimizer-tokens).
+ * El handler lo recibe ya separado: lo usa el borde MCP, no la lógica de la tool.
+ */
+function withCommonTool(tool: ToolDef): ToolDef {
+  return {
+    ...tool,
+    inputSchema: withCommonInput(tool.inputSchema) as unknown as ToolDef['inputSchema'],
+    handler: (input, ctx) => tool.handler(splitCommonInput(input).rest as typeof input, ctx),
   };
 }

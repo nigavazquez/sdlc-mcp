@@ -14,6 +14,11 @@ export interface FlowClosure {
   merged: number;
 }
 
+/** Stories vivas que todavía no están merged (ver la condición 1 de closeFlowIfSettled). */
+export function countPending(stories: ReadonlyArray<{ status: string }>): number {
+  return stories.filter((s) => s.status !== 'merged' && s.status !== 'discarded').length;
+}
+
 /**
  * Re-evalúa el cierre del flow y lo cierra si ya no queda trabajo vivo.
  *
@@ -50,7 +55,7 @@ export interface FlowClosure {
  */
 export async function closeFlowIfSettled(store: FlowStore, flow: Flow): Promise<FlowClosure> {
   const stories = await store.listStoriesByFlow(flow.flow_id);
-  const pending = stories.filter((s) => s.status !== 'merged' && s.status !== 'discarded').length;
+  const pending = countPending(stories);
   const merged = stories.filter((s) => s.status === 'merged').length;
 
   const cierra =

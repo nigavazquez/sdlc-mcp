@@ -5,12 +5,11 @@ import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { Catalog } from '@sdlc/catalog';
-import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { loadConfig } from './config.js';
 import { buildHealth } from './http/health.js';
 import { approvalPolicyFrom } from './approvals/policy.js';
 import { registerApprovalRoutes } from './approvals/routes.js';
-import { AuthError, createOAuthBearerAuth } from './auth/oauth-bearer.js';
+import { createOAuthBearerAuth } from './auth/oauth-bearer.js';
 import {
   OidcIdentityProvider,
   createDirectoryStore,
@@ -19,6 +18,7 @@ import {
 } from './oauth/index.js';
 import { buildToolRegistry } from './mcp/tools/index.js';
 import { describeTools } from './mcp/server.js';
+import { verbosePolicyFrom } from './mcp/shape/index.js';
 import { createFlowStore } from './state/index.js';
 import { createSecretResolver } from './secrets/index.js';
 import { createIntegrationConfigStore } from './integrations/index.js';
@@ -27,7 +27,7 @@ import type { IntegrationConfigAdmin, IntegrationConfigStore } from './integrati
 import { createAdminStore } from './admin/index.js';
 import { registerAdminRoutes } from './admin/routes.js';
 import { registerRateLimit, resolveRateLimitConfig } from './http/rate-limit.js';
-import { registerMcpTransport } from './http/mcp-transport.js';
+import { registerDebugToolRoute, registerMcpTransport } from './http/mcp-transport.js';
 import { registerCatalogRoutes } from './http/catalog-routes.js';
 import { registerGateRoutes } from './gate/routes.js';
 import { instrumentRegistry, resolveTelemetryConfig, startTelemetry } from './telemetry/tracing.js';
@@ -119,6 +119,7 @@ async function main() {
   app.log.info({ enabled: config.gateApiEnabled, kind: gateStoreHandle.kind }, 'gate configured');
   app.log.info({ workspaces: config.approvalsRequired }, 'phase approvals required');
   app.log.info({ workspaces: config.backlogApprovalRequired }, 'backlog approval required');
+  app.log.info({ workspaces: config.verboseResponses }, 'verbose MCP responses');
   const taskSystemProvider = new ConfigBackedTaskSystemProvider({
     configStore: integrationConfig.store,
     inMemory: new InMemoryTaskSystemAdapter(),
@@ -272,7 +273,11 @@ async function main() {
   }));
 
   // El transport MCP de verdad: lo que un cliente estándar usa (Claude Code, Desktop).
-  registerMcpTransport(app, { registry, authenticate });
+  registerMcpTransport(app, {
+    registry,
+    authenticate,
+    verboseWorkspace: verbosePolicyFrom(config.verboseResponses),
+  });
 
   // Sync del catálogo local del CLI (RFC optimizer-tokens), con el mismo bearer que /mcp.
   registerCatalogRoutes(app, { catalog, authenticate });
@@ -283,35 +288,8 @@ async function main() {
     registerGateRoutes(app, { authenticate, gateStore: gateStoreHandle.store, flowStore: storeHandle.store });
   }
 
-  // Superficie de debug: un tool call con curl, sin handshake ni JSON-RPC. Es lo que usan
-  // los runbooks para verificar un deploy. No es un duplicado de `/mcp`: ver ARCHITECTURE.
-  app.post('/mcp/tools/:name', async (req, reply) => {
-    let ctx: TenantCtx;
-    try {
-      ctx = await authenticate(req);
-    } catch (err) {
-      if (err instanceof AuthError) {
-        if (err.wwwAuthenticate) reply.header('www-authenticate', err.wwwAuthenticate);
-        return reply.code(err.status).send({ ok: false, error: err.message });
-      }
-      throw err;
-    }
-
-    const { name } = req.params as { name: string };
-    const tool = registry.get(name);
-    if (!tool) {
-      return reply.code(404).send({ ok: false, error: `Unknown tool: ${name}` });
-    }
-
-    const parsed = tool.inputSchema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      return reply
-        .code(400)
-        .send({ ok: false, error: 'Invalid input', issues: parsed.error.issues });
-    }
-
-    return tool.handler(parsed.data, ctx);
-  });
+  // Superficie de debug: un tool call con curl (resultado crudo del handler).
+  registerDebugToolRoute(app, { registry, authenticate });
 
   app.get('/mcp/tools', async () => ({ tools: describeTools(registry) }));
 
