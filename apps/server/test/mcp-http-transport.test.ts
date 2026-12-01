@@ -43,7 +43,7 @@ function bearer(sub: string, overrides: Record<string, unknown> = {}) {
   return `Bearer ${token}`;
 }
 
-async function makeApp(opts: { rateLimit?: boolean } = {}): Promise<FastifyInstance> {
+async function makeApp(opts: { rateLimit?: boolean; sockets?: unknown[] } = {}): Promise<FastifyInstance> {
   const catalog = await Catalog.load(CATALOG_ROOT);
   const registry = buildToolRegistry({
     catalog,
@@ -58,6 +58,7 @@ async function makeApp(opts: { rateLimit?: boolean } = {}): Promise<FastifyInsta
     { resolve: async () => 'x' },
   );
   const app = Fastify();
+  if (opts.sockets) app.addHook('onRequest', async (req) => void opts.sockets!.push(req.raw.socket));
   if (opts.rateLimit) registerRateLimit(app, { config: resolveRateLimitConfig({}) });
   registerMcpTransport(app, { registry, authenticate });
   await app.ready();
@@ -214,11 +215,14 @@ describe('POST /mcp — Streamable HTTP, stateless', () => {
   // responder. El socket simulado de `inject` no lo tiene: sin el arreglo explota como
   // unhandled error y vitest sale con 1 aunque todos los tests pasen (#198).
   it('tolera el socket simulado de inject: sin destroySoon, el timer de drenaje no revienta', async () => {
-    const app = await makeApp();
+    const sockets: { destroySoon?: unknown }[] = [];
+    const app = await makeApp({ sockets });
     const res = await rpc(app, 'tools/list', {}, bearer('ana@example.com'));
     expect(res.statusCode).toBe(200);
 
-    await new Promise((r) => setTimeout(r, 700));
+    // El timer de 500 ms lo dispara hono contra este socket: alcanza con que tenga destroySoon.
+    expect(sockets).toHaveLength(1);
+    expect(typeof sockets[0]!.destroySoon).toBe('function');
   });
 
   // El transport escribe sobre la respuesta cruda: lo que otros hooks dejaron con

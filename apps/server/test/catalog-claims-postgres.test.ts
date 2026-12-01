@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import net from 'node:net';
 import postgres from 'postgres';
 import { InMemoryCatalogClaims, PostgresCatalogClaims, createCatalogClaims } from '../src/mcp/shape/index.js';
 
@@ -42,14 +43,36 @@ describe('PostgresCatalogClaims con la base caída', () => {
 });
 
 describe('PostgresCatalogClaims sin Postgres que responda', () => {
-  it('load() se rinde antes de 10 s, loguea y el store sigue en memoria', async () => {
+  const sockets = new Set<net.Socket>();
+  let server: net.Server;
+  let port: number;
+
+  beforeAll(async () => {
+    // Acepta la conexión TCP y nunca contesta: el cliente queda colgado hasta el connect_timeout.
+    server = net.createServer((s) => {
+      sockets.add(s);
+      s.on('error', () => {});
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    port = (server.address() as net.AddressInfo).port;
+  });
+  afterAll(async () => {
+    for (const s of sockets) s.destroy();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  it('load() se rinde en menos de 3 s, loguea y el store sigue en memoria', async () => {
     const logger = { warn: vi.fn() };
-    // IP no ruteable: la conexión no se rechaza, queda colgada hasta el connect_timeout.
-    const claims = new PostgresCatalogClaims({ databaseUrl: 'postgres://u:p@10.255.255.1:5432/db', logger });
+    const claims = new PostgresCatalogClaims({
+      databaseUrl: `postgres://u:p@127.0.0.1:${port}/db`,
+      logger,
+      connectTimeoutSeconds: 1,
+    });
     const t0 = Date.now();
     expect(await claims.load()).toBe(0);
-    expect(Date.now() - t0).toBeLessThan(10_000);
+    expect(Date.now() - t0).toBeLessThan(3_000);
     expect(logger.warn).toHaveBeenCalledTimes(1);
+    // put() y close() también pueden esperar el connect_timeout (persist y end).
     claims.put(owner, declared);
     expect(claims.get(owner)).toEqual(declared);
     await claims.close();
