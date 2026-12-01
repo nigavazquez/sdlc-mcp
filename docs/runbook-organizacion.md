@@ -82,7 +82,7 @@ de `ADMIN_EMAILS`. Los groups no se crean desde el panel: si los necesitás, pas
    en kebab-case (`backend`) y *Nombre* (`Backend`), botón *Crear*. Repetilo para
    `frontend` y `app`.
 2. **Groups.** El panel no crea ni asigna groups. Como sólo agrupan, en el camino B podés
-   prescindir de ellos; si los querés, hace falta el camino C.
+   prescindir de ellos; si los querés, pasá `--config` a `server init` o usá el camino C.
 3. **Integración de cada workspace.** Entrá al workspace, pestaña *Integración*, sección
    *Upsert integración*: pegá el JSON y *Guardar*. Para `backend`:
 
