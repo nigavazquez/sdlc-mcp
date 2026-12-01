@@ -126,7 +126,7 @@ describe('GET /catalog/:digest', () => {
         'summary',
         'version',
       ]);
-      expect(['role', 'phase', 'skill', 'template']).toContain(entry.kind);
+      expect(['role', 'phase', 'skill', 'template', 'agent']).toContain(entry.kind);
       expect(entry.id).not.toBe('');
       expect(entry.version).toMatch(/^\d+\.\d+\.\d+$/);
       expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/);

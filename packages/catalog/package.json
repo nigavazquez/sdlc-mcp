@@ -17,7 +17,8 @@
     "catalog.yaml",
     "roles",
     "skills",
-    "templates"
+    "templates",
+    "agents"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

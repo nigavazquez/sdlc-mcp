@@ -34,6 +34,13 @@ const SimpleEntry = z.object({
   summary: Summary,
 });
 
+/**
+ * Subagente de Claude Code que viaja con el catálogo (`agents/{id}.md`). El frontmatter del
+ * archivo es el de un subagente (`name`, `description`, `model`, `tools`…) más `sdlc_agent`
+ * y `sdlc_version`, que tienen que coincidir con la clave y la `version` de acá.
+ */
+const AgentEntry = SimpleEntry;
+
 const ScenarioSkillMap = z
   .object({
     architecture_mode: z
@@ -90,6 +97,8 @@ const CatalogIndex = z.object({
   roles: z.record(RoleEntry),
   skills: z.record(SimpleEntry).default({}),
   templates: z.record(SimpleEntry).default({}),
+  /** Opcional: un catálogo sin `agents` sigue funcionando igual. */
+  agents: z.record(AgentEntry).default({}),
   scenario_skills: z.record(ScenarioSkillMap).default({}),
 });
 export type CatalogIndex = z.infer<typeof CatalogIndex>;
@@ -155,7 +164,7 @@ export interface ScenarioContext {
 /** Esquema del manifest que sirve `GET /catalog/:digest` y guarda el CLI. */
 export const CATALOG_MANIFEST_SCHEMA = 'sdlc.catalog-manifest/v1';
 
-export type CatalogEntryKind = 'role' | 'phase' | 'skill' | 'template';
+export type CatalogEntryKind = 'role' | 'phase' | 'skill' | 'template' | 'agent';
 
 export interface CatalogManifestEntry {
   kind: CatalogEntryKind;
@@ -166,7 +175,7 @@ export interface CatalogManifestEntry {
   sha256: string;
   /**
    * Ruta relativa canónica: `roles/{role}/role.md`, `roles/{role}/phases/{phase}.md`,
-   * `skills/{id}.md` o `templates/{id}.md`.
+   * `skills/{id}.md`, `templates/{id}.md` o `agents/{id}.md`.
    */
   path: string;
   /** El `summary` de `catalog.yaml`, o el H1 del archivo si no está definido. */
@@ -352,6 +361,16 @@ export class Catalog {
         summary: t.summary,
       });
     }
+    for (const [id, a] of Object.entries(this.index.agents)) {
+      sources.push({
+        kind: 'agent',
+        id,
+        version: a.version,
+        source: a.path,
+        path: `agents/${id}.md`,
+        summary: a.summary,
+      });
+    }
 
     const files: Record<string, string> = {};
     const entries: CatalogManifestEntry[] = [];
@@ -394,6 +413,7 @@ export class Catalog {
     }
     for (const skill of Object.values(this.index.skills)) paths.add(skill.path);
     for (const tpl of Object.values(this.index.templates)) paths.add(tpl.path);
+    for (const agent of Object.values(this.index.agents)) paths.add(agent.path);
     return [...paths].sort();
   }
 
@@ -569,6 +589,23 @@ async function assertFrontmatter(index: CatalogIndex, root: string): Promise<voi
   }
 
   const problems: string[] = [];
+  for (const [id, agent] of Object.entries(index.agents)) {
+    const raw = await readFile(join(root, agent.path), 'utf8');
+    if (!matter.test(raw)) {
+      problems.push(`${agent.path}: no tiene frontmatter`);
+      continue;
+    }
+    const fm = matter(raw).data as Record<string, unknown>;
+    if (fm.sdlc_agent !== id) {
+      problems.push(`${agent.path}: sdlc_agent "${String(fm.sdlc_agent)}" no es la clave que lo indexa, "${id}"`);
+    }
+    if (String(fm.sdlc_version) !== agent.version) {
+      problems.push(`${agent.path}: sdlc_version ${String(fm.sdlc_version)} no coincide con catalog.yaml, ${agent.version}`);
+    }
+    if (typeof fm.description !== 'string' || !fm.description.trim()) {
+      problems.push(`${agent.path}: falta description`);
+    }
+  }
   for (const doc of docs) {
     const raw = await readFile(join(root, doc.path), 'utf8');
     if (!matter.test(raw)) {

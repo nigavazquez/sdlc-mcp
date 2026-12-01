@@ -195,3 +195,56 @@ describe('whoami expone contra qué catálogo corre el server', () => {
     expect(res.data.catalog_digest).toBeNull();
   });
 });
+
+describe('agentes del catálogo (subagentes de Claude Code)', () => {
+  const agentMd = (extra = '') =>
+    `---\nname: ag-x\ndescription: Cuándo usar el agente.\nmodel: haiku\nsdlc_agent: ag-x\nsdlc_version: 1.0.0\n---\n\nAgente.${extra}\n`;
+
+  function conAgente(): string {
+    const root = makeFixture();
+    const path = join(root, 'catalog.yaml');
+    writeFileSync(
+      path,
+      `${readFileSync(path, 'utf8')}agents:\n  ag-x:\n    path: agents/ag-x.md\n    version: 1.0.0\n    summary: Agente de prueba\n`,
+    );
+    write(root, 'agents/ag-x.md', agentMd());
+    return root;
+  }
+
+  it('el catálogo bundleado trae los 5 subagentes del flow en el snapshot', async () => {
+    const snap = await (await Catalog.load(CATALOG_ROOT)).snapshot();
+    const ids = snap.manifest.entries
+      .filter((e) => e.kind === 'agent')
+      .map((e) => e.id)
+      .sort();
+    expect(ids).toEqual([
+      'sdlc-explorer',
+      'sdlc-story-dev',
+      'sdlc-story-qa',
+      'sdlc-story-review',
+      'sdlc-validator',
+    ]);
+    expect(snap.files['agents/sdlc-story-dev.md']).toContain('sdlc_agent: sdlc-story-dev');
+  });
+
+  it('un catálogo sin agents sigue funcionando', async () => {
+    const catalog = await Catalog.load(makeFixture());
+    const bundle = await catalog.getRolePrompt('product-manager' as never, 'prd-draft' as never);
+    expect(bundle.system_prompt).toContain('Fase.');
+    expect((await catalog.verifySeal()).status).toBe('unsealed');
+  });
+
+  it('editar un agente sin subir catalog_version es drift', async () => {
+    const root = conAgente();
+    seal(root, '1.0.0', await (await Catalog.load(root)).contentDigest());
+    write(root, 'agents/ag-x.md', agentMd(' Editado.'));
+    const check = await (await Catalog.load(root)).verifySeal();
+    expect(check.status).toBe('drift');
+  });
+
+  it('un agente cuyo sdlc_agent no coincide con la clave no carga', async () => {
+    const root = conAgente();
+    write(root, 'agents/ag-x.md', agentMd().replace('sdlc_agent: ag-x', 'sdlc_agent: otro'));
+    await expect(Catalog.load(root)).rejects.toThrow(/sdlc_agent/);
+  });
+});
