@@ -11,6 +11,8 @@ import { runDoctor, type DoctorDeps } from '../src/doctor/doctor.js';
 import { dryRunGate } from '../src/doctor/dry-run.js';
 import type { SettingsSource } from '../src/doctor/settings-audit.js';
 import { runInit } from '../src/init/init.js';
+import { installCatalog, parseManifest, writeCurrent } from '../src/catalog/store.js';
+import { SAMPLE_FILES, snapshotOf } from './helpers/catalog-server.js';
 
 // Historia #14 (épica #5). Seams: `runDoctor` sobre un repo instalado con `runInit` y el
 // gate real (bundle), contra un server HTTP falso; y `dryRunGate` sobre el bundle.
@@ -34,6 +36,9 @@ let repo: string;
 let home: string;
 let xdg: string;
 let sources: SettingsSource[];
+let localDigest: string;
+/** Lo que responde `GET /catalog/current` en los tests (por defecto, el digest local). */
+let catalogCurrent: () => Promise<Response>;
 
 beforeEach(async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-doctor-')));
@@ -64,6 +69,12 @@ beforeEach(async () => {
     flags: { server: serverUrl, workspace: 'demo', exclude: [], yes: true },
     env: { XDG_CONFIG_HOME: xdg },
   });
+  const snap = snapshotOf(SAMPLE_FILES, '0.16.0');
+  const manifest = parseManifest(snap.manifest)!;
+  installCatalog(home, manifest, snap.files, new Date());
+  writeCurrent(home, manifest.digest);
+  localDigest = manifest.digest;
+  catalogCurrent = async () => Response.json({ digest: localDigest, version: '0.16.0' });
   sources = [
     { label: 'usuario', path: join(home, '.claude', 'settings.json') },
     { label: 'proyecto', path: join(repo, '.claude', 'settings.json') },
@@ -81,6 +92,12 @@ function deps(extra: Partial<DoctorDeps> = {}): DoctorDeps & { lines: string[] }
     listWorkspaces: async () => ['demo'],
     env: { XDG_CONFIG_HOME: xdg },
     sources,
+    home,
+    fetch: async (url) => {
+      expect(String(url)).toBe(`${serverUrl}/catalog/current`);
+      return catalogCurrent();
+    },
+    claudeVersion: () => '2.1.326 (Claude Code)\n',
     lines,
     ...extra,
   };
@@ -100,6 +117,9 @@ describe('sdlc doctor', () => {
         'token',
         'membresía',
         'settings que anulan el gate',
+        'hooks del catálogo',
+        'catálogo local',
+        'Claude Code',
       ]),
     );
     expect(out.checks.filter((c) => !c.ok)).toEqual([]);
@@ -161,6 +181,89 @@ describe('sdlc doctor', () => {
   it('con node < 20 falla', async () => {
     const out = await runDoctor(deps({ nodeVersion: '18.19.0' }));
     expect(out.checks.find((c) => c.name === 'node')?.ok).toBe(false);
+  });
+});
+
+describe('sdlc doctor: catálogo local (historia #110, AC3)', () => {
+  const check = (out: Awaited<ReturnType<typeof runDoctor>>, name: string) =>
+    out.checks.find((c) => c.name === name)!;
+
+  it('sin los hooks del catálogo lo avisa (no falla: sin catálogo sólo se gasta más)', async () => {
+    const path = join(repo, '.claude/settings.json');
+    const settings = JSON.parse(readFileSync(path, 'utf8'));
+    delete settings.hooks.SessionStart;
+    settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(
+      (e: { matcher: string }) => e.matcher !== 'mcp__sdlc__.*',
+    );
+    writeFileSync(path, JSON.stringify(settings));
+    const d = deps();
+    const out = await runDoctor(d);
+    expect(check(out, 'hooks del catálogo')).toMatchObject({
+      ok: false,
+      advisory: true,
+      detail: expect.stringMatching(/SessionStart.*PreToolUse mcp__sdlc__\.\*.*sdlc init/),
+    });
+    expect(check(out, 'hooks')?.ok).toBe(true);
+    expect(out.exitCode).toBe(0);
+    expect(d.lines).toContainEqual(expect.stringMatching(/^! hooks del catálogo: faltan/));
+  });
+
+  it('falta sólo el PreToolUse: lo nombra', async () => {
+    const path = join(repo, '.claude/settings.json');
+    const settings = JSON.parse(readFileSync(path, 'utf8'));
+    settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(
+      (e: { matcher: string }) => e.matcher !== 'mcp__sdlc__.*',
+    );
+    writeFileSync(path, JSON.stringify(settings));
+    const detail = check(await runDoctor(deps()), 'hooks del catálogo').detail;
+    expect(detail).toMatch(/PreToolUse/);
+    expect(detail).not.toMatch(/SessionStart/);
+  });
+
+  it('un digest local distinto del vigente se avisa con el próximo paso', async () => {
+    catalogCurrent = async () =>
+      Response.json({ digest: `sha256:${'a'.repeat(64)}`, version: '0.17.0' });
+    const out = await runDoctor(deps());
+    expect(check(out, 'catálogo local')).toMatchObject({
+      ok: false,
+      advisory: true,
+      detail: expect.stringMatching(/vigente es sha256:aaaa.*sdlc catalog sync/),
+    });
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('igual al vigente informa versión y archivos verificados', async () => {
+    expect(check(await runDoctor(deps()), 'catálogo local')).toMatchObject({
+      ok: true,
+      detail: expect.stringMatching(/0\.16\.0, 4\/4 archivos verificados, igual al vigente/),
+    });
+  });
+
+  it.each([
+    ['sin red', async () => Promise.reject(new TypeError('fetch failed')), /no respondió/],
+    ['server anterior', async () => new Response('{}', { status: 404 }), /no expone \/catalog/],
+  ])('%s: avisa que no pudo comparar y no falla', async (_c, res, re) => {
+    catalogCurrent = res as () => Promise<Response>;
+    const out = await runDoctor(deps());
+    expect(check(out, 'catálogo local')).toMatchObject({ ok: false, advisory: true });
+    expect(check(out, 'catálogo local').detail).toMatch(re);
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('sin catálogo local lo dice y propone sdlc catalog sync', async () => {
+    const out = await runDoctor(deps({ home: join(home, 'vacio') }));
+    expect(check(out, 'catálogo local').detail).toMatch(/no hay catálogo local.*sdlc catalog sync/);
+  });
+
+  it.each([
+    ['2.1.300 (Claude Code)', false, /se probó desde 2\.1\.326/],
+    ['2.2.0 (Claude Code)', true, /2\.2\.0: el hook PreToolUse puede declarar/],
+    [undefined, false, /no se pudo leer `claude --version`/],
+  ])('Claude Code %s → ok=%s', async (version, ok, re) => {
+    const out = await runDoctor(deps({ claudeVersion: () => version }));
+    expect(check(out, 'Claude Code')).toMatchObject({ ok, advisory: true });
+    expect(check(out, 'Claude Code').detail).toMatch(re);
+    expect(out.exitCode).toBe(0);
   });
 });
 

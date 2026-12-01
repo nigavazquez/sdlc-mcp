@@ -28,7 +28,8 @@ Comandos:
   doctor                 Diagnostica el repo habilitado y prueba el gate
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
-  uninstall [--yes]      Quita el gate de este repo
+  uninstall [--yes] [--only catalog]
+                         Quita el gate de este repo (con --only catalog, sólo los hooks del catálogo)
   catalog sync [--force] [--server URL]
                          Baja y verifica el catálogo local (~/.@nigav-sdlc-mcp/catalog)
   server init            Crea y levanta una instancia del server (docker compose)
@@ -105,7 +106,14 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (command === 'uninstall') {
+    const only = flag(args, '--only');
+    // `--only` sin valor no puede caer en la desinstalación completa.
+    if (args.includes('--only') && only !== 'catalog') {
+      process.stderr.write(`--only acepta sólo "catalog" (dio ${JSON.stringify(only)})\n`);
+      return 2;
+    }
     const { applied } = await runUninstall({
+      ...(only === 'catalog' ? { only } : {}),
       cwd: process.cwd(),
       confirm: async (q) =>
         args.includes('--yes') || /^(s|si|sí|y|yes)$/i.test((await ask(`${q} (s/N) `)).trim()),

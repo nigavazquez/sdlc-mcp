@@ -1,75 +1,20 @@
 import { readFileSync } from 'node:fs';
-import { readConfig } from './config.js';
-import { decidePre, type PreToolUseEvent } from './decide.js';
-import { gitTree } from './git.js';
-import { resolveLease } from './lease.js';
-import { denyOutput } from './output.js';
-import { handlePost, type PostToolUseEvent } from './post.js';
-import { repoId } from './remote.js';
-import { httpGateServer } from './server.js';
-import { SDLC_VERSION } from '../version.js';
-import { runSessionStart } from '../catalog/session-start.js';
+import { preSdlcOutput } from '../catalog/pre-sdlc.js';
 
 /**
- * Punto de entrada del gate (`node sdlc-gate.mjs pre|post`).
- *
- * - `pre`: decisiones locales (protegidos, exclusiones, ubicación) y, si hace falta,
- *   el lease validado contra el server.
- * - `post`: guarda el lease que devolvió `claim_story`.
- *
- * - `session-start`: sincroniza el catálogo local (historia #109). No decide nada y nunca
- *   falla: sin red avisa y la sesión arranca igual.
- *
- * Cualquier error de `pre`/`post` termina en deny.
+ * Punto de entrada de `sdlc-gate.mjs`. El modo `pre-sdlc` (historia #110) corre en cada
+ * llamada a una tool `mcp__sdlc__*` con un presupuesto de 30 ms, casi todo arranque de
+ * node: se despacha acá, antes de evaluar el gate de commits. El resto de los modos se
+ * carga con `import()`, que esbuild deja en el mismo bundle pero evalúa recién al usarlo.
  */
-async function main(): Promise<string> {
-  const mode = process.argv[2];
-  // `doctor` pregunta la versión del gate instalado.
-  if (mode === '--version') return `${SDLC_VERSION}\n`;
-  if (mode !== 'pre' && mode !== 'post') {
-    throw new Error(`modo desconocido: ${String(mode)}`);
-  }
-  const event: unknown = JSON.parse(readFileSync(0, 'utf8'));
-  if (typeof event !== 'object' || event === null) {
-    throw new Error('el evento del hook no es un objeto');
-  }
-  const projectDir = process.env.CLAUDE_PROJECT_DIR;
-  if (!projectDir) throw new Error('falta CLAUDE_PROJECT_DIR');
-
-  if (mode === 'post') {
-    handlePost(event as PostToolUseEvent, projectDir);
-    return '';
-  }
-
-  const config = readConfig(projectDir);
-  const decision = decidePre(event as PreToolUseEvent, projectDir, config);
-  if (decision.decision === 'allow') return '';
-  if (decision.decision === 'deny') return denyOutput(decision.reason, decision.next);
-
-  const project = gitTree(projectDir);
-  if (!project) throw new Error('el proyecto no es un repo git');
-  const outcome = await resolveLease(decision, {
-    server: httpGateServer(config.server_url),
-    config,
-    repo: repoId(project.mainRoot),
-  });
-  return outcome.allow ? '' : denyOutput(outcome.reason, outcome.next);
-}
-
-async function sessionStart(): Promise<string> {
-  const projectDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+if (process.argv[2] === 'pre-sdlc') {
+  let raw = '';
   try {
-    return await runSessionStart({ projectDir });
-  } catch (err) {
-    return JSON.stringify({ systemMessage: `sdlc: el hook SessionStart falló (${String(err)})` });
+    raw = readFileSync(0, 'utf8');
+  } catch {
+    // Sin stdin: sin salida, la tool corre con su input original.
   }
+  process.stdout.write(preSdlcOutput(raw));
+} else {
+  await import('./run.js');
 }
-
-(process.argv[2] === 'session-start'
-  ? sessionStart()
-  : main().catch((err: unknown) => {
-      // Un error no pasa en silencio: deny con el motivo, y en debug también a stderr.
-      if (process.env.SDLC_GATE_DEBUG === '1') process.stderr.write(`${String(err)}\n`);
-      return denyOutput('error interno del gate', 'corré `sdlc doctor`');
-    })
-).then((out) => process.stdout.write(out));

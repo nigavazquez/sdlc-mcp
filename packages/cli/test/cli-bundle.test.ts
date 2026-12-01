@@ -34,4 +34,17 @@ describe('ejecutable sdlc', () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/^sdlc: /);
   });
+
+  it.each([[['--only']], [['--only', 'gate']]])(
+    'uninstall %j sale con 2 sin caer en la desinstalación completa',
+    (extra) => {
+      const cwd = mkdtempSync(join(tmpdir(), 'sdlc-un-'));
+      const r = spawnSync(process.execPath, [cli, 'uninstall', ...extra, '--yes'], {
+        encoding: 'utf8',
+        cwd,
+      });
+      expect(r.status).toBe(2);
+      expect(r.stderr).toMatch(/--only acepta sólo "catalog"/);
+    },
+  );
 });

@@ -17,9 +17,9 @@ npx @nigav/sdlc init
 |---|---|
 | `login [--server URL]` | Inicia sesión en el server (OAuth en el navegador). |
 | `init` | Habilita el gate en el repo: pregunta workspace y exclusiones, muestra el diff de lo que va a escribir y pide confirmación. Termina corriendo `doctor`. Sin preguntas: `--server URL --workspace W --exclude a,b --yes`. |
-| `doctor` | Diagnostica la instalación (archivos, hooks, sesión, workspace) y simula decisiones del gate. |
+| `doctor` | Diagnostica la instalación (archivos, hooks, sesión, workspace) y simula decisiones del gate. Del catálogo local avisa (`!`, sin fallar) si faltan sus hooks, si el digest local no es el vigente (`GET /catalog/current`, timeout de 3 s; sin red sólo lo dice) y si `claude --version` es anterior a 2.1.326, la primera versión en la que se comprobó que `updatedInput` llega a las tools MCP. |
 | `bypass --reason "…" [--ttl 30m]` | Permiso de emergencia sin historia, por ejemplo con el server caído. Sólo desde una terminal con una persona del otro lado: pide confirmación tipeada y el server lo registra. |
-| `uninstall [--yes]` | Saca el gate del repo. |
+| `uninstall [--yes] [--only catalog]` | Saca el gate del repo. Con `--only catalog` quita sólo los hooks del catálogo (`SessionStart` y `mcp__sdlc__.*`) de `.claude/settings.json`: el gate queda y el server vuelve a mandar el contenido completo. `sdlc init` los reinstala. |
 | `catalog sync [--force] [--server URL]` | Baja el catálogo vigente del server (roles, fases, skills, templates) a `~/.@nigav-sdlc-mcp/catalog/{digest}/`, verifica el sha256 de cada archivo contra el manifest y deja la lista en `.verified`. Con el mismo digest no descarga: sólo reverifica. Un archivo alterado queda fuera de `.verified` y el comando sale con 2; `--force` lo vuelve a bajar. El server sale de `--server`, si no del `config.json` del repo. |
 | `server init` | Crea una instancia del server en `~/.sdlc/servers/{nombre}/` (directorio 0700, archivos 0600, secretos generados), baja la imagen de GHCR, aplica las migraciones, la levanta con docker compose y espera a que responda healthy. Muestra el diff con los secretos tapados y pide confirmación. Con `http://localhost:{puerto}` queda en loopback; con `https://{dominio}` suma Caddy (Let's Encrypt, puertos 80 y 443); una URL pública sin https exige `--insecure`. Guía el login con Google (redirect exacto), Drive (scope `drive.file`) y GitHub (PAT fine-grained con Issues y Pull requests de lectura y escritura); cada paso se puede saltear. Pide Docker con compose v2.20 o mayor. Sin preguntas: `--name N --public-url URL --admin a@x.com --version X.Y.Z --yes`. |
 | `server credentials google\|drive\|github --name N` | Re-ejecuta el paso guiado de esa credencial sobre una instancia, guarda el `.env` (0600) y recrea el server. |
@@ -34,7 +34,7 @@ npx @nigav/sdlc init
 |---|---|
 | `.claude/sdlc/config.json` | Server, workspace, branch por defecto y exclusiones. |
 | `.claude/hooks/sdlc-gate.mjs` | El gate: un único archivo, sin dependencias ni red para arrancar. |
-| `.claude/settings.json` | Los hooks `PreToolUse` y `PostToolUse` que lo llaman, y `SessionStart`, que sincroniza el catálogo local (sin red avisa y la sesión arranca igual). |
+| `.claude/settings.json` | Los hooks `PreToolUse` y `PostToolUse` que lo llaman, `SessionStart`, que sincroniza el catálogo local (sin red avisa y la sesión arranca igual), y `PreToolUse` con matcher `mcp__sdlc__.*`, que declara ese catálogo en cada tool del server. |
 | `.mcp.json` | El server sdlc-mcp como server MCP del repo. |
 | `CLAUDE.md` | Un bloque (`<!-- sdlc:begin -->` … `<!-- sdlc:end -->`) que le explica al agente cómo trabajar con el gate. |
 | `.gitignore` | Lo local de cada sesión: `.claude/sdlc/lease.json`, `.claude/sdlc/cache.json` y `.claude/worktrees/`. |
@@ -108,6 +108,14 @@ rename. Un `current`, `manifest.json` o `.verified` que no tiene la forma espera
 "no hay catálogo": no se declara nada y el server manda el contenido completo.
 `localCatalogClaim()` (`src/catalog/store.ts`) devuelve lo que el hook `PreToolUse` declara:
 el digest y los sha256 de `.verified` cuyos archivos no cambiaron después de verificarse.
+
+El hook `PreToolUse` `mcp__sdlc__.*` corre `sdlc-gate.mjs pre-sdlc` y responde con
+`hookSpecificOutput.updatedInput` = `{...tool_input, catalog: {digest, have}}` (como mucho
+500 sha). No emite `permissionDecision`, así que los permisos de la tool siguen siendo
+los normales. Falla abierto: sin catálogo, ante un error o si falta node, no imprime nada y
+la tool corre con su input original. Se despacha al principio de `src/gate/main.ts`, antes
+de evaluar el gate de commits. Tarda ~25 ms por llamada, casi todo arranque de node (spike
+#106, `docs/spikes/pretooluse-updatedinput.md`).
 
 ### Sesión
 

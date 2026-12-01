@@ -1,5 +1,5 @@
 import { CONFIG_PATH, DEFAULT_EXCLUDE } from '../gate/config.js';
-import { hookCommand, sessionStartCommand } from '../hooks.js';
+import { hookCommand, PRE_SDLC_MATCHER, preSdlcCommand, sessionStartCommand } from '../hooks.js';
 
 /**
  * Qué escribe `sdlc init` en el repo (historia #13, RFC sdlc-repo-onboarding § CLI init).
@@ -93,7 +93,11 @@ export function mergeMcp(before: string | undefined, serverUrl: string): string 
 export function mergeSettings(before: string | undefined): string {
   const obj = parseObject(before, PATHS.settings);
   const hooks = asObject(obj.hooks);
-  hooks.PreToolUse = [...withoutGate(hooks.PreToolUse), hookEntry(PRE_MATCHER, 'pre')];
+  hooks.PreToolUse = [
+    ...withoutGate(hooks.PreToolUse),
+    hookEntry(PRE_MATCHER, 'pre'),
+    PRE_SDLC_ENTRY,
+  ];
   hooks.PostToolUse = [...withoutGate(hooks.PostToolUse), hookEntry(POST_MATCHER, 'post')];
   hooks.SessionStart = [...withoutGate(hooks.SessionStart), SESSION_START_ENTRY];
   obj.hooks = hooks;
@@ -115,6 +119,16 @@ function hookEntry(matcher: string, mode: 'pre' | 'post') {
  */
 const SESSION_START_ENTRY = {
   hooks: [{ type: 'command', command: sessionStartCommand(), timeout: 30 }],
+};
+
+/**
+ * Historia #110: declara el catálogo local en cada tool `mcp__sdlc__*`. El timeout
+ * (segundos) es un techo de seguridad: el hook tarda ~25 ms y, si se pasa, la tool corre
+ * con su input original.
+ */
+const PRE_SDLC_ENTRY = {
+  matcher: PRE_SDLC_MATCHER,
+  hooks: [{ type: 'command', command: preSdlcCommand(), timeout: 5 }],
 };
 
 /** Las entradas de hooks que no son del gate quedan tal cual; las del gate se reemplazan. */
