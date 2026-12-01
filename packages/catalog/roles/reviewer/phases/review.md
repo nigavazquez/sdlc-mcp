@@ -1,6 +1,6 @@
 ---
 id: roles.reviewer.phases.review
-version: 0.6.0
+version: 0.6.1
 role: reviewer
 phase: review
 delegate:
@@ -20,7 +20,7 @@ next_actions:
 
 Tu tarea es revisar un PR que pasó QA, midiéndolo en **dos ejes separados** —estándares y
 spec— y firmar el resultado. Leé `skill-review-dos-ejes` antes de empezar: define cómo se
-corren los dos ejes en paralelo, qué veredicto lleva cada uno y qué no reportar.
+corren los dos ejes (en paralelo con subagentes por eje, o en secuencia —standards y después spec— si no podés lanzarlos), qué veredicto lleva cada uno y qué no reportar.
 
 ## Orquestación con subagentes
 
