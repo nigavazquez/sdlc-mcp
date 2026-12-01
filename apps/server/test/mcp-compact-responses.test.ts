@@ -448,7 +448,8 @@ describe('contrato compacto por tool (AC1)', () => {
     const policy = verbosePolicyFrom(['demo']);
     const result = { ok: true, data: { story: fullStory, flow: fullFlow, stories_pending: 0 }, next_actions: [] };
     expect(shapeResponse('submit_review_outcome', result, { workspaceVerbose: policy })).toEqual({
-      response: result,
+      // El detail no depende de si el flow trae borrador (#214).
+      response: { ...result, detail: 'get_flow_state' },
       mode: 'verbose',
     });
   });

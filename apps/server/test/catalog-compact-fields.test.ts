@@ -120,6 +120,15 @@ const VERBOSE: Record<string, { data: Data; input?: Data }> = {
       backlog: { epic: REF, stories: [REF], subtasks: [REF] },
     },
   },
+  submit_change_note: {
+    data: {
+      flow: FLOW,
+      validation: { ok: true, issues: [], body: 'nota', repro: 'npm test' },
+      published: true,
+      epic_id: '1',
+      story_refs: [REF],
+    },
+  },
   get_flow_state: {
     data: {
       flow: { ...FLOW, backlog_draft: DRAFT },

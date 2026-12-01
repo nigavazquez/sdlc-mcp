@@ -35,7 +35,7 @@ export {
 } from './catalog-claims.js';
 export { PostgresCatalogClaims } from './catalog-claims-postgres.js';
 export { createCatalogClaims, type CatalogClaimsHandle } from './catalog-claims-factory.js';
-export { SkillsHaveInput, applySkillsHave, countSkills, type SkillsStats } from './skills-have.js';
+export { SkillsHaveInput, applySkillsHave, countSkills, skillsHaveApplies, type SkillsStats } from './skills-have.js';
 export {
   applyCatalogRefs,
   catalogRefSourceFrom,
@@ -239,6 +239,15 @@ const COMPACT: Record<string, ToolProjection> = {
     },
     detail: 'get_flow_state',
   },
+  // Nota de cambio (#214): `validation.body` es la nota entera devuelta al autor, que la
+  // acaba de mandar. El resto de la respuesta queda igual; con verbose:true vuelve el body.
+  submit_change_note: {
+    project: (data) => {
+      const { body: _body, ...validation } = asRecord(data.validation) ?? {};
+      return data.validation === undefined ? data : { ...data, validation };
+    },
+    detail: 'submit_change_note({verbose:true})',
+  },
   get_flow_state: {
     // Igual que hoy salvo los eventos: los últimos 5, sin payload.
     project: (data) => {
@@ -338,9 +347,9 @@ export function shapeResponse(
   if (!data) return { response: result, mode };
   if (verbose || !projection) {
     // Shape completo, salvo el borrador del backlog en las tools de historia (#155).
+    // La forma y el `detail` no dependen de si el flow trae borrador (#214).
     if (!STORY_TOOLS.has(toolName) || !data.flow) return { response: result, mode };
     const flow = projectFlowForStory(data.flow);
-    if (flow === data.flow) return { response: result, mode };
     return { response: { ...r, data: { ...data, flow }, detail: 'get_flow_state' }, mode };
   }
 
