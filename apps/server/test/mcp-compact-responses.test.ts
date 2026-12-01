@@ -147,7 +147,8 @@ describe('borde MCP: respuestas compactas por defecto (AC1, AC2)', () => {
     const plan = await call('generate_qa_plan', { story_id: story.story_id }, qa);
     expectCompact(plan.body, ['story_id', 'qa_plan'], 'get_implementation_context');
     expect(plan.body.data.qa_plan).not.toHaveProperty('generated_at');
-    expect(plan.body.data.qa_plan.cases[0]).toEqual({ case_id: 'AC-1', description: 'a', ac_ref: 'AC-1' });
+    // Un caso de criterio no repite el texto del criterio ni `ac_ref` igual a `case_id` (#112).
+    expect(plan.body.data.qa_plan.cases[0]).toEqual({ case_id: 'AC-1' });
     expect(plan.body.data.qa_plan.cases.at(-1)).toEqual({
       case_id: 'EDGE-2',
       description: 'Concurrent or duplicate request handling',

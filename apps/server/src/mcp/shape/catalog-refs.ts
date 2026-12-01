@@ -9,11 +9,18 @@ import type { CommonInput } from './common-input.js';
  * del server, lo que el cliente ya tiene viaja como referencia y no como contenido:
  *
  *  - `claim_story` y `get_implementation_context`: cada skill con su sha en `have` sale
- *    como `{id, version, sha256, path, summary}`; las que faltan, inline como hoy.
+ *    como `{id, version, summary}`, y `base_path` va una sola vez en `data`; las que
+ *    faltan, inline como hoy.
  *  - `get_role_prompt`: si el cliente tiene todos los archivos del bundle (rol, fase,
  *    skills y templates), sale el índice `{role, phase, version, read_first, on_demand,
- *    base_path}` sin markdown. Si le falta alguno, el bundle de siempre con refs para
- *    las skills y templates que sí tiene; el system prompt va inline.
+ *    base_path}` sin markdown. Si le falta alguno, el bundle de siempre con refs (y su
+ *    `base_path`) para las skills y templates que sí tiene; el system prompt va inline.
+ *
+ * Las refs no llevan sha256 ni path (#112). El sha ya lo verificó el hook antes de
+ * declararlo en `have`. El path se deduce del lugar de la ref: una skill es
+ * `base_path` + `skills/{id}.md` y un template `base_path` + `templates/{id}.md` (ver
+ * `localPathOf`); las refs van en `skills` o `templates` y las entradas de `on_demand`
+ * llevan `kind`, así que no hay ambigüedad. `read_first` lleva paths explícitos.
  *
  * Nunca da error: sin `catalog`, con otro digest, con sha desconocidos o si el snapshot
  * no se pudo armar, sale el contenido completo de lo que el cliente no tiene verificado.
@@ -33,22 +40,42 @@ export const LOCAL_CATALOG_ROOT = '~/.@nigav-sdlc-mcp/catalog';
 /** Cuándo leer un template del índice: los templates no tienen frontmatter que lo diga. */
 export const TEMPLATE_WHEN = 'al redactar el artefacto de la fase';
 
+/** Una skill o template que el cliente tiene: el archivo es `base_path` + `localPathOf`. */
 export interface CatalogRef {
   id: string;
   version: string;
-  sha256: string;
-  /** Ruta del archivo en el catálogo local: `{LOCAL_CATALOG_ROOT}/{digest}/{path}`. */
-  path: string;
   summary: string;
+}
+
+/**
+ * Dónde está una skill o un template dentro del catálogo local, relativo a `base_path`.
+ * Es la regla que el agente aplica para leer una ref (skill-catalogo-local); el manifest
+ * del CLI usa los mismos paths.
+ */
+export function localPathOf(kind: 'skill' | 'template', id: string): string {
+  return `${kind === 'skill' ? 'skills' : 'templates'}/${id}.md`;
 }
 
 export interface CatalogIndexEntry {
   id: string;
+  /** Con el id da el archivo: `localPathOf(kind, id)`, relativo a `base_path`. */
   kind: 'skill' | 'template';
-  /** Relativa a `base_path`. */
-  path: string;
-  summary: string;
+  /** Cuándo leerla: la primera oración de la `description` de la skill, recortada. */
   when: string;
+}
+
+/** Tope de `when` en el índice (#112): una línea que alcanza para decidir si leer. */
+export const WHEN_MAX_CHARS = 100;
+
+/** La primera oración de `text`, cortada a `WHEN_MAX_CHARS` (con `…` si se cortó). */
+export function shortWhen(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const m = /^(.+?[.!?])(\s|$)/.exec(flat);
+  const first = m ? m[1]! : flat;
+  if (first.length <= WHEN_MAX_CHARS) return first;
+  const cut = first.slice(0, WHEN_MAX_CHARS - 1);
+  const atWord = cut.lastIndexOf(' ');
+  return `${(atWord > WHEN_MAX_CHARS / 2 ? cut.slice(0, atWord) : cut).replace(/[\s,;:]+$/, '')}…`;
 }
 
 export interface RolePromptIndex {
@@ -136,7 +163,7 @@ function resolverFor(declared: NonNullable<CommonInput['catalog']>, manifest: Ca
       const e = byKey.get(`${kind}:${id}`);
       return e && have.has(e.sha256) ? e : undefined;
     },
-    ref: (e) => ({ id: e.id, version: e.version, sha256: e.sha256, path: `${base}${e.path}`, summary: e.summary }),
+    ref: (e) => ({ id: e.id, version: e.version, summary: e.summary }),
   };
 }
 
@@ -192,13 +219,25 @@ function rolePromptIndex(data: Data, r: Resolver, source: CatalogRefSource): Rol
       onDemand.push({
         id,
         kind,
-        path: e.path,
-        summary: e.summary,
-        when: kind === 'skill' ? source.skillWhen[id] || e.summary : TEMPLATE_WHEN,
+        when: shortWhen(kind === 'skill' ? source.skillWhen[id] || e.summary : TEMPLATE_WHEN),
       });
     }
   }
   return { role, phase, version, read_first: [roleEntry.path, phaseEntry.path], on_demand: onDemand, base_path: r.base };
+}
+
+/**
+ * Cuántas piezas de catálogo viajan inline cuando no hay refs: las skills de
+ * `claim_story` / `get_implementation_context`, y en `get_role_prompt` las skills, los
+ * templates y el system prompt (rol + fase, una pieza). Para `sdlc.catalog.inline`.
+ */
+export function countCatalogInline(toolName: string, result: unknown): number {
+  const r0 = asRecord(result);
+  const data = asRecord(r0?.data);
+  if (!r0 || r0.ok !== true || !data || !hasCatalogContent(toolName)) return 0;
+  const len = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+  if (TOOLS_WITH_SKILLS.has(toolName)) return len(data.skills);
+  return len(data.skills) + len(data.templates) + 1;
 }
 
 /**
@@ -212,16 +251,17 @@ export function applyCatalogRefs(
   declared: CommonInput['catalog'],
   source: CatalogRefSource,
 ): { result: unknown; stats: CatalogRefStats } {
-  const stats: CatalogRefStats = { hit: false, refs: 0, inline: 0 };
   const r0 = asRecord(result);
   const data = asRecord(r0?.data);
-  if (!declared || !r0 || r0.ok !== true || !data || !hasCatalogContent(toolName)) return { result, stats };
+  const miss = () => ({ result, stats: { hit: false, refs: 0, inline: countCatalogInline(toolName, result) } });
+  if (!declared || !r0 || r0.ok !== true || !data || !hasCatalogContent(toolName)) return miss();
   const r = resolverFor(declared, source.manifest);
-  if (!r) return { result, stats };
-  stats.hit = true;
+  if (!r) return miss();
+  const stats: CatalogRefStats = { hit: true, refs: 0, inline: 0 };
 
   if (TOOLS_WITH_SKILLS.has(toolName)) {
-    return { result: { ...r0, data: { ...data, skills: refItems(data.skills, 'skill', r, stats) } }, stats };
+    const skills = refItems(data.skills, 'skill', r, stats);
+    return { result: { ...r0, data: withBase({ ...data, skills }, r, stats) }, stats };
   }
 
   // get_role_prompt
@@ -235,5 +275,10 @@ export function applyCatalogRefs(
   // El system prompt (rol + fase) va inline: al cliente le falta al menos uno de los dos
   // o alguna pieza del índice, y el bundle de siempre es lo que sabe leer.
   stats.inline += 1;
-  return { result: { ...r0, data: { ...data, skills, templates } }, stats };
+  return { result: { ...r0, data: withBase({ ...data, skills, templates }, r, stats) }, stats };
+}
+
+/** `base_path` una vez por respuesta, sólo si salió alguna ref (sus paths son relativos). */
+function withBase(data: Data, r: Resolver, stats: CatalogRefStats): Data {
+  return stats.refs > 0 ? { ...data, base_path: r.base } : data;
 }

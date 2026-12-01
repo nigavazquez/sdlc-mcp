@@ -20,10 +20,13 @@ export { withCommonInput, splitCommonInput, CommonInputShape, type CommonInput }
 export {
   applyCatalogRefs,
   catalogRefSourceFrom,
+  countCatalogInline,
   hasCatalogContent,
   LOCAL_CATALOG_ROOT,
+  localPathOf,
   type CatalogRef,
   type CatalogRefSource,
+  type CatalogRefStats,
   type RolePromptIndex,
 } from './catalog-refs.js';
 
@@ -69,8 +72,10 @@ const COMPACT: Record<string, ToolProjection> = {
         idempotent: data.idempotent,
         // El hook PostToolUse del CLI lee el lease de acá: el compacto lo conserva siempre.
         gate_lease: data.gate_lease,
-        // Ya resueltas a refs por catalog-refs (server.ts) si el cliente declaró el catálogo.
+        // Ya resueltas a refs por catalog-refs (server.ts) si el cliente declaró el catálogo;
+        // el archivo de cada ref es `base_path` + `skills/{id}.md`. Va sólo si hay refs.
         skills: data.skills,
+        base_path: data.base_path,
       });
     },
     detail: 'get_implementation_context',
@@ -91,7 +96,12 @@ const COMPACT: Record<string, ToolProjection> = {
         qa_plan: {
           cases: cases.map((c) => {
             const qaCase = asRecord(c) ?? {};
-            return pick({ case_id: qaCase.case_id, description: qaCase.description, ac_ref: qaCase.ac_ref });
+            // Un caso de criterio lleva `ac_ref`: su descripción es el texto del criterio,
+            // que el agente ya tiene en get_implementation_context, y no viaja. `ac_ref`
+            // sólo viaja si no es el mismo `case_id` (hoy `AC-n` en los dos). Los demás
+            // (EDGE-*) no repiten nada y conservan la descripción.
+            if (qaCase.ac_ref === undefined) return pick({ case_id: qaCase.case_id, description: qaCase.description });
+            return pick({ case_id: qaCase.case_id, ac_ref: qaCase.ac_ref === qaCase.case_id ? undefined : qaCase.ac_ref });
           }),
         },
       });
@@ -168,6 +178,20 @@ export function workspaceOf(result: unknown, input: unknown): string | undefined
     workspaceOfId(fields.story_id) ??
     (typeof fields.project === 'string' ? fields.project : undefined)
   );
+}
+
+/**
+ * `flow_id` y `story_id` de la llamada, para el log `evt:"response"`: primero el input
+ * (lo que pidió el cliente), después lo que devolvió el handler. Sólo ids, nunca contenido.
+ */
+export function responseIds(result: unknown, input: unknown): { flow_id?: string; story_id?: string } {
+  const fields = asRecord(input) ?? {};
+  const data = asRecord(asRecord(result)?.data) ?? {};
+  const s = story(data);
+  const str = (...vs: unknown[]) => vs.find((v): v is string => typeof v === 'string' && v.length > 0);
+  const story_id = str(fields.story_id, s.story_id, data.story_id);
+  const flow_id = str(fields.flow_id, s.flow_id, asRecord(data.flow)?.flow_id, data.flow_id);
+  return pick({ flow_id, story_id }) as { flow_id?: string; story_id?: string };
 }
 
 /** Lista de `VERBOSE_RESPONSES` (`*`, ids separados por comas, vacío = nadie) como predicado. */

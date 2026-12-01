@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
-import type { Attributes } from '@opentelemetry/api';
+import type { Attributes, Span } from '@opentelemetry/api';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { ToolDef, ToolRegistry } from '../mcp/tools/index.js';
 
@@ -114,6 +115,28 @@ function scopeAttributes(name: string, input: unknown, ctx: TenantCtx): Attribut
 }
 
 /**
+ * La llamada MCP en curso, para que el borde MCP (mcp/server.ts) anote en la span de la
+ * tool lo que sólo él sabe: cuántos bytes salieron, en qué modo y cuántas piezas de
+ * catálogo viajaron como ref o inline (RFC optimizer-tokens, § Observability).
+ *
+ * La span la abre el wrapper del registry, como siempre; dentro de un slot no la cierra:
+ * la cierra `withResponseSpan` después de proyectar. Fuera de un slot (la debug surface
+ * REST) el wrapper la cierra él mismo. Con la telemetría apagada no hay wrapper, el slot
+ * queda vacío y anotar es un no-op.
+ */
+const responseSlot = new AsyncLocalStorage<{ span?: Span }>();
+
+/** Corre una llamada MCP; `annotate` agrega atributos a la span de su tool, si hay. */
+export async function withResponseSpan<T>(fn: (annotate: (attrs: Attributes) => void) => Promise<T>): Promise<T> {
+  const slot: { span?: Span } = {};
+  try {
+    return await responseSlot.run(slot, () => fn((attrs) => slot.span?.setAttributes(attrs)));
+  } finally {
+    slot.span?.end();
+  }
+}
+
+/**
  * Envuelve cada handler del registry en una span. Apagado devuelve el mismo registry:
  * la instrumentación no existe en el camino caliente de un deploy sin observabilidad.
  */
@@ -134,6 +157,10 @@ export function instrumentRegistry(registry: ToolRegistry, opts: { enabled: bool
           `mcp.tool ${tool.name}`,
           { kind: SpanKind.SERVER, attributes: scopeAttributes(tool.name, input, ctx) },
           async (span) => {
+            // Dentro de una llamada MCP, la span la cierra `withResponseSpan` (ver arriba).
+            const slot = responseSlot.getStore();
+            const deferred = slot !== undefined && slot.span === undefined;
+            if (deferred) slot.span = span;
             try {
               const result = await tool.handler(input, ctx);
               // Las tools rechazan por negocio devolviendo `{ ok: false, error }`. El
@@ -157,7 +184,7 @@ export function instrumentRegistry(registry: ToolRegistry, opts: { enabled: bool
               span.setStatus({ code: SpanStatusCode.ERROR });
               throw err;
             } finally {
-              span.end();
+              if (!deferred) span.end();
             }
           },
         );
