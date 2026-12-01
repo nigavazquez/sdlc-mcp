@@ -138,7 +138,8 @@ producción documentado es AWS (EC2 + compose + Terraform).
 | [packages/cli/README.md](packages/cli/README.md) | Para el CLI y cómo decide el gate |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Para entender el diseño, los adapters y el modelo de datos |
 | [docs/PROMPT_AUTHORING.md](docs/PROMPT_AUTHORING.md) | Para escribir o adaptar el catálogo de prompts |
-| [docs/runbook-google-sso.md](docs/runbook-google-sso.md) | Para configurar el login con Google |
+| [docs/runbook-credenciales.md](docs/runbook-credenciales.md) | Para sacar las credenciales de Google, Drive y GitHub |
+| [docs/runbook-google-sso.md](docs/runbook-google-sso.md) | Para el login con Google en el deploy con AWS |
 | [docs/runbook-deploy-prod.md](docs/runbook-deploy-prod.md) | Para el deploy en AWS |
 | [examples/](examples/) | Flujos de punta a punta ejecutables, con transcripts |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Para contribuir: setup, tests, migraciones, catálogo, PRs |

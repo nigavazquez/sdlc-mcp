@@ -1,87 +1,164 @@
 # Runbook: credenciales externas de una instancia (Google, Drive, GitHub)
 
-Las tres credenciales que una instancia necesita de afuera. `sdlc server init` las guía y cada una se puede saltear y completar después con:
+Las tres credenciales que una instancia necesita de afuera, para los dos caminos de [INSTALL.md](../INSTALL.md):
+
+- **Con el CLI** (camino B): `sdlc server init` las guía y cada una se puede saltear y completar después con `npx @nigav/sdlc server credentials google|drive|github --name {instancia}`.
+- **Desde el repo** (camino C): se cargan a mano en `infra/.env.local` y se recrea el server.
+
+Cada credencial tiene abajo un bloque por camino. Lo que se hace en la consola de Google o en GitHub es igual en los dos.
+
+**Con el CLI**, el comando `server credentials`:
+
+- muestra el cambio del `.env` con los secretos tapados (solo los últimos 4 caracteres) y pide confirmación;
+- guarda el `.env` (0600), recrea el server y espera a que vuelva healthy;
+- pide los secretos sin eco y nunca los muestra completos en pantalla ni en la línea de comandos.
+
+**Desde el repo**, después de editar `infra/.env.local` hay que recrear el server, porque un `restart` no relee el archivo:
 
 ```
-npx @nigav/sdlc server credentials google|drive|github --name {instancia}
+dc up -d --force-recreate server
 ```
 
-- El comando muestra el cambio del `.env` con los secretos tapados (solo los últimos 4 caracteres) y pide confirmación.
-- Después guarda el `.env` (0600), recrea el server y espera a que vuelva healthy.
-- Los secretos se piden sin eco y nunca aparecen completos en pantalla ni en la línea de comandos.
+(`dc` es el atajo de INSTALL.md § C: `docker compose --env-file infra/.env.local -f infra/compose.yml`, más `-f infra/compose.tls.yml` en un servidor con https.)
 
-Vale igual para una instancia local (`http://localhost:{puerto}`) y para una en la nube (`https://{dominio}`). Lo único que cambia es la URL del redirect del login.
+Vale igual para una instancia local (`http://localhost:{puerto}`) y para una en un servidor (`https://{dominio}`). Lo único que cambia es la URL del redirect del login.
+
+Los nombres coinciden en todos los documentos: las integraciones guardan un `secret_ref` y el valor vive en una variable del `.env`.
+
+| Integración | `kind` | `secret_ref` | Variable en el `.env` |
+|---|---|---|---|
+| Backlog | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
+| Pull requests | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
+| Documentos | `google-drive` | `aws-sm://gdrive-user` | `SECRET_GDRIVE_USER` |
 
 ## 1. Login de las personas (Google OIDC)
 
-Sin esto nadie entra al panel ni conecta un repo, así que `doctor` lo marca como falla.
+Sin esto nadie entra al panel ni conecta un repo. En el camino del CLI, `doctor` lo marca como falla.
 
 1. Ir a [Google Cloud Console → APIs y servicios → Credenciales](https://console.cloud.google.com/apis/credentials).
-2. Si el proyecto no tiene pantalla de consentimiento, configurarla. Para cuentas `@gmail.com` el tipo es *Externo*, en modo de prueba, con tu email como usuario de prueba. Los scopes son `openid` y `email`, que no son sensibles.
+2. Si el proyecto no tiene pantalla de consentimiento, configurarla. Los scopes son `openid` y `email`, que no son sensibles. El tipo depende de la cuenta:
+   - **Una cuenta `@gmail.com`:** *Externo*, en modo de prueba, con tu email como usuario de prueba. Sólo entran los usuarios de prueba.
+   - **Un Google Workspace:** *Interno*. Evita la verificación de Google y sólo deja entrar a cuentas de tu organización.
 3. Ir a **Crear credenciales → ID de cliente de OAuth**, tipo **Aplicación web**.
-4. En **URI de redireccionamiento autorizado**, cargar exactamente el que imprime el CLI:
-   - local: `http://localhost:3100/oauth/callback`;
-   - nube: `https://sdlc.ejemplo.com/oauth/callback`.
+4. En **URI de redireccionamiento autorizado**, cargar exactamente `{PUBLIC_URL}/oauth/callback`:
+   - local: `http://localhost:3100/oauth/callback` (o el puerto que hayas elegido);
+   - servidor: `https://sdlc.example.com/oauth/callback`.
 
-   Si no coincide letra por letra (protocolo, puerto, sin barra final), Google responde `redirect_uri_mismatch`.
-5. Pegar el client id y el client secret cuando el CLI los pida. Quedan en `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`.
+   Tiene que coincidir letra por letra con `PUBLIC_URL`: mismo protocolo, mismo puerto y sin barra final. Si no, Google responde `redirect_uri_mismatch`.
+5. Guardar el client id y el client secret.
 
-Quién puede entrar: los `ADMIN_EMAILS` del `.env` y los miembros que se dan de alta en el panel.
+**Restringir el dominio.** En un Workspace conviene limitar quién puede loguearse a tu dominio, además del consentimiento *Interno*:
+
+- con el YAML (camino C): `auth.allowedEmailDomains: [empresa.com]` en `sdlc.config.yaml`;
+- con variables: `ALLOWED_EMAIL_DOMAINS=empresa.com`, separado por comas si son varios, en el `.env`.
+
+Vacío es sin restricción de dominio. El archivo gana sobre la variable si declara el campo.
+
+**Con el CLI:** pegar el client id y el client secret cuando el CLI los pida, o más tarde con `sdlc server credentials google`. Quedan en `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`. Para el dominio permitido, agregar `ALLOWED_EMAIL_DOMAINS=empresa.com` al `.env` de la instancia (`~/.sdlc/servers/{nombre}/.env`) y recrear el server.
+
+**Desde el repo:** en `infra/.env.local`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` y `PUBLIC_URL`, y recrear el server.
+
+Quién puede entrar: los `ADMIN_EMAILS` del `.env` (varios, separados por coma) al panel, y los miembros que se dan de alta en el panel por workspace.
 
 ## 2. Documentos en Google Drive ("Mi unidad")
 
 Es para que los PRD, RFC y ADR se publiquen como Google Docs.
 
-- **Scope `drive.file`:** el server solo ve los archivos que él mismo crea, nunca el resto de tu Drive. Al no ser un scope sensible, la app no necesita verificación de Google y el refresh token no vence a los 7 días.
+- **Scope `drive.file`:** el server solo ve los archivos que él mismo crea, nunca el resto del Drive. Al no ser un scope sensible, la app no necesita verificación de Google y el refresh token no vence a los 7 días.
+- **Qué cuenta usar.** La que va a ser dueña de los documentos:
+  - para que no dependan de una persona, una cuenta de la empresa creada para esto (por ejemplo `sdlc@empresa.com`);
+  - o una **unidad compartida**, con `settings.sharedDriveId` en la integración y una service account en lugar de este login.
 
 1. En la misma consola, crear **otro** ID de cliente de OAuth, esta vez de tipo **App de escritorio**. No hace falta registrar un redirect.
-2. Pegar el client id y el client secret cuando el CLI los pida.
-   - Estos dos valores no se guardan: se usan solo para el login.
-   - Viajan al contenedor por el entorno del proceso (`-e VAR` sin valor), nunca en la línea de comandos.
-3. El CLI corre dentro de la imagen el script `node dist/scripts/google-drive-auth.js -`, con el puerto `127.0.0.1:8765` publicado. Abrir la URL que imprime e iniciar sesión con **la cuenta dueña de los documentos**.
-4. La credencial `authorized_user` (con su refresh token) queda en `SECRET_GDRIVE_USER`.
-5. En el panel, crear la integración de doc store del workspace:
-   - tipo `google-drive`;
-   - `secret_ref: aws-sm://gdrive-user`;
-   - `settings.rootFolderId: root`, o una carpeta que haya creado el server. Con `drive.file` no se puede apuntar a una carpeta creada a mano.
+2. Obtener la credencial `authorized_user` (con su refresh token) iniciando sesión con la cuenta dueña de los documentos.
+3. Dejarla en `SECRET_GDRIVE_USER`.
+4. En el panel, crear la integración de doc store del workspace: tipo `google-drive`, `secret_ref: aws-sm://gdrive-user` y `settings.rootFolderId`. Con `drive.file` el valor es `root` o una carpeta creada por el server: no se puede apuntar a una carpeta hecha a mano.
 
-Si el puerto 8765 está ocupado, el paso falla y se saltea. Liberalo y corré `sdlc server credentials drive`.
+**Con el CLI.** Pegar el client id y el client secret cuando el CLI los pida:
+
+- esos dos valores no se guardan, se usan solo para el login;
+- viajan al contenedor por el entorno del proceso (`-e VAR` sin valor), nunca en la línea de comandos;
+- el CLI corre dentro de la imagen `node dist/scripts/google-drive-auth.js -` con el puerto `127.0.0.1:8765` publicado: abrir la URL que imprime e iniciar sesión con la cuenta dueña;
+- la credencial queda en `SECRET_GDRIVE_USER`.
+
+Si el puerto 8765 está ocupado, el paso falla y se saltea: liberalo y corré `sdlc server credentials drive`.
+
+**Desde el repo.** Hay dos formas de correr el script. La salida va a stdout cuando el argumento es `-`.
+
+- **Con pnpm en tu máquina**, en la raíz del repo:
+
+  ```
+  GOOGLE_DRIVE_CLIENT_ID=... GOOGLE_DRIVE_CLIENT_SECRET=... pnpm --filter @sdlc/server drive:auth -
+  ```
+
+- **Dentro de la imagen, sin pnpm.** El puerto del redirect tiene que ser fijo y estar publicado, porque el navegador corre en el host. El client id y el secret se pasan por el entorno, nunca en la línea de comandos:
+
+  ```
+  export GOOGLE_DRIVE_CLIENT_ID=... GOOGLE_DRIVE_CLIENT_SECRET=...
+  dc run --rm --no-deps -p 127.0.0.1:8765:8765 -e DRIVE_AUTH_PORT=8765 -e DRIVE_AUTH_HOST=0.0.0.0 \
+    -e GOOGLE_DRIVE_CLIENT_ID -e GOOGLE_DRIVE_CLIENT_SECRET \
+    server node dist/scripts/google-drive-auth.js -
+  unset GOOGLE_DRIVE_CLIENT_ID GOOGLE_DRIVE_CLIENT_SECRET
+  ```
+
+- **En un servidor remoto,** el navegador está en tu máquina: abrí un túnel desde ella antes de iniciar sesión, con el puerto 8765 y la URL que imprime el script:
+
+  ```
+  ssh -L 8765:127.0.0.1:8765 usuario@servidor
+  ```
+
+La credencial que imprime el script va a `infra/.env.local` en **una sola línea y entre comillas simples**, y después se recrea el server:
+
+```
+SECRET_GDRIVE_USER='{"type":"authorized_user","client_id":"...","client_secret":"...","refresh_token":"..."}'
+```
 
 ## 3. GitHub (issues y pull requests)
 
 Es para que el backlog se cree como issues y para firmar QA y reviews en los PR.
 
 1. Ir a [github.com/settings/personal-access-tokens/new](https://github.com/settings/personal-access-tokens/new) y crear un token **fine-grained**.
-2. En **Repository access**, elegir *Only select repositories* y marcar solo los repos de los proyectos de esta instancia. En una instancia por cliente, solo los de ese cliente.
-3. En **Permissions → Repository**, darle lo mínimo:
+2. En **Resource owner**, elegir **la organización** dueña de los repos (no tu usuario personal), para que el token no dependa de una persona. Si la organización exige aprobar los tokens, un owner tiene que aprobarlo.
+3. En **Repository access**, elegir *Only select repositories* y marcar solo los repos de los proyectos de esta instancia. En una instancia por cliente, solo los de ese cliente.
+4. En **Permissions → Repository**, darle lo mínimo:
    - **Issues:** Read and write;
-   - **Pull requests:** Read and write (las firmas propias etiquetan y comentan los PR);
+   - **Pull requests:** Read and write: las firmas propias etiquetan y comentan los PR, así que con solo lectura no alcanza;
    - **Metadata:** Read (viene solo).
-4. Ponerle vencimiento y anotarlo. Cuando vence, se renueva con `sdlc server credentials github`.
-5. Pegar el token cuando el CLI lo pida.
-   - El CLI lo valida con `GET https://api.github.com/user` y muestra la cuenta.
-   - Si GitHub responde 401, no lo guarda.
-   - Queda en `SECRET_GITHUB_TOKEN`.
+5. Ponerle vencimiento y anotarlo en un calendario: cuando vence, el backlog y las firmas dejan de andar. Renovarlo antes, creando un token nuevo con los mismos permisos.
 6. En el panel, crear las integraciones del workspace:
    - `task_system` de tipo `github` con `secret_ref: aws-sm://github-token`;
    - `pr_provider` de tipo `github`, con el mismo secret.
 
+**Con el CLI.** Pegar el token cuando el CLI lo pida, o al renovarlo con `sdlc server credentials github`:
+
+- el CLI lo valida con `GET https://api.github.com/user` y muestra la cuenta;
+- si GitHub responde 401, no lo guarda;
+- queda en `SECRET_GITHUB_TOKEN`.
+
+**Desde el repo.** `SECRET_GITHUB_TOKEN=...` en `infra/.env.local` y recrear el server. Para renovar, reemplazar el valor y recrear.
+
 ## Cómo se resuelven los `secret_ref`
 
-Con `SECRETS_BACKEND=env`, el que usa la instancia, el server lee `aws-sm://{nombre}` de la variable `SECRET_{NOMBRE}` del `.env`: mayúsculas, y cualquier otro carácter se convierte en `_`. Por ejemplo, `aws-sm://gdrive-user` se lee de `SECRET_GDRIVE_USER`. Los valores nunca pasan por la base de datos.
+Con `SECRETS_BACKEND=env`, el que usan los dos caminos, el server lee `aws-sm://{nombre}` de la variable `SECRET_{NOMBRE}` del `.env`: mayúsculas, y cualquier otro carácter se convierte en `_`. Por ejemplo, `aws-sm://gdrive-user` se lee de `SECRET_GDRIVE_USER` y `aws-sm://github-token` de `SECRET_GITHUB_TOKEN`. Los valores nunca pasan por la base de datos.
+
+Si una integración falla con `Env var SECRET_… not set`, falta la variable en el `.env` o no se recreó el server después de agregarla.
+
+Con `SECRETS_BACKEND=aws` (el deploy en AWS) los `secret_ref` se leen de Secrets Manager: ver [runbook-deploy-prod.md](runbook-deploy-prod.md).
 
 ## Rotar o revocar
 
 | Credencial | Rotar | Revocar |
 |---|---|---|
-| Google (login) | nuevo secret en la consola y después `sdlc server credentials google` | borrar el client en la consola |
-| Drive | `sdlc server credentials drive` (genera un refresh token nuevo) | [myaccount.google.com/permissions](https://myaccount.google.com/permissions) → quitar el acceso de la app |
-| GitHub | token nuevo y después `sdlc server credentials github` | borrar el token en GitHub |
+| Google (login) | nuevo secret en la consola y después `sdlc server credentials google` (CLI) o editar `GOOGLE_CLIENT_SECRET` y recrear (repo) | borrar el client en la consola |
+| Drive | `sdlc server credentials drive` (genera un refresh token nuevo) o repetir el script y reemplazar `SECRET_GDRIVE_USER` | [myaccount.google.com/permissions](https://myaccount.google.com/permissions) → quitar el acceso de la app |
+| GitHub | token nuevo y después `sdlc server credentials github` o reemplazar `SECRET_GITHUB_TOKEN` | borrar el token en GitHub |
 | `OAUTH_SIGNING_SECRET` / `ADMIN_SESSION_SECRET` | editar el `.env` y recrear el server | — |
 
 Rotar `OAUTH_SIGNING_SECRET` o `ADMIN_SESSION_SECRET` invalida todos los tokens MCP y todas las sesiones: las personas tienen que volver a hacer `sdlc login`.
 
 ## Verificar
+
+Con el CLI:
 
 ```
 npx @nigav/sdlc server doctor --name {instancia}
@@ -91,3 +168,5 @@ En el chequeo `configuración`:
 
 - **Sin login:** es una falla.
 - **Sin doc store o sin PRs:** son advertencias, porque se configuran en el panel por workspace.
+
+Desde el repo no hay `doctor` de servidor: mirar `curl -s {PUBLIC_URL}/health`, el log `effective config resolved` (`dc logs server`) y entrar al panel con un email de `ADMIN_EMAILS`.

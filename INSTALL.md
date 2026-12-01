@@ -210,9 +210,9 @@ Referencia completa y comentada: [sdlc.config.example.yaml](sdlc.config.example.
 
 El login es OIDC genérico: cualquier proveedor con discovery document. Se configura con
 `auth.oidc` en el YAML o con `OIDC_DISCOVERY_URL` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET`
-(para Google alcanzan `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`). Paso a paso con Google:
-[docs/runbook-google-sso.md](docs/runbook-google-sso.md). Una cuenta @gmail sin Google
-Workspace también sirve.
+(para Google alcanzan `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`). Paso a paso con Google,
+para una cuenta @gmail o para un Workspace:
+[docs/runbook-credenciales.md § 1](docs/runbook-credenciales.md#1-login-de-las-personas-google-oidc).
 
 Quién entra:
 
@@ -241,20 +241,31 @@ workspace usa un backlog en memoria y no publica documentos ni toca PRs.
 | | `github-repo` | `owner`, `repo` (y opcional `branch`): commitea los documentos en `docs/sdlc/…` |
 | Pull requests | `github` · `azure-devops-repos` | — |
 
-**Credenciales.** La integración guarda una referencia (`secret_ref`), nunca el valor:
+**Credenciales.** La integración guarda una referencia (`secret_ref`), nunca el valor. Con
+`SECRETS_BACKEND=env` (los caminos B y C), `aws-sm://nombre` se lee de la variable
+`SECRET_NOMBRE` del contenedor (mayúsculas y `_`); en el camino C va en `infra/.env.local`.
+Los nombres que usa la guía:
 
-- `SECRETS_BACKEND=env` (Docker local): `aws-sm://github-acme` se lee de la variable
-  `SECRET_GITHUB_ACME` del contenedor (mayúsculas y `_`). Va en `infra/.env.local`.
-- `SECRETS_BACKEND=aws` (producción): se lee de AWS Secrets Manager con el rol de la
-  instancia; `#clave` toma un campo del JSON.
+| Integración | `kind` | `secret_ref` | Variable en el `.env` |
+|---|---|---|---|
+| Backlog | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
+| Pull requests | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
+| Documentos | `google-drive` | `aws-sm://gdrive-user` | `SECRET_GDRIVE_USER` |
 
-**GitHub:** un token fine-grained sobre los repos del workspace con **Issues** y **Pull
-requests** en *Read and write*. Las firmas propias etiquetan y comentan el PR, así que
-Pull requests de sólo lectura no alcanza.
+Con `SECRETS_BACKEND=aws` (producción, camino D) se lee de AWS Secrets Manager con el rol
+de la instancia; `#clave` toma un campo del JSON.
 
-**Google Drive en Mi unidad:** `pnpm --filter @sdlc/server drive:auth` abre el login y
-devuelve la credencial `authorized_user`; va en una línea, entre comillas simples, en la
-variable del secreto. El server sólo ve lo que crea él (scope `drive.file`), así que
+Cómo sacar cada credencial, con el CLI y desde el repo: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
+
+**GitHub:** un token fine-grained de la organización, sobre los repos del workspace, con
+**Issues** y **Pull requests** en *Read and write*. Las firmas propias etiquetan y comentan
+el PR, así que Pull requests de sólo lectura no alcanza.
+
+**Google Drive en Mi unidad:** la credencial `authorized_user` sale de
+`GOOGLE_DRIVE_CLIENT_ID=… GOOGLE_DRIVE_CLIENT_SECRET=… pnpm --filter @sdlc/server drive:auth -`
+(client OAuth de tipo *App de escritorio*; también corre dentro de la imagen y por un túnel
+en un servidor remoto: ver el runbook). Va en una línea, entre comillas simples, en
+`SECRET_GDRIVE_USER`. El server sólo ve lo que crea él (scope `drive.file`), así que
 `rootFolderId` es `root` o una carpeta creada por el server.
 
 **Aislamiento.** Cada workspace resuelve sus propios adapters con sus propios secretos.
