@@ -281,15 +281,17 @@ describe('sdlc server init --config (H6, #138)', () => {
     expect(stripped).toBe(renderCompose('nigav'));
   });
 
-  it('copia el YAML a la instancia con 0600, monta el compose y lo muestra en el diff', async () => {
+  it('el sdlc.config.yaml queda legible por el contenedor (uid 1000): 0644 en una carpeta 0700; monta el compose y lo muestra en el diff', async () => {
     writeFileSync(cfgPath(), YAML_OK);
     const code = await runServerInit(deps({ flags: { ...deps().flags, config: cfgPath() } }));
     expect(code, lines.join('\n')).toBe(0);
     expect(readFileSync(join(instDir(), 'sdlc.config.yaml'), 'utf8')).toBe(YAML_OK);
-    expect(mode(join(instDir(), 'sdlc.config.yaml'))).toBe('600');
+    expect(mode(join(instDir(), 'sdlc.config.yaml'))).toBe('644');
+    for (const f of ['compose.yml', '.env', 'state.json']) expect(mode(join(instDir(), f))).toBe('600');
+    expect(mode(instDir())).toBe('700');
     const compose = readFileSync(join(instDir(), 'compose.yml'), 'utf8');
     expect(compose).toBe(renderCompose('nigav', { config: true }));
-    expect(lines.join('\n')).toContain('--- sdlc.config.yaml (nuevo, 0600)');
+    expect(lines.join('\n')).toContain('--- sdlc.config.yaml (nuevo, 0644)');
     expect(lines.join('\n')).toContain('2 workspaces');
   });
 

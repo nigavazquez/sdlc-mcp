@@ -265,12 +265,12 @@ describe('el YAML de la instancia sobrevive a upgrade y rollback (H6, #138)', ()
   const seed = () => {
     instance({ current: '0.0.1' });
     writeFileSync(join(dir(), 'compose.yml'), compose, { mode: 0o600 });
-    writeFileSync(join(dir(), 'sdlc.config.yaml'), 'workspaces: []\n', { mode: 0o600 });
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), 'workspaces: []\n', { mode: 0o644 });
   };
   const same = () => {
     expect(readFileSync(join(dir(), 'compose.yml'), 'utf8')).toBe(compose);
     expect(readFileSync(join(dir(), 'sdlc.config.yaml'), 'utf8')).toBe('workspaces: []\n');
-    expect((statSync(join(dir(), 'sdlc.config.yaml')).mode & 0o777).toString(8)).toBe('600');
+    expect((statSync(join(dir(), 'sdlc.config.yaml')).mode & 0o777).toString(8)).toBe('644');
   };
 
   it('upgrade sólo cambia las imágenes del .env: compose.yml y el YAML quedan como estaban', async () => {
