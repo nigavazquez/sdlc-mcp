@@ -35,7 +35,7 @@ Evidencia propia: el developer de esta historia **es** un subagente con `isolati
 
 1. Verificado `pwd` y `git rev-parse --show-toplevel`: ambos apuntan a ese worktree, no al checkout principal.
 2. `claim_story` con `developer_id` = `user_id` autenticado (`whoami`) devolvió `gate_lease`
-   (`lease_id` `gl_mJIY...`, vence a los 7 días). Con `developer_id: "claude"` el server rechaza:
+   (con `lease_id`, vence a los 7 días). Con `developer_id: "claude"` el server rechaza:
    `developer_id must match the authenticated userId`. Hay que pasar el `user_id` de `whoami`.
 3. **El lease quedó en el árbol del worktree del subagente** (el hook mira el cwd de la sesión).
    Prueba indirecta: después del claim, un `Write` de un archivo de código en
@@ -55,18 +55,25 @@ aunque sea dentro de un heredoc de documentación.
 
 ## 3. Dos subagentes en paralelo (AC3)
 
-**No probado en real.** Hacerlo exigía reclamar dos historias reales distintas o crear flows
-de prueba, y la consigna del spike lo prohíbe. Lo que sí se sabe:
+**Probado de forma observacional.** No hubo una prueba armada ex profeso (eso exigía flows de
+prueba), pero el flow corrió tres historias en paralelo y se observó:
 
-- Cada subagente con `isolation: worktree` recibe un worktree y una branch propios
-  (`worktree-agent-<id>`), así que las branches no colisionan.
-- El lease se guarda por árbol/cwd (punto 2), por lo que dos worktrees distintos deberían tener
-  leases separados. Hay otros worktrees `agent-*` vivos en el repo mientras corría este
-  subagente, lo que es consistente con esto pero **no** es una prueba.
+- 4 worktrees `agent-*` simultáneos (`git worktree list`), cada uno con su branch
+  (`spike/subagentes-modelos-153`, `feat/token-usage-154`, `feat/sin-backlog-draft-155`,
+  `feat/skills-have-160`), sin colisión de branches.
+- Commits validados por el gate en las historias 153, 154 y 155.
+- 3 `story.claimed` del flow en ~1 s (21:02:49-50), con claims a ~0,5 s entre sí, sin denials ni
+  pisada de leases **reportados por los subagentes**. Nadie verificó de primera mano que los
+  leases no se pisaron: es el relato de los subagentes, no una inspección de los leases.
+- Conflictos observados: `gh pr checkout` falla si la branch ya está checkouteada en otro
+  worktree (le pasó a los dos QA, que resolvieron con detached HEAD). No se observaron otros.
 - Riesgos a vigilar: el stash y `.git` son compartidos entre worktrees (no usar `git stash`
-  pelado) y los dos claims deben usar el mismo `user_id`.
+  pelado) y los claims deben usar el `user_id` de `whoami`.
 
-Pendiente para validar: dos subagentes en paralelo reclamando historias de un flow descartable.
+Pendiente: no se probó el lease cruzado entre árboles (que el lease de un worktree no valga en
+otro), no se inspeccionaron los leases de los otros subagentes, y la 160 no tenía commits al
+momento de la observación. Un test dirigido (dos claims simultáneos en un flow descartable,
+intentando editar desde el árbol equivocado) sigue sin hacerse.
 
 ## 4. Open question de QA: ¿worktree nuevo sobre la branch del PR o el mismo del dev? (AC4)
 
@@ -79,12 +86,13 @@ SHA del PR en un `isolation: worktree`), no reusar el del dev.
   lease del dev (el lease es por árbol).
 - **Paralelismo:** si el dev sigue en su worktree corrigiendo, QA no lo bloquea.
 - **Costo:** instalar dependencias de nuevo. Se mitiga con el store de pnpm (hardlinks).
-- **Limitación:** una branch no puede estar en dos worktrees a la vez. Para QA se hace
-  checkout en detached HEAD sobre el SHA del PR, o el dev libera la branch.
+- **Limitación:** una branch no puede estar en dos worktrees a la vez. Por eso QA usa
+  detached HEAD sobre el SHA del PR (les pasó a los dos QA); alternativa: que el dev libere la branch.
 
 ## Qué queda sin probar
 
 - Versión mínima de Claude Code (sólo 2.1.326).
 - Efecto observable de `effort`.
-- Lease desde otro árbol y dos subagentes en paralelo con claims reales.
+- Lease cruzado entre árboles y verificación directa de que los leases no se pisan (el paralelo
+  sólo se observó y se reportó por los subagentes, no se provocó ni se inspeccionó).
 - Plan B con `EnterWorktree` (no hizo falta).
