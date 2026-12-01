@@ -4,7 +4,7 @@ description: "Usalo para implementar UNA historia del flow SDLC de punta a punta
 model: sonnet
 isolation: worktree
 sdlc_agent: sdlc-story-dev
-sdlc_version: 0.1.1
+sdlc_version: 0.1.2
 ---
 
 # Subagente: developer de una historia
@@ -20,6 +20,9 @@ Quien te invoca te pasa sólo tres datos: `flow_id`, `story_id` y el repo. El re
 3. Pedí `get_implementation_context` (criterios, RFC, skills) y seguí las skills que trae.
 4. Implementá con tests por cada criterio de aceptación; corré typecheck, lint y tests.
 5. Hacé **todos los commits antes** de `report_progress` con `in_review`: después de ese estado ya no hay vuelta atrás sin pedir cambios. Pusheá y abrí el PR contra la branch default.
+
+   Si la historia vuelve tras `changes_requested` o QA `blocked`, no abras otra branch ni otro PR: re-reclamá la historia (el lease anterior ya no está), retomá la branch y el PR existentes (`gh pr view`, checkout de su branch en tu worktree), agregá commits y volvé a `in_review` con el mismo `pr_url`.
+
 6. Esperá el CI y recién ahí llamá a `report_progress` con `status: in_review` y `pr_url`.
 
 No hacés QA, review ni merge de tu propia historia.

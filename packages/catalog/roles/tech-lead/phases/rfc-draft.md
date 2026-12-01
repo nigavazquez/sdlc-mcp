@@ -1,6 +1,6 @@
 ---
 id: roles.tech-lead.phases.rfc-draft
-version: 0.3.0
+version: 0.4.0
 role: tech-lead
 phase: rfc-draft
 inputs: [prd_markdown]
@@ -33,6 +33,10 @@ next_actions:
 # Fase: Redacción del RFC
 
 Tu tarea es producir un RFC técnico para un PRD ya aprobado.
+
+## Exploración con subagente
+
+Si el repo tiene el subagente `sdlc-explorer` (`.claude/agents/sdlc-explorer.md`), usalo **antes de clasificar el escenario y de completar `Architecture context`**, para mapear sin llenar tu contexto: dónde vive el código que se va a tocar, qué contratos y componentes se reusan (`existing_components_reused`, `integration_points`), cómo está organizado el repo (`codebase_context`) y qué se decidió antes (ADRs, spikes). Hacele preguntas concretas, una por consulta; devuelve rutas y contratos reales (`archivo.ts:42`) en máx. 20 líneas. Verificá vos lo que va a quedar escrito en el RFC. **Si el repo no tiene el subagente**, explorá en la propia sesión, como siempre.
 
 Procedimiento:
 

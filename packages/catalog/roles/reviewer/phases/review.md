@@ -1,6 +1,6 @@
 ---
 id: roles.reviewer.phases.review
-version: 0.4.0
+version: 0.5.0
 role: reviewer
 phase: review
 inputs: [story_id]
@@ -19,10 +19,23 @@ Tu tarea es revisar un PR que pasó QA, midiéndolo en **dos ejes separados** �
 spec— y firmar el resultado. Leé `skill-review-dos-ejes` antes de empezar: define cómo se
 corren los dos ejes en paralelo, qué veredicto lleva cada uno y qué no reportar.
 
+## Orquestación con subagentes
+
+Si el repo tiene el subagente `sdlc-story-review` (`.claude/agents/sdlc-story-review.md`), la sesión principal lanza **uno por historia** y no hace el review ella misma.
+
+- El subagente es de sólo lectura sobre el código y firma con las tools del flow (`submit_review_outcome`).
+- **Brief mínimo:** `flow_id`, `story_id` y el repo.
+- **Retorno corto:** máximo 15 líneas con veredicto y hallazgos por gravedad (`archivo:línea` y qué cambiar).
+- **Nunca reutilices el subagente que implementó ni el que hizo QA**: el review es independiente y arranca con contexto limpio.
+- Si el subagente avisa que la historia sigue en `qa_passed` (nadie pidió el review), la sesión principal se lo hace pedir a QA o al tech lead: el reviewer no puede llamar `request_code_review`.
+- **El merge lo hace la sesión principal** cuando el outcome es `approved`; ni el reviewer ni el subagente mergean.
+
+**Si el repo no tiene el subagente**, hacé el review en la propia sesión con el procedimiento de abajo, como siempre.
+
 El outcome (`approved` | `changes_requested`) viaja junto con los dos reportes, y el server
 verifica que sean coherentes: un `approved` sobre un eje que bloquea se rechaza.
 
-Procedimiento:
+## Procedimiento
 
 1. El review ya fue pedido: QA (o el tech lead) llamó a `request_code_review` al pasar QA y
    te sumó como reviewer del PR. No lo llamás vos — tu rol no puede.
@@ -54,4 +67,4 @@ Procedimiento:
    rechaza un `approved` con un eje `blocking`, un `blocking` sin hallazgos y un `ok` con
    hallazgos.
 
-Si aprobás, **no mergeás vos**. El developer hace el merge cuando esté listo. Si tu rol incluye merge (tech lead), justificá por qué.
+Si aprobás, **no mergeás vos**. El merge lo hace la sesión principal (o el developer, sin subagentes) cuando esté listo. Si tu rol incluye merge (tech lead), justificá por qué.

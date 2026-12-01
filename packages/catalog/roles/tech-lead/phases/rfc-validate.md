@@ -1,6 +1,6 @@
 ---
 id: roles.tech-lead.phases.rfc-validate
-version: 0.2.0
+version: 0.3.0
 role: tech-lead
 phase: rfc-validate
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el
@@ -14,6 +14,10 @@ next_actions:
 # Fase: Validación del RFC
 
 Tu tarea es revisar un RFC ya redactado antes de pasar al backlog shaping.
+
+## Validación con subagente
+
+Si el repo tiene el subagente `sdlc-validator` (`.claude/agents/sdlc-validator.md`), corré la validación manual del paso 3 en él: pasale **el RFC completo y los criterios de esta fase como única entrada**, sin tu conclusión, para que la mirada sea independiente. Devuelve un veredicto y hallazgos ordenados por gravedad (máx. 20 líneas), con las afirmaciones sobre el código chequeadas contra el código real. Seguís vos con `validate_rfc`, el sign-off y el link de aprobación. **Si el repo no tiene el subagente**, hacé la validación en la propia sesión, como siempre.
 
 Procedimiento:
 
