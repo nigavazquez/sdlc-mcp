@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.prd-discovery
-version: 0.4.0
+version: 0.5.0
 role: product-manager
 phase: prd-discovery
 model_hint: opus

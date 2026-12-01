@@ -1,6 +1,6 @@
 ---
 id: roles.reviewer.phases.review
-version: 0.5.0
+version: 0.6.0
 role: reviewer
 phase: review
 delegate:
@@ -27,8 +27,7 @@ corren los dos ejes en paralelo, qué veredicto lleva cada uno y qué no reporta
 Si el repo tiene el subagente `sdlc-story-review` (`.claude/agents/sdlc-story-review.md`), la sesión principal lanza **uno por historia** y no hace el review ella misma.
 
 - El subagente es de sólo lectura sobre el código y firma con las tools del flow (`submit_review_outcome`).
-- **Brief mínimo:** `flow_id`, `story_id` y el repo.
-- **Retorno corto:** máximo 15 líneas con veredicto y hallazgos por gravedad (`archivo:línea` y qué cambiar).
+- **Brief y retorno:** como define `sdlc-story-review` (brief: `flow_id`, `story_id` y repo; retorno corto con veredicto y hallazgos por gravedad).
 - **Nunca reutilices el subagente que implementó ni el que hizo QA**: el review es independiente y arranca con contexto limpio.
 - Si el subagente avisa que la historia sigue en `qa_passed` (nadie pidió el review), la sesión principal se lo hace pedir a QA o al tech lead: el reviewer no puede llamar `request_code_review`.
 - **El merge lo hace la sesión principal** cuando el outcome es `approved`; ni el reviewer ni el subagente mergean.

@@ -137,13 +137,13 @@ export function buildMcpServer(opts: BuildMcpOptions): McpServer {
   return server;
 }
 
-/** `skills_sent` y `skills_ref` del log de claim_story (#160): sólo números. */
 /** El `model_hint` que sirvió get_role_prompt (de la fase, antes de proyectar); nada si no hay. */
 function modelHintLog(result: unknown): { model_hint?: string } {
   const hint = (result as { data?: { model_hint?: unknown } } | null)?.data?.model_hint;
   return typeof hint === 'string' ? { model_hint: hint } : {};
 }
 
+/** `skills_sent` y `skills_ref` del log de claim_story (#160): sólo números. */
 function skillsLog(response: unknown): { skills_sent?: number; skills_ref?: number } {
   const c = countSkills(response);
   return c ? { skills_sent: c.sent, skills_ref: c.ref } : {};

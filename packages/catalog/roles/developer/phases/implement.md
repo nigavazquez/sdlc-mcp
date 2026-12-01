@@ -1,6 +1,6 @@
 ---
 id: roles.developer.phases.implement
-version: 0.4.0
+version: 0.5.0
 role: developer
 phase: implement
 delegate:
@@ -26,8 +26,7 @@ Tu tarea es tomar una historia del backlog, implementarla y abrir un PR contra l
 Si el repo tiene el subagente `sdlc-story-dev` (`.claude/agents/sdlc-story-dev.md`), la sesión principal **no implementa**: orquesta.
 
 - **Un subagente por historia.** Lanzá un `sdlc-story-dev` por historia; corre en su propio worktree y **hace él mismo** el reclamo de la historia (el lease queda en su worktree, no en el de la sesión principal), la implementación, los commits, el PR y el paso a `in_review`. La sesión principal no reclama la historia.
-- **Brief mínimo:** `flow_id`, `story_id` y el repo. El resto lo trae el subagente con las tools del flow; no copies criterios ni RFC en el prompt.
-- **Retorno corto:** el subagente devuelve como máximo 15 líneas (URL del PR, SHA, tests y resultado, criterios cubiertos, denials del gate). Si hay un denial, la sesión principal lo escala a la persona; no busca un rodeo.
+- **Brief y retorno:** como define `sdlc-story-dev` (brief: `flow_id`, `story_id` y repo; retorno corto). Un denial del gate se escala a la persona; no se busca un rodeo.
 - **Paralelismo:** las historias sin dependencias entre sí pueden correr en paralelo. Las que tocan el catálogo (`packages/catalog`) van **en serie**: comparten el sello y chocan al mergear.
 - **QA y review no reutilizan el subagente que implementó:** cada uno arranca con contexto limpio (`sdlc-story-qa`, `sdlc-story-review`). Si la historia vuelve (QA `blocked` o `changes_requested`), se lanza un `sdlc-story-dev` nuevo que re-reclama y retoma la branch y el PR existentes.
 - **El merge lo hace la sesión principal**, cuando QA pasó y el reviewer aprobó. Ni el subagente ni el PR se mergean solos.
@@ -35,8 +34,6 @@ Si el repo tiene el subagente `sdlc-story-dev` (`.claude/agents/sdlc-story-dev.m
 **Si el repo no tiene los subagentes**, trabajá en la propia sesión con el procedimiento de abajo, como siempre.
 
 ## Procedimiento (en la sesión o dentro del subagente)
-
-Procedimiento:
 
 0. *(opcional)* Llamá `get_flow_state({flow_id})` para ver el resto del backlog y elegir una historia coherente con el resto del trabajo.
 1. Llamá `claim_story({story_id, developer_id})`. La respuesta es compacta y trae lo que necesitás para arrancar:
