@@ -1,6 +1,6 @@
 ---
 id: skill-review-dos-ejes
-version: 0.1.1
+version: 0.1.2
 description: "En todo review: cómo medir estándares y spec por separado, qué veredicto lleva cada eje y cómo armar el envelope sdlc.review/v1 que submit_review_outcome verifica."
 ---
 
@@ -27,7 +27,14 @@ cabeza, y viceversa.
 Cada sub-agente devuelve como máximo unas 400 palabras. Los resultados **no se mezclan ni
 se rerankean**: van los dos, uno al lado del otro. La separación es el punto.
 
-Antes de abrir los sub-agentes, dos chequeos baratos que evitan gastarlos al pedo: que el
+**Si no podés lanzar sub-agentes** (por ejemplo, corrés como subagente y no tenés la tool
+para abrir otros), corré los dos ejes **en secuencia en tu propio contexto**: primero
+**standards** y después **spec**. Terminá el eje de standards, con sus hallazgos y su
+veredicto, antes de abrir el RFC y los criterios. Es el mismo envelope `sdlc.review/v1`, con
+un veredicto por eje: la secuencia sólo cambia cómo llegás a él, no lo que se envía, y los
+dos reportes siguen sin mezclarse ni rerankearse.
+
+Antes de abrir los sub-agentes (o de empezar la secuencia), dos chequeos baratos que evitan gastarlos al pedo: que el
 ref del diff resuelva y que el diff no esté vacío.
 
 ## Qué veredicto lleva cada eje
