@@ -19,7 +19,8 @@
     "clean": "turbo run clean && rm -rf node_modules",
     "format": "prettier --write \"**/*.{ts,tsx,js,json,md,yml,yaml}\"",
     "lint:boundaries": "depcruise apps/server/src packages --config .dependency-cruiser.cjs --output-type err",
-    "sdlc": "node packages/cli/dist/cli.mjs"
+    "sdlc": "node packages/cli/dist/cli.mjs",
+    "test:scripts": "node --test scripts/token-usage.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.7.0",
