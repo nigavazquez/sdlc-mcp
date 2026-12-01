@@ -1,0 +1,12 @@
+{
+  "name": "sdlc-diagrams",
+  "private": true,
+  "description": "Servicio de diagramas: mermaid → PNG con el Chromium del sistema. Sólo se instala dentro de la imagen (infra/docker/Dockerfile.diagrams).",
+  "type": "module",
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
+  },
+  "devDependencies": {
+    "mermaid": "11.17.2"
+  }
+}

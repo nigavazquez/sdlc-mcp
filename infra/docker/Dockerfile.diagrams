@@ -1,21 +1,44 @@
 # Servicio de diagramas: mermaid → PNG para los documentos de Drive (historia #55).
 #
-# Imagen aparte del server a propósito: Chromium y mermaid-cli pesan ~1,7 GB y el server
-# no los necesita para nada más. El server le pide el PNG por HTTP (DIAGRAMS_URL); si el
-# servicio no está, publica los diagramas como código.
+# Imagen aparte del server a propósito: Chromium pesa y el server no lo necesita para nada
+# más. El server le pide el PNG por HTTP (DIAGRAMS_URL); si el servicio no está, publica
+# los diagramas como código.
+#
+# #127: sin mermaid-cli. Sólo el bundle de mermaid (un .js) y puppeteer-core sobre el
+# Chromium headless de Alpine: sin comprimir pasó de ~1,4 GB a ~530 MB.
 #
 # Build (desde la raíz del repo):
 #   docker build -f infra/docker/Dockerfile.diagrams -t sdlc-diagrams:local .
 
-FROM node:20-alpine
-RUN apk add --no-cache tini chromium font-dejavu \
-  && PUPPETEER_SKIP_DOWNLOAD=1 npm install -g @mermaid-js/mermaid-cli@11 \
-  && npm cache clean --force
-ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser \
+FROM alpine:3.23 AS deps
+RUN apk add --no-cache nodejs npm
+WORKDIR /deps
+COPY infra/diagrams/package.json infra/diagrams/package-lock.json ./
+# --ignore-scripts: puppeteer-core no baja ningún navegador; usa el del sistema.
+RUN npm ci --ignore-scripts --no-audit --no-fund \
+  && cp node_modules/mermaid/dist/mermaid.min.js ./mermaid.min.js \
+  && npm prune --omit=dev --no-audit --no-fund \
+  && rm -rf node_modules/@types \
+  && find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.md' \) -delete
+
+# Runtime sobre alpine pelado con el nodejs de Alpine (Node 24): comparte ICU y OpenSSL con
+# Chromium y pesa ~50 MB menos que el binario de la imagen node, que además trae npm,
+# corepack y yarn que acá no se usan.
+FROM alpine:3.23
+# chromium-headless-shell en vez de chromium: no trae la interfaz. Alpine igual le cuelga
+# mesa (con LLVM) y at-spi (con Python). Con --disable-gpu los drivers de mesa no se abren
+# (van por dlopen sólo si hay GPU) y Python no lo usa nadie: se borran en la misma capa.
+RUN apk add --no-cache nodejs tini chromium-headless-shell font-dejavu \
+  && addgroup -g 1000 node && adduser -u 1000 -G node -s /bin/sh -D node \
+  && rm -rf /usr/lib/libLLVM* /usr/lib/libgallium* /usr/lib/python3* /usr/lib/libpython3* \
+     /usr/bin/python3* /usr/share/icons /usr/share/doc /usr/share/man
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-headless-shell \
     NODE_ENV=production \
     PORT=3100
 WORKDIR /srv
-COPY --chown=node:node infra/diagrams/server.mjs ./server.mjs
+COPY --from=deps /deps/node_modules ./node_modules
+COPY --from=deps /deps/mermaid.min.js ./mermaid.min.js
+COPY --chown=node:node infra/diagrams/server.mjs infra/diagrams/package.json ./
 USER node
 EXPOSE 3100
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

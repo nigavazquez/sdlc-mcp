@@ -11,7 +11,7 @@ import {
 // Historia #55 (épica #54). Seams: `embedMermaidDiagrams` (qué se reemplaza en el markdown),
 // `GoogleDriveDocStoreAdapter.publish` (qué se sube a Drive) y `createMmdcRenderer` (cuándo
 // hay renderer: `createHttpRenderer` contra un servicio HTTP de prueba). El render real con
-// mermaid-cli se prueba en la imagen del servicio de diagramas.
+// mermaid y Chromium se prueba en la imagen del servicio de diagramas.
 
 vi.mock('googleapis', () => {
   const files = { list: vi.fn(), create: vi.fn(), update: vi.fn(), get: vi.fn() };
