@@ -14,7 +14,7 @@ import { buildToolRegistry } from '../src/mcp/tools/index.js';
 import { buildMcpServer } from '../src/mcp/server.js';
 import { InMemoryGateStore } from '../src/gate/index.js';
 import { registerDebugToolRoute } from '../src/http/mcp-transport.js';
-import { projectFlowForStory, shapeResponse, splitCommonInput, verbosePolicyFrom, workspaceOf } from '../src/mcp/shape/index.js';
+import { projectFlowForStory, shapeResponse, summarizeBacklogDraft, splitCommonInput, verbosePolicyFrom, workspaceOf } from '../src/mcp/shape/index.js';
 import { loadConfig } from '../src/config.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -481,8 +481,46 @@ describe('las tools de historia no traen backlog_draft (#155)', () => {
     }
   }
 
-  it('get_flow_state sigue devolviendo backlog_draft', () => {
-    const { response } = shapeResponse('get_flow_state', { ok: true, data: { flow, recent_events: [] }, next_actions: [] }, { input: {} });
-    expect(JSON.stringify(response)).toContain('backlog_draft');
+  const draft = {
+    epic: { title: 'e' },
+    stories: [
+      { title: 'a', acceptance_criteria: ['c1', 'c2'] },
+      { title: 'b', acceptance_criteria: ['c3'] },
+    ],
+    sha256: 'abc',
+    submitted_by: 'pmo',
+    submitted_at: '2026-01-01T00:00:00Z',
+  };
+  const planFlow = { flow_id: 'f', status: 'rfc_ready', backlog_draft: draft };
+  const SUMMARY = { sha256: 'abc', story_count: 2, criteria_count: 3, submitted_at: '2026-01-01T00:00:00Z' };
+
+  it('summarizeBacklogDraft resume el borrador y no muta el flow (#172)', () => {
+    const out = summarizeBacklogDraft(planFlow) as any;
+    expect(out.backlog_draft).toEqual(SUMMARY);
+    expect(out.flow_id).toBe('f');
+    expect(planFlow.backlog_draft).toBe(draft);
+    const sin = { flow_id: 'f' };
+    expect(summarizeBacklogDraft(sin)).toBe(sin);
   });
+
+  it('get_flow_state compacto resume backlog_draft; con verbose:true lo devuelve completo (#172)', () => {
+    const raw = { ok: true, data: { flow: planFlow, recent_events: [] }, next_actions: [] };
+    const compact = shapeResponse('get_flow_state', raw, { input: {} }).response as any;
+    expect(compact.data.flow.backlog_draft).toEqual(SUMMARY);
+    expect(JSON.stringify(compact)).not.toContain('acceptance_criteria');
+    const verbose = shapeResponse('get_flow_state', raw, { verbose: true, input: {} }).response as any;
+    expect(verbose.data.flow.backlog_draft).toEqual(draft);
+  });
+
+  for (const tool of ['create_epic', 'sync_backlog']) {
+    it(`${tool} compacto resume backlog_draft y apunta a verbose; verbose lo trae entero (#172)`, () => {
+      const raw = { ok: true, data: { flow: planFlow, epic_ref: { external_id: '1' } }, next_actions: ['x'] };
+      const compact = shapeResponse(tool, raw, { input: {} }).response as any;
+      expect(compact.data.flow.backlog_draft).toEqual(SUMMARY);
+      expect(compact.data.epic_ref).toEqual({ external_id: '1' });
+      expect(compact.next_actions).toEqual(['x']);
+      expect(compact.detail).toBe('get_flow_state({verbose:true})');
+      expect(shapeResponse(tool, raw, { verbose: true, input: {} }).response).toBe(raw);
+    });
+  }
 });

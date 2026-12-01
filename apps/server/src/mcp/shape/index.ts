@@ -86,6 +86,34 @@ export function projectFlowForStory<T>(flow: T): T {
   return rest as T;
 }
 
+/**
+ * El flow con `backlog_draft` resumido a `{sha256, story_count, criteria_count, submitted_at}`
+ * (historia #172). Es lo que alcanza para saber qué borrador hay y si cambió; el borrador
+ * entero se lee con `get_flow_state({verbose:true})`. No muta el flow que recibe.
+ */
+export function summarizeBacklogDraft<T>(flow: T): T {
+  const f = asRecord(flow);
+  const draft = asRecord(f?.backlog_draft);
+  if (!f || !draft) return flow;
+  const stories = Array.isArray(draft.stories) ? draft.stories : [];
+  const criteria = stories.reduce<number>((n, st) => {
+    const c = asRecord(st)?.acceptance_criteria;
+    return n + (Array.isArray(c) ? c.length : 0);
+  }, 0);
+  return {
+    ...f,
+    backlog_draft: pick({
+      sha256: draft.sha256,
+      story_count: stories.length,
+      criteria_count: criteria,
+      submitted_at: draft.submitted_at,
+    }),
+  } as T;
+}
+
+/** create_epic y sync_backlog: sin proyector propio, en compacto sólo resumen el borrador (#172). */
+const PLANNING_TOOLS: ReadonlySet<string> = new Set(['create_epic', 'sync_backlog']);
+
 /** Las tools de historia: su respuesta no lleva `backlog_draft`, ni verbose ni compacta. */
 const STORY_TOOLS: ReadonlySet<string> = new Set([
   'claim_story', 'report_progress', 'generate_qa_plan', 'submit_qa_results',
@@ -172,6 +200,7 @@ const COMPACT: Record<string, ToolProjection> = {
       const events = Array.isArray(data.recent_events) ? data.recent_events : [];
       return {
         ...data,
+        ...(data.flow ? { flow: summarizeBacklogDraft(data.flow) } : {}),
         recent_events: events.slice(-COMPACT_EVENTS).map((e) => {
           const ev = asRecord(e) ?? {};
           return pick({ type: ev.type, ts: ev.ts, actor: ev.actor });
@@ -262,6 +291,11 @@ export function shapeResponse(
   if (!r || r.ok !== true) return { response: result, mode };
   const data = asRecord(r.data);
   if (!data) return { response: result, mode };
+  if (!verbose && !projection && PLANNING_TOOLS.has(toolName) && data.flow) {
+    const flow = summarizeBacklogDraft(data.flow);
+    if (flow === data.flow) return { response: result, mode };
+    return { response: { ...r, data: { ...data, flow }, detail: 'get_flow_state({verbose:true})' }, mode };
+  }
   if (verbose || !projection) {
     // Shape completo, salvo el borrador del backlog en las tools de historia (#155).
     if (!STORY_TOOLS.has(toolName) || !data.flow) return { response: result, mode };
