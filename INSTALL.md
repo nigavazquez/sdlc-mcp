@@ -6,11 +6,88 @@ Qué es y para qué sirve: [README.md](README.md). Esta guía es sólo cómo pon
 
 | | Para qué | ¿Obligatorio? |
 |---|---|---|
-| Node 20+ (y pnpm 9+ sólo para los caminos A y C) | Correr el CLI, o buildear y correr el server desde el repo | Sí |
+| Node 20+ (y pnpm 9+ sólo para los caminos A y C). ¿No lo tenés? [Instalar Node.js](#instalar-nodejs-si-no-lo-tenés) | Correr el CLI, o buildear y correr el server desde el repo | Sí |
 | Docker | Postgres y la instancia propia (caminos B, C y D) | Para uso real |
 | Un proveedor OIDC (Google, Entra ID, Okta, Auth0, Keycloak…) | Login al panel y de los clientes MCP | Para uso real |
 | Cuenta en tu backlog, tu repo de PRs y tu doc store | Que el server escriba historias, comentarios en PRs y documentos | Para cerrar el ciclo |
 | Claude Code (u otro cliente MCP) | El agente que trabaja en cada fase | Sí, para usarlo |
+
+## Instalar Node.js (si no lo tenés)
+
+Primero fijate si ya está. En una terminal:
+
+```bash
+node -v
+```
+
+Si responde `v20` o más (por ejemplo `v22.1.0`), seguí con [Elegí tu camino](#elegí-tu-camino). Si dice
+`command not found`, o te da un número menor a 20, instalalo con alguna de estas opciones.
+Alcanza con una: buscá tu sistema.
+
+### macOS
+
+- **Homebrew** (si ya lo usás): `brew install node`.
+- **Un gestor de versiones**, para cambiar de versión sin pelearte con el sistema: [fnm](https://github.com/Schniz/fnm#installation) o [nvm](https://github.com/nvm-sh/nvm#installing-and-updating). Cada README trae el comando de instalación vigente.
+- **El instalador** de [nodejs.org/download](https://nodejs.org/en/download): lo bajás y lo abrís.
+
+### Linux
+
+**Ojo con `apt install nodejs`.** En varias distribuciones el paquete del sistema trae una
+versión de Node vieja, que puede quedar por debajo de 20. No hay un número que valga para
+todas: instalá y mirá con `node -v`.
+
+La opción más segura es un gestor de versiones por usuario, que **no pide `sudo`** y no toca el
+sistema: [nvm](https://github.com/nvm-sh/nvm#installing-and-updating) o
+[fnm](https://github.com/Schniz/fnm#installation). El comando de instalación cambia con cada
+versión, así que copialo del README de la herramienta y no de acá. Después, abrí una terminal
+nueva y elegí la versión LTS (la de soporte largo):
+
+```bash
+nvm install --lts     # con nvm
+nvm use --lts
+```
+
+Los paquetes de la distribución sirven sólo si, después de instalarlos, `node -v` da 20 o más:
+
+- Fedora y familia RHEL: `sudo dnf install nodejs`.
+- Arch: `sudo pacman -S nodejs npm`.
+- Debian y Ubuntu: si el `nodejs` de la distribución es viejo, usá un gestor de versiones o el repositorio de [NodeSource](https://github.com/nodesource/distributions). Seguí las instrucciones de ese repositorio.
+
+### Windows
+
+- **winget** (si lo tenés), en PowerShell: `winget install OpenJS.NodeJS.LTS`.
+- **El instalador `.msi`** de [nodejs.org/download](https://nodejs.org/en/download): lo bajás y lo abrís.
+- **Varias versiones:** [nvm-windows](https://github.com/coreybutler/nvm-windows). Es un proyecto distinto de nvm. Seguí su documentación.
+
+**Esta guía asume un shell tipo bash.** Los comandos usan funciones de shell (`dc() { … }`),
+`$(…)` y rutas con `/`, que PowerShell no entiende. Node corre en Windows sin problema, pero
+para los caminos que levantan el server (B y C) conviene usar
+[WSL 2 con Ubuntu](https://learn.microsoft.com/en-us/windows/wsl/install) (`wsl --install` en
+PowerShell como administrador) e instalar Node **adentro de WSL**, con las instrucciones de
+Linux de arriba. No probamos esos caminos en PowerShell y no prometemos que anden. El CLI sí
+tiene en cuenta Windows en algunos detalles (por ejemplo, dónde buscar la configuración
+administrada de Claude Code), pero su README no declara soporte nativo completo.
+
+### Comprobar que quedó bien
+
+Cerrá la terminal y abrí una nueva: si no, el `PATH` no se actualiza y `node` sigue sin aparecer.
+Después:
+
+```bash
+node -v     # v20 o más
+npx -v      # npx viene con Node
+```
+
+**pnpm** sólo hace falta para los caminos A y C (el B y el E usan `npx`). Se activa con
+Corepack, que viene con Node de la 20 a la 24 (de la 25 en adelante ya no lo incluye):
+
+```bash
+corepack enable
+pnpm -v     # el repo pide pnpm 9 o más
+```
+
+Si `corepack` no existe en tu versión de Node, instalalo con `npm install -g corepack`, o instalá pnpm
+directo con `npm install -g pnpm`.
 
 ## Elegí tu camino
 
