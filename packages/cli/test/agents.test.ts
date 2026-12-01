@@ -305,3 +305,46 @@ describe('gate: lease con árbol y sesión', () => {
 
   // La sesión del PostToolUse se cubre en gate-lease.test.ts.
 });
+
+describe('sdlc init --only agents: doctor acotado (#213)', () => {
+  const doctorAgents = async () => {
+    const lines: string[] = [];
+    const out = await runDoctor({
+      cwd: repo,
+      log: (l) => lines.push(l),
+      bundledGate: '// gate\n',
+      listWorkspaces: async () => ['demo'],
+      home,
+      env: { XDG_CONFIG_HOME: xdg },
+      claudeVersion: () => undefined,
+      only: 'agents',
+    });
+    return { out, text: lines.join('\n') };
+  };
+
+  it('repo sin gate ni hooks: el doctor sólo informa los subagentes y sale con 0', async () => {
+    installAgents();
+    const { res } = await init({ only: 'agents' });
+    expect(res.applied).toBe(true);
+    const { out, text } = await doctorAgents();
+    expect(out.exitCode).toBe(0);
+    expect(out.checks.map((c) => c.name)).toEqual(['node', 'subagentes']);
+    expect(text).not.toMatch(/gate|hooks|config/);
+  });
+
+  it('subagentes al día: applied (exit 0) y el mensaje lo dice', async () => {
+    installAgents();
+    await init({ only: 'agents' });
+    const { res, lines } = await init({ only: 'agents' });
+    expect(res.applied).toBe(true);
+    expect(lines.join('\n')).toMatch(/al día/);
+  });
+
+  it('sin catálogo local: applied (exit 0) y el mensaje dice qué pasó', async () => {
+    const empty = join(home, 'vacio');
+    mkdirSync(empty);
+    const { res, lines } = await init({ only: 'agents' }, empty);
+    expect(res.applied).toBe(true);
+    expect(lines.join('\n')).toMatch(/Sin catálogo local/);
+  });
+});

@@ -176,6 +176,7 @@ export async function main(argv: string[]): Promise<number> {
       log,
       bundledGate: bundledGate(),
       listWorkspaces,
+      ...(flags.only === 'agents' ? { only: 'agents' as const } : {}),
     });
     return exitCode;
   }
