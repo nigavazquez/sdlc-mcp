@@ -6,8 +6,8 @@ import {
   type CatalogDeclaration,
 } from './catalog-claims.js';
 
-/** Segundos que espera el cliente para conectar: acota `load()` al arrancar sin Postgres. */
-const CONNECT_TIMEOUT_S = 5;
+/** Segundos que espera el cliente para conectar (por defecto): acota `load()` al arrancar sin Postgres. */
+const DEFAULT_CONNECT_TIMEOUT_S = 5;
 
 export interface CatalogClaimsLogger {
   warn(obj: object, msg?: string): void;
@@ -19,6 +19,8 @@ export interface PostgresCatalogClaimsOptions {
   client?: Sql;
   logger?: CatalogClaimsLogger;
   cache?: InMemoryCatalogClaims;
+  /** `connect_timeout` del cliente propio (segundos, default 5). Se ignora si se pasa `client`. */
+  connectTimeoutSeconds?: number;
 }
 
 /**
@@ -34,7 +36,12 @@ export class PostgresCatalogClaims implements CatalogClaims {
   private readonly pending = new Set<Promise<void>>();
 
   constructor(opts: PostgresCatalogClaimsOptions) {
-    this.client = opts.client ?? postgres(opts.databaseUrl, { max: 2, connect_timeout: CONNECT_TIMEOUT_S });
+    this.client =
+      opts.client ??
+      postgres(opts.databaseUrl, {
+      max: 2,
+      connect_timeout: opts.connectTimeoutSeconds ?? DEFAULT_CONNECT_TIMEOUT_S,
+    });
     this.cache = opts.cache ?? new InMemoryCatalogClaims();
     this.logger = opts.logger;
   }
@@ -83,6 +90,8 @@ export class PostgresCatalogClaims implements CatalogClaims {
 
   private async persist(owner: CatalogClaimOwner, declared: CatalogDeclaration, expiresAt: Date): Promise<void> {
     try {
+      // Nota: si el reloj del server retrocede, un claim nuevo tiene `expires_at` menor al de la fila
+      // guardada y el WHERE no lo graba: queda en memoria hasta el próximo reinicio y sólo cuesta tokens.
       await this.client`
         INSERT INTO catalog_claims (tenant_id, user_id, digest, have, expires_at)
         VALUES (${owner.tenantId}, ${owner.userId}, ${declared.digest}, ${this.client.json(declared.have)}, ${expiresAt})

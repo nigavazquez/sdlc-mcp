@@ -103,6 +103,9 @@ export function registerMcpTransport(app: FastifyInstance, deps: McpTransportDep
  * después de responder. El socket simulado de `app.inject` (light-my-request) no lo
  * tiene (ni `destroy`) y explota como unhandled error. Se le da uno que delegue en `destroy()` si existe; un
  * socket real ya lo trae y no se toca.
+ *
+ * TODO: sacar cuando `@hono/node-server` deje de llamar `destroySoon` sin chequear que exista,
+ * o cuando light-my-request lo implemente en su socket simulado.
  */
 export function ensureDestroySoon(socket: { destroy?: () => unknown; destroySoon?: unknown } | undefined) {
   if (socket && typeof socket.destroySoon !== 'function') {
