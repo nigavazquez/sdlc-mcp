@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTree } from '../gate/git.js';
 import { isCatalogHookEntry, LEGACY_PRE_SDLC_MATCHER } from '../hooks.js';
+import { managedAgentPaths } from '../init/agents.js';
 import { BLOCK_BEGIN, BLOCK_END, DENY_RULES, PATHS } from '../init/plan.js';
 
 export interface UninstallPlan {
@@ -18,6 +19,10 @@ export interface UninstallPlan {
  */
 export function planUninstall(root: string, only?: UninstallOnly): UninstallPlan {
   const plan: UninstallPlan = { rewrite: [], remove: [] };
+  if (only === 'agents') {
+    plan.remove.push(...managedAgentPaths(root));
+    return plan;
+  }
 
   const settingsPath = join(root, PATHS.settings);
   if (existsSync(settingsPath)) {
@@ -35,11 +40,12 @@ export function planUninstall(root: string, only?: UninstallOnly): UninstallPlan
   }
 
   for (const p of [PATHS.gate, '.claude/sdlc']) if (existsSync(join(root, p))) plan.remove.push(p);
+  plan.remove.push(...managedAgentPaths(root));
   return plan;
 }
 
 /** `--only catalog` (historia #110): sólo los hooks del catálogo; el gate queda instalado. */
-export type UninstallOnly = 'catalog';
+export type UninstallOnly = 'catalog' | 'agents';
 
 export function stripSettings(text: string): string {
   const s = JSON.parse(text) as Record<string, unknown>;
@@ -102,12 +108,15 @@ export async function runUninstall(
   if (tree.top !== tree.mainRoot)
     throw new Error(`corré \`sdlc uninstall\` desde el checkout principal (${tree.mainRoot})`);
   const catalogOnly = deps.only === 'catalog';
+  const agentsOnly = deps.only === 'agents';
   const plan = planUninstall(tree.mainRoot, deps.only);
   if (plan.rewrite.length === 0 && plan.remove.length === 0) {
     deps.log(
-      catalogOnly
-        ? 'No hay hooks del catálogo instalados en este repo.'
-        : 'No hay nada de sdlc instalado en este repo.',
+      agentsOnly
+        ? 'No hay subagentes de sdlc instalados en este repo.'
+        : catalogOnly
+          ? 'No hay hooks del catálogo instalados en este repo.'
+          : 'No hay nada de sdlc instalado en este repo.',
     );
     return { applied: true, plan };
   }
@@ -118,9 +127,11 @@ export async function runUninstall(
         : `- se limpia ${r.path}`,
     );
   for (const p of plan.remove) deps.log(`- se borra ${p}`);
-  const question = catalogOnly
-    ? '¿Quitar los hooks del catálogo de este repo?'
-    : '¿Desinstalar el gate de este repo?';
+  const question = agentsOnly
+    ? '¿Quitar los subagentes de sdlc de este repo?'
+    : catalogOnly
+      ? '¿Quitar los hooks del catálogo de este repo?'
+      : '¿Desinstalar el gate de este repo?';
   if (!(await deps.confirm(question))) {
     deps.log('Cancelado: no se tocó nada.');
     return { applied: false, plan };
@@ -128,9 +139,11 @@ export async function runUninstall(
   for (const r of plan.rewrite) writeFileSync(join(tree.mainRoot, r.path), r.after);
   for (const p of plan.remove) rmSync(join(tree.mainRoot, p), { recursive: true, force: true });
   deps.log(
-    catalogOnly
-      ? 'Listo. Reiniciá la sesión de Claude Code: el server va a mandar el contenido completo. `sdlc init` los vuelve a instalar.'
-      : 'Listo. Reiniciá la sesión de Claude Code para que deje de cargar los hooks.',
+    agentsOnly
+      ? 'Listo. Reiniciá la sesión de Claude Code. `sdlc init --only agents` los vuelve a instalar.'
+      : catalogOnly
+        ? 'Listo. Reiniciá la sesión de Claude Code: el server va a mandar el contenido completo. `sdlc init` los vuelve a instalar.'
+        : 'Listo. Reiniciá la sesión de Claude Code para que deje de cargar los hooks.',
   );
   return { applied: true, plan };
 }

@@ -124,6 +124,7 @@ describe('sdlc bypass', () => {
       lease_id: 'gl_bypass',
       kind: 'bypass',
       expires_at: '2026-11-25T13:00:00.000Z',
+      tree: repo,
     });
     expect(bypassCalls[0]).toMatchObject({
       workspace: 'demo',
@@ -246,7 +247,9 @@ describe('sdlc uninstall --only catalog (historia #110, AC4)', () => {
     const gateCmd = commands(s.hooks.PreToolUse).find((c) => / pre \|\| exit 2$/.test(c))!;
     s.hooks.PreToolUse.push({
       matcher: 'mcp__sdlc__.*',
-      hooks: [{ type: 'command', command: gateCmd.replace(/ pre \|\| exit 2$/, ' pre-sdlc'), timeout: 5 }],
+      hooks: [
+        { type: 'command', command: gateCmd.replace(/ pre \|\| exit 2$/, ' pre-sdlc'), timeout: 5 },
+      ],
     });
     s.hooks.SessionStart.unshift({ hooks: [{ type: 'command', command: 'echo hola' }] });
     writeFileSync(join(repo, '.claude/settings.json'), JSON.stringify(s));

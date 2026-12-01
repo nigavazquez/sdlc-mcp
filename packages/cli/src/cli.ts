@@ -23,13 +23,14 @@ const USAGE = `Uso: sdlc <comando>
 Comandos:
   login [--server URL]   Inicia sesión en el server sdlc (default ${DEFAULT_SERVER})
   --version              Versión del CLI
-  init                   Habilita el SDLC obligatorio en este repo (interactivo)
+  init [--no-agents] [--only agents] [--force]
+                         Habilita el SDLC obligatorio en este repo (interactivo) e instala los subagentes
          [--server URL] [--workspace W] [--exclude a,b] [--yes]
   doctor                 Diagnostica el repo habilitado y prueba el gate
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
-  uninstall [--yes] [--only catalog]
-                         Quita el gate de este repo (con --only catalog, sólo los hooks del catálogo)
+  uninstall [--yes] [--only catalog|agents]
+                         Quita el gate de este repo (--only catalog: sólo los hooks del catálogo; --only agents: sólo los subagentes)
   catalog sync [--force] [--server URL]
                          Baja y verifica el catálogo local (~/.@nigav-sdlc-mcp/catalog)
   server init            Crea y levanta una instancia del server (docker compose)
@@ -109,12 +110,12 @@ export async function main(argv: string[]): Promise<number> {
   if (command === 'uninstall') {
     const only = flag(args, '--only');
     // `--only` sin valor no puede caer en la desinstalación completa.
-    if (args.includes('--only') && only !== 'catalog') {
-      process.stderr.write(`--only acepta sólo "catalog" (dio ${JSON.stringify(only)})\n`);
+    if (args.includes('--only') && only !== 'catalog' && only !== 'agents') {
+      process.stderr.write(`--only acepta "catalog" o "agents" (dio ${JSON.stringify(only)})\n`);
       return 2;
     }
     const { applied } = await runUninstall({
-      ...(only === 'catalog' ? { only } : {}),
+      ...(only === 'catalog' || only === 'agents' ? { only } : {}),
       cwd: process.cwd(),
       confirm: async (q) =>
         args.includes('--yes') || /^(s|si|sí|y|yes)$/i.test((await ask(`${q} (s/N) `)).trim()),
@@ -148,8 +149,16 @@ export async function main(argv: string[]): Promise<number> {
           }
         : {}),
       ...(args.includes('--yes') ? { yes: true } : {}),
+      ...(args.includes('--no-agents') ? { noAgents: true } : {}),
+      ...(args.includes('--force') ? { force: true } : {}),
+      ...(flag(args, '--only') === 'agents' ? { only: 'agents' as const } : {}),
     };
-    const unattended = flags.server && flags.workspace && flags.exclude && flags.yes;
+    if (args.includes('--only') && flags.only !== 'agents') {
+      process.stderr.write('--only acepta sólo "agents" en init\n');
+      return 2;
+    }
+    const unattended =
+      flags.only === 'agents' || (flags.server && flags.workspace && flags.exclude && flags.yes);
     const result = await runInit({
       cwd: process.cwd(),
       prompter: unattended ? noPrompts : terminalPrompter(),

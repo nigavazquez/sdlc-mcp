@@ -12,6 +12,10 @@ export interface LeaseFile {
   kind: 'story' | 'bypass';
   story_id?: string;
   expires_at: string;
+  /** Árbol de trabajo (checkout o worktree) donde se guardó el lease (historia #157). */
+  tree?: string;
+  /** Sesión de Claude Code que lo guardó, si el hook la informó. */
+  session_id?: string;
 }
 
 export interface CacheFile {
@@ -42,7 +46,7 @@ export function readLease(root: string): LeaseFile | undefined {
 }
 
 export function writeLease(root: string, lease: LeaseFile): void {
-  writeJsonAtomic(leasePath(root), lease);
+  writeJsonAtomic(leasePath(root), { ...lease, tree: lease.tree ?? root });
 }
 
 export function readCache(root: string): CacheFile | undefined {
