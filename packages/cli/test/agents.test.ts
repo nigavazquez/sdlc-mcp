@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { writeServerCredential } from '../src/credentials.js';
 import { installCatalog, parseManifest, writeCurrent } from '../src/catalog/store.js';
 import { runDoctor } from '../src/doctor/doctor.js';
 import { readLease, writeLease } from '../src/gate/session-files.js';
@@ -27,8 +28,10 @@ const agentMd = (id: string, v = '0.1.0') =>
 const IDS = ['sdlc-explorer', 'sdlc-story-dev'];
 const GATE_CONFIG = join('.claude', 'sdlc');
 
+const SERVER = 'http://localhost:3100';
 let repo: string;
 let home: string;
+let xdg: string;
 const agentFile = (id: string) => join(repo, '.claude', 'agents', `${id}.md`);
 
 function installAgents(v = '0.1.0', version = '0.18.1') {
@@ -50,7 +53,7 @@ async function init(flags: InitFlags = {}, homeDir = home) {
     login: async () => {},
     listWorkspaces: async () => ['demo'],
     flags: { server: 'http://localhost:3100', workspace: 'demo', exclude: [], yes: true, ...flags },
-    env: {},
+    env: { XDG_CONFIG_HOME: xdg },
     home: homeDir,
   });
   return { res, lines };
@@ -69,6 +72,18 @@ beforeEach(() => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-agents-')));
   repo = join(base, 'repo');
   home = join(base, 'home');
+  xdg = join(base, 'xdg');
+  writeServerCredential(
+    SERVER,
+    {
+      client_id: 'c',
+      token_endpoint: `${SERVER}/oauth/token`,
+      access_token: 'at',
+      refresh_token: 'rt',
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+    { XDG_CONFIG_HOME: xdg },
+  );
   mkdirSync(repo, { recursive: true });
   mkdirSync(home, { recursive: true });
   const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });
@@ -177,7 +192,7 @@ describe('sdlc doctor: subagentes', () => {
       bundledGate: '// gate\n',
       listWorkspaces: async () => ['demo'],
       home,
-      env: {},
+      env: { XDG_CONFIG_HOME: xdg },
       claudeVersion: () => claudeVersion,
     });
     return { out, text: lines.join('\n') };
