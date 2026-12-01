@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { EXIT_DOCTOR_FAILED, runServerDoctor, type DoctorDeps } from '../src/server/doctor.js';
 import type { DockerOps } from '../src/server/types.js';
-import type { ServerState } from '../src/server/files.js';
+import { renderCompose, type ServerState } from '../src/server/files.js';
 
 /**
  * Historia C6 (#81): `sdlc server doctor`. Seam: `runServerDoctor` sobre una instancia
@@ -74,6 +74,8 @@ function instance(opts: { publicUrl?: string; state?: Partial<ServerState>; extr
   writeFileSync(join(dir(), 'compose.yml'), 'name: sdlc-nigav\n', { mode: 0o600 });
 }
 
+const YAML = 'workspaces:\n  - id: a\n    name: A\n  - id: b\n    name: B\n  - id: c\n    name: C\n';
+
 function deps(w: World, over: Partial<DoctorDeps> = {}): DoctorDeps {
   const f = (async () => {
     if (w.health === 'down') throw new Error('ECONNREFUSED');
@@ -100,7 +102,7 @@ describe('sdlc server doctor', () => {
     expect(Date.now() - t0).toBeLessThan(10_000);
     expect(r.results.map((x) => [x.name, x.status])).toEqual([
       ['docker', 'ok'], ['contenedores', 'ok'], ['health', 'ok'], ['versión', 'ok'], ['configuración', 'ok'],
-      ['migraciones', 'ok'], ['https', 'ok'], ['permisos', 'ok'], ['backups', 'ok'],
+      ['migraciones', 'ok'], ['https', 'ok'], ['permisos', 'ok'], ['backups', 'ok'], ['sdlc.config.yaml', 'ok'],
     ]);
     expect(out()).toContain('gh attestation verify oci://ghcr.io/nigavazquez/sdlc-mcp:0.0.2 --owner nigavazquez');
   });
@@ -213,5 +215,54 @@ describe('sdlc server doctor', () => {
     instance();
     expect((await runServerDoctor(deps({ ...healthy(), psArray: true }))).exitCode).toBe(0);
     expect((await runServerDoctor(deps(healthy(), { name: 'otra' }))).exitCode).toBe(1);
+  });
+});
+
+describe('sdlc server doctor: sdlc.config.yaml (H6, #138)', () => {
+  const find = (r: { results: Array<{ name: string; status: string; detail: string }> }) => r.results.find((x) => x.name === 'sdlc.config.yaml')!;
+
+  it('sin YAML informa que la estructura se arma en el panel', async () => {
+    instance();
+    const c = find(await runServerDoctor(deps(healthy())));
+    expect(c.status).toBe('ok');
+    expect(c.detail).toContain('sin sdlc.config.yaml');
+  });
+
+  it('con YAML informa cuántos workspaces declara', async () => {
+    instance();
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), YAML, { mode: 0o600 });
+    writeFileSync(join(dir(), 'compose.yml'), renderCompose('nigav', { config: true }), { mode: 0o600 });
+    const r = await runServerDoctor(deps(healthy()));
+    expect(r.exitCode, out()).toBe(0);
+    expect(find(r)).toMatchObject({ status: 'ok' });
+    expect(find(r).detail).toContain('3 workspaces');
+    expect(out()).toContain('3 workspaces');
+  });
+
+  it('con un workspace dice "1 workspace"', async () => {
+    instance();
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), 'workspaces:\n  - id: a\n    name: A\n', { mode: 0o600 });
+    writeFileSync(join(dir(), 'compose.yml'), renderCompose('nigav', { config: true }), { mode: 0o600 });
+    expect(find(await runServerDoctor(deps(healthy()))).detail).toMatch(/declara 1 workspace$/);
+  });
+
+  it('YAML inválido es falla; YAML sin montar en el compose es advertencia; permisos de más, falla', async () => {
+    instance();
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), 'foo: 1\n', { mode: 0o600 });
+    writeFileSync(join(dir(), 'compose.yml'), renderCompose('nigav', { config: true }), { mode: 0o600 });
+    let r = await runServerDoctor(deps(healthy()));
+    expect(find(r).status).toBe('fail');
+    expect(r.exitCode).toBe(EXIT_DOCTOR_FAILED);
+
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), YAML, { mode: 0o600 });
+    writeFileSync(join(dir(), 'compose.yml'), 'name: sdlc-nigav\n', { mode: 0o600 });
+    r = await runServerDoctor(deps(healthy()));
+    expect(find(r).status).toBe('warn');
+    expect(find(r).detail).toContain('no está montado');
+    expect(r.exitCode).toBe(0);
+
+    chmodSync(join(dir(), 'sdlc.config.yaml'), 0o644);
+    r = await runServerDoctor(deps(healthy()));
+    expect(r.results.find((x) => x.name === 'permisos')!.status).toBe('fail');
   });
 });

@@ -1,0 +1,102 @@
+# Instancia nigav del server sdlc. Generado por `sdlc server init`.
+# docker compose --project-directory . -f compose.yml ...
+name: sdlc-nigav
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sdlc
+      POSTGRES_DB: sdlc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta POSTGRES_PASSWORD en .env}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sdlc -d sdlc"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  migrate:
+    image: ${SDLC_IMAGE:?falta SDLC_IMAGE en .env}
+    profiles: ["migrate"]
+    restart: "no"
+    command: ["node", "dist/state/migrate-cli.js"]
+    environment:
+      DATABASE_URL: postgresql://sdlc:${POSTGRES_PASSWORD}@postgres:5432/sdlc
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *logging
+
+  server:
+    image: ${SDLC_IMAGE:?falta SDLC_IMAGE en .env}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    env_file: .env
+    environment:
+      PORT: 3000
+      HOST: 0.0.0.0
+      NODE_ENV: production
+      SECRETS_BACKEND: env
+      DATABASE_URL: postgresql://sdlc:${POSTGRES_PASSWORD}@postgres:5432/sdlc
+      DIAGRAMS_URL: http://diagrams:3100
+    ports:
+      - "${SDLC_BIND:-127.0.0.1}:${SDLC_PORT:-3100}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging: *logging
+
+  diagrams:
+    image: ${SDLC_DIAGRAMS_IMAGE:?falta SDLC_DIAGRAMS_IMAGE en .env}
+    restart: unless-stopped
+    logging: *logging
+
+  # TLS, sólo con PUBLIC_URL https (COMPOSE_PROFILES=tls en .env). El login OIDC exige
+  # https en el redirect fuera de localhost.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SDLC_DOMAIN: ${SDLC_DOMAIN:-}
+      SDLC_TLS_EMAIL: ${SDLC_TLS_EMAIL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - server
+    logging: *logging
+
+volumes:
+  pg-data:
+  # El certificado: si se borra, Let's Encrypt lo vuelve a emitir, pero hay rate limits.
+  caddy-data:
+  caddy-config:

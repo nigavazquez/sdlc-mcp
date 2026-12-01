@@ -16,6 +16,72 @@ export const SECRET_KEYS = [
   'SECRET_GITHUB_TOKEN',
 ] as const;
 
+/** El YAML opcional de estructura (workspaces, grupos) que la instancia monta en el server. */
+export const CONFIG_FILE = 'sdlc.config.yaml';
+const CONFIG_MAX_BYTES = 256 * 1024;
+const CONFIG_KEYS = ['tenantId', 'labels', 'adminEmails', 'auth', 'groups', 'workspaces'];
+
+export type ConfigInspection = { ok: true; workspaces: number } | { ok: false; error: string };
+
+/**
+ * Validación liviana de un `sdlc.config.yaml` (el CLI no trae parser de YAML): claves de
+ * primer nivel conocidas y sin repetir (el server ignora en silencio una clave mal
+ * escrita), sin tabs, y cada workspace con `id` y `name`. Cuenta los workspaces. La
+ * validación completa es la del server (apps/server/src/config/file-config.ts) al arrancar.
+ */
+export function inspectConfigYaml(text: string): ConfigInspection {
+  if (Buffer.byteLength(text) > CONFIG_MAX_BYTES) return { ok: false, error: 'el archivo pesa más de 256 KB.' };
+  const lines = text.split(/\r?\n/);
+  const seen = new Set<string>();
+  let section: string | undefined;
+  let count = 0;
+  let sawContent = false;
+  let item: { n: number; keys: Set<string>; indent: number } | undefined;
+  const items: NonNullable<typeof item>[] = [];
+  for (const [i, raw] of lines.entries()) {
+    if (/^\s*(#.*)?$/.test(raw) || raw.trim() === '---') continue;
+    if (/^\s*\t/.test(raw) || /^ *\t/.test(raw)) return { ok: false, error: `línea ${i + 1}: YAML no admite tabs para indentar.` };
+    sawContent = true;
+    if (!/^\s/.test(raw)) {
+      const m = /^([A-Za-z][\w-]*):\s*(.*)$/.exec(raw);
+      if (!m) return { ok: false, error: `línea ${i + 1}: se esperaba "clave: valor" y hay "${raw.trim().slice(0, 40)}".` };
+      const [, key, rest] = m as unknown as [string, string, string];
+      if (!CONFIG_KEYS.includes(key)) {
+        return { ok: false, error: `línea ${i + 1}: clave desconocida "${key}" (el server la ignoraría en silencio). Válidas: ${CONFIG_KEYS.join(', ')}.` };
+      }
+      if (seen.has(key)) return { ok: false, error: `línea ${i + 1}: clave repetida "${key}".` };
+      seen.add(key);
+      section = key;
+      item = undefined;
+      const value = rest.replace(/\s+#.*$/, '').trim();
+      if (key === 'workspaces' && value !== '') {
+        if (!value.startsWith('[')) return { ok: false, error: `línea ${i + 1}: "workspaces" tiene que ser una lista.` };
+        count += value === '[]' ? 0 : (value.match(/\{/g) ?? []).length;
+      }
+      continue;
+    }
+    if (section !== 'workspaces') continue;
+    const indent = raw.length - raw.trimStart().length;
+    const dash = /^(\s*)-\s+(.*)$/.exec(raw);
+    if (dash && (!item || indent <= item.indent)) {
+      item = { n: ++count, keys: new Set(), indent };
+      items.push(item);
+      const k = /^([A-Za-z][\w-]*):/.exec(dash[2]!);
+      if (k) item.keys.add(k[1]!);
+    } else if (item) {
+      const k = /^([A-Za-z][\w-]*):/.exec(raw.trim());
+      if (k && indent === item.indent + 2) item.keys.add(k[1]!);
+    }
+  }
+  if (!sawContent) return { ok: false, error: 'el archivo está vacío: no declara nada.' };
+  for (const it of items) {
+    for (const required of ['id', 'name']) {
+      if (!it.keys.has(required)) return { ok: false, error: `el workspace #${it.n} no tiene "${required}".` };
+    }
+  }
+  return { ok: true, workspaces: count };
+}
+
 export interface EnvValues {
   SDLC_IMAGE: string;
   SDLC_DIAGRAMS_IMAGE: string;
@@ -113,7 +179,7 @@ export function renderEnv(v: EnvValues): string {
  * El compose de la instancia local. La imagen sale del `.env` (cambia en `upgrade`);
  * Postgres no publica puertos y el server sólo escucha en loopback.
  */
-export function renderCompose(name: string): string {
+export function renderCompose(name: string, opts: { config?: boolean } = {}): string {
   const project = composeProject(name);
   return `# Instancia ${name} del server sdlc. Generado por \`sdlc server init\`.
 # docker compose --project-directory . -f compose.yml ...
@@ -169,7 +235,11 @@ services:
       NODE_ENV: production
       SECRETS_BACKEND: env
       DATABASE_URL: postgresql://sdlc:\${POSTGRES_PASSWORD}@postgres:5432/sdlc
-      DIAGRAMS_URL: http://diagrams:3100
+      DIAGRAMS_URL: http://diagrams:3100${
+        opts.config ? `\n      SDLC_CONFIG: /app/${CONFIG_FILE}` : ''
+      }${
+        opts.config ? `\n    volumes:\n      - ./${CONFIG_FILE}:/app/${CONFIG_FILE}:ro` : ''
+      }
     ports:
       - "\${SDLC_BIND:-127.0.0.1}:\${SDLC_PORT:-3100}:3000"
     depends_on:

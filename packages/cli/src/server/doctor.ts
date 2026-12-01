@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ServerState } from './files.js';
-import { localPort } from './files.js';
+import { CONFIG_FILE, inspectConfigYaml, localPort } from './files.js';
 import type { DockerOps } from './types.js';
 
 /**
@@ -56,7 +56,7 @@ function envOf(env: string, key: string): string | undefined {
 export function checkPermissions(dir: string): CheckResult {
   const wrong: string[] = [];
   if (mode(dir) !== 0o700) wrong.push(`${dir} ${octal(mode(dir))} (esperado 0700)`);
-  for (const f of ['.env', 'state.json', 'compose.yml', 'Caddyfile']) {
+  for (const f of ['.env', 'state.json', 'compose.yml', 'Caddyfile', CONFIG_FILE]) {
     const p = join(dir, f);
     if (existsSync(p) && mode(p) !== 0o600) wrong.push(`${f} ${octal(mode(p))} (esperado 0600)`);
   }
@@ -78,6 +78,23 @@ export function checkHttps(publicUrl: string): CheckResult {
     status: 'fail',
     detail: `${publicUrl} es pública y sin https: el login no anda (la cookie es Secure) y los tokens viajan en claro. Recreá la instancia con https://{dominio}.`,
   };
+}
+
+/** El `sdlc.config.yaml` de la instancia: si hay, que sea válido, esté montado y cuántos workspaces declara. */
+export function checkConfig(dir: string): CheckResult {
+  const name = CONFIG_FILE;
+  const path = join(dir, CONFIG_FILE);
+  if (!existsSync(path)) {
+    return { name, status: 'ok', detail: `sin ${CONFIG_FILE}: la estructura se arma en el panel (se suma con \`sdlc server init --config\`)` };
+  }
+  const inspected = inspectConfigYaml(readFileSync(path, 'utf8'));
+  if (!inspected.ok) return { name, status: 'fail', detail: `${CONFIG_FILE} inválido: ${inspected.error}` };
+  const n = inspected.workspaces;
+  const composePath = join(dir, 'compose.yml');
+  if (existsSync(composePath) && !readFileSync(composePath, 'utf8').includes(`./${CONFIG_FILE}:/app/${CONFIG_FILE}`)) {
+    return { name, status: 'warn', detail: `hay ${CONFIG_FILE} (${n} ${n === 1 ? 'workspace' : 'workspaces'}) pero compose.yml no está montado: el server no lo lee` };
+  }
+  return { name, status: 'ok', detail: `montado en el server, declara ${n} ${n === 1 ? 'workspace' : 'workspaces'}` };
 }
 
 export function checkBackups(state: ServerState, now: Date): CheckResult {
@@ -214,6 +231,7 @@ export async function runServerDoctor(deps: DoctorDeps): Promise<{ exitCode: num
     checkHttps(publicUrl),
     checkPermissions(dir),
     checkBackups(state, now()),
+    checkConfig(dir),
   ];
 
   const icon: Record<CheckStatus, string> = { ok: '✓', warn: '!', fail: '✗' };
