@@ -373,6 +373,7 @@ async function runOverMcp(
 
   const state: StoryState = { flowId, sid, cases: [] };
   const rows: Row[] = [];
+  const bodies: Array<[string, string]> = [];
   for (const step of STORY) {
     as = step.as;
     const args = {
@@ -386,9 +387,10 @@ async function runOverMcp(
     if (step.tool === 'generate_qa_plan') state.cases = body.data.qa_plan.cases.map((c: { case_id: string }) => c.case_id);
     const bytes = Buffer.byteLength(text, 'utf8');
     rows.push({ key: step.key, bytes, tokens: tokensOf(bytes) });
+    bodies.push([step.tool, text]);
   }
   await client.close();
-  return { rows, logs };
+  return { rows, logs, bodies };
 }
 
 /** La misma historia contra el handler crudo, serializada como antes de la épica. */
@@ -567,38 +569,8 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
 });
 
 /** Los textos crudos que recibe el cliente, por tool, con el flow que ya tiene backlog_draft. */
-async function runBodies(catalog: Catalog, snapshot: CatalogSnapshot, verbose: boolean) {
-  const { store, registry } = newRegistry(catalog);
-  const { flowId, sid } = await seedFlow(registry, store);
-  await store.updateFlow(flowId, { backlog_draft: bigBacklogDraft() });
-  let as: () => TenantCtx = dev;
-  const declared = { digest: snapshot.manifest.digest, have: snapshot.manifest.entries.map((e) => e.sha256) };
-  const server = buildMcpServer({
-    registry,
-    resolveCtx: () => as(),
-    catalogRefs: catalogRefSourceFrom(catalog),
-    catalogClaims: new InMemoryCatalogClaims(),
-  });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await server.connect(serverTransport);
-  const client = new Client({ name: 'no-backlog-draft', version: '0' });
-  await client.connect(clientTransport);
-  const state: StoryState = { flowId, sid, cases: [] };
-  const bodies: Array<[string, string]> = [];
-  for (const step of STORY) {
-    as = step.as;
-    const res = await client.callTool({
-      name: step.tool,
-      arguments: { ...step.input(state), catalog: declared, ...(verbose ? { verbose: true } : {}) },
-    });
-    const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
-    const body = JSON.parse(text) as { ok: boolean; error?: string; data?: any };
-    if (!body.ok) throw new Error(`${step.key}: ${body.error}`);
-    if (step.tool === 'generate_qa_plan') state.cases = body.data.qa_plan.cases.map((c: { case_id: string }) => c.case_id);
-    bodies.push([step.tool, text]);
-  }
-  await client.close();
-  return { bodies };
+function runBodies(catalog: Catalog, snapshot: CatalogSnapshot, verbose: boolean) {
+  return runOverMcp(catalog, snapshot, 'input', { verbose, backlogDraft: true });
 }
 
 /** Tope de las tools de planificación (#172): get_flow_state con borrador y create_epic/create_stories/sync_backlog. */

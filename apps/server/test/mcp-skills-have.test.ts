@@ -11,7 +11,7 @@ import { ConfigBackedTaskSystemProvider } from '../src/adapters/task-system-prov
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
 import { buildToolRegistry } from '../src/mcp/tools/index.js';
 import { buildMcpServer } from '../src/mcp/server.js';
-import { catalogRefSourceFrom } from '../src/mcp/shape/index.js';
+import { LOCAL_CATALOG_ROOT, catalogRefSourceFrom, skillsHaveApplies } from '../src/mcp/shape/index.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
 
@@ -95,9 +95,28 @@ describe('skills_have (#160)', () => {
       const summary = snapshot.manifest.entries.find((e) => e.kind === 'skill' && e.id === first.id)!.summary;
       expect(skills[0]).toEqual({ id: first.id, version: first.version, summary });
       expect(skills.slice(1)).toEqual(base.slice(1));
+      // Las refs llevan el base_path del catálogo vigente (#214).
+      expect(body.data.base_path).toBe(`${LOCAL_CATALOG_ROOT}/${snapshot.manifest.digest.replace(/^sha256:/, '')}/`);
+    });
+
+    it(`${tool}: con verbose:true no se filtra ninguna skill (#214)`, async () => {
+      const { call, story } = await setup();
+      await call('claim_story', { story_id: story.story_id, developer_id: 'alice' });
+      const base = (await call(tool, { ...argsOf(story.story_id), verbose: true })).body.data.skills as Array<any>;
+      const have = base.map((s) => `${s.id}@${s.version}`);
+      const { body } = await call(tool, { ...argsOf(story.story_id), verbose: true, skills_have: have });
+      expect(body.data.skills).toEqual(base);
       expect(body.data.base_path).toBeUndefined();
     });
   }
+
+  it('skillsHaveApplies: sólo claim_story y get_implementation_context, y nunca con verbose (#214)', () => {
+    expect(skillsHaveApplies('claim_story', undefined)).toBe(true);
+    expect(skillsHaveApplies('get_implementation_context', false)).toBe(true);
+    expect(skillsHaveApplies('get_role_prompt', undefined)).toBe(false);
+    expect(skillsHaveApplies('report_progress', undefined)).toBe(false);
+    expect(skillsHaveApplies('claim_story', true)).toBe(false);
+  });
 
   it('una versión distinta no cuenta como que la tiene', async () => {
     const { call, story } = await setup();

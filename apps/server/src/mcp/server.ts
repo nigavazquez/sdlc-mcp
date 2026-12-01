@@ -6,6 +6,7 @@ import { withResponseSpan } from '../telemetry/tracing.js';
 import {
   applyCatalogRefs,
   applySkillsHave,
+  skillsHaveApplies,
   countCatalogInline,
   countSkills,
   hasCatalogContent,
@@ -85,7 +86,7 @@ export function buildMcpServer(opts: BuildMcpOptions): McpServer {
           const { declared, source } = declaredCatalog(common, ctx, opts.catalogClaims);
           const refs = await resolveRefs(tool.name, result, declared, opts.catalogRefs, opts.logger);
           const skillsHave = (rest as { skills_have?: string[] } | null)?.skills_have;
-          const withHave = skillsHave?.length
+          const withHave = skillsHave?.length && skillsHaveApplies(tool.name, common.verbose)
             ? applySkillsHave(refs.result, skillsHave, await opts.catalogRefs?.().catch(() => undefined))
             : refs.result;
           const { response, mode } = shapeResponse(tool.name, withHave, {
