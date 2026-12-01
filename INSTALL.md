@@ -86,6 +86,12 @@ cp infra/env.local.example infra/.env.local      # puertos, PUBLIC_URL, OIDC, se
 cp sdlc.config.example.yaml sdlc.config.yaml     # tu organización (ver más abajo)
 ```
 
+> **Editá `sdlc.config.yaml` antes del primer `up`.** El ejemplo trae `adminEmails:
+> [admin@example.com]` y los workspaces `backend`, `frontend` y `app`: si los dejás, nadie real entra
+> al panel (el archivo gana sobre `ADMIN_EMAILS`) y los workspaces de ejemplo quedan
+> para siempre en la base. Poné tus `adminEmails` y tus workspaces; el formato está en
+> [Configurar la organización](#configurar-la-organización-sdlcconfigyaml).
+
 En `infra/.env.local`:
 
 - `COMPOSE_PROJECT_NAME` separa contenedores, red y volumen de otras instancias.
@@ -99,19 +105,25 @@ En `infra/.env.local`:
 - `ADMIN_EMAILS`: quiénes entran al panel `/admin`, separados por coma y en una línea, sin
   comillas: `ADMIN_EMAILS=ana@empresa.com,beto@empresa.com`. **Sin admins nadie puede
   entrar al panel**, y sin el panel no hay quien dé de alta a las demás personas. Si tu
-  `sdlc.config.yaml` declara `adminEmails`, el archivo gana y esta variable se ignora.
+  `sdlc.config.yaml` declara `adminEmails`, el archivo gana y esta variable se ignora: por
+  eso hay que editar el archivo copiado (o borrarle esa línea) antes del primer `up`.
 - `POSTGRES_PASSWORD` (opcional): la contraseña de Postgres. **Si no la definís es `sdlc`**,
   igual para todo el que lea este repo: está bien en tu máquina y no en un servidor. Ver
   [la contraseña de Postgres](#la-contraseña-de-postgres) antes del primer `up`.
 
 > **No borres `SDLC_CONFIG_FILE`.** Sin esa línea el compose monta
 > `sdlc.config.example.yaml` y, al arrancar con Postgres, el server crea en la base los
-> workspaces de ejemplo (`platform`, `growth`). **Nunca los borra**: quedan para siempre y
+> workspaces de ejemplo (`backend`, `frontend`, `app`). **Nunca los borra**: quedan para siempre y
 > hay que sacarlos a mano de la base. Para detectarlo, mirá el log
 > `dc logs server | grep "effective config resolved"` (dice de dónde salió cada valor) o
 > los workspaces en el panel.
 
 **2. Levantar**
+
+En un servidor **no uses este bloque**: definí `dc` con los dos archivos como se explica en
+[En un servidor con dominio: https](#en-un-servidor-con-dominio-https) y recién ahí corré
+`build`, `migrate` y `up`; si no, queda todo levantado sin Caddy. El `build` de la imagen
+tarda unos 6 minutos en una VM de 2 vCPU y 4 GB (no se probó con menos).
 
 ```bash
 dc() { docker compose --env-file infra/.env.local -f infra/compose.yml "$@"; }
@@ -124,25 +136,36 @@ curl -s localhost:3000/health          # → "store":"postgres"
 ### En un servidor con dominio: https
 
 Hace falta un dominio cuyo DNS (registro A o AAAA) apunte al servidor y los puertos 80 y
-443 abiertos al mundo: Let's Encrypt valida por el 80. Agregá estas variables a
-`infra/.env.local`:
+443 abiertos al mundo: Let's Encrypt valida por el 80. Para probar sin dominio propio, un
+nombre `<ip-con-guiones>.sslip.io` (p. ej. `34-68-28-39.sslip.io` para 34.68.28.39) resuelve
+a la IP del servidor y Let's Encrypt lo acepta; si tu equipo no lo resuelve (caché de DNS
+del proveedor), probá con otro DNS (1.1.1.1 u 8.8.8.8): el servidor no tiene el problema.
+
+Agregá estas variables a `infra/.env.local`, **antes del primer `up`**:
 
 ```bash
 PUBLIC_URL=https://sdlc.example.com
 SDLC_DOMAIN=sdlc.example.com          # el host de PUBLIC_URL
 SDLC_TLS_EMAIL=infra@example.com      # contacto de Let's Encrypt
 SDLC_PORT=127.0.0.1:3000              # el server sólo en loopback; desde afuera se entra por Caddy
+POSTGRES_PASSWORD=...                 # openssl rand -hex 24
 ```
+
+En un servidor `POSTGRES_PASSWORD` no es opcional: Postgres la toma al crear el volumen y
+sin ella queda la `sdlc` del repo (más en [La contraseña de Postgres](#la-contraseña-de-postgres)).
+Y revisá que `sdlc.config.yaml` ya tenga tus `adminEmails` y workspaces (paso 1).
 
 `SDLC_PORT` funciona así porque el compose publica `${SDLC_PORT}:3000`: con ese valor queda
 `127.0.0.1:3000:3000`. El redirect URI de Google pasa a ser `https://sdlc.example.com/oauth/callback`.
 
-Y usá los dos archivos en el atajo `dc`: `infra/compose.tls.yml` suma Caddy (que saca y
-renueva el certificado) y `restart: unless-stopped` en Postgres, server y diagramas, para que
-vuelvan solos después de reiniciar el host.
+Y usá los dos archivos en el atajo `dc`, **desde el `build`**: `infra/compose.tls.yml` suma
+Caddy (que saca y renueva el certificado) y `restart: unless-stopped` en Postgres, server y
+diagramas, para que vuelvan solos después de reiniciar el host.
 
 ```bash
 dc() { docker compose --env-file infra/.env.local -f infra/compose.yml -f infra/compose.tls.yml "$@"; }
+dc build                               # unos 6 minutos en una VM de 2 vCPU y 4 GB
+dc --profile migrate run --rm migrate
 dc up -d
 curl -s https://sdlc.example.com/health    # → "store":"postgres"
 ```
