@@ -41,6 +41,21 @@ describe('PostgresCatalogClaims con la base caída', () => {
   });
 });
 
+describe('PostgresCatalogClaims sin Postgres que responda', () => {
+  it('load() se rinde antes de 10 s, loguea y el store sigue en memoria', async () => {
+    const logger = { warn: vi.fn() };
+    // IP no ruteable: la conexión no se rechaza, queda colgada hasta el connect_timeout.
+    const claims = new PostgresCatalogClaims({ databaseUrl: 'postgres://u:p@10.255.255.1:5432/db', logger });
+    const t0 = Date.now();
+    expect(await claims.load()).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    claims.put(owner, declared);
+    expect(claims.get(owner)).toEqual(declared);
+    await claims.close();
+  }, 15_000);
+});
+
 const url = process.env.TEST_DATABASE_URL;
 const maybe = url ? describe : describe.skip;
 
@@ -79,6 +94,35 @@ maybe('PostgresCatalogClaims (integración)', () => {
     await b.load();
     expect(b.get(owner)).toEqual({ digest: 'sha256:new', have: [] });
     await b.close();
+  });
+
+  it('si los upserts commitean en orden inverso, gana el claim con el expires_at más tardío', async () => {
+    const racer = { tenantId: 'cc-tenant', userId: 'carol' };
+    const newer = { digest: 'sha256:newer', have: ['n'] };
+    const older = { digest: 'sha256:older', have: ['o'] };
+    const mk = (now: () => number) =>
+      new PostgresCatalogClaims({
+        databaseUrl: url!,
+        client: postgres(url!, { max: 1 }),
+        cache: new InMemoryCatalogClaims({ now }),
+      });
+    // El reloj de `a` va una hora adelante: su claim vence más tarde, aunque se escriba primero.
+    const a = mk(() => Date.now() + 3_600_000);
+    const b = mk(Date.now);
+    const resA = a.put(racer, newer);
+    await a.flush(); // commitea primero el más nuevo...
+    const resB = b.put(racer, older);
+    await b.flush(); // ...y el más viejo después
+    expect(resA.expiresAt.getTime()).toBeGreaterThan(resB.expiresAt.getTime());
+    await a.close();
+    await b.close();
+
+    const fresh = make();
+    await fresh.load();
+    expect(fresh.get(racer)).toEqual(newer);
+    const [row] = await client`SELECT expires_at FROM catalog_claims WHERE tenant_id = 'cc-tenant' AND user_id = 'carol'`;
+    expect(new Date(row!.expires_at).getTime()).toBe(resA.expiresAt.getTime());
+    await fresh.close();
   });
 
   it('un claim vencido no se carga', async () => {

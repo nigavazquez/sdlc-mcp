@@ -20,6 +20,8 @@ import {
   catalogRefSourceFrom,
   InMemoryCatalogClaims,
   MAX_CATALOG_HAVE,
+  MAX_CATALOG_DIGEST_LENGTH,
+  MAX_CATALOG_HAVE_ITEM_LENGTH,
 } from '../src/mcp/shape/index.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -200,6 +202,35 @@ describe('PUT /catalog/claim (AC2)', () => {
     expect(tooMany.statusCode).toBe(400);
     const exact = await s.put({ digest: full.digest, have: Array.from({ length: MAX_CATALOG_HAVE }, (_, i) => `${i}`) }, token('carol@example.com'));
     expect(exact.statusCode).toBe(200);
+  });
+
+  it('rechaza un digest de más de 128 caracteres o un elemento de have de más de 256, y acepta los reales', async () => {
+    const sha = 'a'.repeat(64);
+    const long = await s.put({ digest: 'x'.repeat(MAX_CATALOG_DIGEST_LENGTH + 1), have: [] });
+    expect(long.statusCode).toBe(400);
+    const longItem = await s.put({ digest: full.digest, have: ['y'.repeat(MAX_CATALOG_HAVE_ITEM_LENGTH + 1)] });
+    expect(longItem.statusCode).toBe(400);
+    const real = await s.put({ digest: `sha256:${sha}`, have: [sha] }, token('dave@example.com'));
+    expect(real.statusCode).toBe(200);
+    const edge = await s.put(
+      { digest: 'x'.repeat(MAX_CATALOG_DIGEST_LENGTH), have: ['y'.repeat(MAX_CATALOG_HAVE_ITEM_LENGTH)] },
+      token('erin@example.com'),
+    );
+    expect(edge.statusCode).toBe(200);
+  });
+
+  it('el input catalog de una tool rechaza los mismos excesos', async () => {
+    const sha = 'b'.repeat(64);
+    const bad = [
+      { digest: 'x'.repeat(MAX_CATALOG_DIGEST_LENGTH + 1), have: [] },
+      { digest: full.digest, have: ['y'.repeat(MAX_CATALOG_HAVE_ITEM_LENGTH + 1)] },
+    ];
+    for (const catalog of bad) {
+      // El borde MCP rechaza el input inválido con un error de protocolo (no con un resultado ok).
+      await expect(s.call(ctxOf(ALICE), 'get_role_prompt', { ...ROLE_PROMPT, catalog })).rejects.toThrow(/MCP error/);
+    }
+    const ok = await s.call(ctxOf(ALICE), 'get_role_prompt', { ...ROLE_PROMPT, catalog: { digest: `sha256:${sha}`, have: [sha] } });
+    expect(ok.ok).toBe(true);
   });
 
   it('rechaza un body sin digest, con have que no es lista o con campos de más', async () => {
