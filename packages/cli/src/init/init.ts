@@ -5,6 +5,8 @@ import type { Env } from '../credentials.js';
 import { DEFAULT_EXCLUDE, readConfig, type GateConfig } from '../gate/config.js';
 import { gitTree } from '../gate/git.js';
 import { getAccessToken, LoginRequiredError } from '../token.js';
+import { homedir } from 'node:os';
+import { agentPath, planAgents, readCatalogAgents } from './agents.js';
 import { lineDiff } from './diff.js';
 import { MANAGED_PATHS, PATHS, planInstall, type FileChange } from './plan.js';
 
@@ -21,6 +23,12 @@ export interface InitFlags {
   exclude?: string[];
   /** Aplica sin pedir confirmación (sólo con todo lo demás por flag). */
   yes?: boolean;
+  /** `--no-agents`: no instala los subagentes del catálogo. */
+  noAgents?: boolean;
+  /** `--only agents`: sólo los subagentes (sin server, workspace ni gate). */
+  only?: 'agents';
+  /** `--force`: reescribe los subagentes gestionados que difieren del catálogo. */
+  force?: boolean;
 }
 
 export interface InitDeps {
@@ -35,6 +43,8 @@ export interface InitDeps {
   env?: Env;
   /** Versión y origen del CLI que instala; quedan en config.json para `doctor`. */
   installedWith?: { version: string; origin: 'npm' | 'monorepo' };
+  /** HOME del catálogo local (para los tests). */
+  home?: string;
 }
 
 export interface InitResult {
@@ -58,6 +68,22 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   if (tree.top !== tree.mainRoot)
     throw new Error(`corré \`sdlc init\` desde el checkout principal (${tree.mainRoot})`);
   const root = tree.mainRoot;
+  const agentInputs = () => {
+    const agents = flags.noAgents ? [] : readCatalogAgents(deps.home ?? homedir());
+    if (!flags.noAgents && agents.length === 0)
+      deps.log('Sin catálogo local: no se instalan subagentes (corré `sdlc catalog sync`).');
+    return {
+      agents,
+      current: Object.fromEntries(
+        agents.map((a) => [agentPath(a.id), readIfExists(join(root, agentPath(a.id)))]),
+      ),
+    };
+  };
+  if (flags.only === 'agents') {
+    const { agents, current } = agentInputs();
+    const plan = planAgents(agents, current, flags.force);
+    return applyChanges(deps, root, plan.changes, plan.warnings, flags);
+  }
   const previous = readPrevious(root);
 
   const server = (
@@ -89,6 +115,8 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     flags.exclude ??
     (await askExclude(deps, previous && previous.workspace === workspace ? previous.exclude : []));
 
+  const { agents, current: agentFiles } = agentInputs();
+  for (const w of planAgents(agents, agentFiles, flags.force).warnings) deps.log(`Atención: ${w}`);
   const changes = planInstall({
     serverUrl: server,
     workspace,
@@ -97,7 +125,12 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     installedFrom: headCommit(root),
     gateSource: deps.gateSource,
     ...(deps.installedWith ? { installedWith: deps.installedWith } : {}),
-    current: Object.fromEntries(MANAGED_PATHS.map((p) => [p, readIfExists(join(root, p))])),
+    current: {
+      ...Object.fromEntries(MANAGED_PATHS.map((p) => [p, readIfExists(join(root, p))])),
+      ...agentFiles,
+    },
+    agents,
+    ...(flags.force ? { force: true } : {}),
   });
 
   if (changes.length === 0) {
@@ -119,6 +152,31 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   if (backups.length > 0) deps.log(`Backup de lo que git no respalda: ${backups.join(', ')}.`);
   deps.log(
     'Siguiente: reiniciá la sesión de Claude Code (los hooks se leen al arrancar). Ahora corre `sdlc doctor`.',
+  );
+  return { root, written: changes.map((c) => c.path), applied: true };
+}
+
+/** `--only agents`: muestra, confirma y escribe sólo los subagentes. */
+async function applyChanges(
+  deps: InitDeps,
+  root: string,
+  changes: FileChange[],
+  warnings: string[],
+  flags: InitFlags,
+): Promise<InitResult> {
+  for (const w of warnings) deps.log(`Atención: ${w}`);
+  if (changes.length === 0) {
+    deps.log('Nada que cambiar: los subagentes ya están al día.');
+    return { root, written: [], applied: true };
+  }
+  for (const ch of changes) showDiff(deps, ch);
+  if (!flags.yes && !(await deps.prompter.confirm(`¿Escribir estos ${changes.length} archivos?`))) {
+    deps.log('Cancelado: no se escribió nada.');
+    return { root, written: [], applied: false };
+  }
+  for (const ch of changes) write(root, ch);
+  deps.log(
+    `Listo. Se escribieron ${changes.length} subagentes. Reiniciá la sesión de Claude Code.`,
   );
   return { root, written: changes.map((c) => c.path), applied: true };
 }

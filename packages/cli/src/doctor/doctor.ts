@@ -14,6 +14,7 @@ import {
 } from '../hooks.js';
 import { localCatalogClaim, readCurrent, readManifest } from '../catalog/store.js';
 import { PATHS } from '../init/plan.js';
+import { agentPath, MIN_CLAUDE_CODE, readCatalogAgents, versionLess } from '../init/agents.js';
 import { getAccessToken } from '../token.js';
 import { dryRunGate } from './dry-run.js';
 import {
@@ -51,6 +52,8 @@ export interface DoctorDeps {
   home?: string;
   /** Para los tests: sólo el `GET /catalog/current` (el resto de los chequeos usa `fetch`). */
   fetch?: typeof fetch;
+  /** Para los tests: la versión de Claude Code (`undefined` = no se pudo averiguar). */
+  claudeVersion?: () => string | undefined;
 }
 
 /**
@@ -107,6 +110,7 @@ export async function runDoctor(
     'PreToolUse y PostToolUse del gate en .claude/settings.json',
   );
   catalogHooksCheck(join(root, PATHS.settings), add);
+  agentsCheck(deps, root, add);
   const missing = missingDenyRules(join(root, PATHS.settings));
   add(
     'permissions.deny',
@@ -134,6 +138,50 @@ export async function runDoctor(
     }
   }
   return finish(deps, checks);
+}
+
+/** Subagentes y versión de Claude Code (historia #157): avisos, nunca fallan. */
+function agentsCheck(deps: DoctorDeps, root: string, add: Add): void {
+  const agents = readCatalogAgents(deps.home ?? homedir());
+  if (agents.length > 0) {
+    const missing: string[] = [];
+    const stale: string[] = [];
+    for (const a of agents) {
+      const p = join(root, agentPath(a.id));
+      if (!existsSync(p)) missing.push(a.id);
+      else if (readFileSync(p, 'utf8') !== a.content) stale.push(a.id);
+    }
+    const problems = [
+      ...(missing.length ? [`faltan: ${missing.join(', ')}`] : []),
+      ...(stale.length ? [`desactualizados: ${stale.join(', ')}`] : []),
+    ];
+    add(
+      'subagentes',
+      problems.length === 0,
+      problems.length === 0
+        ? `${agents.length} en .claude/agents/`
+        : `${problems.join('; ')}: corré \`sdlc init --only agents\` (con --force para reescribir los desactualizados)`,
+      true,
+    );
+  }
+  const version = deps.claudeVersion ? deps.claudeVersion() : claudeCodeVersion();
+  if (version && versionLess(version, MIN_CLAUDE_CODE)) {
+    add(
+      'versión de Claude Code',
+      false,
+      `${version} es menor que ${MIN_CLAUDE_CODE}, la probada en el spike de subagentes: actualizá Claude Code`,
+      true,
+    );
+  }
+}
+
+function claudeCodeVersion(): string | undefined {
+  try {
+    const r = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 5000 });
+    return /(\d+\.\d+\.\d+)/.exec(r.stdout ?? '')?.[1];
+  } catch {
+    return undefined;
+  }
 }
 
 type Add = (name: string, ok: boolean, detail: string, advisory?: boolean) => void;

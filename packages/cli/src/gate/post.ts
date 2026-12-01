@@ -7,6 +7,7 @@ export interface PostToolUseEvent {
   tool_input?: unknown;
   tool_response?: unknown;
   cwd?: unknown;
+  session_id?: unknown;
 }
 
 /**
@@ -35,6 +36,10 @@ export function handlePost(event: PostToolUseEvent, projectDir: string): string 
     kind: 'story',
     ...(typeof input.story_id === 'string' ? { story_id: input.story_id } : {}),
     expires_at: lease.expires_at,
+    tree: tree.top,
+    ...(typeof event.session_id === 'string' && event.session_id
+      ? { session_id: event.session_id }
+      : {}),
   });
   return tree.top;
 }

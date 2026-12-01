@@ -99,6 +99,7 @@ describe('PostToolUse de claim_story', () => {
           data: { gate_lease: { lease_id: 'gl_x', expires_at: '2026-12-01T00:00:00Z' } },
         }),
         cwd: join(wt, 'src'),
+        session_id: 'sess-1',
       },
       repo,
     );
@@ -108,6 +109,8 @@ describe('PostToolUse de claim_story', () => {
       kind: 'story',
       story_id: 's-1',
       expires_at: '2026-12-01T00:00:00Z',
+      tree: wt,
+      session_id: 'sess-1',
     });
     expect(existsSync(leasePath(repo))).toBe(false);
   });
@@ -133,11 +136,12 @@ describe('PostToolUse de claim_story', () => {
     };
     const compact = run(compactEvent.tool_response);
     expect(compact.root).toBe(wt);
-    expect(compact.lease).toEqual({
+    expect(compact.lease).toMatchObject({
       lease_id: 'gl_compact',
       kind: 'story',
       story_id: 's-1',
       expires_at: '2026-12-01T00:00:00.000Z',
+      tree: wt,
     });
     expect(run(verboseResponseOf(compactEvent))).toEqual(compact);
   });

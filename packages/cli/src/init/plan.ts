@@ -1,5 +1,6 @@
 import { CONFIG_PATH, DEFAULT_EXCLUDE } from '../gate/config.js';
 import { hookCommand, sessionStartCommand } from '../hooks.js';
+import { planAgents, type CatalogAgent } from './agents.js';
 
 /**
  * Qué escribe `sdlc init` en el repo (historia #13, RFC sdlc-repo-onboarding § CLI init).
@@ -21,6 +22,10 @@ export interface InstallInput {
   installedWith?: { version: string; origin: 'npm' | 'monorepo' };
   /** Contenido actual de cada archivo, o `undefined` si no existe. */
   current: Record<string, string | undefined>;
+  /** Subagentes del catálogo local a instalar; sin ellos no se toca nada. */
+  agents?: CatalogAgent[];
+  /** Reescribe los subagentes gestionados que difieren del catálogo. */
+  force?: boolean;
 }
 
 export interface FileChange {
@@ -79,6 +84,7 @@ export function planInstall(input: InstallInput): FileChange[] {
       after: mergeClaudeMd(c[PATHS.claudeMd], input),
     },
   ];
+  changes.push(...planAgents(input.agents ?? [], c, input.force).changes);
   return changes.filter((ch) => ch.before !== ch.after);
 }
 

@@ -44,7 +44,7 @@ describe('ejecutable sdlc', () => {
         cwd,
       });
       expect(r.status).toBe(2);
-      expect(r.stderr).toMatch(/--only acepta sólo "catalog"/);
+      expect(r.stderr).toMatch(/--only acepta "catalog" o "agents"/);
     },
   );
 });

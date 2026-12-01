@@ -69,6 +69,7 @@ function deps(prompter: Prompter, extra: Partial<InitDeps> = {}): InitDeps & { l
     login: async () => loggedIn(),
     listWorkspaces: async () => ['cliente-a', 'sdlc-mcp'],
     env: { XDG_CONFIG_HOME: xdg },
+    home: join(xdg, 'sin-catalogo'),
     lines,
     ...extra,
   };
@@ -347,7 +348,9 @@ describe('planInstall', () => {
           { matcher: 'mcp__sdlc__.*', hooks: [{ type: 'command', command: 'echo propio' }] },
           {
             matcher: 'mcp__sdlc__.*',
-            hooks: [{ type: 'command', command: 'node .claude/hooks/sdlc-gate.mjs pre-sdlc', timeout: 5 }],
+            hooks: [
+              { type: 'command', command: 'node .claude/hooks/sdlc-gate.mjs pre-sdlc', timeout: 5 },
+            ],
           },
         ],
       },
@@ -356,7 +359,9 @@ describe('planInstall', () => {
       planInstall({ ...base, current: {} }).find((c) => c.path === '.claude/settings.json')!.after,
     );
     expect(JSON.stringify(fresh)).not.toMatch(/pre-sdlc/);
-    expect(fresh.hooks.PreToolUse.some((e: { matcher: string }) => e.matcher === 'mcp__sdlc__.*')).toBe(false);
+    expect(
+      fresh.hooks.PreToolUse.some((e: { matcher: string }) => e.matcher === 'mcp__sdlc__.*'),
+    ).toBe(false);
     // El SessionStart (sync + claim) sigue.
     expect(JSON.stringify(fresh.hooks.SessionStart)).toMatch(/session-start/);
 
