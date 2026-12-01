@@ -12,14 +12,21 @@
 # `--env-file` alimenta la interpolación de este archivo (puertos, nombre del proyecto) y
 # `env_file` lo pasa al contenedor (secretos SECRET_*, OIDC, panel). COMPOSE_PROJECT_NAME
 # en ese archivo separa contenedores, red y volumen de los de otra instancia.
+#
+# Después de editar infra/.env.local con el server andando, recrealo: un `restart` no relee
+# el archivo (`up -d --force-recreate server`). Las trampas de este camino, una por una:
+# INSTALL.md § C.
 services:
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: sdlc
-      POSTGRES_PASSWORD: sdlc
+      # Sin POSTGRES_PASSWORD queda `sdlc` (instancias existentes). Postgres la toma sólo al
+      # crear el volumen: cambiarla después no cambia la de la base (INSTALL.md § C).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sdlc}
       POSTGRES_DB: sdlc
     ports:
+      # Sin SDLC_PG_BIND publica en todas las interfaces: en un servidor, 127.0.0.1:5432.
       - "${SDLC_PG_BIND:-5432}:5432"
     volumes:
       - sdlc-pg-data:/var/lib/postgresql/data
@@ -36,7 +43,7 @@ services:
     restart: "no"
     command: ["node", "dist/state/migrate-cli.js"]
     environment:
-      DATABASE_URL: "postgresql://sdlc:sdlc@postgres:5432/sdlc"
+      DATABASE_URL: "postgresql://sdlc:${POSTGRES_PASSWORD:-sdlc}@postgres:5432/sdlc"
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,12 +67,13 @@ services:
       OAUTH_SIGNING_SECRET: ${OAUTH_SIGNING_SECRET:-dev-only-signing-secret}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
-      DATABASE_URL: "postgresql://sdlc:sdlc@postgres:5432/sdlc"
+      DATABASE_URL: "postgresql://sdlc:${POSTGRES_PASSWORD:-sdlc}@postgres:5432/sdlc"
       SDLC_CONFIG: /app/sdlc.config.yaml
       # Diagramas mermaid como imagen en Drive. Vacío = los diagramas quedan como código.
       DIAGRAMS_URL: ${DIAGRAMS_URL-http://diagrams:3100}
     volumes:
-      # Estructura de la organización. Sin SDLC_CONFIG_FILE monta el ejemplo.
+      # Estructura de la organización. Sin SDLC_CONFIG_FILE monta el ejemplo y el server
+      # crea en la base sus workspaces (platform, growth), que nunca borra.
       - ${SDLC_CONFIG_FILE:-../sdlc.config.example.yaml}:/app/sdlc.config.yaml:ro
     ports:
       - "${SDLC_PORT:-3000}:3000"
