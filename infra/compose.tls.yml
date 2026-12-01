@@ -1,0 +1,40 @@
+# Override para un servidor con dominio: https con Caddy y reinicio automático.
+#
+#   docker compose --env-file infra/.env.local -f infra/compose.yml -f infra/compose.tls.yml up -d
+#
+# Caddy pide y renueva el certificado (Let's Encrypt, ACME HTTP-01): el DNS de SDLC_DOMAIN
+# tiene que apuntar a este servidor y los puertos 80 y 443 estar abiertos al mundo. En
+# infra/.env.local, además: PUBLIC_URL=https://<SDLC_DOMAIN>, SDLC_DOMAIN, SDLC_TLS_EMAIL y
+# SDLC_PORT=127.0.0.1:3000 para que el server sólo escuche en loopback y se entre por Caddy.
+# Paso a paso: INSTALL.md § C, "En un servidor con dominio: https".
+#
+# Sin este archivo, compose.yml es para tu propia máquina: sin https Google rechaza el login
+# fuera de localhost y nada reinicia solo después de un reinicio del host.
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SDLC_DOMAIN: ${SDLC_DOMAIN:?falta SDLC_DOMAIN en infra/.env.local (el host de PUBLIC_URL)}
+      SDLC_TLS_EMAIL: ${SDLC_TLS_EMAIL:?falta SDLC_TLS_EMAIL en infra/.env.local (contacto ACME)}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - server
+
+  # En un servidor, que vuelvan solos después de un reinicio del host.
+  postgres:
+    restart: unless-stopped
+  server:
+    restart: unless-stopped
+  diagrams:
+    restart: unless-stopped
+
+volumes:
+  caddy-data:
+  caddy-config:

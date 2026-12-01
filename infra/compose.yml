@@ -73,7 +73,7 @@ services:
       DIAGRAMS_URL: ${DIAGRAMS_URL-http://diagrams:3100}
     volumes:
       # Estructura de la organización. Sin SDLC_CONFIG_FILE monta el ejemplo y el server
-      # crea en la base sus workspaces (platform, growth), que nunca borra.
+      # crea en la base sus workspaces (backend, frontend, app), que nunca borra.
       - ${SDLC_CONFIG_FILE:-../sdlc.config.example.yaml}:/app/sdlc.config.yaml:ro
     ports:
       - "${SDLC_PORT:-3000}:3000"
