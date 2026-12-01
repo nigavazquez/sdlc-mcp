@@ -17,6 +17,8 @@ interface World {
   migrateCode: number;
   migrateOut: string;
   psArray?: boolean;
+  /** Cuánto tarda docker en responder, como en una máquina chica. */
+  delayMs?: number;
 }
 
 class FakeDocker implements DockerOps {
@@ -37,6 +39,7 @@ class FakeDocker implements DockerOps {
     return { code: 0, output: '' };
   }
   async compose(_d: string, args: string[]) {
+    if (this.w.delayMs) await new Promise((r) => setTimeout(r, this.w.delayMs));
     if (args[0] === 'ps') {
       return { code: 0, output: this.w.psArray ? JSON.stringify(this.w.ps) : this.w.ps.map((r) => JSON.stringify(r)).join('\n') };
     }
@@ -189,9 +192,42 @@ describe('sdlc server doctor', () => {
 
     w.health = 'hang';
     const t0 = Date.now();
-    const r = await runServerDoctor(deps(w));
+    const r = await runServerDoctor(deps(w, { timeoutMs: 1_000 }));
     expect(Date.now() - t0).toBeLessThan(10_000);
-    expect(r.results.find((x) => x.name === 'health')!.detail).toContain('no respondió en 3 s');
+    expect(r.results.find((x) => x.name === 'health')!.detail).toContain('no respondió en 1 s');
+  }, 15_000);
+
+  // #125: en una e2-micro `compose ps` tardó más de 3 s y `migrate --check` más de 8 s
+  // con la instancia sana; doctor los marcaba como fallas.
+  it('una máquina lenta (docker responde en 5 s) no da falsas fallas', async () => {
+    instance();
+    const w = healthy();
+    w.delayMs = 5_000;
+    const r = await runServerDoctor(deps(w));
+    expect(r.exitCode, out()).toBe(0);
+    expect(r.results.find((x) => x.name === 'contenedores')).toMatchObject({ status: 'ok' });
+    expect(r.results.find((x) => x.name === 'migraciones')).toMatchObject({ status: 'ok' });
+  }, 20_000);
+
+  it('--timeout cambia la espera de cada chequeo; migrate nunca baja de su default', async () => {
+    instance();
+    const w = healthy();
+    w.delayMs = 1_500;
+    const r = await runServerDoctor(deps(w, { timeoutMs: 1_000 }));
+    expect(r.results.find((x) => x.name === 'contenedores')).toMatchObject({ status: 'fail' });
+    expect(r.results.find((x) => x.name === 'contenedores')!.detail).toContain('no respondió en 1 s');
+    // migrate usa el mayor entre --timeout y 30 s: con 1 s de --timeout igual espera.
+    expect(r.results.find((x) => x.name === 'migraciones')).toMatchObject({ status: 'ok' });
+  }, 15_000);
+
+  it('un timeout real sigue siendo falla y sugiere --timeout', async () => {
+    instance();
+    const w = healthy();
+    w.delayMs = 1_500;
+    const r = await runServerDoctor(deps(w, { timeoutMs: 1_000 }));
+    expect(r.exitCode).toBe(EXIT_DOCTOR_FAILED);
+    expect(r.results.find((x) => x.name === 'contenedores')!.detail).toContain('--timeout 60');
+    expect(out()).toContain('contenedores');
   }, 15_000);
 
   it('sin login es falla; sin doc store o PRs, advertencia; backups viejos o ausentes, advertencia', async () => {

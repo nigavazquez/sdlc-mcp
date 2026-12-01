@@ -40,7 +40,8 @@ Comandos:
                          Re-ejecuta el paso guiado de esa credencial y reinicia el server
   server upgrade [X.Y.Z] --name N [--yes]
                          Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)
-  server doctor --name N  Chequea la instancia (sale 2 si algo falla)
+  server doctor --name N [--timeout S]
+                         Chequea la instancia (sale 2 si algo falla)
   server rollback --name N [--restore-db ARCHIVO|latest]
                          Vuelve a la versión anterior; --restore-db restaura la base (pide confirmación)
 `;
@@ -231,10 +232,16 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (command === 'server' && args[0] === 'doctor') {
     const rest = args.slice(1);
+    const timeout = flag(rest, '--timeout');
+    if (timeout !== undefined && !(Number(timeout) > 0)) {
+      log(`✗ --timeout espera segundos (un número mayor que 0), no "${timeout}".`);
+      return 1;
+    }
     const { exitCode } = await runServerDoctor({
       home: homedir(),
       name: flag(rest, '--name') ?? 'sdlc',
       ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
+      ...(timeout !== undefined ? { timeoutMs: Number(timeout) * 1000 } : {}),
       docker: systemDocker,
       fetch,
       log,

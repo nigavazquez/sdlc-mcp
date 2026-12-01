@@ -96,7 +96,7 @@ Los workspaces y grupos se crean desde el panel (`{PUBLIC_URL}/admin`). Los admi
 npx @nigav/sdlc server doctor --name nigav
 ```
 
-No cambia nada. Tarda menos de 10 s. Sale con 0 si está todo bien (las advertencias no cuentan) y con 2 nombrando los chequeos que fallan.
+No cambia nada. En una instancia sana tarda unos segundos; cada chequeo espera hasta 10 s (migraciones, 30 s). Si en una máquina chica algún chequeo dice "no respondió en N s" con la instancia andando, repetilo con `--timeout 60`. Sale con 0 si está todo bien (las advertencias no cuentan) y con 2 nombrando los chequeos que fallan.
 
 | Chequeo | Falla cuando | Arreglo |
 |---|---|---|
