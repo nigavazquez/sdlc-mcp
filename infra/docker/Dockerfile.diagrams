@@ -5,12 +5,13 @@
 # los diagramas como código.
 #
 # #127: sin mermaid-cli. Sólo el bundle de mermaid (un .js) y puppeteer-core sobre el
-# Chromium headless de Alpine: sin comprimir pasó de ~1,4 GB a ~0,6 GB.
+# Chromium headless de Alpine: sin comprimir pasó de ~1,4 GB a ~530 MB.
 #
 # Build (desde la raíz del repo):
 #   docker build -f infra/docker/Dockerfile.diagrams -t sdlc-diagrams:local .
 
-FROM node:20-alpine AS deps
+FROM alpine:3.23 AS deps
+RUN apk add --no-cache nodejs npm
 WORKDIR /deps
 COPY infra/diagrams/package.json infra/diagrams/package-lock.json ./
 # --ignore-scripts: puppeteer-core no baja ningún navegador; usa el del sistema.
@@ -20,14 +21,14 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
   && rm -rf node_modules/@types \
   && find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.md' \) -delete
 
-# Runtime sobre alpine pelado con el binario de node copiado: la imagen de node trae npm,
-# corepack y yarn (~25 MB) que acá no se usan. Mismo Alpine que node:20-alpine (3.23).
+# Runtime sobre alpine pelado con el nodejs de Alpine (Node 24): comparte ICU y OpenSSL con
+# Chromium y pesa ~50 MB menos que el binario de la imagen node, que además trae npm,
+# corepack y yarn que acá no se usan.
 FROM alpine:3.23
-COPY --from=deps /usr/local/bin/node /usr/local/bin/node
 # chromium-headless-shell en vez de chromium: no trae la interfaz. Alpine igual le cuelga
 # mesa (con LLVM) y at-spi (con Python). Con --disable-gpu los drivers de mesa no se abren
 # (van por dlopen sólo si hay GPU) y Python no lo usa nadie: se borran en la misma capa.
-RUN apk add --no-cache libstdc++ tini chromium-headless-shell font-dejavu \
+RUN apk add --no-cache nodejs tini chromium-headless-shell font-dejavu \
   && addgroup -g 1000 node && adduser -u 1000 -G node -s /bin/sh -D node \
   && rm -rf /usr/lib/libLLVM* /usr/lib/libgallium* /usr/lib/python3* /usr/lib/libpython3* \
      /usr/bin/python3* /usr/share/icons /usr/share/doc /usr/share/man
