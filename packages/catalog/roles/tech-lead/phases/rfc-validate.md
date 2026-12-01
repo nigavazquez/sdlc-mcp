@@ -3,6 +3,10 @@ id: roles.tech-lead.phases.rfc-validate
 version: 0.3.0
 role: tech-lead
 phase: rfc-validate
+delegate:
+  agent: sdlc-validator
+  model: opus
+  effort: high
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el
 # registry test/catalog-tool-calls.test.ts.
 next_actions:

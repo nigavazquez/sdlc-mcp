@@ -3,6 +3,9 @@ id: roles.qa.phases.qa
 version: 0.5.0
 role: qa
 phase: qa
+delegate:
+  agent: sdlc-story-qa
+  model: sonnet
 inputs: [story_id]
 outputs: [qa_plan, qa_results]
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el

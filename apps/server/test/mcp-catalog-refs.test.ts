@@ -41,7 +41,9 @@ const SCENARIO = { architecture_mode: 'reuse', codebase_status: 'existing', comp
 const ctxAs = (userId: string, roles: RoleId[]): TenantCtx =>
   testCtx({ tenantId: 't1', userId, roles, workspaces: ['demo'] });
 
-async function setup(opts: { catalogRefs?: BuildMcpOptions['catalogRefs'] | null } = {}) {
+async function setup(
+  opts: { catalogRefs?: BuildMcpOptions['catalogRefs'] | null; logger?: BuildMcpOptions['logger'] } = {},
+) {
   const catalog = await Catalog.load(CATALOG_ROOT);
   const snapshot = await catalog.snapshot();
   const store = new InMemoryFlowStore();
@@ -79,6 +81,7 @@ async function setup(opts: { catalogRefs?: BuildMcpOptions['catalogRefs'] | null
     registry,
     resolveCtx: () => ctxAs('alice', ['developer', 'qa', 'tech-lead']),
     ...(catalogRefs ? { catalogRefs } : {}),
+    ...(opts.logger ? { logger: opts.logger } : {}),
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -130,6 +133,34 @@ function expectNoCatalogContent(text: string, snapshot: CatalogSnapshot) {
   }
 }
 
+describe('get_role_prompt: hints de modelo, esfuerzo y delegación (#159)', () => {
+  it('el índice compacto y el bundle completo traen los hints de la fase, y se loguea el model_hint', async () => {
+    const logs: Array<Record<string, unknown>> = [];
+    const logger = { info: (o: Record<string, unknown>) => void logs.push(o), warn: () => {} };
+    const { call, full } = await setup({ logger });
+
+    const idx = await call('get_role_prompt', { role: 'tech-lead', phase: 'rfc-draft', catalog: full });
+    expect(idx.body.data).toMatchObject({
+      model_hint: 'opus',
+      effort_hint: 'high',
+      delegate: { agent: 'sdlc-explorer' },
+    });
+    const bundle = await call('get_role_prompt', { role: 'tech-lead', phase: 'rfc-draft' });
+    expect(bundle.body.data).toMatchObject({ model_hint: 'opus', effort_hint: 'high' });
+    expect(logs.filter((l) => l.tool === 'get_role_prompt').map((l) => l.model_hint)).toEqual(['opus', 'opus']);
+  });
+
+  it('una fase que no los declara no trae las claves', async () => {
+    const { call, full } = await setup();
+    const idx = await call('get_role_prompt', { role: 'qa', phase: 'qa', catalog: full });
+    expect(idx.body.data).not.toHaveProperty('model_hint');
+    expect(idx.body.data).not.toHaveProperty('effort_hint');
+    expect(idx.body.data.delegate).toMatchObject({ agent: 'sdlc-story-qa' });
+    const bundle = await call('get_role_prompt', { role: 'qa', phase: 'qa' });
+    expect(bundle.body.data).not.toHaveProperty('model_hint');
+  });
+});
+
 describe('get_role_prompt: índice con el digest vigente (AC1)', () => {
   it('con el digest vigente y todos los sha devuelve el índice, sin markdown', async () => {
     const { call, full, snapshot, catalog } = await setup();
@@ -137,7 +168,7 @@ describe('get_role_prompt: índice con el digest vigente (AC1)', () => {
 
     expect(body.ok).toBe(true);
     expect(Object.keys(body.data).sort()).toEqual(
-      ['role', 'phase', 'version', 'read_first', 'on_demand', 'base_path'].sort(),
+      ['role', 'phase', 'version', 'read_first', 'on_demand', 'base_path', 'model_hint', 'effort_hint', 'delegate'].sort(),
     );
     const bundle = await catalog.getRolePrompt('tech-lead', 'rfc-draft');
     expect(body.data).toMatchObject({ role: 'tech-lead', phase: 'rfc-draft', version: bundle.version });

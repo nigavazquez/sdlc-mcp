@@ -87,6 +87,10 @@ export interface RolePromptIndex {
   /** Skills y templates de la fase: se leen cuando la fase lo pide. */
   on_demand: CatalogIndexEntry[];
   base_path: string;
+  /** Recomendaciones de la fase, sólo si las declara. */
+  model_hint?: unknown;
+  effort_hint?: unknown;
+  delegate?: unknown;
 }
 
 /** Lo que el server sabe de su catálogo para resolver refs: el manifest y los `when`. */
@@ -223,7 +227,17 @@ function rolePromptIndex(data: Data, r: Resolver, source: CatalogRefSource): Rol
       });
     }
   }
-  return { role, phase, version, read_first: [roleEntry.path, phaseEntry.path], on_demand: onDemand, base_path: r.base };
+  return {
+    role,
+    phase,
+    version,
+    read_first: [roleEntry.path, phaseEntry.path],
+    on_demand: onDemand,
+    base_path: r.base,
+    ...(data.model_hint !== undefined ? { model_hint: data.model_hint } : {}),
+    ...(data.effort_hint !== undefined ? { effort_hint: data.effort_hint } : {}),
+    ...(data.delegate !== undefined ? { delegate: data.delegate } : {}),
+  };
 }
 
 /**

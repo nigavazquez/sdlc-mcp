@@ -3,6 +3,12 @@ id: roles.pmo.phases.shaping
 version: 0.4.0
 role: pmo
 phase: shaping
+model_hint: sonnet
+delegate:
+  agent: sdlc-validator
+  model: opus
+  effort: high
+  when: el RFC es grande
 inputs: [rfc_markdown]
 outputs: [epic, stories, subtasks]
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el

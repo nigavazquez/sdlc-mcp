@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.19.0
+catalog_version: 0.20.0
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.19.0
-  digest: sha256:fb2f3df5dd4f88aa51e1c48e012f7dfcf8ddc0199fb4b221439d64d8a53ba7b8
+  sealed_version: 0.20.0
+  digest: sha256:4fdce3586cfb6e2093f39591ab274c1e401d6e934ac735c0622153500018f85d
 
 roles:
   product-manager:
