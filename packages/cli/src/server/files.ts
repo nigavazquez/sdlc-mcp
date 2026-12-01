@@ -98,6 +98,8 @@ export interface EnvValues {
   /** Con https: el dominio y el contacto ACME de Caddy. */
   SDLC_DOMAIN?: string;
   SDLC_TLS_EMAIL?: string;
+  /** Diagramas mermaid como imagen: el servicio `diagrams` (~600 MB) va detrás de un profile. */
+  diagrams?: boolean;
   ADMIN_EMAILS: string;
   POSTGRES_PASSWORD: string;
   OAUTH_SIGNING_SECRET: string;
@@ -113,6 +115,8 @@ export interface ServerState {
   current: string;
   previous?: string;
   public_url: string;
+  /** Si la instancia levanta el servicio de diagramas. Ausente = sí (instancias anteriores a #126). */
+  diagrams?: boolean;
   created_at: string;
   backups: { file: string; version: string; at: string }[];
   history: { op: 'init' | 'upgrade' | 'rollback'; from?: string; to: string; ok: boolean; ms: number; at: string }[];
@@ -150,7 +154,13 @@ function envValue(v: string): string {
   return `'${v.replace(/'/g, "'\\''")}'`;
 }
 
+/** Las instancias creadas antes de #126 no tienen el campo y siempre levantaron diagramas. */
+export function diagramsEnabled(state: Pick<ServerState, 'diagrams'>): boolean {
+  return state.diagrams !== false;
+}
+
 export function renderEnv(v: EnvValues): string {
+  const profiles = [...(v.SDLC_DOMAIN ? ['tls'] : []), ...(v.diagrams ? ['diagrams'] : [])];
   return [
     '# Instancia del server sdlc. Generado por `sdlc server init`. Permisos 0600: tiene secretos.',
     '# No rotar OAUTH_SIGNING_SECRET ni ADMIN_SESSION_SECRET sin avisar: invalidan tokens y sesiones.',
@@ -159,10 +169,17 @@ export function renderEnv(v: EnvValues): string {
     `PUBLIC_URL=${envValue(v.PUBLIC_URL)}`,
     `SDLC_PORT=${envValue(v.SDLC_PORT)}`,
     `SDLC_BIND=${envValue(v.SDLC_BIND)}`,
+    ...(profiles.length > 0 ? [`COMPOSE_PROFILES=${profiles.join(',')}`] : []),
+    ...(v.diagrams
+      ? ['# Diagramas mermaid como imagen en los documentos.', 'DIAGRAMS_URL=http://diagrams:3100']
+      : [
+          '# Sin diagramas como imagen: los documentos llevan el mermaid como código. Para prenderlos,',
+          '# sumá diagrams a COMPOSE_PROFILES, DIAGRAMS_URL=http://diagrams:3100 y "diagrams": true',
+          '# en state.json, y corré docker compose up -d (baja ~600 MB).',
+        ]),
     ...(v.SDLC_DOMAIN
       ? [
           '# https: Caddy saca el certificado (Let\'s Encrypt) y necesita los puertos 80 y 443.',
-          'COMPOSE_PROFILES=tls',
           `SDLC_DOMAIN=${envValue(v.SDLC_DOMAIN)}`,
           `SDLC_TLS_EMAIL=${envValue(v.SDLC_TLS_EMAIL ?? '')}`,
         ]
@@ -240,7 +257,8 @@ services:
       NODE_ENV: production
       SECRETS_BACKEND: env
       DATABASE_URL: postgresql://sdlc:\${POSTGRES_PASSWORD}@postgres:5432/sdlc
-      DIAGRAMS_URL: http://diagrams:3100${
+      # Vacío = sin renderer: el server publica los diagramas como código.
+      DIAGRAMS_URL: \${DIAGRAMS_URL:-}${
         opts.config ? `\n      SDLC_CONFIG: /app/${CONFIG_FILE}` : ''
       }${
         opts.config ? `\n    volumes:\n      - ./${CONFIG_FILE}:/app/${CONFIG_FILE}:ro` : ''
@@ -262,8 +280,10 @@ services:
       start_period: 30s
     logging: *logging
 
+  # Diagramas como imagen (Chromium, ~600 MB), sólo con COMPOSE_PROFILES=diagrams en .env.
   diagrams:
     image: \${SDLC_DIAGRAMS_IMAGE:?falta SDLC_DIAGRAMS_IMAGE en .env}
+    profiles: ["diagrams"]
     restart: unless-stopped
     logging: *logging
 
@@ -319,6 +339,7 @@ export function initialState(input: {
   image: string;
   version: string;
   publicUrl: string;
+  diagrams: boolean;
   now: Date;
 }): ServerState {
   return {
@@ -327,6 +348,7 @@ export function initialState(input: {
     image: input.image,
     current: input.version,
     public_url: input.publicUrl,
+    diagrams: input.diagrams,
     created_at: input.now.toISOString(),
     backups: [],
     history: [],

@@ -54,7 +54,7 @@ npx @nigav/sdlc server init --name nigav --public-url https://sdlc.ejemplo.com -
 - El contacto de Let's Encrypt por default es el primer admin. Se cambia con `--tls-email`.
 - Una URL pública sin https no avanza si no se pasa `--insecure`. Con ese flag el panel tampoco anda, porque la cookie de sesión es `Secure`, así que solo sirve para pruebas en una red cerrada.
 
-> Estado: el compose y el Caddyfile están validados (`docker compose config` y `caddy validate`). La emisión de un certificado real de Let's Encrypt todavía no se probó en una VM: hacelo la primera vez con `curl -v https://{dominio}/health`.
+> Estado: probado el 2026-12-01 en una VM e2-micro de GCP con `https://{ip}.sslip.io`: Caddy sacó el certificado de Let's Encrypt solo y `http://` redirige a `https://`. Los puertos 80 y 443 tienen que llegar desde internet (firewall de la nube, o reenvío en el router si es una máquina en casa).
 
 ### Sin preguntas (scripts)
 
@@ -62,7 +62,19 @@ npx @nigav/sdlc server init --name nigav --public-url https://sdlc.ejemplo.com -
 npx @nigav/sdlc server init --name N --public-url URL --admin a@x.com --version 0.0.2 --yes
 ```
 
-`--yes` saltea las credenciales: se cargan después con `sdlc server credentials`.
+`--yes` saltea las credenciales: se cargan después con `sdlc server credentials`. También deja los diagramas apagados; sumá `--diagrams` para prenderlos.
+
+### Diagramas
+
+Los PRD y RFC pueden tener diagramas mermaid. Para publicarlos como imagen en Drive hace falta el servicio `diagrams`, que trae Chromium y es la imagen más pesada. Por eso `init` pregunta y, por default, no lo levanta: sin él, el diagrama va como bloque de código en el documento.
+
+Para prenderlo después, en `~/.sdlc/servers/{nombre}/`:
+
+1. En `.env`, sumá `diagrams` a `COMPOSE_PROFILES` (`COMPOSE_PROFILES=diagrams`, o `tls,diagrams` con https) y agregá `DIAGRAMS_URL=http://diagrams:3100`.
+2. En `state.json`, poné `"diagrams": true`, así `upgrade` y `rollback` lo actualizan.
+3. Corré `docker compose up -d`.
+
+Para apagarlo, lo inverso, y `docker compose up -d --remove-orphans`.
 
 ### Con workspaces desde un YAML (`--config`)
 
@@ -79,6 +91,8 @@ En modo interactivo, `init` pregunta la ruta (Enter para no usar uno). Antes de 
 ### Baseline
 
 El 2026-11-29 se midió en Docker Desktop sobre macOS, sin imágenes en local: **51 s** desde `init` hasta healthy, sin contar las credenciales.
+
+El 2026-12-01, en una VM e2-micro de GCP (1 GB de RAM, 2 GB de swap) y con diagramas: **774 s**, casi todo bajando la imagen de diagramas. Sin diagramas no se baja.
 
 ## Conectar un repo
 
@@ -125,7 +139,7 @@ npx @nigav/sdlc server upgrade 0.0.3 --name nigav     # sin versión: la última
 1. Baja las imágenes nuevas. Si el pull falla, la instancia queda igual y no se tocó nada.
 2. Hace un backup de la base en `backups/` (`pg_dump --clean`, gzip, 0600) y guarda los últimos 5.
 3. Cambia la versión en el `.env` y aplica las migraciones con la imagen nueva. Si fallan, el `.env` vuelve a la versión anterior y el server no se toca.
-4. Recrea `server` y `diagrams` y espera hasta 90 s a que respondan healthy con la versión nueva.
+4. Recrea `server` (y `diagrams`, si la instancia lo usa) y espera hasta 90 s a que respondan healthy con la versión nueva.
 5. Si no llegan, ofrece el rollback en el momento y sale con **3**.
 
 `upgrade` y `rollback` nunca regeneran `compose.yml`: sólo cambian las imágenes del `.env`. Por eso el montaje del `sdlc.config.yaml` y el YAML de la instancia se conservan.

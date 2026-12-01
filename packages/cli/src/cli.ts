@@ -35,7 +35,7 @@ Comandos:
   server init            Crea y levanta una instancia del server (docker compose)
          [--name N] [--public-url http://localhost:PUERTO | https://DOMINIO]
          [--admin a@x.com,...] [--version X.Y.Z] [--tls-email E] [--port P] [--insecure]
-         [--root DIR] [--config sdlc.config.yaml] [--yes]
+         [--root DIR] [--config sdlc.config.yaml] [--diagrams] [--yes]
   server credentials google|drive|github --name N [--root DIR]
                          Re-ejecuta el paso guiado de esa credencial y reinicia el server
   server upgrade [X.Y.Z] --name N [--yes]
@@ -187,6 +187,7 @@ export async function main(argv: string[]): Promise<number> {
         ...(flag(rest, '--port') ? { port: Number(flag(rest, '--port')) } : {}),
         ...(flag(rest, '--config') ? { config: flag(rest, '--config')! } : {}),
         ...(rest.includes('--insecure') ? { insecure: true } : {}),
+        ...(rest.includes('--diagrams') ? { diagrams: true } : {}),
         ...(yes ? { yes: true } : {}),
       },
       prompter: yes

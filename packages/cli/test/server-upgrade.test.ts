@@ -205,6 +205,27 @@ describe('sdlc server upgrade', () => {
   });
 });
 
+describe('instancias sin diagramas (#126)', () => {
+  it('upgrade no baja ni levanta diagrams si la instancia no lo usa', async () => {
+    instance({ diagrams: false });
+    const docker = new FakeDocker(dir, '0.0.1');
+    expect(await runServerUpgrade({ ...deps(docker, { healthTimeoutMs: 1_000 }), version: '0.0.2' }), out()).toBe(0);
+    expect(docker.calls).toEqual([
+      'pull ghcr.io/nigavazquez/sdlc-mcp:0.0.2',
+      'exec -T postgres pg_dump',
+      '--profile migrate run --rm migrate',
+      'up -d server',
+    ]);
+  });
+
+  it('rollback tampoco', async () => {
+    instance({ current: '0.0.2', previous: '0.0.1', diagrams: false });
+    const docker = new FakeDocker(dir, '0.0.2');
+    expect(await runServerRollback({ ...deps(docker, { healthTimeoutMs: 1_000 }), restoreDb: undefined })).toBe(0);
+    expect(docker.calls).toEqual(['up -d server']);
+  });
+});
+
 describe('sdlc server rollback', () => {
   it('vuelve a previous cambiando sólo el tag de la imagen (sin build) y espera healthy', async () => {
     instance({ current: '0.0.2', previous: '0.0.1' });
