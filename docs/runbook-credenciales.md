@@ -54,7 +54,7 @@ Sin esto nadie entra al panel ni conecta un repo. En el camino del CLI, `doctor`
 
 Vacío es sin restricción de dominio. El archivo gana sobre la variable si declara el campo.
 
-**Con el CLI:** pegar el client id y el client secret cuando el CLI los pida, o más tarde con `sdlc server credentials google`. Quedan en `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`. Para el dominio permitido, agregar `ALLOWED_EMAIL_DOMAINS=empresa.com` al `.env` de la instancia (`~/.sdlc/servers/{nombre}/.env`) y recrear el server desde esa carpeta: `docker compose --project-directory . -f compose.yml up -d --force-recreate server`. Un `upgrade` posterior conserva esa línea.
+**Con el CLI:** pegar el client id y el client secret cuando el CLI los pida, o más tarde con `sdlc server credentials google`. Quedan en `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`. Para el dominio permitido, si la instancia se creó con `--config` (CLI 0.0.5 o mayor), poné `auth.allowedEmailDomains` en el `sdlc.config.yaml` de la instancia y hacé `restart server`; si no, agregá `ALLOWED_EMAIL_DOMAINS=empresa.com` al `.env` de la instancia (`~/.sdlc/servers/{nombre}/.env`) y recrear el server desde esa carpeta: `docker compose --project-directory . -f compose.yml up -d --force-recreate server`. Un `upgrade` posterior conserva esa línea.
 
 **Desde el repo:** en `infra/.env.local`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` y `PUBLIC_URL`, y recrear el server.
 
