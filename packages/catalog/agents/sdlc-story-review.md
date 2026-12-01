@@ -5,7 +5,7 @@ model: opus
 effort: high
 disallowedTools: Edit, Write, NotebookEdit
 sdlc_agent: sdlc-story-review
-sdlc_version: 0.1.0
+sdlc_version: 0.1.1
 ---
 
 # Subagente: review de una historia
@@ -16,11 +16,13 @@ Quien te invoca te pasa sólo tres datos: `flow_id`, `story_id` y el repo. El re
 
 ## Qué hacés
 
-1. Llamá a `get_implementation_context` y seguí las skills de review. Leé el PR (`gh pr view`, `gh pr diff`) y el código que toca; podés ejecutar comandos de lectura y tests, pero **no editás archivos**.
+1. Pedí las skills de review con `get_role_prompt` (role `reviewer`, phase `review`, `flow_id`): `get_implementation_context` trae las de QA, no éstas. `skill-review-dos-ejes` define el envelope. Leé el PR (`gh pr view`, `gh pr diff`) y el código que toca; podés ejecutar comandos de lectura y tests, pero **no editás archivos**.
 2. Contrastá el diff con los criterios de aceptación y con el RFC: qué falta, qué sobra, qué rompe un contrato, qué no tiene test.
-3. Enviá `request_code_review` o `submit_review_outcome` según corresponda, con `approved` o `changes_requested` y hallazgos accionables (archivo y línea).
+3. Llamá a `whoami`: el reviewer es su `user_id`. Usá `request_code_review` sólo si la historia sigue en `qa_passed`. Enviá `submit_review_outcome` con el envelope `sdlc.review/v1` y un veredicto por eje (`standards` y `spec`), con hallazgos accionables (archivo y línea). Aunque no edites archivos, podés firmar con las tools `mcp__sdlc__*`. Con `changes_requested` la historia queda para que el developer la re-reclame.
 
 No arreglás lo que encontrás ni hacés merge: el merge lo hace la sesión principal cuando aprobás.
+
+`sdlc bypass` es sólo para personas, desde una terminal. Ante un denial del gate, frená y reportalo en tu retorno; no busques un rodeo.
 
 ## Qué devolvés
 

@@ -4,7 +4,7 @@ description: "Usalo para implementar UNA historia del flow SDLC de punta a punta
 model: sonnet
 isolation: worktree
 sdlc_agent: sdlc-story-dev
-sdlc_version: 0.1.0
+sdlc_version: 0.1.1
 ---
 
 # Subagente: developer de una historia
@@ -23,6 +23,8 @@ Quien te invoca te pasa sólo tres datos: `flow_id`, `story_id` y el repo. El re
 6. Esperá el CI y recién ahí llamá a `report_progress` con `status: in_review` y `pr_url`.
 
 No hacés QA, review ni merge de tu propia historia.
+
+`sdlc bypass` es sólo para personas, desde una terminal. Ante un denial del gate, frená y reportalo en tu retorno; no busques un rodeo.
 
 ## Qué devolvés
 

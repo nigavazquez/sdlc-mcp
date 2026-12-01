@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.18.0
+catalog_version: 0.18.1
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.18.0
-  digest: sha256:7c2ca979b33a0ead5bd360376e29555fdf2902bd0f5ba98953c3125802d04d32
+  sealed_version: 0.18.1
+  digest: sha256:011d463debf8c35f3e1d2b90de5cf5b3eee9f9b8fc02d6fde4c318ba851bb94d
 
 roles:
   product-manager:
@@ -204,23 +204,23 @@ templates:
 agents:
   sdlc-story-dev:
     path: agents/sdlc-story-dev.md
-    version: 0.1.0
+    version: 0.1.1
     summary: Subagente developer de una historia — claim en su worktree, implementación, commits, PR e in_review
   sdlc-story-qa:
     path: agents/sdlc-story-qa.md
-    version: 0.1.0
+    version: 0.1.1
     summary: Subagente de QA de una historia — plan desde los criterios, prueba del PR y submit_qa_results
   sdlc-story-review:
     path: agents/sdlc-story-review.md
-    version: 0.1.0
+    version: 0.1.1
     summary: Subagente de review de una historia — Opus, sólo lectura, contrasta el PR con criterios y RFC
   sdlc-validator:
     path: agents/sdlc-validator.md
-    version: 0.1.0
+    version: 0.1.1
     summary: Subagente validador de PRD, RFC y ADR — Opus, sólo lectura, mirada independiente
   sdlc-explorer:
     path: agents/sdlc-explorer.md
-    version: 0.1.0
+    version: 0.1.1
     summary: Subagente explorador — Haiku, sólo lectura, mapea código, docs y antecedentes
 
 scenario_skills:
