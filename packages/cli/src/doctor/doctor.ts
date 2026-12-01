@@ -14,7 +14,7 @@ import {
 } from '../hooks.js';
 import { localCatalogClaim, readCurrent, readManifest } from '../catalog/store.js';
 import { PATHS } from '../init/plan.js';
-import { agentPath, MIN_CLAUDE_CODE, readCatalogAgents, versionLess } from '../init/agents.js';
+import { agentPath, isManagedAgent, isValidAgentId, MIN_CLAUDE_CODE, readCatalogAgents, versionLess } from '../init/agents.js';
 import { getAccessToken } from '../token.js';
 import { dryRunGate } from './dry-run.js';
 import {
@@ -146,21 +146,34 @@ function agentsCheck(deps: DoctorDeps, root: string, add: Add): void {
   if (agents.length > 0) {
     const missing: string[] = [];
     const stale: string[] = [];
+    const own: string[] = [];
+    const invalid: string[] = [];
     for (const a of agents) {
+      if (!isValidAgentId(a.id)) {
+        invalid.push(JSON.stringify(a.id));
+        continue;
+      }
       const p = join(root, agentPath(a.id));
       if (!existsSync(p)) missing.push(a.id);
-      else if (readFileSync(p, 'utf8') !== a.content) stale.push(a.id);
+      else {
+        const actual = readFileSync(p, 'utf8');
+        if (actual === a.content) continue;
+        if (isManagedAgent(actual)) stale.push(a.id);
+        else own.push(a.id);
+      }
     }
     const problems = [
+      ...(invalid.length ? [`ids inválidos en el catálogo: ${invalid.join(', ')}`] : []),
       ...(missing.length ? [`faltan: ${missing.join(', ')}`] : []),
       ...(stale.length ? [`desactualizados: ${stale.join(', ')}`] : []),
     ];
+    const ownNote = own.length ? ` (propio, no gestionado: ${own.join(', ')})` : '';
     add(
       'subagentes',
       problems.length === 0,
       problems.length === 0
-        ? `${agents.length} en .claude/agents/`
-        : `${problems.join('; ')}: corré \`sdlc init --only agents\` (con --force para reescribir los desactualizados)`,
+        ? `${agents.length} en .claude/agents/${ownNote}`
+        : `${problems.join('; ')}: corré \`sdlc init --only agents\` (con --force para reescribir los desactualizados)${ownNote}`,
       true,
     );
   }

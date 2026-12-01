@@ -60,6 +60,12 @@ export interface InitResult {
  * archivo y escribe sólo después de confirmar. Deja un `*.bak` sólo de lo que git no
  * respalda (archivo sin trackear o con cambios sin commitear): el resto se recupera con git.
  */
+/** Sin preguntas sólo con `--yes`: `--only agents` también confirma salvo que se pase. */
+export function isUnattended(flags: InitFlags): boolean {
+  if (!flags.yes) return false;
+  return flags.only === 'agents' || Boolean(flags.server && flags.workspace && flags.exclude);
+}
+
 export async function runInit(deps: InitDeps): Promise<InitResult> {
   const flags = deps.flags ?? {};
   const env = deps.env ?? process.env;
@@ -81,6 +87,10 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   };
   if (flags.only === 'agents') {
     const { agents, current } = agentInputs();
+    if (agents.length === 0 && !flags.noAgents) {
+      deps.log('No hay subagentes en el catálogo local: no se instaló nada.');
+      return { root, written: [], applied: false };
+    }
     const plan = planAgents(agents, current, flags.force);
     return applyChanges(deps, root, plan.changes, plan.warnings, flags);
   }

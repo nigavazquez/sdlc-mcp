@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { digestDir, readCurrent, readManifest, sha256Hex } from '../catalog/store.js';
 
 /**
@@ -31,6 +31,23 @@ export interface AgentPlan {
 
 export const agentPath = (id: string) => `${AGENTS_DIR}/${id}.md`;
 
+const AGENT_ID = /^[a-z0-9][a-z0-9-]*$/;
+
+/** `true` si el id es seguro como nombre de archivo y su ruta queda dentro de `.claude/agents/`. */
+export function isValidAgentId(id: string): boolean {
+  if (!AGENT_ID.test(id)) return false;
+  const base = resolve('/r', AGENTS_DIR);
+  return resolve('/r', agentPath(id)).startsWith(base + sep);
+}
+
+/** Falla cerrado: un id inválido aborta el plan antes de escribir nada. */
+export function assertAgentId(id: string): void {
+  if (!isValidAgentId(id))
+    throw new Error(
+      `id de subagente inválido en el catálogo: ${JSON.stringify(id)} (sólo a-z, 0-9 y "-", sin "/" ni ".."): no se escribió nada`,
+    );
+}
+
 /** Los subagentes del catálogo local vigente y verificado; `[]` si no hay catálogo. */
 export function readCatalogAgents(home: string): CatalogAgent[] {
   const digest = readCurrent(home);
@@ -61,6 +78,7 @@ export function planAgents(
   force = false,
 ): AgentPlan {
   const plan: AgentPlan = { changes: [], warnings: [] };
+  for (const a of agents) assertAgentId(a.id);
   for (const a of agents) {
     const path = agentPath(a.id);
     const before = current[path];
