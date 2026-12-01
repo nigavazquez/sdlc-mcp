@@ -14,7 +14,14 @@ import {
 } from '../hooks.js';
 import { localCatalogClaim, readCurrent, readManifest } from '../catalog/store.js';
 import { PATHS } from '../init/plan.js';
-import { agentPath, isManagedAgent, isValidAgentId, MIN_CLAUDE_CODE, readCatalogAgents, versionLess } from '../init/agents.js';
+import {
+  agentPath,
+  isManagedAgent,
+  isValidAgentId,
+  MIN_CLAUDE_CODE,
+  readCatalogAgents,
+  versionLess,
+} from '../init/agents.js';
 import { getAccessToken } from '../token.js';
 import { dryRunGate } from './dry-run.js';
 import {
@@ -54,6 +61,8 @@ export interface DoctorDeps {
   fetch?: typeof fetch;
   /** Para los tests: la versión de Claude Code (`undefined` = no se pudo averiguar). */
   claudeVersion?: () => string | undefined;
+  /** `agents`: sólo el chequeo de subagentes (para `init --only agents`, sin gate ni hooks). */
+  only?: 'agents';
 }
 
 /**
@@ -80,6 +89,11 @@ export async function runDoctor(
     return finish(deps, checks);
   }
   const root = tree.mainRoot;
+
+  if (deps.only === 'agents') {
+    agentsCheck(deps, root, add);
+    return finish(deps, checks);
+  }
 
   let config: GateConfig | undefined;
   try {

@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGate } from '../scripts/build.mjs';
 import type { GateConfig } from '../src/gate/config.js';
+import { decidePre } from '../src/gate/decide.js';
 import { resolveLease, type LeaseOutcome } from '../src/gate/lease.js';
 import { handlePost } from '../src/gate/post.js';
 import { normalizeRemote } from '../src/gate/remote.js';
@@ -299,6 +300,32 @@ describe('resolveLease', () => {
       allow: false,
       next: expect.stringMatching(/sdlc bypass/),
     });
+  });
+});
+
+describe('lease cruzado entre worktrees (#213)', () => {
+  it('un lease del árbol A no habilita un Edit ni un commit con cwd en el worktree B', async () => {
+    const wtB = join(repo, '.claude', 'worktrees', 'feat-b-cruzado');
+    git(repo, 'worktree', 'add', '-q', '-b', 'feat/b-cruzado', wtB);
+    writeLease(wt, { lease_id: 'gl_a', kind: 'story', expires_at: 'x' });
+    rmSync(leasePath(wtB), { force: true });
+    const server = {
+      check: async (r: { lease_id: string }) => ({ valid: r.lease_id === 'gl_a' }),
+      event: async () => {},
+    } as unknown as GateServer;
+    const deps = { server, config, repo: 'github.com/acme/app' };
+    const evEdit = {
+      tool_name: 'Edit',
+      tool_input: { file_path: join(wtB, 'src/x.ts') },
+      cwd: wtB,
+    };
+    const evCommit = { tool_name: 'Bash', tool_input: { command: 'git commit -m x' }, cwd: wtB };
+    for (const ev of [evEdit, evCommit]) {
+      const d = decidePre(ev, repo, config);
+      expect(d).toMatchObject({ decision: 'needs_lease', root: wtB });
+      if (d.decision !== 'needs_lease') continue;
+      expect(await resolveLease(d, deps)).toMatchObject({ allow: false });
+    }
   });
 });
 

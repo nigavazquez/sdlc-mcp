@@ -89,7 +89,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     const { agents, current } = agentInputs();
     if (agents.length === 0 && !flags.noAgents) {
       deps.log('No hay subagentes en el catálogo local: no se instaló nada.');
-      return { root, written: [], applied: false };
+      return { root, written: [], applied: true };
     }
     const plan = planAgents(agents, current, flags.force);
     return applyChanges(deps, root, plan.changes, plan.warnings, flags);
