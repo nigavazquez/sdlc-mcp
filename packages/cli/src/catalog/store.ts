@@ -325,7 +325,8 @@ export function installCatalog(
 }
 
 /**
- * Lo que el hook PreToolUse declara en `catalog` (historia #110): el digest de `current`
+ * El catálogo que se declara (`PUT /catalog/claim` desde SessionStart, historia #131; antes
+ * el PreToolUse de la #110): el digest de `current`
  * y los sha256 de `.verified` cuyos archivos no cambiaron después de verificarse
  * (mtime del archivo ≤ mtime de `.verified`). Sin `current`, manifest o `.verified`
  * válidos devuelve `undefined`: el server manda el contenido completo.

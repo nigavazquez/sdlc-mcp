@@ -465,6 +465,7 @@ con el mismo bearer que `/mcp` (401 sin uno válido):
 |---|---|
 | `GET /catalog/current` | `{ digest, version }`; el digest es el de `whoami.catalog_digest` |
 | `GET /catalog/:digest` | `{ manifest, files }`: manifest `sdlc.catalog-manifest/v1` con `{kind, id, version, sha256, path, summary}` por entrada y el contenido de cada archivo por `path`. 404 si el digest no es el vigente; con el vigente, `ETag` = digest y `Cache-Control: private, max-age=31536000, immutable` |
+| `PUT /catalog/claim` | Body `{digest, have}` (los mismos límites que el input `catalog`: `have` ≤ 500; 400 si no valida). Declara el catálogo de la sesión del usuario del bearer (historia #131). Responde `{ok, data: {expires_at, current, have}}`; `current:false` si el digest no es el vigente |
 
 **Refs de catálogo** (`src/mcp/shape/catalog-refs.ts`). Cuando una llamada trae
 `catalog: {digest, have}` con el digest vigente, lo que el cliente tiene verificado (su sha256
@@ -480,6 +481,19 @@ de la `description` de la skill, hasta 100 caracteres. La regla se le explica al
 sha desconocidos va el contenido completo; nunca es un error. Es independiente de `verbose`:
 `verbose` decide qué campos viajan y `catalog` cómo viaja el contenido. Como el proyector, sólo
 pasa por `/mcp` y stdio; la debug surface devuelve el resultado crudo.
+
+**Catálogo declarado por sesión** (`src/mcp/shape/catalog-claims.ts`, historia #131). El agente no
+escribe `catalog`: lo declara el hook `SessionStart` del CLI una vez por sesión con
+`PUT /catalog/claim`, y el server lo guarda en memoria por (tenant, `user_id`) durante 24 h; gana la
+última escritura. Una llamada por `/mcp` sin `catalog` usa el claim del usuario autenticado de
+esa llamada, nunca el de otro. Prioridad: el `catalog` del input gana sobre el claim; con
+`verbose: true` el claim no aplica (es la salida del agente si le falta un archivo); sin claim, con
+uno vencido o con otro digest va el contenido completo. El log `evt:"response"` lleva
+`catalog_hit` y `catalog_source` (`input`, `claim` o `null`), y la span `sdlc.catalog.hit` y
+`sdlc.catalog.source`. Perder los claims (un reinicio, otra réplica) sólo cuesta tokens hasta el
+próximo SessionStart. Reemplaza al PreToolUse `pre-sdlc` de la #110, que inyectaba `catalog` con
+`updatedInput` y auto mode de Claude Code rechazaba la llamada. stdio no tiene claims: ahí sólo
+cuenta el `catalog` del input.
 
 **`/mcp` es stateless** (`src/http/mcp-transport.ts`): un transport y un `McpServer` efímeros por
 request, sin `Mcp-Session-Id`, con respuesta JSON y no SSE. `GET` y `DELETE /mcp` contestan 405.

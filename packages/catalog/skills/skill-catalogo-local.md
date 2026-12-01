@@ -1,7 +1,7 @@
 ---
 id: skill-catalogo-local
-version: 0.2.0
-description: "En toda fase, cuando get_role_prompt devuelve un índice o una respuesta trae refs al catálogo o un detail: cómo leer los archivos locales por path, qué leer primero, qué releer después de compactar el contexto y dónde está lo que una respuesta compacta no trae."
+version: 0.3.0
+description: "En toda fase, cuando get_role_prompt devuelve un índice o una respuesta trae refs al catálogo o un detail: cómo leer los archivos locales por path, qué hacer si falta uno, qué releer después de compactar el contexto y dónde está lo que una respuesta compacta no trae."
 ---
 
 # Skill: Catálogo local y respuestas compactas
@@ -9,6 +9,10 @@ description: "En toda fase, cuando get_role_prompt devuelve un índice o una res
 Los prompts, skills y templates del catálogo pueden estar en tu máquina: el CLI `sdlc` los
 sincroniza y le avisa al server qué archivos tenés verificados. Cuando los tenés, el server
 no te los manda: te dice dónde leerlos.
+
+El aviso se hace **una vez por sesión**: al arrancar, el hook `SessionStart` sincroniza el
+catálogo y se lo declara al server, que lo recuerda para tu usuario. Vos no agregás nada a
+las llamadas: no escribas `catalog` en el input de ninguna tool.
 
 ## Dónde está cada archivo
 
@@ -44,6 +48,16 @@ ref en `skills` es `base_path` + `skills/{id}.md`; una en `templates`, `base_pat
 
 Una skill que llega con `markdown` en vez de ref es una que tu catálogo local no tenía
 verificada: usá ese texto, que es el vigente.
+
+## Si falta el archivo de una ref
+
+Si el archivo que arma `base_path` + el path relativo no existe o no se puede leer (por
+ejemplo, el catálogo se actualizó a mitad de la sesión), no sigas sin esas instrucciones:
+
+1. Corré `sdlc catalog sync`. Baja el catálogo vigente y se lo vuelve a declarar al server.
+   Después repetí la llamada que trajo la ref: puede venir con otro `base_path`.
+2. Si no tenés el CLI o el sync falla, repetí la llamada con `verbose:true`: con
+   `verbose:true` el server no usa el catálogo declarado y manda el contenido completo.
 
 ## Después de compactar el contexto
 

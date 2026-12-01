@@ -7,6 +7,7 @@ import { AuthError, type AuthRequestLike } from '../auth/oauth-bearer.js';
 import { buildMcpServer } from '../mcp/server.js';
 import type { ToolRegistry } from '../mcp/tools/index.js';
 import type { CatalogRefSource } from '../mcp/shape/catalog-refs.js';
+import type { CatalogClaims } from '../mcp/shape/catalog-claims.js';
 
 export interface McpTransportDeps {
   registry: ToolRegistry;
@@ -15,6 +16,8 @@ export interface McpTransportDeps {
   verboseWorkspace?: (workspaceId: string | undefined) => boolean;
   /** Manifest del catálogo para las refs (ver mcp/shape/catalog-refs). Sin esto, inline. */
   catalogRefs?: () => Promise<CatalogRefSource>;
+  /** Claims de `PUT /catalog/claim` (historia #131): el catálogo de la sesión del usuario. */
+  catalogClaims?: Pick<CatalogClaims, 'get'>;
 }
 
 /**
@@ -57,6 +60,7 @@ export function registerMcpTransport(app: FastifyInstance, deps: McpTransportDep
       resolveCtx,
       ...(deps.verboseWorkspace ? { verboseWorkspace: deps.verboseWorkspace } : {}),
       ...(deps.catalogRefs ? { catalogRefs: deps.catalogRefs } : {}),
+      ...(deps.catalogClaims ? { catalogClaims: deps.catalogClaims } : {}),
       // El logger del request: el `evt:"response"` sale con el reqId de Fastify.
       logger: req.log,
     });

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTree } from '../gate/git.js';
-import { isCatalogHookEntry, PRE_SDLC_MATCHER } from '../hooks.js';
+import { isCatalogHookEntry, LEGACY_PRE_SDLC_MATCHER } from '../hooks.js';
 import { BLOCK_BEGIN, BLOCK_END, DENY_RULES, PATHS } from '../init/plan.js';
 
 export interface UninstallPlan {
@@ -54,7 +54,8 @@ export function stripSettings(text: string): string {
 }
 
 /**
- * Quita las entradas `SessionStart` (sync) y `mcp__sdlc__.*` (`pre-sdlc`) del catálogo.
+ * Quita las entradas `SessionStart` (sync y claim) y, si quedó de un init anterior a la
+ * #131, la `mcp__sdlc__.*` (`pre-sdlc`) del catálogo.
  * Los hooks `pre`/`post` del gate, los del usuario y las deny rules quedan como están. Sin
  * esas entradas el CLI no declara `catalog` y el server manda el contenido completo.
  */
@@ -113,7 +114,7 @@ export async function runUninstall(
   for (const r of plan.rewrite)
     deps.log(
       catalogOnly
-        ? `- se quitan de ${r.path} los hooks del catálogo (SessionStart y ${PRE_SDLC_MATCHER}); el gate queda`
+        ? `- se quitan de ${r.path} los hooks del catálogo (SessionStart y, si quedó de antes, ${LEGACY_PRE_SDLC_MATCHER}); el gate queda`
         : `- se limpia ${r.path}`,
     );
   for (const p of plan.remove) deps.log(`- se borra ${p}`);

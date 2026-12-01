@@ -21,19 +21,23 @@ export function sessionStartCommand(): string {
 }
 
 /**
- * Hook `PreToolUse` de las tools `mcp__sdlc__*` (historia #110): declara el catálogo local
- * en `catalog`. Sin `|| exit 2`: falla abierto. Si falta node o el script no carga, la tool
- * corre con su input original y el server manda el contenido completo.
+ * Matcher del hook PreToolUse `pre-sdlc` (historia #110), retirado en la #131 porque auto
+ * mode rechaza las tools cuyo input cambia un hook. `init` ya no lo instala; queda para
+ * reconocerlo en settings viejos: `doctor` avisa e `init` y `uninstall --only catalog` lo
+ * quitan.
  */
-export function preSdlcCommand(): string {
-  return 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/sdlc-gate.mjs" pre-sdlc';
-}
+export const LEGACY_PRE_SDLC_MATCHER = 'mcp__sdlc__.*';
 
-/** Matcher del hook `pre-sdlc`: todas las tools del server sdlc. */
-export const PRE_SDLC_MATCHER = 'mcp__sdlc__.*';
-
-/** Modos del gate que son del catálogo (no deciden nada): los quita `uninstall --only catalog`. */
+/**
+ * Modos del gate que son del catálogo (no deciden nada): los quita `uninstall --only
+ * catalog`. `pre-sdlc` ya no se instala, pero un settings viejo puede tenerlo.
+ */
 const CATALOG_MODES = ['session-start', 'pre-sdlc'] as const;
+
+/** ¿El comando es el del hook retirado `pre-sdlc`? */
+export function isLegacyPreSdlcCommand(command: unknown): boolean {
+  return typeof command === 'string' && /sdlc-gate\.mjs"? pre-sdlc(\s|$)/.test(command);
+}
 
 /** ¿El comando de un hook es del catálogo (`sdlc-gate.mjs" session-start|pre-sdlc`)? */
 export function isCatalogHookCommand(command: unknown): boolean {

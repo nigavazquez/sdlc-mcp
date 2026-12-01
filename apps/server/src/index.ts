@@ -18,7 +18,7 @@ import {
 } from './oauth/index.js';
 import { buildToolRegistry } from './mcp/tools/index.js';
 import { describeTools } from './mcp/server.js';
-import { catalogRefSourceFrom, verbosePolicyFrom } from './mcp/shape/index.js';
+import { catalogRefSourceFrom, InMemoryCatalogClaims, verbosePolicyFrom } from './mcp/shape/index.js';
 import { createFlowStore } from './state/index.js';
 import { createSecretResolver } from './secrets/index.js';
 import { createIntegrationConfigStore } from './integrations/index.js';
@@ -272,16 +272,22 @@ async function main() {
     tools: describeTools(registry),
   }));
 
+  // Catálogo declarado por sesión (historia #131): lo escribe `PUT /catalog/claim` y lo
+  // lee el borde MCP. En memoria: perderlo sólo cuesta tokens.
+  const catalogClaims = new InMemoryCatalogClaims();
+
   // El transport MCP de verdad: lo que un cliente estándar usa (Claude Code, Desktop).
   registerMcpTransport(app, {
     registry,
     authenticate,
     verboseWorkspace: verbosePolicyFrom(config.verboseResponses),
     catalogRefs: catalogRefSourceFrom(catalog),
+    catalogClaims,
   });
 
-  // Sync del catálogo local del CLI (RFC optimizer-tokens), con el mismo bearer que /mcp.
-  registerCatalogRoutes(app, { catalog, authenticate });
+  // Sync del catálogo local del CLI (RFC optimizer-tokens) y su claim por sesión, con el
+  // mismo bearer que /mcp.
+  registerCatalogRoutes(app, { catalog, authenticate, claims: catalogClaims });
 
   // API del gate de repos habilitados (RFC sdlc-repo-onboarding). Con GATE_API_ENABLED=false
   // no se registran las rutas: claim_story tampoco emite leases, así que no hay nada que validar.

@@ -152,7 +152,8 @@ function checkSnapshot(
   return manifest;
 }
 
-async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+/** `p` o `CatalogSyncError` si tarda más de `ms` (también lo usa el claim). */
+export async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(

@@ -238,10 +238,16 @@ describe('sdlc uninstall --only catalog (historia #110, AC4)', () => {
   const commands = (list: unknown[] = []) =>
     list.flatMap((e) => (e as { hooks: Array<{ command: string }> }).hooks.map((h) => h.command));
 
-  it('quita SessionStart y mcp__sdlc__.* del catálogo y deja el gate, las deny rules y los hooks propios', async () => {
+  it('quita SessionStart y el mcp__sdlc__.* viejo (pre-sdlc, #131) y deja el gate, las deny rules y los hooks propios', async () => {
     const s = settings();
     const mine = { matcher: 'mcp__sdlc__.*', hooks: [{ type: 'command', command: 'echo mío' }] };
     s.hooks.PreToolUse.unshift(mine);
+    // `init` ya no lo instala (#131), pero un settings de un init anterior lo tiene.
+    const gateCmd = commands(s.hooks.PreToolUse).find((c) => / pre \|\| exit 2$/.test(c))!;
+    s.hooks.PreToolUse.push({
+      matcher: 'mcp__sdlc__.*',
+      hooks: [{ type: 'command', command: gateCmd.replace(/ pre \|\| exit 2$/, ' pre-sdlc'), timeout: 5 }],
+    });
     s.hooks.SessionStart.unshift({ hooks: [{ type: 'command', command: 'echo hola' }] });
     writeFileSync(join(repo, '.claude/settings.json'), JSON.stringify(s));
     expect(commands(s.hooks.PreToolUse).some((c) => c.endsWith('pre-sdlc'))).toBe(true);

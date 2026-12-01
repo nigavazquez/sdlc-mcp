@@ -12,6 +12,7 @@ import {
   shapeResponse,
   splitCommonInput,
   workspaceOf,
+  type CatalogClaims,
   type CatalogRefSource,
   type CatalogRefStats,
   type CommonInput,
@@ -40,6 +41,12 @@ export interface BuildMcpOptions {
    * `catalog` (ver mcp/shape/catalog-refs). Sin esto, el contenido viaja siempre inline.
    */
   catalogRefs?: () => Promise<CatalogRefSource>;
+  /**
+   * Catálogo declarado por sesión (`PUT /catalog/claim`, historia #131). Si la llamada no
+   * trae `catalog`, se usa el claim del usuario autenticado de esa llamada (tenant +
+   * user_id del ctx). Sin esto, sólo cuenta el `catalog` del input.
+   */
+  catalogClaims?: Pick<CatalogClaims, 'get'>;
   /**
    * Destino del log `evt:"response"` de cada llamada y de los fallos del manifest. Sin
    * esto no se loguea (los tests que no lo miran).
@@ -73,7 +80,8 @@ export function buildMcpServer(opts: BuildMcpOptions): McpServer {
           // Único punto de serialización del transporte MCP: acá se proyecta (después del
           // handler y sus guardas) y se serializa sin indentación. Ver mcp/shape.
           const { common, rest } = splitCommonInput(parsed);
-          const refs = await resolveRefs(tool.name, result, common.catalog, opts.catalogRefs, opts.logger);
+          const { declared, source } = declaredCatalog(common, ctx, opts.catalogClaims);
+          const refs = await resolveRefs(tool.name, result, declared, opts.catalogRefs, opts.logger);
           const { response, mode } = shapeResponse(tool.name, refs.result, {
             verbose: common.verbose,
             input: rest,
@@ -88,6 +96,8 @@ export function buildMcpServer(opts: BuildMcpOptions): McpServer {
             'sdlc.response.mode': mode,
             'sdlc.catalog.refs': refs.stats.refs,
             'sdlc.catalog.inline': refs.stats.inline,
+            'sdlc.catalog.hit': refs.stats.hit,
+            'sdlc.catalog.source': source ?? 'none',
           });
           opts.logger?.info(
             {
@@ -97,6 +107,9 @@ export function buildMcpServer(opts: BuildMcpOptions): McpServer {
               bytes,
               mode,
               catalog_hit: refs.stats.hit,
+              // De dónde salió el catálogo declarado: el input de la llamada o el claim de
+              // la sesión. `null` si no hubo ninguno.
+              catalog_source: source,
               flow_id: null,
               story_id: null,
               ...responseIds(result, rest),
@@ -114,6 +127,27 @@ export function buildMcpServer(opts: BuildMcpOptions): McpServer {
   }
 
   return server;
+}
+
+/**
+ * El catálogo que cuenta para esta llamada: el `catalog` del input gana; si no viene, el
+ * claim del usuario autenticado (nunca el de otro: la clave es el ctx de la llamada). Si
+ * el claim tiene otro digest, `applyCatalogRefs` lo trata como un miss y va todo inline.
+ *
+ * Con `verbose: true` el claim no aplica: es la salida que la skill skill-catalogo-local le
+ * da al agente cuando falta el archivo de una ref (el agente no escribe `catalog`, así que
+ * no tiene otra forma de pedir el contenido). Un `catalog` explícito sí aplica con
+ * `verbose`, como antes de la #131.
+ */
+function declaredCatalog(
+  common: CommonInput,
+  ctx: TenantCtx,
+  claims: BuildMcpOptions['catalogClaims'],
+): { declared: CommonInput['catalog']; source: 'input' | 'claim' | null } {
+  if (common.catalog) return { declared: common.catalog, source: 'input' };
+  if (common.verbose === true) return { declared: undefined, source: null };
+  const claimed = claims?.get({ tenantId: ctx.tenantId, userId: ctx.userId });
+  return claimed ? { declared: claimed, source: 'claim' } : { declared: undefined, source: null };
 }
 
 /**

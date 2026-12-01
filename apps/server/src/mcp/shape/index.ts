@@ -16,7 +16,21 @@
  * crudo del handler.
  */
 
-export { withCommonInput, splitCommonInput, CommonInputShape, type CommonInput } from './common-input.js';
+export {
+  withCommonInput,
+  splitCommonInput,
+  CommonInputShape,
+  CatalogDeclarationSchema,
+  MAX_CATALOG_HAVE,
+  type CommonInput,
+} from './common-input.js';
+export {
+  InMemoryCatalogClaims,
+  CATALOG_CLAIM_TTL_MS,
+  type CatalogClaims,
+  type CatalogClaimOwner,
+  type CatalogDeclaration,
+} from './catalog-claims.js';
 export {
   applyCatalogRefs,
   catalogRefSourceFrom,

@@ -6,7 +6,12 @@ import { join } from 'node:path';
 import type { Env } from '../credentials.js';
 import { readConfig, type GateConfig } from '../gate/config.js';
 import { gitTree } from '../gate/git.js';
-import { hookCommand, isCatalogHookCommand, PRE_SDLC_MATCHER } from '../hooks.js';
+import {
+  hookCommand,
+  isCatalogHookCommand,
+  isLegacyPreSdlcCommand,
+  LEGACY_PRE_SDLC_MATCHER,
+} from '../hooks.js';
 import { localCatalogClaim, readCurrent, readManifest } from '../catalog/store.js';
 import { PATHS } from '../init/plan.js';
 import { getAccessToken } from '../token.js';
@@ -29,9 +34,6 @@ export interface DoctorCheck {
   advisory?: boolean;
 }
 
-/** Desde esta versión el spike #106 comprobó que `updatedInput` llega a las tools MCP. */
-export const MIN_CLAUDE_CODE_FOR_CATALOG = '2.1.326';
-
 /** Tope del `GET /catalog/current` de doctor: sin red, doctor no se queda esperando. */
 const CATALOG_TIMEOUT_MS = 3000;
 
@@ -49,8 +51,6 @@ export interface DoctorDeps {
   home?: string;
   /** Para los tests: sólo el `GET /catalog/current` (el resto de los chequeos usa `fetch`). */
   fetch?: typeof fetch;
-  /** Salida de `claude --version`, o `undefined` si no está instalado. */
-  claudeVersion?: () => string | undefined;
 }
 
 /**
@@ -121,8 +121,6 @@ export async function runDoctor(
     problems.length === 0 ? 'ninguno en usuario, proyecto, local ni managed' : problems.join('; '),
   );
 
-  claudeCodeCheck(deps, add);
-
   if (config) await serverChecks(deps, config, add);
   else catalogCheck(deps, undefined, add);
 
@@ -182,8 +180,9 @@ async function serverChecks(deps: DoctorDeps, config: GateConfig, add: Add) {
 }
 
 /**
- * Hooks del catálogo (historias #109 y #110): `SessionStart` sincroniza y `PreToolUse`
- * con matcher `mcp__sdlc__.*` declara el catálogo. Sin ellos el server manda todo.
+ * Hooks del catálogo (historias #109 y #131): `SessionStart` sincroniza y declara el
+ * catálogo de la sesión. Sin él el server manda todo. El PreToolUse `pre-sdlc` de la #110
+ * ya no se exige: si sigue instalado, se avisa.
  */
 function catalogHooksCheck(settingsPath: string, add: Add): void {
   let hooks: Record<string, unknown> = {};
@@ -203,23 +202,28 @@ function catalogHooksCheck(settingsPath: string, add: Add): void {
       })
       .filter((c): c is string => typeof c === 'string');
   };
-  const missing: string[] = [];
-  if (!commands('SessionStart').some((c) => isCatalogHookCommand(c) && c.includes('session-start')))
-    missing.push('SessionStart (sync)');
-  if (
-    !commands('PreToolUse', PRE_SDLC_MATCHER).some(
-      (c) => isCatalogHookCommand(c) && c.includes('pre-sdlc'),
-    )
-  )
-    missing.push(`PreToolUse ${PRE_SDLC_MATCHER} (declara el catálogo)`);
+  const hasSessionStart = commands('SessionStart').some(
+    (c) => isCatalogHookCommand(c) && c.includes('session-start'),
+  );
   add(
     'hooks del catálogo',
-    missing.length === 0,
-    missing.length === 0
-      ? `SessionStart y PreToolUse ${PRE_SDLC_MATCHER} en .claude/settings.json`
-      : `faltan ${missing.join(' y ')}: el server manda el contenido completo; \`sdlc init\` los instala`,
+    hasSessionStart,
+    hasSessionStart
+      ? 'SessionStart en .claude/settings.json (sincroniza y declara el catálogo de la sesión)'
+      : 'falta SessionStart (sync y claim del catálogo): el server manda el contenido completo; `sdlc init` lo instala',
     true,
   );
+  // Historia #131: el PreToolUse `pre-sdlc` cambiaba el input de las tools y auto mode las
+  // rechaza. El bundle nuevo lo ignora, pero un gate viejo copiado en el repo no.
+  if (commands('PreToolUse').some(isLegacyPreSdlcCommand)) {
+    add(
+      'hook pre-sdlc retirado',
+      false,
+      `sigue instalado el PreToolUse ${LEGACY_PRE_SDLC_MATCHER} (pre-sdlc), que hace que auto mode ` +
+        'rechace las tools mcp__sdlc__*: corré `sdlc init` para quitarlo (el catálogo ahora se declara en SessionStart)',
+      true,
+    );
+  }
 }
 
 /** Digest vigente del server (`GET /catalog/current`), o el motivo por el que no se sabe. */
@@ -293,50 +297,6 @@ function catalogCheck(
       : `${verified}, igual al vigente`,
     true,
   );
-}
-
-/**
- * La inyección de `catalog` por `updatedInput` se comprobó desde Claude Code
- * `MIN_CLAUDE_CODE_FOR_CATALOG` (spike #106). En versiones anteriores no está probada: si no
- * aplica, el server no recibe `catalog` y manda el contenido completo (sin romper nada).
- */
-function claudeCodeCheck(deps: DoctorDeps, add: Add): void {
-  const raw = (deps.claudeVersion ?? claudeVersionFromPath)();
-  const version = raw ? /(\d+)\.(\d+)\.(\d+)/.exec(raw)?.[0] : undefined;
-  if (!version) {
-    add(
-      'Claude Code',
-      false,
-      `no se pudo leer \`claude --version\`; la declaración del catálogo requiere ≥ ${MIN_CLAUDE_CODE_FOR_CATALOG}`,
-      true,
-    );
-    return;
-  }
-  const ok = compareVersions(version, MIN_CLAUDE_CODE_FOR_CATALOG) >= 0;
-  add(
-    'Claude Code',
-    ok,
-    ok
-      ? `${version}: el hook PreToolUse puede declarar el catálogo`
-      : `${version}: la declaración del catálogo se probó desde ${MIN_CLAUDE_CODE_FOR_CATALOG}; ` +
-          'con esta versión puede no llegar al server (manda el contenido completo). Actualizá Claude Code',
-    true,
-  );
-}
-
-function claudeVersionFromPath(): string | undefined {
-  const r = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 5000 });
-  return r.status === 0 ? r.stdout : undefined;
-}
-
-export function compareVersions(a: string, b: string): number {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d !== 0) return d;
-  }
-  return 0;
 }
 
 function hooksInstalled(settingsPath: string): boolean {

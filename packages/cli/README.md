@@ -106,16 +106,21 @@ Una descarga se verifica completa antes de escribir, se arma en una carpeta temp
 mueve con un rename; `current` y `.verified` también se escriben con archivo temporal +
 rename. Un `current`, `manifest.json` o `.verified` que no tiene la forma esperada es
 "no hay catálogo": no se declara nada y el server manda el contenido completo.
-`localCatalogClaim()` (`src/catalog/store.ts`) devuelve lo que el hook `PreToolUse` declara:
-el digest y los sha256 de `.verified` cuyos archivos no cambiaron después de verificarse.
+`localCatalogClaim()` (`src/catalog/store.ts`) devuelve lo que se declara: el digest y los
+sha256 de `.verified` cuyos archivos no cambiaron después de verificarse.
 
-El hook `PreToolUse` `mcp__sdlc__.*` corre `sdlc-gate.mjs pre-sdlc` y responde con
-`hookSpecificOutput.updatedInput` = `{...tool_input, catalog: {digest, have}}` (como mucho
-500 sha). No emite `permissionDecision`, así que los permisos de la tool siguen siendo
-los normales. Falla abierto: sin catálogo, ante un error o si falta node, no imprime nada y
-la tool corre con su input original. Se despacha al principio de `src/gate/main.ts`, antes
-de evaluar el gate de commits. Tarda ~25 ms por llamada, casi todo arranque de node (spike
-#106, `docs/spikes/pretooluse-updatedinput.md`).
+El hook `SessionStart` (`sdlc-gate.mjs session-start`) sincroniza y, después de verificar,
+declara el catálogo de la sesión con `PUT /catalog/claim` `{digest, have}` (como mucho 500
+sha; historia #131). El server lo guarda en memoria por usuario durante 24 h y lo usa en las
+llamadas MCP que no traen `catalog`. Si el claim falla (sin red, server viejo, timeout de
+5 s) avisa por `systemMessage` y la sesión sigue: el server manda el contenido completo.
+
+Hasta la #131 la declaración la hacía un `PreToolUse` `mcp__sdlc__.*` (`pre-sdlc`) que
+reescribía el input de cada tool con `updatedInput`. Auto mode de Claude Code rechaza una
+llamada cuyo input cambió un hook después de revisarla, así que se retiró: `init` ya no lo
+instala y lo quita de un settings viejo, `doctor` avisa si sigue instalado,
+`uninstall --only catalog` también lo quita, y el bundle trata el modo `pre-sdlc` como un
+no-op (sale con 0 sin imprimir nada).
 
 ### Sesión
 
