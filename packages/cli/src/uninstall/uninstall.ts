@@ -71,7 +71,6 @@ function dropHookEntries(s: Record<string, unknown>, drop: (entry: unknown) => b
   for (const [event, list] of Object.entries(hooks)) {
     if (!Array.isArray(list)) continue;
     const kept = list.filter((entry) => !drop(entry));
-    if (kept.length === list.length) continue;
     if (kept.length === 0) delete hooks[event];
     else hooks[event] = kept;
   }

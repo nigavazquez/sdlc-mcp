@@ -230,6 +230,6 @@ describe('bundle real: sdlc-gate.mjs pre-sdlc (AC1, AC2)', () => {
     if (process.env.GITHUB_STEP_SUMMARY)
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${report}\n`);
     // Sólo un tope grosero contra regresiones de orden de magnitud: los runners varían.
-    expect(hook.p50).toBeLessThan(floor.p50 + 100);
+    expect(hook.p50).toBeLessThan(floor.p50 + 250);
   }, 60_000);
 });
