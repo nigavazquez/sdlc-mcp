@@ -14,7 +14,7 @@ import { buildToolRegistry } from '../src/mcp/tools/index.js';
 import { buildMcpServer } from '../src/mcp/server.js';
 import { InMemoryGateStore } from '../src/gate/index.js';
 import { registerDebugToolRoute } from '../src/http/mcp-transport.js';
-import { projectFlowForStory, shapeResponse, splitCommonInput, verbosePolicyFrom, workspaceOf } from '../src/mcp/shape/index.js';
+import { projectFlowForStory, shapeResponse, summarizeBacklogDraft, splitCommonInput, verbosePolicyFrom, workspaceOf } from '../src/mcp/shape/index.js';
 import { loadConfig } from '../src/config.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -481,8 +481,65 @@ describe('las tools de historia no traen backlog_draft (#155)', () => {
     }
   }
 
-  it('get_flow_state sigue devolviendo backlog_draft', () => {
-    const { response } = shapeResponse('get_flow_state', { ok: true, data: { flow, recent_events: [] }, next_actions: [] }, { input: {} });
-    expect(JSON.stringify(response)).toContain('backlog_draft');
+  const draft = {
+    epic: { title: 'e' },
+    stories: [
+      { title: 'a', acceptance_criteria: ['c1', 'c2'] },
+      { title: 'b', acceptance_criteria: ['c3'] },
+    ],
+    sha256: 'abc',
+    submitted_by: 'pmo',
+    submitted_at: '2026-01-01T00:00:00Z',
+  };
+  const planFlow = { flow_id: 'f', status: 'rfc_ready', backlog_draft: draft };
+  const SUMMARY = { sha256: 'abc', story_count: 2, criteria_count: 3, submitted_at: '2026-01-01T00:00:00Z' };
+
+  it('summarizeBacklogDraft resume el borrador y no muta el flow (#172)', () => {
+    const out = summarizeBacklogDraft(planFlow) as any;
+    expect(out.backlog_draft).toEqual(SUMMARY);
+    expect(out.flow_id).toBe('f');
+    expect(planFlow.backlog_draft).toBe(draft);
+    const sin = { flow_id: 'f' };
+    expect(summarizeBacklogDraft(sin)).toBe(sin);
+  });
+
+  it('get_flow_state compacto resume backlog_draft; con verbose:true lo devuelve completo (#172)', () => {
+    const raw = { ok: true, data: { flow: planFlow, recent_events: [] }, next_actions: [] };
+    const compact = shapeResponse('get_flow_state', raw, { input: {} }).response as any;
+    expect(compact.data.flow.backlog_draft).toEqual(SUMMARY);
+    expect(JSON.stringify(compact)).not.toContain('acceptance_criteria');
+    const verbose = shapeResponse('get_flow_state', raw, { verbose: true, input: {} }).response as any;
+    expect(verbose.data.flow.backlog_draft).toEqual(draft);
+  });
+
+  const ref = (n: number) => ({ external_id: String(n), url: `https://x.test/${n}`, extra: 'x'.repeat(50) });
+  const planRaw: Record<string, Record<string, unknown>> = {
+    create_epic: { flow: planFlow, epic_ref: ref(1) },
+    create_stories: { story_refs: [ref(2), ref(3)], criteria_confirmed: { by: 'pm', at: 't', self_signed: false } },
+    sync_backlog: { flow: planFlow, backlog: { epic: ref(1), stories: [ref(2), ref(3)], subtasks: [ref(4)] } },
+  };
+
+  for (const [tool, data] of Object.entries(planRaw)) {
+    it(`${tool} compacto: ids, urls y conteos, sin backlog_draft; verbose lo trae entero (#172)`, () => {
+      const raw = { ok: true, data, next_actions: ['x'] };
+      const compact = shapeResponse(tool, raw, { input: {} }).response as any;
+      const text = JSON.stringify(compact);
+      expect(text).not.toContain('backlog_draft');
+      expect(text).not.toContain('extra');
+      expect(compact.next_actions).toEqual(['x']);
+      expect(compact.detail).toBe('get_flow_state');
+      expect(shapeResponse(tool, raw, { verbose: true, input: {} }).response).toBe(raw);
+    });
+  }
+
+  it('create_epic, create_stories y sync_backlog compactos conservan lo que usa el paso siguiente (#172)', () => {
+    const out = (tool: string) => (shapeResponse(tool, { ok: true, data: planRaw[tool], next_actions: [] }, { input: {} }).response as any).data;
+    expect(out('create_epic')).toEqual({ flow_id: 'f', status: 'rfc_ready', epic_ref: { external_id: '1', url: 'https://x.test/1' } });
+    expect(out('create_stories')).toMatchObject({
+      story_count: 2,
+      story_refs: [{ external_id: '2', url: 'https://x.test/2' }, { external_id: '3', url: 'https://x.test/3' }],
+      criteria_confirmed: { by: 'pm' },
+    });
+    expect(out('sync_backlog')).toMatchObject({ flow_id: 'f', story_count: 2, subtask_count: 1, epic_ref: { external_id: '1' } });
   });
 });

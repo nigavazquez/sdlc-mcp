@@ -86,11 +86,46 @@ export function projectFlowForStory<T>(flow: T): T {
   return rest as T;
 }
 
+/**
+ * El flow con `backlog_draft` resumido a `{sha256, story_count, criteria_count, submitted_at}`
+ * (historia #172). Es lo que alcanza para saber qué borrador hay y si cambió; el borrador
+ * entero se lee con `get_flow_state({verbose:true})`. No muta el flow que recibe.
+ */
+export function summarizeBacklogDraft<T>(flow: T): T {
+  const f = asRecord(flow);
+  const draft = asRecord(f?.backlog_draft);
+  if (!f || !draft) return flow;
+  const stories = Array.isArray(draft.stories) ? draft.stories : [];
+  const criteria = stories.reduce<number>((n, st) => {
+    const c = asRecord(st)?.acceptance_criteria;
+    return n + (Array.isArray(c) ? c.length : 0);
+  }, 0);
+  return {
+    ...f,
+    backlog_draft: pick({
+      sha256: draft.sha256,
+      story_count: stories.length,
+      criteria_count: criteria,
+      submitted_at: draft.submitted_at,
+    }),
+  } as T;
+}
+
 /** Las tools de historia: su respuesta no lleva `backlog_draft`, ni verbose ni compacta. */
 const STORY_TOOLS: ReadonlySet<string> = new Set([
   'claim_story', 'report_progress', 'generate_qa_plan', 'submit_qa_results',
   'request_code_review', 'submit_review_outcome', 'block_story', 'discard_story',
 ]);
+
+/** `{external_id, url}` de una ref de task system, sin lo demás. */
+function refOf(v: unknown): Data | undefined {
+  const r = asRecord(v);
+  return r ? pick({ external_id: r.external_id, url: r.url }) : undefined;
+}
+
+function refsOf(v: unknown): Data[] {
+  return Array.isArray(v) ? v.map((x) => refOf(x) ?? {}) : [];
+}
 
 /** Tabla "Respuesta compacta por tool" del RFC. */
 const COMPACT: Record<string, ToolProjection> = {
@@ -166,12 +201,47 @@ const COMPACT: Record<string, ToolProjection> = {
   },
   block_story: { project: storyIdAndStatus, detail: 'get_implementation_context' },
   discard_story: { project: storyIdAndStatus, detail: 'get_flow_state' },
+  // Planificación (#172): sólo ids y urls creados, conteos y el status del flow.
+  create_epic: {
+    project: (data) => {
+      const flow = asRecord(data.flow) ?? {};
+      return pick({ flow_id: flow.flow_id, status: flow.status, epic_ref: refOf(data.epic_ref) });
+    },
+    detail: 'get_flow_state',
+  },
+  create_stories: {
+    project: (data) => {
+      const refs = refsOf(data.story_refs);
+      return pick({
+        story_count: refs.length,
+        story_refs: refs,
+        criteria_confirmed: data.criteria_confirmed,
+      });
+    },
+    detail: 'get_flow_state',
+  },
+  sync_backlog: {
+    project: (data) => {
+      const flow = asRecord(data.flow) ?? {};
+      const backlog = asRecord(data.backlog) ?? {};
+      const stories = refsOf(backlog.stories);
+      return pick({
+        flow_id: flow.flow_id,
+        status: flow.status,
+        epic_ref: refOf(backlog.epic),
+        story_count: stories.length,
+        subtask_count: Array.isArray(backlog.subtasks) ? backlog.subtasks.length : 0,
+      });
+    },
+    detail: 'get_flow_state',
+  },
   get_flow_state: {
     // Igual que hoy salvo los eventos: los últimos 5, sin payload.
     project: (data) => {
       const events = Array.isArray(data.recent_events) ? data.recent_events : [];
       return {
         ...data,
+        ...(data.flow ? { flow: summarizeBacklogDraft(data.flow) } : {}),
         recent_events: events.slice(-COMPACT_EVENTS).map((e) => {
           const ev = asRecord(e) ?? {};
           return pick({ type: ev.type, ts: ev.ts, actor: ev.actor });

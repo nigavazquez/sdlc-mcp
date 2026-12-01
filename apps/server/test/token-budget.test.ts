@@ -600,3 +600,74 @@ async function runBodies(catalog: Catalog, snapshot: CatalogSnapshot, verbose: b
   await client.close();
   return { bodies };
 }
+
+/** Tope de las tools de planificación (#172): get_flow_state con borrador y create_epic/create_stories/sync_backlog. */
+const PLANNING_FLOW_STATE_CAP_BYTES = 3_000;
+const PLANNING_TOOL_CAP_BYTES = 1_000;
+
+describe('presupuesto de las tools de planificación con un backlog de 9 historias (#172)', () => {
+  const sizes = new Map<string, number>();
+  const verboseSizes = new Map<string, number>();
+
+  async function planning(verbose: boolean, into: Map<string, number>) {
+    const catalog = await Catalog.load(CATALOG_ROOT);
+    const { store, registry } = newRegistry(catalog);
+    const h = (name: string, input: unknown, ctx: TenantCtx) => registry.get(name)!.handler(input as never, ctx) as Promise<any>;
+    const started = await h('start_flow', { project: 'demo', title: 'Galería', initiative_type: 'feature' }, pm());
+    const flowId = (started.data as Flow).flow_id;
+    await h('submit_prd', { flow_id: flowId, prd_markdown: PRD, repo_path: 'docs/prd.md' }, pm());
+    await h('submit_rfc', { flow_id: flowId, rfc_markdown: RFC, repo_path: 'docs/rfc.md' }, pm());
+    const stories = Array.from({ length: 9 }, (_, i) => ({
+      title: `Historia ${i + 1} del backlog`,
+      description: DESC,
+      acceptance_criteria: ACS,
+      component: 'web',
+    }));
+    await store.updateFlow(flowId, {
+      backlog_draft: { epic: { title: 'Galería', description: DESC }, stories, sha256: 'f'.repeat(64), submitted_by: 'pam', submitted_at: '2026-12-01T00:00:00.000Z' } as never,
+    });
+
+    const server = buildMcpServer({ registry, resolveCtx: () => pm(), catalogClaims: new InMemoryCatalogClaims() });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'planning-budget', version: '0' });
+    await client.connect(clientTransport);
+    const call = async (key: string, name: string, args: Record<string, unknown>) => {
+      const res = await client.callTool({ name, arguments: { ...args, ...(verbose ? { verbose: true } : {}) } });
+      const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
+      const body = JSON.parse(text) as { ok: boolean; error?: string };
+      if (!body.ok) throw new Error(`${key}: ${body.error}`);
+      into.set(key, Buffer.byteLength(text, 'utf8'));
+    };
+    await call('get_flow_state', 'get_flow_state', { flow_id: flowId });
+    await call('create_epic', 'create_epic', { flow_id: flowId, epic: { title: 'Galería', description: 'epic' } });
+    const epicId = (await store.getFlow(flowId))!.epic_external_id!;
+    await call('create_stories', 'create_stories', { flow_id: flowId, epic_id: epicId, stories });
+    await call('sync_backlog', 'sync_backlog', { flow_id: flowId });
+    await client.close();
+  }
+
+  beforeAll(async () => {
+    await planning(false, sizes);
+    await planning(true, verboseSizes);
+    // eslint-disable-next-line no-console
+    console.log(
+      `planificación (9 historias), bytes compacto/verbose: ${[...sizes].map(([k, v]) => `${k} ${v}/${verboseSizes.get(k)}`).join(' · ')}`,
+    );
+  });
+
+  it(`get_flow_state con borrador no supera ${PLANNING_FLOW_STATE_CAP_BYTES} B`, () => {
+    expect(sizes.get('get_flow_state')!).toBeLessThanOrEqual(PLANNING_FLOW_STATE_CAP_BYTES);
+  });
+
+  for (const tool of ['create_epic', 'create_stories', 'sync_backlog']) {
+    it(`${tool} compacto no supera ${PLANNING_TOOL_CAP_BYTES} B`, () => {
+      expect(sizes.get(tool)!).toBeLessThanOrEqual(PLANNING_TOOL_CAP_BYTES);
+    });
+  }
+
+  it('el verbose sigue siendo el shape completo, bastante más grande', () => {
+    expect(verboseSizes.get('get_flow_state')!).toBeGreaterThan(PLANNING_FLOW_STATE_CAP_BYTES);
+    expect(verboseSizes.get('sync_backlog')!).toBeGreaterThan(sizes.get('sync_backlog')!);
+  });
+});

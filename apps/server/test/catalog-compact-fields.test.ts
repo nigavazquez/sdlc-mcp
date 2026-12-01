@@ -71,6 +71,16 @@ const FLOW: Data = {
   codebase_status: 'existing',
 };
 
+/** Borrador de backlog del flow (lo que el compacto resume a conteos). */
+const DRAFT: Data = {
+  epic: { title: 'Épica', description: 'd' },
+  stories: [{ title: 'Historia', description: 'd', acceptance_criteria: ['a', 'b'], component: 'app' }],
+  sha256: 'f'.repeat(64),
+  submitted_by: 'pmo@example.test',
+  submitted_at: '2026-11-30T00:00:00Z',
+};
+const REF = { external_id: '1', url: 'https://example.test/issues/1', raw: { id: 1 } };
+
 const SKILL = { id: 'skill-x', version: '0.1.0', markdown: '# x' };
 
 /** La `data` completa (verbose) de cada tool compacta, con el shape de su handler. */
@@ -97,9 +107,22 @@ const VERBOSE: Record<string, { data: Data; input?: Data }> = {
   submit_review_outcome: { data: { story: STORY, flow: FLOW, stories_pending: 0 } },
   block_story: { data: { story: STORY } },
   discard_story: { data: { story: STORY } },
+  create_epic: { data: { epic_ref: REF, flow: { ...FLOW, status: 'rfc_ready', backlog_draft: DRAFT } } },
+  create_stories: {
+    data: {
+      story_refs: [REF, { ...REF, external_id: '2' }],
+      criteria_confirmed: { by: 'pm@example.test', at: '2026-11-30T00:00:00Z', self_signed: false },
+    },
+  },
+  sync_backlog: {
+    data: {
+      flow: { ...FLOW, status: 'backlog_ready', backlog_draft: DRAFT },
+      backlog: { epic: REF, stories: [REF], subtasks: [REF] },
+    },
+  },
   get_flow_state: {
     data: {
-      flow: FLOW,
+      flow: { ...FLOW, backlog_draft: DRAFT },
       workspace: { workspace_id: 'demo' },
       approvals: {},
       pending_approval: null,
@@ -243,7 +266,18 @@ describe('las instrucciones del catálogo leen de las respuestas compactas sólo
     );
     expect(byTool.claim_story!.removed.has('gate_lease')).toBe(false);
     expect(byTool.claim_story!.pointers).toContain('get_implementation_context');
-    expect([...byTool.get_flow_state!.removed]).toEqual(['payload']);
+    expect([...byTool.get_flow_state!.removed]).toEqual(
+      expect.arrayContaining(['payload']),
+    );
+    expect(byTool.get_flow_state!.removed.has('backlog_draft')).toBe(false);
+    // Planificación (#172): lo que el catálogo sigue leyendo está en el compacto.
+    for (const tool of ['create_epic', 'create_stories', 'sync_backlog']) {
+      expect(byTool[tool]!.pointers, tool).toEqual(expect.arrayContaining(['`detail`', 'verbose', 'get_flow_state']));
+      for (const kept of ['external_id', 'url', 'flow_id', 'status', 'story_refs', 'epic_ref', 'story_count']) {
+        expect(byTool[tool]!.removed.has(kept), `${tool} quita ${kept}`).toBe(false);
+      }
+    }
+    expect([...byTool.sync_backlog!.removed]).toEqual(expect.arrayContaining(['backlog', 'subtasks']));
     expect(byTool.get_flow_state!.pointers).not.toContain('get_flow_state');
   });
 
