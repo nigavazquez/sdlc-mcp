@@ -14,7 +14,7 @@ import { buildToolRegistry } from '../src/mcp/tools/index.js';
 import { buildMcpServer } from '../src/mcp/server.js';
 import { InMemoryGateStore } from '../src/gate/index.js';
 import { registerDebugToolRoute } from '../src/http/mcp-transport.js';
-import { shapeResponse, splitCommonInput, verbosePolicyFrom, workspaceOf } from '../src/mcp/shape/index.js';
+import { projectFlowForStory, shapeResponse, splitCommonInput, verbosePolicyFrom, workspaceOf } from '../src/mcp/shape/index.js';
 import { loadConfig } from '../src/config.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -409,7 +409,7 @@ describe('contrato compacto por tool (AC1)', () => {
       ok: true,
       data: { story_id: fullStory.story_id, status: 'qa_passed', pr_url: fullStory.pr_url, reviewer_ids: ['bob'] },
       next_actions: ['submit_review_outcome'],
-      detail: 'get_implementation_context',
+      detail: 'get_flow_state',
     });
   });
 
@@ -451,5 +451,38 @@ describe('contrato compacto por tool (AC1)', () => {
       response: result,
       mode: 'verbose',
     });
+  });
+});
+
+describe('las tools de historia no traen backlog_draft (#155)', () => {
+  const STORY_TOOLS = [
+    'claim_story', 'report_progress', 'generate_qa_plan', 'submit_qa_results',
+    'request_code_review', 'submit_review_outcome', 'block_story', 'discard_story',
+  ];
+  const flow = { flow_id: 'f', status: 'impl_in_review', backlog_draft: { epic: {}, stories: [{ title: 'x'.repeat(500) }], sha256: 'a' } };
+  const story = { story_id: 'f::1', status: 'in_progress' };
+  const raw = { ok: true, data: { story, flow }, next_actions: ['get_flow_state'] };
+
+  it('projectFlowForStory saca backlog_draft y no muta el flow', () => {
+    const out = projectFlowForStory(flow);
+    expect(out).not.toHaveProperty('backlog_draft');
+    expect(out).toMatchObject({ flow_id: 'f', status: 'impl_in_review' });
+    expect(flow).toHaveProperty('backlog_draft');
+  });
+
+  for (const tool of STORY_TOOLS) {
+    for (const verbose of [true, false]) {
+      it(`${tool} (${verbose ? 'verbose' : 'compacto'}) no lleva backlog_draft`, () => {
+        const { response } = shapeResponse(tool, raw, { verbose, input: {} });
+        expect(JSON.stringify(response)).not.toContain('backlog_draft');
+        if (verbose) expect((response as any).data.flow).toMatchObject({ flow_id: 'f' });
+        if (verbose) expect((response as any).detail).toBe('get_flow_state');
+      });
+    }
+  }
+
+  it('get_flow_state sigue devolviendo backlog_draft', () => {
+    const { response } = shapeResponse('get_flow_state', { ok: true, data: { flow, recent_events: [] }, next_actions: [] }, { input: {} });
+    expect(JSON.stringify(response)).toContain('backlog_draft');
   });
 });
