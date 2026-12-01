@@ -74,6 +74,24 @@ const storyIdAndStatus = (data: Data): Data => {
   return pick({ story_id: s.story_id, status: s.status });
 };
 
+/**
+ * El flow sin `backlog_draft` (historia #155). El borrador del backlog pesa decenas de KB y
+ * las tools de historia no lo necesitan: quien lo quiera lo lee en `get_flow_state`, que no
+ * pasa por acá. No muta el flow que recibe.
+ */
+export function projectFlowForStory<T>(flow: T): T {
+  const f = asRecord(flow);
+  if (!f || !('backlog_draft' in f)) return flow;
+  const { backlog_draft: _draft, ...rest } = f;
+  return rest as T;
+}
+
+/** Las tools de historia: su respuesta no lleva `backlog_draft`, ni verbose ni compacta. */
+const STORY_TOOLS: ReadonlySet<string> = new Set([
+  'claim_story', 'report_progress', 'generate_qa_plan', 'submit_qa_results',
+  'request_code_review', 'submit_review_outcome', 'block_story', 'discard_story',
+]);
+
 /** Tabla "Respuesta compacta por tool" del RFC. */
 const COMPACT: Record<string, ToolProjection> = {
   claim_story: {
@@ -137,7 +155,7 @@ const COMPACT: Record<string, ToolProjection> = {
         reviewer_ids: input.reviewer_ids,
       });
     },
-    detail: 'get_implementation_context',
+    detail: 'get_flow_state',
   },
   submit_review_outcome: {
     project: (data) => {
@@ -241,9 +259,16 @@ export function shapeResponse(
   const projection = COMPACT[toolName];
   const r = asRecord(result);
   // Rechazos, resultados sin el envelope `{ ok: true, data }` y tools sin compacto: tal cual.
-  if (verbose || !projection || !r || r.ok !== true) return { response: result, mode };
+  if (!r || r.ok !== true) return { response: result, mode };
   const data = asRecord(r.data);
   if (!data) return { response: result, mode };
+  if (verbose || !projection) {
+    // Shape completo, salvo el borrador del backlog en las tools de historia (#155).
+    if (!STORY_TOOLS.has(toolName) || !data.flow) return { response: result, mode };
+    const flow = projectFlowForStory(data.flow);
+    if (flow === data.flow) return { response: result, mode };
+    return { response: { ...r, data: { ...data, flow }, detail: 'get_flow_state' }, mode };
+  }
 
   const { ok: _ok, data: _data, next_actions, ...rest } = r;
   return {

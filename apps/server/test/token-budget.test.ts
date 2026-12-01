@@ -307,6 +307,23 @@ const STORY: Step[] = [
   { key: 'get_flow_state (cierre)', tool: 'get_flow_state', as: rev, input: (s) => ({ flow_id: s.flowId }) },
 ];
 
+/** Un borrador de backlog de tamaño real (decenas de KB): lo que no tiene que viajar en las tools de historia. */
+function bigBacklogDraft() {
+  const stories = Array.from({ length: 12 }, (_, i) => ({
+    title: `Historia ${i + 1} del backlog`,
+    description: DESC,
+    acceptance_criteria: ACS,
+    component: 'web',
+  }));
+  return {
+    epic: { title: 'Galería', description: DESC },
+    stories,
+    sha256: 'f'.repeat(64),
+    submitted_by: 'pam',
+    submitted_at: '2026-12-01T00:00:00.000Z',
+  } as never;
+}
+
 function newRegistry(catalog: Catalog) {
   const store = new InMemoryFlowStore();
   const registry = buildToolRegistry({
@@ -328,9 +345,15 @@ function newRegistry(catalog: Catalog) {
  * cada llamada; `claim` lo guarda una vez por usuario (como el SessionStart del CLI) y las
  * llamadas no lo traen.
  */
-async function runOverMcp(catalog: Catalog, snapshot: CatalogSnapshot, via: 'input' | 'claim' = 'input') {
+async function runOverMcp(
+  catalog: Catalog,
+  snapshot: CatalogSnapshot,
+  via: 'input' | 'claim' = 'input',
+  opts: { verbose?: boolean; backlogDraft?: boolean } = {},
+) {
   const { store, registry } = newRegistry(catalog);
   const { flowId, sid } = await seedFlow(registry, store);
+  if (opts.backlogDraft) await store.updateFlow(flowId, { backlog_draft: bigBacklogDraft() });
   let as: () => TenantCtx = dev;
   const logs: Array<Record<string, unknown>> = [];
   const declared = { digest: snapshot.manifest.digest, have: snapshot.manifest.entries.map((e) => e.sha256) };
@@ -352,7 +375,10 @@ async function runOverMcp(catalog: Catalog, snapshot: CatalogSnapshot, via: 'inp
   const rows: Row[] = [];
   for (const step of STORY) {
     as = step.as;
-    const args = via === 'input' ? { ...step.input(state), catalog: declared } : step.input(state);
+    const args = {
+      ...(via === 'input' ? { ...step.input(state), catalog: declared } : step.input(state)),
+      ...(opts.verbose ? { verbose: true } : {}),
+    };
     const res = await client.callTool({ name: step.tool, arguments: args });
     const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
     const body = JSON.parse(text) as { ok: boolean; error?: string; data?: any };
@@ -514,4 +540,63 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
     expect(withCatalog.length).toBeGreaterThan(0);
     for (const l of withCatalog) expect(l.catalog_hit, l.tool as string).toBe(true);
   });
+
+  it('las 8 tools de historia no traen backlog_draft, ni verbose ni compacto (#155)', async () => {
+    const catalog = await Catalog.load(CATALOG_ROOT);
+    const snapshot = await catalog.snapshot();
+    const draftBytes = Buffer.byteLength(JSON.stringify(bigBacklogDraft()), 'utf8');
+    expect(draftBytes).toBeGreaterThan(10_000);
+    const tools = new Set(['claim_story', 'report_progress', 'generate_qa_plan', 'submit_qa_results', 'request_code_review', 'submit_review_outcome']);
+    for (const verbose of [true, false]) {
+      const { bodies } = await runBodies(catalog, snapshot, verbose);
+      for (const [tool, text] of bodies) {
+        if (!tools.has(tool)) continue;
+        expect(text, `${tool} verbose=${verbose}`).not.toContain('backlog_draft');
+        expect(text, `${tool} verbose=${verbose}`).not.toContain('Historia 12 del backlog');
+      }
+    }
+  });
+
+  it('submit_review_outcome verbose de la historia de referencia pesa ≤ 11k caracteres con backlog_draft en el flow (#155)', async () => {
+    const catalog = await Catalog.load(CATALOG_ROOT);
+    const snapshot = await catalog.snapshot();
+    const { bodies } = await runBodies(catalog, snapshot, true);
+    const text = bodies.find(([tool]) => tool === 'submit_review_outcome')![1];
+    expect(text.length).toBeLessThanOrEqual(11_000);
+  });
 });
+
+/** Los textos crudos que recibe el cliente, por tool, con el flow que ya tiene backlog_draft. */
+async function runBodies(catalog: Catalog, snapshot: CatalogSnapshot, verbose: boolean) {
+  const { store, registry } = newRegistry(catalog);
+  const { flowId, sid } = await seedFlow(registry, store);
+  await store.updateFlow(flowId, { backlog_draft: bigBacklogDraft() });
+  let as: () => TenantCtx = dev;
+  const declared = { digest: snapshot.manifest.digest, have: snapshot.manifest.entries.map((e) => e.sha256) };
+  const server = buildMcpServer({
+    registry,
+    resolveCtx: () => as(),
+    catalogRefs: catalogRefSourceFrom(catalog),
+    catalogClaims: new InMemoryCatalogClaims(),
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: 'no-backlog-draft', version: '0' });
+  await client.connect(clientTransport);
+  const state: StoryState = { flowId, sid, cases: [] };
+  const bodies: Array<[string, string]> = [];
+  for (const step of STORY) {
+    as = step.as;
+    const res = await client.callTool({
+      name: step.tool,
+      arguments: { ...step.input(state), catalog: declared, ...(verbose ? { verbose: true } : {}) },
+    });
+    const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
+    const body = JSON.parse(text) as { ok: boolean; error?: string; data?: any };
+    if (!body.ok) throw new Error(`${step.key}: ${body.error}`);
+    if (step.tool === 'generate_qa_plan') state.cases = body.data.qa_plan.cases.map((c: { case_id: string }) => c.case_id);
+    bodies.push([step.tool, text]);
+  }
+  await client.close();
+  return { bodies };
+}
