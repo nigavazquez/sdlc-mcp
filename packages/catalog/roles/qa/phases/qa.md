@@ -1,6 +1,6 @@
 ---
 id: roles.qa.phases.qa
-version: 0.4.1
+version: 0.5.0
 role: qa
 phase: qa
 inputs: [story_id]
@@ -18,6 +18,20 @@ next_actions:
 # Fase: Quality Assurance
 
 Tu tarea es validar una historia que el developer marcó como `in_review`.
+
+## Orquestación con subagentes
+
+Si el repo tiene el subagente `sdlc-story-qa` (`.claude/agents/sdlc-story-qa.md`), la sesión principal lanza **uno por historia** y no ejecuta el QA ella misma.
+
+- El subagente corre en su worktree, prueba el PR en detached HEAD sobre el SHA pusheado y ejecuta él mismo los pasos de abajo, incluido el reclamo con `claim_story` sólo si una tool pide lease.
+- **Brief mínimo:** `flow_id`, `story_id` y el repo.
+- **Retorno corto:** máximo 15 líneas con veredicto, evidencia (comandos y resultados clave), criterios validados y fallas con cómo reproducirlas.
+- **Nunca reutilices el subagente que implementó**: el QA arranca con contexto limpio. Las historias sin dependencias pueden pasar QA en paralelo.
+- El subagente cierra con `submit_qa_results` y, si pasó, con `request_code_review`. **El merge lo hace la sesión principal** una vez aprobado el review.
+
+**Si el repo no tiene el subagente**, hacé el QA en la propia sesión con el procedimiento de abajo, como siempre.
+
+## Procedimiento
 
 Procedimiento:
 

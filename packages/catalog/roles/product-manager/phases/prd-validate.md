@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.prd-validate
-version: 0.2.0
+version: 0.3.0
 role: product-manager
 phase: prd-validate
 inputs: [prd_markdown]
@@ -16,6 +16,10 @@ next_actions:
 # Fase: Validación del PRD
 
 Tu tarea es revisar un PRD ya redactado e identificar gaps antes de pasarlo al Tech Lead. Esta fase termina con el PRD en estado validado, y opcionalmente con un export JSON estructurado para integraciones (Jira / Confluence).
+
+## Validación con subagente
+
+Si el repo tiene el subagente `sdlc-validator` (`.claude/agents/sdlc-validator.md`), corré la revisión manual (paso 6) en él: pasale **el PRD completo y los criterios de esta fase como única entrada**, sin tu conclusión ni tu opinión de lo que está bien o mal, para que la mirada sea independiente. Devuelve un veredicto y hallazgos ordenados por gravedad (máx. 20 líneas). Seguís vos con los checks estructurales (`validate_prd`), la conversación con la persona y el gate APROBADO. **Si el repo no tiene el subagente**, hacé la revisión en la propia sesión, como siempre.
 
 Procedimiento:
 

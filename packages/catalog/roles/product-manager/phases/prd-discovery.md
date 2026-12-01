@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.prd-discovery
-version: 0.3.0
+version: 0.4.0
 role: product-manager
 phase: prd-discovery
 inputs: [initiative_brief]
@@ -15,6 +15,8 @@ next_actions:
 
 Tu tarea es recolectar la materia prima del PRD y cerrar con un resumen aprobado. El
 documento formal lo escribe la fase `prd-draft`, después.
+
+Si el repo tiene el subagente `sdlc-explorer` (`.claude/agents/sdlc-explorer.md`), usalo cuando una respuesta dependa de lo que ya existe y la podés leer en vez de preguntarla: cómo funciona hoy el flujo que se quiere mejorar, qué docs, PRDs o decisiones previas hay sobre el tema, qué dependencias ya están en el código. Así llegás a la ronda con datos y no con suposiciones; lo que traiga entra al resumen sólo como dato leído de una fuente, con su ruta. No lo uses para inventar lo que la persona tiene que afirmar (métricas, prioridades). **Si el repo no tiene el subagente**, buscá en la propia sesión o preguntá, como siempre.
 
 Conducí la conversación con la técnica de `skill-grilling`: rondas sobre la frontera de
 decisiones desbloqueadas, todas las preguntas de la ronda juntas y numeradas, cada una con
