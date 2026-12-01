@@ -19,3 +19,35 @@ export function hookCommand(mode: GateMode): string {
 export function sessionStartCommand(): string {
   return 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/sdlc-gate.mjs" session-start';
 }
+
+/**
+ * Hook `PreToolUse` de las tools `mcp__sdlc__*` (historia #110): declara el catálogo local
+ * en `catalog`. Sin `|| exit 2`: falla abierto. Si falta node o el script no carga, la tool
+ * corre con su input original y el server manda el contenido completo.
+ */
+export function preSdlcCommand(): string {
+  return 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/sdlc-gate.mjs" pre-sdlc';
+}
+
+/** Matcher del hook `pre-sdlc`: todas las tools del server sdlc. */
+export const PRE_SDLC_MATCHER = 'mcp__sdlc__.*';
+
+/** Modos del gate que son del catálogo (no deciden nada): los quita `uninstall --only catalog`. */
+const CATALOG_MODES = ['session-start', 'pre-sdlc'] as const;
+
+/** ¿El comando de un hook es del catálogo (`sdlc-gate.mjs" session-start|pre-sdlc`)? */
+export function isCatalogHookCommand(command: unknown): boolean {
+  return (
+    typeof command === 'string' &&
+    CATALOG_MODES.some((m) => new RegExp(`sdlc-gate\\.mjs"? ${m}(\\s|$)`).test(command))
+  );
+}
+
+/** ¿La entrada de `hooks.<Evento>` tiene algún comando del catálogo? */
+export function isCatalogHookEntry(entry: unknown): boolean {
+  const hooks = (entry as { hooks?: unknown } | null)?.hooks;
+  return (
+    Array.isArray(hooks) &&
+    hooks.some((h) => isCatalogHookCommand((h as { command?: unknown } | null)?.command))
+  );
+}

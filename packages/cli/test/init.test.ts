@@ -334,8 +334,11 @@ describe('planInstall', () => {
         (c) => c.path === '.claude/settings.json',
       )!.after,
     );
-    expect(s.hooks.PreToolUse).toHaveLength(1);
-    expect(s.hooks.PreToolUse[0].matcher).toBe('Edit|Write|MultiEdit|NotebookEdit|Bash');
+    // La vieja se reemplaza por la del gate; la segunda es la del catálogo (historia #110).
+    expect(s.hooks.PreToolUse.map((e: { matcher: string }) => e.matcher)).toEqual([
+      'Edit|Write|MultiEdit|NotebookEdit|Bash',
+      'mcp__sdlc__.*',
+    ]);
   });
 
   it('el SessionStart del gate se reemplaza, no se duplica, y respeta los ajenos', () => {

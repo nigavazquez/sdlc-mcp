@@ -232,3 +232,73 @@ describe('sdlc uninstall', () => {
     expect(lines.join('\n')).toMatch(/No hay nada de sdlc/);
   });
 });
+
+describe('sdlc uninstall --only catalog (historia #110, AC4)', () => {
+  const settings = () => JSON.parse(readFileSync(join(repo, '.claude/settings.json'), 'utf8'));
+  const commands = (list: unknown[] = []) =>
+    list.flatMap((e) => (e as { hooks: Array<{ command: string }> }).hooks.map((h) => h.command));
+
+  it('quita SessionStart y mcp__sdlc__.* del catálogo y deja el gate, las deny rules y los hooks propios', async () => {
+    const s = settings();
+    const mine = { matcher: 'mcp__sdlc__.*', hooks: [{ type: 'command', command: 'echo mío' }] };
+    s.hooks.PreToolUse.unshift(mine);
+    s.hooks.SessionStart.unshift({ hooks: [{ type: 'command', command: 'echo hola' }] });
+    writeFileSync(join(repo, '.claude/settings.json'), JSON.stringify(s));
+    expect(commands(s.hooks.PreToolUse).some((c) => c.endsWith('pre-sdlc'))).toBe(true);
+
+    const lines: string[] = [];
+    const out = await runUninstall({
+      cwd: repo,
+      only: 'catalog',
+      confirm: async () => true,
+      log: (l) => lines.push(l),
+    });
+    expect(out.applied).toBe(true);
+    expect(out.plan.remove).toEqual([]);
+
+    const after = settings();
+    expect(after.hooks.PreToolUse).toEqual([mine, s.hooks.PreToolUse[1]]);
+    expect(commands(after.hooks.PreToolUse)[1]).toMatch(/sdlc-gate\.mjs" pre \|\| exit 2$/);
+    expect(after.hooks.PostToolUse).toEqual(s.hooks.PostToolUse);
+    expect(after.hooks.SessionStart).toEqual([
+      { hooks: [{ type: 'command', command: 'echo hola' }] },
+    ]);
+    expect(after.hooks.Stop).toEqual(s.hooks.Stop);
+    expect(after.permissions).toEqual(s.permissions);
+    expect(after.model).toBe('opus');
+    // Ningún hook declara el catálogo: el server vuelve a mandar el contenido completo.
+    expect(JSON.stringify(after)).not.toMatch(/pre-sdlc|session-start/);
+    expect(existsSync(join(repo, '.claude/hooks/sdlc-gate.mjs'))).toBe(true);
+    expect(existsSync(join(repo, '.claude/sdlc/config.json'))).toBe(true);
+    expect(readFileSync(join(repo, 'CLAUDE.md'), 'utf8')).toMatch(/sdlc:begin/);
+    expect(lines.join('\n')).toMatch(/contenido completo/);
+
+    const again: string[] = [];
+    const second = await runUninstall({
+      cwd: repo,
+      only: 'catalog',
+      confirm: async () => true,
+      log: (l) => again.push(l),
+    });
+    expect(second.plan).toEqual({ rewrite: [], remove: [] });
+    expect(again.join('\n')).toMatch(/No hay hooks del catálogo/);
+  });
+
+  it('sin hooks propios en SessionStart el evento desaparece; sin confirmar no toca nada', async () => {
+    const before = readFileSync(join(repo, '.claude/settings.json'), 'utf8');
+    const no = await runUninstall({
+      cwd: repo,
+      only: 'catalog',
+      confirm: async () => false,
+      log: () => {},
+    });
+    expect(no.applied).toBe(false);
+    expect(readFileSync(join(repo, '.claude/settings.json'), 'utf8')).toBe(before);
+
+    await runUninstall({ cwd: repo, only: 'catalog', confirm: async () => true, log: () => {} });
+    const after = settings();
+    expect(after.hooks.SessionStart).toBeUndefined();
+    expect(after.hooks.PreToolUse).toHaveLength(1);
+    expect(after.hooks.PostToolUse).toHaveLength(1);
+  });
+});

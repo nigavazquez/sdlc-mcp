@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTree } from '../gate/git.js';
+import { isCatalogHookEntry, PRE_SDLC_MATCHER } from '../hooks.js';
 import { BLOCK_BEGIN, BLOCK_END, DENY_RULES, PATHS } from '../init/plan.js';
 
 export interface UninstallPlan {
@@ -15,15 +16,16 @@ export interface UninstallPlan {
  * gate en `.claude/settings.json`, el gate, `.claude/sdlc/` y el bloque de `CLAUDE.md`.
  * El resto de esos archivos, `.mcp.json` y `.gitignore` quedan como están.
  */
-export function planUninstall(root: string): UninstallPlan {
+export function planUninstall(root: string, only?: UninstallOnly): UninstallPlan {
   const plan: UninstallPlan = { rewrite: [], remove: [] };
 
   const settingsPath = join(root, PATHS.settings);
   if (existsSync(settingsPath)) {
     const before = readFileSync(settingsPath, 'utf8');
-    const after = stripSettings(before);
+    const after = only === 'catalog' ? stripCatalogHooks(before) : stripSettings(before);
     if (after !== before) plan.rewrite.push({ path: PATHS.settings, after });
   }
+  if (only === 'catalog') return plan;
 
   const mdPath = join(root, PATHS.claudeMd);
   if (existsSync(mdPath)) {
@@ -36,18 +38,12 @@ export function planUninstall(root: string): UninstallPlan {
   return plan;
 }
 
+/** `--only catalog` (historia #110): sólo los hooks del catálogo; el gate queda instalado. */
+export type UninstallOnly = 'catalog';
+
 export function stripSettings(text: string): string {
   const s = JSON.parse(text) as Record<string, unknown>;
-  const hooks = s.hooks as Record<string, unknown> | undefined;
-  if (hooks && typeof hooks === 'object') {
-    for (const [event, list] of Object.entries(hooks)) {
-      if (!Array.isArray(list)) continue;
-      const kept = list.filter((entry) => !JSON.stringify(entry).includes('sdlc-gate.mjs'));
-      if (kept.length === 0) delete hooks[event];
-      else hooks[event] = kept;
-    }
-    if (Object.keys(hooks).length === 0) delete s.hooks;
-  }
+  dropHookEntries(s, (entry) => JSON.stringify(entry).includes('sdlc-gate.mjs'));
   const permissions = s.permissions as { deny?: unknown } | undefined;
   if (permissions && Array.isArray(permissions.deny)) {
     permissions.deny = permissions.deny.filter((r) => !DENY_RULES.includes(r as string));
@@ -55,6 +51,30 @@ export function stripSettings(text: string): string {
     if (Object.keys(permissions).length === 0) delete s.permissions;
   }
   return JSON.stringify(s, null, 2) + '\n';
+}
+
+/**
+ * Quita las entradas `SessionStart` (sync) y `mcp__sdlc__.*` (`pre-sdlc`) del catálogo.
+ * Los hooks `pre`/`post` del gate, los del usuario y las deny rules quedan como están. Sin
+ * esas entradas el CLI no declara `catalog` y el server manda el contenido completo.
+ */
+export function stripCatalogHooks(text: string): string {
+  const s = JSON.parse(text) as Record<string, unknown>;
+  dropHookEntries(s, isCatalogHookEntry);
+  return JSON.stringify(s, null, 2) + '\n';
+}
+
+/** Saca de `hooks` las entradas que cumplen `drop`; un evento o `hooks` vacío se borra. */
+function dropHookEntries(s: Record<string, unknown>, drop: (entry: unknown) => boolean): void {
+  const hooks = s.hooks as Record<string, unknown> | undefined;
+  if (!hooks || typeof hooks !== 'object') return;
+  for (const [event, list] of Object.entries(hooks)) {
+    if (!Array.isArray(list)) continue;
+    const kept = list.filter((entry) => !drop(entry));
+    if (kept.length === 0) delete hooks[event];
+    else hooks[event] = kept;
+  }
+  if (Object.keys(hooks).length === 0) delete s.hooks;
 }
 
 export function stripBlock(text: string): string {
@@ -70,6 +90,7 @@ export interface UninstallDeps {
   cwd: string;
   confirm: (question: string) => Promise<boolean>;
   log: (line: string) => void;
+  only?: UninstallOnly;
 }
 
 export async function runUninstall(
@@ -79,19 +100,36 @@ export async function runUninstall(
   if (!tree) throw new Error('no es un repo git');
   if (tree.top !== tree.mainRoot)
     throw new Error(`corré \`sdlc uninstall\` desde el checkout principal (${tree.mainRoot})`);
-  const plan = planUninstall(tree.mainRoot);
+  const catalogOnly = deps.only === 'catalog';
+  const plan = planUninstall(tree.mainRoot, deps.only);
   if (plan.rewrite.length === 0 && plan.remove.length === 0) {
-    deps.log('No hay nada de sdlc instalado en este repo.');
+    deps.log(
+      catalogOnly
+        ? 'No hay hooks del catálogo instalados en este repo.'
+        : 'No hay nada de sdlc instalado en este repo.',
+    );
     return { applied: true, plan };
   }
-  for (const r of plan.rewrite) deps.log(`- se limpia ${r.path}`);
+  for (const r of plan.rewrite)
+    deps.log(
+      catalogOnly
+        ? `- se quitan de ${r.path} los hooks del catálogo (SessionStart y ${PRE_SDLC_MATCHER}); el gate queda`
+        : `- se limpia ${r.path}`,
+    );
   for (const p of plan.remove) deps.log(`- se borra ${p}`);
-  if (!(await deps.confirm('¿Desinstalar el gate de este repo?'))) {
+  const question = catalogOnly
+    ? '¿Quitar los hooks del catálogo de este repo?'
+    : '¿Desinstalar el gate de este repo?';
+  if (!(await deps.confirm(question))) {
     deps.log('Cancelado: no se tocó nada.');
     return { applied: false, plan };
   }
   for (const r of plan.rewrite) writeFileSync(join(tree.mainRoot, r.path), r.after);
   for (const p of plan.remove) rmSync(join(tree.mainRoot, p), { recursive: true, force: true });
-  deps.log('Listo. Reiniciá la sesión de Claude Code para que deje de cargar los hooks.');
+  deps.log(
+    catalogOnly
+      ? 'Listo. Reiniciá la sesión de Claude Code: el server va a mandar el contenido completo. `sdlc init` los vuelve a instalar.'
+      : 'Listo. Reiniciá la sesión de Claude Code para que deje de cargar los hooks.',
+  );
   return { applied: true, plan };
 }
