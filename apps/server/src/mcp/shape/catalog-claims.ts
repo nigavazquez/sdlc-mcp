@@ -8,10 +8,10 @@ import type { CommonInput } from './common-input.js';
  * claim del usuario autenticado de esa llamada. Reemplaza al hook PreToolUse `pre-sdlc`,
  * que inyectaba `catalog` con `updatedInput` y auto mode de Claude Code rechazaba.
  *
- * Vive en memoria a propósito (nota de cambio catalogo-por-sesion): perder un claim sólo
- * cuesta tokens, nunca correctitud. Si el server se reinicia, va el contenido completo
- * hasta el próximo SessionStart. Con varias réplicas pasa lo mismo en la réplica que no
- * recibió el claim.
+ * La caché es en memoria: perder un claim sólo cuesta tokens, nunca correctitud. Con
+ * DATABASE_URL, `PostgresCatalogClaims` (catalog-claims-postgres.ts) además lo persiste y lo
+ * recarga al arrancar, así un reinicio no manda contenido completo hasta el próximo
+ * SessionStart. Con varias réplicas, la que no recibió el claim lo ve recién al reiniciar.
  */
 
 /** Vida de un claim: una sesión larga de un día. Después, contenido completo. */
@@ -73,6 +73,19 @@ export class InMemoryCatalogClaims implements CatalogClaims {
       return undefined;
     }
     return e.declared;
+  }
+
+  /** Carga un claim con su vencimiento original (lo usa la carga desde Postgres al arrancar). */
+  restore(owner: CatalogClaimOwner, declared: CatalogDeclaration, expiresAt: Date): void {
+    const now = this.now();
+    if (expiresAt.getTime() <= now) return;
+    const key = keyOf(owner);
+    this.entries.delete(key);
+    this.prune(now);
+    this.entries.set(key, {
+      declared: { digest: declared.digest, have: [...declared.have] },
+      expiresAt: expiresAt.getTime(),
+    });
   }
 
   /** Cuántos claims hay guardados (los vencidos cuentan hasta que se limpian). */

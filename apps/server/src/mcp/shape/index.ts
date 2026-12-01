@@ -31,6 +31,8 @@ export {
   type CatalogClaimOwner,
   type CatalogDeclaration,
 } from './catalog-claims.js';
+export { PostgresCatalogClaims } from './catalog-claims-postgres.js';
+export { createCatalogClaims, type CatalogClaimsHandle } from './catalog-claims-factory.js';
 export { SkillsHaveInput, applySkillsHave, countSkills, type SkillsStats } from './skills-have.js';
 export {
   applyCatalogRefs,
