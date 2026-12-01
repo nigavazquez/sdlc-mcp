@@ -102,7 +102,7 @@ Al final, `init` imprime el comando:
 npx @nigav/sdlc init --server {PUBLIC_URL}
 ```
 
-Los workspaces y grupos se crean desde el panel (`{PUBLIC_URL}/admin`). Los admins son los emails de `--admin`, que van en `ADMIN_EMAILS` del `.env`.
+Los workspaces se crean desde el panel (`{PUBLIC_URL}/admin`, con id y nombre); los groups no: salen únicamente de `sdlc.config.yaml` (`sdlc server init --config`, ver `docs/runbook-organizacion.md`). Los admins son los emails de `--admin`, que van en `ADMIN_EMAILS` del `.env`.
 
 ## Diagnosticar
 
