@@ -3,10 +3,14 @@ import { z } from 'zod';
 /** Tope de `have`: el mismo en el input `catalog` y en `PUT /catalog/claim`. */
 export const MAX_CATALOG_HAVE = 500;
 
+/** Tope del largo del `digest` (el real es `sha256:` + 64 hex) y de cada elemento de `have` (un sha256 hex). */
+export const MAX_CATALOG_DIGEST_LENGTH = 128;
+export const MAX_CATALOG_HAVE_ITEM_LENGTH = 256;
+
 /** `{digest, have}`: lo que valida el input `catalog` y el body de `PUT /catalog/claim`. */
 export const CatalogDeclarationSchema = z.object({
-  digest: z.string(),
-  have: z.array(z.string()).max(MAX_CATALOG_HAVE),
+  digest: z.string().max(MAX_CATALOG_DIGEST_LENGTH),
+  have: z.array(z.string().max(MAX_CATALOG_HAVE_ITEM_LENGTH)).max(MAX_CATALOG_HAVE),
 });
 
 /**

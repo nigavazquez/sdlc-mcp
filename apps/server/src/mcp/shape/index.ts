@@ -22,6 +22,8 @@ export {
   CommonInputShape,
   CatalogDeclarationSchema,
   MAX_CATALOG_HAVE,
+  MAX_CATALOG_DIGEST_LENGTH,
+  MAX_CATALOG_HAVE_ITEM_LENGTH,
   type CommonInput,
 } from './common-input.js';
 export {

@@ -6,6 +6,9 @@ import {
   type CatalogDeclaration,
 } from './catalog-claims.js';
 
+/** Segundos que espera el cliente para conectar: acota `load()` al arrancar sin Postgres. */
+const CONNECT_TIMEOUT_S = 5;
+
 export interface CatalogClaimsLogger {
   warn(obj: object, msg?: string): void;
   info?(obj: object, msg?: string): void;
@@ -20,7 +23,8 @@ export interface PostgresCatalogClaimsOptions {
 
 /**
  * Claims del catálogo con persistencia (historia #191). `get` sigue síncrono y lee de la
- * caché en memoria; `put` escribe en la caché y hace upsert a `catalog_claims` sin esperar.
+ * caché en memoria; `put` escribe en la caché y hace upsert a `catalog_claims` sin esperar. El upsert sólo
+ * pisa si el claim es más nuevo (`expires_at`): si dos commitean en orden inverso, gana el más tardío.
  * Si Postgres falla, se loguea y el claim queda en memoria: nunca falla la llamada.
  */
 export class PostgresCatalogClaims implements CatalogClaims {
@@ -30,7 +34,7 @@ export class PostgresCatalogClaims implements CatalogClaims {
   private readonly pending = new Set<Promise<void>>();
 
   constructor(opts: PostgresCatalogClaimsOptions) {
-    this.client = opts.client ?? postgres(opts.databaseUrl, { max: 2 });
+    this.client = opts.client ?? postgres(opts.databaseUrl, { max: 2, connect_timeout: CONNECT_TIMEOUT_S });
     this.cache = opts.cache ?? new InMemoryCatalogClaims();
     this.logger = opts.logger;
   }
@@ -83,7 +87,8 @@ export class PostgresCatalogClaims implements CatalogClaims {
         INSERT INTO catalog_claims (tenant_id, user_id, digest, have, expires_at)
         VALUES (${owner.tenantId}, ${owner.userId}, ${declared.digest}, ${this.client.json(declared.have)}, ${expiresAt})
         ON CONFLICT (tenant_id, user_id)
-        DO UPDATE SET digest = EXCLUDED.digest, have = EXCLUDED.have, expires_at = EXCLUDED.expires_at`;
+        DO UPDATE SET digest = EXCLUDED.digest, have = EXCLUDED.have, expires_at = EXCLUDED.expires_at
+        WHERE catalog_claims.expires_at <= EXCLUDED.expires_at`;
     } catch (err) {
       this.logger?.warn({ err }, 'catalog_claims: no se pudo persistir el claim; queda en memoria');
     }
