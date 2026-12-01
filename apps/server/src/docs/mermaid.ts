@@ -6,8 +6,8 @@
  * embebida como data URI (spike del 2026-11-26), así que alcanza con reemplazar cada
  * bloque por su PNG antes de subir la versión Doc. El `.md` sigue llevando el fuente.
  *
- * El render lo hace el servicio de diagramas (`infra/diagrams/server.mjs`, mermaid-cli con
- * Chromium), en su propio contenedor. Sin `DIAGRAMS_URL` no hay renderer y el documento
+ * El render lo hace el servicio de diagramas (`infra/diagrams/server.mjs`, mermaid sobre
+ * Chromium headless), en su propio contenedor. Sin `DIAGRAMS_URL` no hay renderer y el documento
  * sale como antes.
  */
 

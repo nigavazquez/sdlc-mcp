@@ -82,7 +82,7 @@ services:
         condition: service_healthy
 
   # mermaid → PNG para los documentos de Drive (historia #55). Imagen aparte porque Chromium
-  # pesa ~1,7 GB. Sin puertos publicados: sólo lo ve el server. Si no corre, el server
+  # pesa (~600 MB sin comprimir). Sin puertos publicados: sólo lo ve el server. Si no corre, el server
   # publica los diagramas como código.
   diagrams:
     image: sdlc-diagrams:local
