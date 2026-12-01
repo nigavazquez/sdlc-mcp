@@ -4,11 +4,13 @@ import type { Catalog } from '@sdlc/catalog';
 import type { FlowStore } from '../../state/index.js';
 import { extractSections } from '../../validation/markdown-sections.js';
 import { scenarioForStory, storyTargetFields } from './story-component.js';
+import { SkillsHaveInput } from '../shape/skills-have.js';
 import { resolveStoryForCtx } from './flow-access.js';
 
 export const GetImplementationContextInput = z.object({
   story_id: z.string().min(1),
   rfc_markdown: z.string().optional(),
+  ...SkillsHaveInput,
 });
 export type GetImplementationContextInput = z.infer<typeof GetImplementationContextInput>;
 

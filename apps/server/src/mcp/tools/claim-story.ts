@@ -7,6 +7,7 @@ import { scenarioForStory, storyTargetFields } from './story-component.js';
 import { resolveStoryForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
+import { SkillsHaveInput } from '../shape/skills-have.js';
 import { issueStoryLease, type GateStore } from '../../gate/index.js';
 
 /**
@@ -22,6 +23,7 @@ export interface ClaimStoryGate {
 export const ClaimStoryInput = z.object({
   story_id: z.string().min(1),
   developer_id: z.string().min(1),
+  ...SkillsHaveInput,
 });
 export type ClaimStoryInput = z.infer<typeof ClaimStoryInput>;
 

@@ -31,6 +31,7 @@ export {
   type CatalogClaimOwner,
   type CatalogDeclaration,
 } from './catalog-claims.js';
+export { SkillsHaveInput, applySkillsHave, countSkills, type SkillsStats } from './skills-have.js';
 export {
   applyCatalogRefs,
   catalogRefSourceFrom,
