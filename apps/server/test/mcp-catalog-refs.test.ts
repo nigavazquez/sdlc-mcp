@@ -18,7 +18,7 @@ import {
   LOCAL_CATALOG_ROOT,
   type CatalogRefSource,
 } from '../src/mcp/shape/index.js';
-import { TEMPLATE_WHEN } from '../src/mcp/shape/catalog-refs.js';
+import { localPathOf, shortWhen, TEMPLATE_WHEN, WHEN_MAX_CHARS } from '../src/mcp/shape/catalog-refs.js';
 import { GET_ROLE_PROMPT_DESCRIPTION } from '../src/mcp/tools/get-role-prompt.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -99,8 +99,9 @@ async function setup(opts: { catalogRefs?: BuildMcpOptions['catalogRefs'] | null
 /** El hex del digest vigente, como lo usa la carpeta del catálogo local. */
 const digestHex = (s: CatalogSnapshot) => s.manifest.digest.replace(/^sha256:/, '');
 
-const shaOf = (s: CatalogSnapshot, kind: string, id: string) =>
-  s.manifest.entries.find((e) => e.kind === kind && e.id === id)!.sha256;
+const entryOf = (s: CatalogSnapshot, kind: string, id: string) =>
+  s.manifest.entries.find((e) => e.kind === kind && e.id === id)!;
+const shaOf = (s: CatalogSnapshot, kind: string, id: string) => entryOf(s, kind, id).sha256;
 
 /** Todas las claves del JSON, recursivamente. */
 function keysDeep(v: unknown, out = new Set<string>()): Set<string> {
@@ -143,18 +144,20 @@ describe('get_role_prompt: índice con el digest vigente (AC1)', () => {
     expect(body.data.read_first).toEqual(['roles/tech-lead/role.md', 'roles/tech-lead/phases/rfc-draft.md']);
     expect(body.data.base_path).toBe(`${LOCAL_CATALOG_ROOT}/${digestHex(snapshot)}/`);
 
-    // on_demand: cada skill y template del bundle, con path relativo a base_path y su `when`.
+    // on_demand: cada skill y template del bundle, con su kind (de ahí el path) y su `when`.
     const expected = [
-      ...bundle.skills.map((s) => ({ id: s.id, kind: 'skill', path: `skills/${s.id}.md` })),
-      ...bundle.templates.map((t) => ({ id: t.id, kind: 'template', path: `templates/${t.id}.md` })),
+      ...bundle.skills.map((s) => ({ id: s.id, kind: 'skill' })),
+      ...bundle.templates.map((t) => ({ id: t.id, kind: 'template' })),
     ];
-    expect(body.data.on_demand.map((e: any) => ({ id: e.id, kind: e.kind, path: e.path }))).toEqual(expected);
+    expect(body.data.on_demand.map((e: any) => ({ id: e.id, kind: e.kind }))).toEqual(expected);
     expect(bundle.templates.length).toBeGreaterThan(0);
     for (const e of body.data.on_demand) {
-      expect(Object.keys(e).sort()).toEqual(['id', 'kind', 'path', 'summary', 'when']);
-      expect(e.summary.length).toBeGreaterThan(0);
-      if (e.kind === 'skill') expect(e.when).toBe(await catalog.getSkillDescription(e.id));
-      else expect(e.when).toBe(TEMPLATE_WHEN);
+      expect(Object.keys(e).sort()).toEqual(['id', 'kind', 'when']);
+      // El path que el agente deduce existe en el catálogo local.
+      expect(snapshot.files[localPathOf(e.kind, e.id)], e.id).toBeDefined();
+      const when = e.kind === 'skill' ? await catalog.getSkillDescription(e.id) : TEMPLATE_WHEN;
+      expect(e.when).toBe(shortWhen(when));
+      expect(e.when.length).toBeLessThanOrEqual(WHEN_MAX_CHARS);
     }
     // Las next_actions de la fase siguen viajando.
     expect(body.next_actions).toEqual(await catalog.getNextActions('tech-lead', 'rfc-draft'));
@@ -214,10 +217,12 @@ describe('claim_story y get_implementation_context: skills por referencia (AC2)'
     expect(body.ok).toBe(true);
     expect(body.data.gate_lease).toEqual({ lease_id: expect.any(String), expires_at: expect.any(String) });
     expect(body.data.skills.length).toBeGreaterThan(0);
+    // Refs {id, version, summary}; base_path una vez y el archivo es base_path + skills/{id}.md.
+    expect(body.data.base_path).toBe(`${LOCAL_CATALOG_ROOT}/${digestHex(snapshot)}/`);
     for (const s of body.data.skills) {
-      expect(Object.keys(s).sort()).toEqual(['id', 'path', 'sha256', 'summary', 'version']);
-      expect(s.sha256).toBe(shaOf(snapshot, 'skill', s.id));
-      expect(s.path).toBe(`${LOCAL_CATALOG_ROOT}/${digestHex(snapshot)}/skills/${s.id}.md`);
+      expect(Object.keys(s).sort()).toEqual(['id', 'summary', 'version']);
+      expect(s.version).toBe(entryOf(snapshot, 'skill', s.id).version);
+      expect(snapshot.files[localPathOf('skill', s.id)], s.id).toBeDefined();
     }
     expectNoCatalogContent(text, snapshot);
   });
@@ -230,7 +235,8 @@ describe('claim_story y get_implementation_context: skills por referencia (AC2)'
     expect(body.ok).toBe(true);
     expect(body.data.story.story_id).toBe(story.story_id); // la story sigue completa
     expect(body.data.skills.length).toBeGreaterThan(0);
-    for (const s of body.data.skills) expect(s.path).toMatch(/\/skills\/.+\.md$/);
+    expect(body.data.base_path).toBe(`${LOCAL_CATALOG_ROOT}/${digestHex(snapshot)}/`);
+    for (const s of body.data.skills) expect(Object.keys(s).sort()).toEqual(['id', 'summary', 'version']);
     expectNoCatalogContent(text, snapshot);
   });
 
@@ -247,9 +253,9 @@ describe('claim_story y get_implementation_context: skills por referencia (AC2)'
       catalog: { digest: full.digest, have: [shaOf(snapshot, 'skill', first.id)] },
     });
     const [s0, ...others] = body.data.skills;
-    expect(s0).toMatchObject({ id: first.id, sha256: shaOf(snapshot, 'skill', first.id) });
-    expect(s0).not.toHaveProperty('markdown');
+    expect(s0).toEqual({ id: first.id, version: first.version, summary: entryOf(snapshot, 'skill', first.id).summary });
     expect(others).toEqual(rest);
+    expect(body.data.base_path).toBe(`${LOCAL_CATALOG_ROOT}/${digestHex(snapshot)}/`);
   });
 });
 
@@ -291,8 +297,9 @@ describe('have desconocido o digest viejo: contenido completo, nunca error (AC3)
     expect(isError).toBe(false);
     expect(body.data.system_prompt).toBe(bundle.system_prompt);
     expect(body.data).not.toHaveProperty('read_first');
-    for (const s of body.data.skills) expect(s).toMatchObject({ sha256: shaOf(snapshot, 'skill', s.id) });
-    for (const t of body.data.templates) expect(t).toMatchObject({ sha256: shaOf(snapshot, 'template', t.id) });
+    expect(body.data.base_path).toBe(`${LOCAL_CATALOG_ROOT}/${digestHex(snapshot)}/`);
+    for (const s of body.data.skills) expect(Object.keys(s).sort()).toEqual(['id', 'summary', 'version']);
+    for (const t of body.data.templates) expect(Object.keys(t).sort()).toEqual(['id', 'summary', 'version']);
   });
 
   it('get_role_prompt sin un template verificado: el template va inline con su contenido', async () => {
@@ -384,14 +391,36 @@ describe('have desconocido o digest viejo: contenido completo, nunca error (AC3)
 });
 
 describe('descripción de get_role_prompt (AC4)', () => {
-  it('indica leer read_first siempre, on_demand cuando la fase lo pide y releer refs por path tras compactar', async () => {
+  it('indica leer read_first siempre, on_demand cuando la fase lo pide, cómo deducir el path y releer tras compactar', async () => {
     const { client } = await setup();
     const { tools } = await client.listTools();
     const desc = tools.find((t) => t.name === 'get_role_prompt')!.description!;
     expect(desc).toBe(GET_ROLE_PROMPT_DESCRIPTION);
     expect(desc).toMatch(/ALWAYS read every `read_first` file/);
     expect(desc).toMatch(/`on_demand` entry only when the phase asks for it/);
-    expect(desc).toMatch(/after your context is compacted, re-read them by `path`/);
+    expect(desc).toMatch(/base_path \+ `skills\/\{id\}\.md`/);
+    expect(desc).toMatch(/base_path \+ `templates\/\{id\}\.md`/);
+    expect(desc).toMatch(/After your context is compacted, re-read them by that path/);
+  });
+});
+
+describe('shortWhen: el `when` del índice (#112)', () => {
+  it('se queda con la primera oración', () => {
+    expect(shortWhen('Antes de abrir el PR. Después, el resto.')).toBe('Antes de abrir el PR.');
+  });
+  it('sin punto final, el texto entero si entra', () => {
+    expect(shortWhen('al redactar el artefacto de la fase')).toBe('al redactar el artefacto de la fase');
+  });
+  it('corta en una palabra con … si pasa el tope, y aplana los saltos de línea', () => {
+    const largo = `En toda fase,\ncuando ${'algo muy largo '.repeat(12)}termina.`;
+    const out = shortWhen(largo);
+    expect(out.length).toBeLessThanOrEqual(WHEN_MAX_CHARS);
+    expect(out.endsWith('…')).toBe(true);
+    expect(out).not.toMatch(/\n|\s…$/);
+    expect(out.startsWith('En toda fase, cuando algo')).toBe(true);
+  });
+  it('un punto dentro de un número o una versión no corta la oración', () => {
+    expect(shortWhen('Usá la versión 0.15.1 del catálogo. Lo demás no.')).toBe('Usá la versión 0.15.1 del catálogo.');
   });
 });
 

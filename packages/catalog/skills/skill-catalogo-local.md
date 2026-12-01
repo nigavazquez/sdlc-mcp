@@ -1,6 +1,6 @@
 ---
 id: skill-catalogo-local
-version: 0.1.0
+version: 0.2.0
 description: "En toda fase, cuando get_role_prompt devuelve un índice o una respuesta trae refs al catálogo o un detail: cómo leer los archivos locales por path, qué leer primero, qué releer después de compactar el contexto y dónde está lo que una respuesta compacta no trae."
 ---
 
@@ -10,33 +10,45 @@ Los prompts, skills y templates del catálogo pueden estar en tu máquina: el CL
 sincroniza y le avisa al server qué archivos tenés verificados. Cuando los tenés, el server
 no te los manda: te dice dónde leerlos.
 
+## Dónde está cada archivo
+
+Toda respuesta que te manda al catálogo local trae `base_path`, la carpeta del catálogo
+(`~/.@nigav-sdlc-mcp/catalog/<digest>/`). El archivo es siempre `base_path` + un path relativo:
+
+- **`~` es literal.** `base_path` empieza con `~/`: reemplazalo por el home del usuario
+  (`$HOME`) antes de leer. Tu herramienta de lectura no lo expande.
+- Una **skill** está en `skills/{id}.md` y un **template** en `templates/{id}.md`. Las refs y
+  las entradas de `on_demand` no traen el path: lo armás vos con el `id` y el tipo.
+- Los prompts del rol y de la fase vienen con su path explícito en `read_first`.
+
+Ejemplo: con `base_path` `~/.@nigav-sdlc-mcp/catalog/ab12…/` y la skill `skill-qa-plan`,
+leés `$HOME/.@nigav-sdlc-mcp/catalog/ab12…/skills/skill-qa-plan.md`.
+
 ## El índice de `get_role_prompt`
 
 `get_role_prompt` devuelve `{role, phase, version, read_first, on_demand, base_path}` en vez
 del markdown cuando tenés todos los archivos de la fase.
 
-- `base_path` es la carpeta del catálogo local. Los paths de `read_first` y de `on_demand`
-  son relativos a ella: el archivo es `base_path` + path.
-- **`~` es literal.** `base_path` empieza con `~/`: reemplazalo por el home del usuario
-  (`$HOME`) antes de leer. Tu herramienta de lectura no lo expande.
-- `read_first` es el prompt del rol y el de la fase. Leelos completos antes de la primera
-  acción de la fase: son tus instrucciones.
-- `on_demand` son skills y templates, cada uno con `summary` y `when`. Leé una entrada cuando
-  un paso de la fase la nombra o cuando su `when` describe lo que estás por hacer.
+- `read_first` es el prompt del rol y el de la fase, como paths relativos a `base_path`.
+  Leelos completos antes de la primera acción de la fase: son tus instrucciones.
+- `on_demand` son skills y templates, cada uno con `id`, `kind` (`skill` o `template`, de ahí
+  sale la carpeta) y `when`. Leé una entrada cuando un paso de la fase la nombra o cuando su
+  `when` describe lo que estás por hacer.
 
 ## Refs en las demás respuestas
 
 `claim_story`, `get_implementation_context` y el bundle de `get_role_prompt` traen cada skill
-como ref `{id, version, sha256, path, summary}` cuando la tenés. Acá `path` es completo, no
-relativo: leé el archivo de ahí, expandiendo el `~` igual que con `base_path`.
+que tenés como ref `{id, version, summary}`, y `base_path` una sola vez en la respuesta. Una
+ref en `skills` es `base_path` + `skills/{id}.md`; una en `templates`, `base_path` +
+`templates/{id}.md`.
 
-Una skill que llega con `markdown` en vez de `path` es una que tu catálogo local no tenía
+Una skill que llega con `markdown` en vez de ref es una que tu catálogo local no tenía
 verificada: usá ese texto, que es el vigente.
 
 ## Después de compactar el contexto
 
 Si tu contexto se compactó o se resumió, el texto de las skills ya no está aunque recuerdes
-sus nombres. Antes de seguir, releé por `path` (o `base_path` + path) los archivos que estás
+sus nombres. Antes de seguir, releé desde `base_path` los archivos que estás
 aplicando: como mínimo los de `read_first` de la fase y las skills del paso en el que estás.
 Para releer no hace falta llamar al server.
 

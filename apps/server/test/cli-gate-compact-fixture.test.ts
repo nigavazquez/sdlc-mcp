@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { serializeResponse, shapeResponse } from '../src/mcp/shape/index.js';
+import { LOCAL_CATALOG_ROOT, serializeResponse, shapeResponse } from '../src/mcp/shape/index.js';
 
 /**
  * Historia #113: el fixture compacto de `claim_story` con el que el CLI prueba su hook
@@ -39,5 +39,16 @@ describe('fixture compacto de claim_story del gate del CLI (#113)', () => {
     expect(mode).toBe('compact');
     // Mismo JSON, con el mismo serializador del transporte (sin indentar).
     expect(serializeResponse(response)).toBe(text);
+  });
+
+  it('sus refs tienen el shape de catalog-refs: {id, version, summary} y base_path una vez (#112)', () => {
+    const event = JSON.parse(readFileSync(FIXTURE, 'utf8')) as {
+      tool_response: Array<{ type: string; text: string }>;
+    };
+    const data = (JSON.parse(event.tool_response[0]!.text) as { data: { skills: Array<Record<string, unknown>>; base_path?: string } }).data;
+    const refs = data.skills.filter((s) => !('markdown' in s));
+    expect(refs.length).toBeGreaterThan(0);
+    for (const r of refs) expect(Object.keys(r).sort()).toEqual(['id', 'summary', 'version']);
+    expect(data.base_path).toMatch(new RegExp(`^${LOCAL_CATALOG_ROOT.replace(/[.@~/]/g, '\\$&')}/[0-9a-f]{64}/$`));
   });
 });

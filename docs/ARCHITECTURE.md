@@ -468,11 +468,15 @@ con el mismo bearer que `/mcp` (401 sin uno válido):
 
 **Refs de catálogo** (`src/mcp/shape/catalog-refs.ts`). Cuando una llamada trae
 `catalog: {digest, have}` con el digest vigente, lo que el cliente tiene verificado (su sha256
-del manifest está en `have`) viaja como ref `{id, version, sha256, path, summary}`, con `path`
-bajo `~/.@nigav-sdlc-mcp/catalog/{digest}/`: las skills de `claim_story` y
+del manifest está en `have`) viaja como ref `{id, version, summary}`, y la respuesta lleva una sola
+vez `base_path` (`~/.@nigav-sdlc-mcp/catalog/{digest}/`): las skills de `claim_story` y
 `get_implementation_context`, y en `get_role_prompt` el índice `{role, phase, version,
-read_first, on_demand[{id, kind, path, summary, when}], base_path}` si tiene todo el bundle (si le
-falta algo, el bundle de siempre con refs de lo que sí tiene). Sin `catalog`, con otro digest o con
+read_first, on_demand[{id, kind, when}], base_path}` si tiene todo el bundle (si le falta algo, el
+bundle de siempre con refs de lo que sí tiene). Las refs no llevan sha (el hook ya lo verificó) ni
+path: el archivo es `base_path` + `skills/{id}.md` o `templates/{id}.md` según dónde esté la ref o
+su `kind` (`localPathOf`); `read_first` sí lleva paths. El `when` del índice es la primera oración
+de la `description` de la skill, hasta 100 caracteres. La regla se le explica al agente en
+`skill-catalogo-local` y en la descripción de `get_role_prompt`. Sin `catalog`, con otro digest o con
 sha desconocidos va el contenido completo; nunca es un error. Es independiente de `verbose`:
 `verbose` decide qué campos viajan y `catalog` cómo viaja el contenido. Como el proyector, sólo
 pasa por `/mcp` y stdio; la debug surface devuelve el resultado crudo.
@@ -509,6 +513,26 @@ se olvidaría en la próxima. Sale una span por tool call, `mcp.tool <nombre>`, 
 | `sdlc.flow_id` / `sdlc.story_id` | el input, si los trae |
 | `mcp.tool.ok` | `false` cuando la tool rechazó por negocio (`{ ok: false }`) |
 | `error.type` | la **clase** de la excepción, cuando tiró |
+| `sdlc.response.bytes` | bytes UTF-8 del texto que salió por MCP (sólo `/mcp` y stdio) |
+| `sdlc.response.mode` | `compact` o `verbose` |
+| `sdlc.catalog.refs` / `sdlc.catalog.inline` | piezas de catálogo que viajaron como ref / con su contenido |
+
+Los cuatro últimos los anota el borde MCP (`mcp/server.ts`), que es el único que sabe qué
+salió: dentro de `withResponseSpan` el wrapper del registry deja la span abierta y la cierra el
+borde después de proyectar, así sigue habiendo una sola span por llamada. La debug surface REST
+no pasa por ahí y su span no los lleva.
+
+**Log `evt:"response"`.** Cada llamada por `/mcp` (en `req.log`) o stdio (stderr, una línea
+JSON) deja `{evt:"response", tool, workspace, bytes, mode, catalog_hit, flow_id, story_id}`,
+también en los rechazos. Sólo ids y números, nunca contenido. Si el manifest del catálogo no se
+puede armar, la tool responde con el contenido inline y queda un `evt:"catalog.refs_failed"`.
+
+**Presupuesto de tokens.** `apps/server/test/token-budget.test.ts` corre la historia de
+referencia (claim → QA → review → merge, 5 criterios) por el borde MCP con el catálogo
+declarado y falla si el total pasa de 3.000 tokens estimados (3,5 bytes por token), si una tool
+que cambia estado pasa su tope en bytes (el mayor entre el 10% de su baseline y 256 B) o si la
+historia necesita más de 13 llamadas. Reporta además el KPI de `read_first` contra el bundle
+completo por fase de planificación.
 
 **Lo que no viaja, y por qué.** Ni el input, ni el resultado, ni el mensaje del error —un
 error de validación cita el documento que valida—, ni la identidad de la persona. Un trace
@@ -524,8 +548,8 @@ llamada.
 
 Se prende con `OTEL_TRACES_ENABLED=true` + `OTEL_EXPORTER_OTLP_ENDPOINT` (OTLP/HTTP).
 Prenderlo sin endpoint **rompe el arranque**: traces sin destino parecen andar y no exportan
-nada. Métricas y logs quedan afuera por ahora — las métricas del server son las del
-proceso y hoy las mira el healthcheck.
+nada. Las métricas quedan afuera por ahora: las del server son las del proceso y hoy las mira
+el healthcheck.
 
 ## Rate limiting
 

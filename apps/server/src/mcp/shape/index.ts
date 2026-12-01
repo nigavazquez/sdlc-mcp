@@ -23,6 +23,7 @@ export {
   countCatalogInline,
   hasCatalogContent,
   LOCAL_CATALOG_ROOT,
+  localPathOf,
   type CatalogRef,
   type CatalogRefSource,
   type CatalogRefStats,
@@ -72,7 +73,7 @@ const COMPACT: Record<string, ToolProjection> = {
         // El hook PostToolUse del CLI lee el lease de acá: el compacto lo conserva siempre.
         gate_lease: data.gate_lease,
         // Ya resueltas a refs por catalog-refs (server.ts) si el cliente declaró el catálogo;
-        // sus paths son relativos a `base_path`, que va sólo si hay refs.
+        // el archivo de cada ref es `base_path` + `skills/{id}.md`. Va sólo si hay refs.
         skills: data.skills,
         base_path: data.base_path,
       });
@@ -96,11 +97,11 @@ const COMPACT: Record<string, ToolProjection> = {
           cases: cases.map((c) => {
             const qaCase = asRecord(c) ?? {};
             // Un caso de criterio lleva `ac_ref`: su descripción es el texto del criterio,
-            // que el agente ya tiene en get_implementation_context. Los demás (EDGE-*) no
-            // repiten nada y conservan la descripción.
-            return qaCase.ac_ref !== undefined
-              ? pick({ case_id: qaCase.case_id, ac_ref: qaCase.ac_ref })
-              : pick({ case_id: qaCase.case_id, description: qaCase.description });
+            // que el agente ya tiene en get_implementation_context, y no viaja. `ac_ref`
+            // sólo viaja si no es el mismo `case_id` (hoy `AC-n` en los dos). Los demás
+            // (EDGE-*) no repiten nada y conservan la descripción.
+            if (qaCase.ac_ref === undefined) return pick({ case_id: qaCase.case_id, description: qaCase.description });
+            return pick({ case_id: qaCase.case_id, ac_ref: qaCase.ac_ref === qaCase.case_id ? undefined : qaCase.ac_ref });
           }),
         },
       });

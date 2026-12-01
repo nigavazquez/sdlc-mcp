@@ -20,9 +20,10 @@ export const GET_ROLE_PROMPT_DESCRIPTION = [
   'Returns the system prompt, skills and templates that the IDE-side agent must inject for the given role+phase.',
   'If flow_id is supplied and the flow has architecture_mode/codebase_status set (populated at submit_rfc), additional scenario skills are merged into the bundle.',
   'When the call carries `catalog` (injected by the sdlc CLI hook) with the current catalog digest and every file of the bundle in `have`, it returns an index instead of markdown:',
-  '{role, phase, version, read_first, on_demand[{id, kind, path, summary, when}], base_path}. Paths are relative to base_path (the local catalog).',
+  '{role, phase, version, read_first, on_demand[{id, kind, when}], base_path}. `read_first` paths are relative to base_path (the local catalog).',
   'ALWAYS read every `read_first` file before acting. Read an `on_demand` entry only when the phase asks for it (see its `when`).',
-  'Catalog refs ({id, version, sha256, path, summary}, here or in claim_story/get_implementation_context) point at local files: after your context is compacted, re-read them by `path` instead of calling the server again.',
+  'Catalog refs ({id, version, summary}, in `skills`/`templates` here or in claim_story/get_implementation_context) point at local files: a skill is base_path + `skills/{id}.md`, a template base_path + `templates/{id}.md` (same rule for `on_demand` by `kind`); expand the leading `~` to $HOME.',
+  'After your context is compacted, re-read them by that path instead of calling the server again.',
   'Without `catalog`, or with another digest, the full bundle is returned as before.',
 ].join(' ');
 

@@ -47,10 +47,11 @@ const tokensOf = (bytes: number) => Math.ceil(bytes / BYTES_PER_TOKEN);
  * en `baseline` y falla si el baseline vivo se aleja: así el tope no queda fijado contra
  * un número que ya no describe nada.
  *
- * El tope es el 10% (Goal del RFC: ≥ 90% menos bytes en modo compacto).
+ * El tope es el 10% (Goal del RFC: ≥ 90% menos bytes en modo compacto), con un piso de
+ * 256 B decidido en la historia #112.
  */
 const BASELINE_BYTES: Record<string, number> = {
-  claim_story: 8_389,
+  claim_story: 11_418,
   'report_progress in_progress': 1_239,
   'report_progress in_review': 1_304,
   generate_qa_plan: 4_457,
@@ -58,7 +59,9 @@ const BASELINE_BYTES: Record<string, number> = {
   request_code_review: 5_292,
   submit_review_outcome: 5_564,
 };
-const capOf = (key: string) => Math.floor(BASELINE_BYTES[key]! * 0.1);
+/** Piso del tope: en las tools chicas el sobre `{ok, data:{story_id, status}, next_actions, detail}` ya ronda los 200 B. */
+const CAP_FLOOR_BYTES = 256;
+const capOf = (key: string) => Math.max(Math.floor(BASELINE_BYTES[key]! * 0.1), CAP_FLOOR_BYTES);
 
 /** Llamadas de la historia de referencia: las 13 de hoy. Un compacto que obliga a más consultas, falla. */
 const MAX_CALLS = 13;
@@ -430,7 +433,7 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
       `catálogo ${report.catalog_version} · ${BYTES_PER_TOKEN} bytes/token`,
       `historia de referencia: ${report.story_tokens} tokens (${report.story_bytes} B) en ${report.calls} llamadas · baseline ${report.baseline_tokens} tokens · presupuesto ${STORY_BUDGET_TOKENS}`,
       ...rows.map((r) => `  ${r.key.padEnd(38)} ${String(r.bytes).padStart(6)} B ${String(r.tokens).padStart(5)} tok`),
-      'topes por tool (bytes, ≤ 10% del baseline):',
+      'topes por tool (bytes, máx(10% del baseline, 256 B)):',
       ...report.caps.map((c) => `  ${c.key.padEnd(38)} ${String(c.bytes).padStart(6)} / ${c.cap} (baseline ${c.baseline_live})`),
       'read_first vs bundle completo (KPI 5):',
       ...readFirst.map(
@@ -445,7 +448,7 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
     expect(report.story_tokens).toBeLessThanOrEqual(STORY_BUDGET_TOKENS);
   });
 
-  it('cada tool que cambia estado queda en su tope en bytes, ≤ 10% del baseline (AC2)', () => {
+  it('cada tool que cambia estado queda en su tope en bytes: máx(10% del baseline, 256 B) (AC2)', () => {
     const over = report.caps.filter((c) => c.bytes > c.cap).map((c) => `${c.key}: ${c.bytes} B > ${c.cap} B`);
     expect(over).toEqual([]);
   });
