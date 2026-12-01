@@ -465,7 +465,7 @@ function readLease(root) {
   return l;
 }
 function writeLease(root, lease) {
-  writeJsonAtomic(leasePath(root), lease);
+  writeJsonAtomic(leasePath(root), { ...lease, tree: lease.tree ?? root });
 }
 function readCache(root) {
   try {
@@ -673,7 +673,9 @@ function handlePost(event2, projectDir) {
     lease_id: lease.lease_id,
     kind: "story",
     ...typeof input.story_id === "string" ? { story_id: input.story_id } : {},
-    expires_at: lease.expires_at
+    expires_at: lease.expires_at,
+    tree: tree.top,
+    ...typeof event2.session_id === "string" && event2.session_id ? { session_id: event2.session_id } : {}
   });
   return tree.top;
 }
@@ -725,7 +727,7 @@ var SDLC_VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    SDLC_VERSION = true ? "0.0.4" : "dev";
+    SDLC_VERSION = true ? "0.0.5" : "dev";
   }
 });
 
