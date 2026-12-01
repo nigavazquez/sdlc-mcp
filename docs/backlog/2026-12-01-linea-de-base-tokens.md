@@ -58,5 +58,5 @@ En subagentes, `Bash` pesa el 71 % y `Write` el 7,9 %.
 
 ## Notas y límites
 
-- Las cifras de este documento difieren algo de las del plan (570 M releídos allí contra 619,6 M acá) porque el plan usó otro universo de proyectos y de cortes de fecha; el orden de las causas se mantiene.
+- Las cifras de este documento difieren algo de las del plan (570 M releídos allí contra 619,6 M acá) (probablemente por el universo de transcripts y el corte de fechas; no se verificó); el orden de las causas se mantiene.
 - Para comparar contra esta línea de base después de aplicar las historias del plan, repetir el comando sobre un rango equivalente.
