@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.14.2
+catalog_version: 0.15.1
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.14.2
-  digest: sha256:f9413e2b4566299d04d0c90c876cbb677b34a646f9beb08222123ccd5eb539c7
+  sealed_version: 0.15.1
+  digest: sha256:631a4a29e8816d29b52054cb81a0b46c6eafd66bf375a0c9de82cc243353d240
 
 roles:
   product-manager:
@@ -15,29 +15,33 @@ roles:
     phases:
       prd-discovery:
         path: roles/product-manager/phases/prd-discovery.md
-        version: 0.2.1
+        version: 0.3.0
         skills:
           - skill-grilling
+          - skill-catalogo-local
         templates: []
       prd-draft:
         path: roles/product-manager/phases/prd-draft.md
-        version: 0.1.2
+        version: 0.2.0
         skills:
           - skill-prd-template
           - skill-approval-link
+          - skill-catalogo-local
         templates:
           - prd-template
       prd-validate:
         path: roles/product-manager/phases/prd-validate.md
-        version: 0.1.2
+        version: 0.2.0
         skills:
           - skill-approval-link
+          - skill-catalogo-local
         templates: []
       acceptance-review:
         path: roles/product-manager/phases/acceptance-review.md
-        version: 0.1.0
+        version: 0.2.0
         skills:
           - skill-approval-link
+          - skill-catalogo-local
         templates: []
 
   tech-lead:
@@ -46,17 +50,19 @@ roles:
     phases:
       rfc-draft:
         path: roles/tech-lead/phases/rfc-draft.md
-        version: 0.2.3
+        version: 0.3.0
         skills:
           - skill-rfc-template
           - skill-approval-link
+          - skill-catalogo-local
         templates:
           - rfc-template
       rfc-validate:
         path: roles/tech-lead/phases/rfc-validate.md
-        version: 0.1.2
+        version: 0.2.0
         skills:
           - skill-approval-link
+          - skill-catalogo-local
         templates: []
 
   pmo:
@@ -65,10 +71,11 @@ roles:
     phases:
       shaping:
         path: roles/pmo/phases/shaping.md
-        version: 0.3.1
+        version: 0.4.0
         skills:
           - skill-story-shaping
           - skill-approval-link
+          - skill-catalogo-local
         templates:
           - breakdown-template
 
@@ -78,15 +85,16 @@ roles:
     phases:
       change-note:
         path: roles/developer/phases/change-note.md
-        version: 0.2.0
-        skills: [skill-repro-antes-del-fix]
+        version: 0.3.0
+        skills: [skill-repro-antes-del-fix, skill-catalogo-local]
         templates:
           - change-note-template
       implement:
         path: roles/developer/phases/implement.md
-        version: 0.2.1
+        version: 0.3.1
         skills:
           - skill-implementation-checklist
+          - skill-catalogo-local
         templates: []
 
   qa:
@@ -95,9 +103,10 @@ roles:
     phases:
       qa:
         path: roles/qa/phases/qa.md
-        version: 0.3.0
+        version: 0.4.0
         skills:
           - skill-qa-plan
+          - skill-catalogo-local
         templates:
           - qa-plan-template
 
@@ -107,13 +116,17 @@ roles:
     phases:
       review:
         path: roles/reviewer/phases/review.md
-        version: 0.3.0
+        version: 0.4.0
         skills:
           - skill-review-dos-ejes
           - skill-code-review-checklist
+          - skill-catalogo-local
         templates: []
 
 skills:
+  skill-catalogo-local:
+    path: skills/skill-catalogo-local.md
+    version: 0.1.0
   skill-review-dos-ejes:
     path: skills/skill-review-dos-ejes.md
     version: 0.1.1

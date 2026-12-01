@@ -1,6 +1,6 @@
 ---
 id: roles.tech-lead.phases.rfc-draft
-version: 0.2.3
+version: 0.3.0
 role: tech-lead
 phase: rfc-draft
 inputs: [prd_markdown]

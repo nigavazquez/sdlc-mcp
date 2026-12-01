@@ -1,10 +1,12 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGate } from '../scripts/build.mjs';
-import { hookCommand } from '../src/hooks.js';
+import { hookCommand, sessionStartCommand } from '../src/hooks.js';
+import { writeServerCredential } from '../src/credentials.js';
+import { startCatalogServer, TOKEN } from './helpers/catalog-server.js';
 
 // Seam: el archivo que `init` copia a `.claude/hooks/sdlc-gate.mjs` y el comando con
 // el que Claude Code lo invoca. Se prueba el bundle, no los módulos sueltos.
@@ -122,5 +124,73 @@ describe('comando del hook', () => {
     expect(hookCommand('post')).toBe(
       'node "$CLAUDE_PROJECT_DIR/.claude/hooks/sdlc-gate.mjs" post || exit 2',
     );
+  });
+});
+
+describe('hook SessionStart del bundle (historia #109)', () => {
+  function project(serverUrl: string) {
+    const dir = mkdtempSync(join(tmpdir(), 'sdlc-ss-'));
+    const home = mkdtempSync(join(tmpdir(), 'sdlc-ss-home-'));
+    const xdg = mkdtempSync(join(tmpdir(), 'sdlc-ss-xdg-'));
+    mkdirSync(join(dir, '.claude', 'sdlc'), { recursive: true });
+    mkdirSync(join(dir, '.claude', 'hooks'), { recursive: true });
+    writeFileSync(join(dir, '.claude', 'hooks', 'sdlc-gate.mjs'), readFileSync(gate));
+    writeFileSync(
+      join(dir, '.claude', 'sdlc', 'config.json'),
+      JSON.stringify({
+        version: 1,
+        server_url: serverUrl,
+        workspace: 'demo',
+        default_branch: 'main',
+        exclude: [],
+      }),
+    );
+    writeServerCredential(
+      serverUrl,
+      {
+        client_id: 'c',
+        token_endpoint: `${serverUrl}/oauth/token`,
+        access_token: TOKEN,
+        refresh_token: 'rt',
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+      { XDG_CONFIG_HOME: xdg },
+    );
+    // Asíncrono: el server de prueba corre en este mismo proceso y tiene que poder responder.
+    const run = () =>
+      new Promise<{ status: number | null; stdout: string }>((resolve, reject) => {
+        const child = spawn('/bin/sh', ['-c', sessionStartCommand()], {
+          env: { ...process.env, CLAUDE_PROJECT_DIR: dir, HOME: home, XDG_CONFIG_HOME: xdg },
+        });
+        let stdout = '';
+        child.stdout.on('data', (b: Buffer) => (stdout += b.toString('utf8')));
+        child.on('error', reject);
+        child.on('close', (status) => resolve({ status, stdout }));
+        child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }));
+      });
+    return { home, run };
+  }
+
+  it('con el server arriba baja el catálogo a ~/.@nigav-sdlc-mcp y no imprime nada', async () => {
+    const server = await startCatalogServer();
+    try {
+      const { home, run } = project(server.url);
+      const r = await run();
+      expect(r.status).toBe(0);
+      expect(r.stdout).toBe('');
+      const current = readFileSync(join(home, '.@nigav-sdlc-mcp', 'catalog', 'current'), 'utf8');
+      expect(current.trim()).toBe(server.digest);
+      expect((await run()).stdout).toBe('');
+      expect(server.downloads).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('sin red sale con 0 y avisa por systemMessage', async () => {
+    const { run } = project('http://127.0.0.1:9');
+    const r = await run();
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.stdout).systemMessage).toMatch(/^sdlc: no se pudo sincronizar/);
   });
 });

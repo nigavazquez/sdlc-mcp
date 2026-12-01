@@ -280,7 +280,7 @@ describe('flow PRD/RFC happy path', () => {
     });
     expect(res.ok).toBe(true);
     const ids = res.data?.skills.map((s) => s.id);
-    expect(ids).toEqual(['skill-implementation-checklist']);
+    expect(ids).toEqual(['skill-implementation-checklist', 'skill-catalogo-local']);
   });
 
   it('rejects flow access from another tenant', async () => {

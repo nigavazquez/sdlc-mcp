@@ -88,6 +88,7 @@ beforeEach(() => {
       model: 'opus',
       hooks: {
         PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo propio' }] }],
+        SessionStart: [{ hooks: [{ type: 'command', command: 'echo hola' }] }],
       },
       permissions: { allow: ['Bash(pnpm test)'], deny: ['Read(.env)'] },
     }),
@@ -139,6 +140,19 @@ describe('sdlc init', () => {
     expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('echo propio');
     expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('sdlc-gate.mjs\\" pre || exit 2');
     expect(settings.hooks.PostToolUse[0].matcher).toBe('mcp__sdlc__claim_story');
+    // Historia #109: SessionStart sincroniza el catálogo, sin pisar el hook propio.
+    expect(settings.hooks.SessionStart).toEqual([
+      { hooks: [{ type: 'command', command: 'echo hola' }] },
+      {
+        hooks: [
+          {
+            type: 'command',
+            command: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/sdlc-gate.mjs" session-start',
+            timeout: 30,
+          },
+        ],
+      },
+    ]);
 
     expect(read('.claude/hooks/sdlc-gate.mjs')).toBe('// gate\n');
     expect(statSync(join(repo, '.claude/hooks/sdlc-gate.mjs')).mode & 0o111).not.toBe(0);
@@ -322,6 +336,30 @@ describe('planInstall', () => {
     );
     expect(s.hooks.PreToolUse).toHaveLength(1);
     expect(s.hooks.PreToolUse[0].matcher).toBe('Edit|Write|MultiEdit|NotebookEdit|Bash');
+  });
+
+  it('el SessionStart del gate se reemplaza, no se duplica, y respeta los ajenos', () => {
+    const old = JSON.stringify({
+      hooks: {
+        SessionStart: [
+          { matcher: 'startup', hooks: [{ type: 'command', command: 'echo propio' }] },
+          {
+            hooks: [{ type: 'command', command: 'node .claude/hooks/sdlc-gate.mjs session-start' }],
+          },
+        ],
+      },
+    });
+    const once = planInstall({ ...base, current: { '.claude/settings.json': old } }).find(
+      (c) => c.path === '.claude/settings.json',
+    )!.after;
+    const s = JSON.parse(once);
+    expect(s.hooks.SessionStart).toHaveLength(2);
+    expect(s.hooks.SessionStart[0].hooks[0].command).toBe('echo propio');
+    expect(s.hooks.SessionStart[1].hooks[0].command).toMatch(/sdlc-gate\.mjs" session-start$/);
+    const twice = planInstall({ ...base, current: { '.claude/settings.json': once } }).find(
+      (c) => c.path === '.claude/settings.json',
+    );
+    expect(twice).toBeUndefined();
   });
 
   it('un settings.json que no es JSON se rechaza en vez de pisarlo', () => {

@@ -1,6 +1,6 @@
 ---
 id: roles.pmo.phases.shaping
-version: 0.3.1
+version: 0.4.0
 role: pmo
 phase: shaping
 inputs: [rfc_markdown]

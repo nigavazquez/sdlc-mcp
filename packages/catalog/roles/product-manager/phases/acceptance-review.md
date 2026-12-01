@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.acceptance-review
-version: 0.1.0
+version: 0.2.0
 role: product-manager
 phase: acceptance-review
 inputs: [backlog_draft]
