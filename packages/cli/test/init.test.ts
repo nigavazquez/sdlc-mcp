@@ -334,11 +334,43 @@ describe('planInstall', () => {
         (c) => c.path === '.claude/settings.json',
       )!.after,
     );
-    // La vieja se reemplaza por la del gate; la segunda es la del catálogo (historia #110).
+    // La vieja se reemplaza por la del gate; el PreToolUse del catálogo ya no existe (#131).
     expect(s.hooks.PreToolUse.map((e: { matcher: string }) => e.matcher)).toEqual([
       'Edit|Write|MultiEdit|NotebookEdit|Bash',
-      'mcp__sdlc__.*',
     ]);
+  });
+
+  it('no instala el PreToolUse mcp__sdlc__.* y quita el pre-sdlc de un init anterior (#131)', () => {
+    const old = JSON.stringify({
+      hooks: {
+        PreToolUse: [
+          { matcher: 'mcp__sdlc__.*', hooks: [{ type: 'command', command: 'echo propio' }] },
+          {
+            matcher: 'mcp__sdlc__.*',
+            hooks: [{ type: 'command', command: 'node .claude/hooks/sdlc-gate.mjs pre-sdlc', timeout: 5 }],
+          },
+        ],
+      },
+    });
+    const fresh = JSON.parse(
+      planInstall({ ...base, current: {} }).find((c) => c.path === '.claude/settings.json')!.after,
+    );
+    expect(JSON.stringify(fresh)).not.toMatch(/pre-sdlc/);
+    expect(fresh.hooks.PreToolUse.some((e: { matcher: string }) => e.matcher === 'mcp__sdlc__.*')).toBe(false);
+    // El SessionStart (sync + claim) sigue.
+    expect(JSON.stringify(fresh.hooks.SessionStart)).toMatch(/session-start/);
+
+    const upgraded = JSON.parse(
+      planInstall({ ...base, current: { '.claude/settings.json': old } }).find(
+        (c) => c.path === '.claude/settings.json',
+      )!.after,
+    );
+    expect(JSON.stringify(upgraded)).not.toMatch(/pre-sdlc/);
+    // El hook propio con el mismo matcher queda.
+    expect(upgraded.hooks.PreToolUse[0]).toEqual({
+      matcher: 'mcp__sdlc__.*',
+      hooks: [{ type: 'command', command: 'echo propio' }],
+    });
   });
 
   it('el SessionStart del gate se reemplaza, no se duplica, y respeta los ajenos', () => {

@@ -1,12 +1,22 @@
 import { z } from 'zod';
 
+/** Tope de `have`: el mismo en el input `catalog` y en `PUT /catalog/claim`. */
+export const MAX_CATALOG_HAVE = 500;
+
+/** `{digest, have}`: lo que valida el input `catalog` y el body de `PUT /catalog/claim`. */
+export const CatalogDeclarationSchema = z.object({
+  digest: z.string(),
+  have: z.array(z.string()).max(MAX_CATALOG_HAVE),
+});
+
 /**
  * Input común de todas las tools (RFC optimizer-tokens, § API / Contracts).
  *
  *  - `verbose`: pide el shape completo de la respuesta en esta llamada.
- *  - `catalog`: el catálogo local que declara el hook del CLI (digest vigente y los
- *    sha256 que verificó). Lo inyecta el hook, el agente no lo escribe. Con el digest
- *    vigente, lo que el cliente tiene viaja como ref (ver catalog-refs.ts).
+ *  - `catalog`: el catálogo local (digest vigente y los sha256 verificados). Desde la
+ *    historia #131 el CLI lo declara una vez por sesión con `PUT /catalog/claim` (ver
+ *    catalog-claims.ts); en la llamada gana sobre el claim. Con el digest vigente, lo
+ *    que el cliente tiene viaja como ref (ver catalog-refs.ts).
  *
  * Los dos son opcionales: una llamada de antes, sin ellos, valida igual.
  */
@@ -15,13 +25,9 @@ export const CommonInputShape = {
     .boolean()
     .optional()
     .describe('true devuelve la respuesta completa (shape anterior) en vez de la compacta.'),
-  catalog: z
-    .object({
-      digest: z.string(),
-      have: z.array(z.string()).max(500),
-    })
-    .optional()
-    .describe('Catálogo local declarado por el hook del CLI. No lo escribas a mano.'),
+  catalog: CatalogDeclarationSchema.optional().describe(
+    'Catálogo local declarado por el CLI. No lo escribas a mano.',
+  ),
 };
 
 export interface CommonInput {

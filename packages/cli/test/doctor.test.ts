@@ -97,7 +97,6 @@ function deps(extra: Partial<DoctorDeps> = {}): DoctorDeps & { lines: string[] }
       expect(String(url)).toBe(`${serverUrl}/catalog/current`);
       return catalogCurrent();
     },
-    claudeVersion: () => '2.1.326 (Claude Code)\n',
     lines,
     ...extra,
   };
@@ -119,7 +118,6 @@ describe('sdlc doctor', () => {
         'settings que anulan el gate',
         'hooks del catálogo',
         'catálogo local',
-        'Claude Code',
       ]),
     );
     expect(out.checks.filter((c) => !c.ok)).toEqual([]);
@@ -188,36 +186,55 @@ describe('sdlc doctor: catálogo local (historia #110, AC3)', () => {
   const check = (out: Awaited<ReturnType<typeof runDoctor>>, name: string) =>
     out.checks.find((c) => c.name === name)!;
 
-  it('sin los hooks del catálogo lo avisa (no falla: sin catálogo sólo se gasta más)', async () => {
+  it('sin el SessionStart del catálogo lo avisa (no falla: sin catálogo sólo se gasta más)', async () => {
     const path = join(repo, '.claude/settings.json');
     const settings = JSON.parse(readFileSync(path, 'utf8'));
     delete settings.hooks.SessionStart;
-    settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(
-      (e: { matcher: string }) => e.matcher !== 'mcp__sdlc__.*',
-    );
     writeFileSync(path, JSON.stringify(settings));
     const d = deps();
     const out = await runDoctor(d);
     expect(check(out, 'hooks del catálogo')).toMatchObject({
       ok: false,
       advisory: true,
-      detail: expect.stringMatching(/SessionStart.*PreToolUse mcp__sdlc__\.\*.*sdlc init/),
+      detail: expect.stringMatching(/falta SessionStart.*sdlc init/),
     });
     expect(check(out, 'hooks')?.ok).toBe(true);
     expect(out.exitCode).toBe(0);
-    expect(d.lines).toContainEqual(expect.stringMatching(/^! hooks del catálogo: faltan/));
+    expect(d.lines).toContainEqual(expect.stringMatching(/^! hooks del catálogo: falta/));
   });
 
-  it('falta sólo el PreToolUse: lo nombra', async () => {
+  it('ya no exige el PreToolUse mcp__sdlc__.* (#131): con el init de hoy está todo ok', async () => {
+    const out = await runDoctor(deps());
+    expect(check(out, 'hooks del catálogo')).toMatchObject({ ok: true });
+    expect(check(out, 'hook pre-sdlc retirado')).toBeUndefined();
+  });
+
+  it('si sigue instalado el pre-sdlc de un init anterior, lo avisa con el próximo paso (#131)', async () => {
     const path = join(repo, '.claude/settings.json');
     const settings = JSON.parse(readFileSync(path, 'utf8'));
-    settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(
-      (e: { matcher: string }) => e.matcher !== 'mcp__sdlc__.*',
-    );
+    const sessionStart: string = settings.hooks.SessionStart[0].hooks[0].command;
+    settings.hooks.PreToolUse.push({
+      matcher: 'mcp__sdlc__.*',
+      hooks: [{ type: 'command', command: sessionStart.replace(/ session-start$/, ' pre-sdlc'), timeout: 5 }],
+    });
+    writeFileSync(path, JSON.stringify(settings));
+    const out = await runDoctor(deps());
+    expect(check(out, 'hook pre-sdlc retirado')).toMatchObject({
+      ok: false,
+      advisory: true,
+      detail: expect.stringMatching(/PreToolUse mcp__sdlc__\.\* \(pre-sdlc\).*auto mode.*sdlc init/),
+    });
+    expect(check(out, 'hooks del catálogo')?.ok).toBe(true);
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('el aviso del SessionStart no nombra el PreToolUse', async () => {
+    const path = join(repo, '.claude/settings.json');
+    const settings = JSON.parse(readFileSync(path, 'utf8'));
+    delete settings.hooks.SessionStart;
     writeFileSync(path, JSON.stringify(settings));
     const detail = check(await runDoctor(deps()), 'hooks del catálogo').detail;
-    expect(detail).toMatch(/PreToolUse/);
-    expect(detail).not.toMatch(/SessionStart/);
+    expect(detail).not.toMatch(/PreToolUse/);
   });
 
   it('un digest local distinto del vigente se avisa con el próximo paso', async () => {
@@ -253,17 +270,6 @@ describe('sdlc doctor: catálogo local (historia #110, AC3)', () => {
   it('sin catálogo local lo dice y propone sdlc catalog sync', async () => {
     const out = await runDoctor(deps({ home: join(home, 'vacio') }));
     expect(check(out, 'catálogo local').detail).toMatch(/no hay catálogo local.*sdlc catalog sync/);
-  });
-
-  it.each([
-    ['2.1.300 (Claude Code)', false, /se probó desde 2\.1\.326/],
-    ['2.2.0 (Claude Code)', true, /2\.2\.0: el hook PreToolUse puede declarar/],
-    [undefined, false, /no se pudo leer `claude --version`/],
-  ])('Claude Code %s → ok=%s', async (version, ok, re) => {
-    const out = await runDoctor(deps({ claudeVersion: () => version }));
-    expect(check(out, 'Claude Code')).toMatchObject({ ok, advisory: true });
-    expect(check(out, 'Claude Code').detail).toMatch(re);
-    expect(out.exitCode).toBe(0);
   });
 });
 

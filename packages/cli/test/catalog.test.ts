@@ -32,7 +32,7 @@ import {
 
 // Historia #109 (épica #105). Seams: `syncCatalog` (lo que hace `sdlc catalog sync`)
 // contra un server HTTP de prueba con los endpoints de #108, `localCatalogClaim` (lo que
-// el hook PreToolUse va a declarar) y `runSessionStart` (el hook SessionStart).
+// el SessionStart declara con PUT /catalog/claim) y `runSessionStart` (el hook SessionStart).
 
 let home: string;
 let server: FakeCatalogServer;
@@ -115,6 +115,23 @@ describe('sdlc catalog sync (AC1)', () => {
     expect(code).toBe(0);
     expect(lines.join('\n')).toMatch(/Descargado: catálogo 0\.14\.1/);
     expect(lines.join('\n')).toMatch(/4 archivos verificados/);
+    // Historia #131: también declara el catálogo, como el SessionStart.
+    expect(server.claims).toEqual([{ digest: server.digest, have: localCatalogClaim(home)!.have }]);
+    expect(lines.join('\n')).toMatch(/Declarado en el server: 4 archivos/);
+  });
+
+  it('si el claim falla, sync avisa y sale con 0 igual (#131)', async () => {
+    server.claimStatus = 503;
+    const lines: string[] = [];
+    const code = await runCatalogCommand({
+      cwd: home,
+      args: ['sync', '--server', server.url],
+      log: (l) => lines.push(l),
+      home,
+      getToken,
+    });
+    expect(code).toBe(0);
+    expect(lines.join('\n')).toMatch(/No se pudo declarar el catálogo.*503/);
   });
 
   it('sin token válido es LoginRequiredError; un server viejo sin /catalog es un error claro', async () => {
@@ -132,7 +149,7 @@ describe('archivo alterado y --force (AC2)', () => {
     const altered = join(dir(), 'skills/skill-qa-plan.md');
     writeFileSync(altered, '# QA plan\n\nOtro contenido.\n');
 
-    // Sin re-sync, el hook PreToolUse ya no lo declara (mtime posterior a .verified).
+    // Sin re-sync, ya no se declara (mtime posterior a .verified).
     const future = new Date(Date.now() + 5_000);
     utimesSync(altered, future, future);
     const claim = localCatalogClaim(home)!;
@@ -333,6 +350,53 @@ describe('hook SessionStart (AC3)', () => {
     writeFileSync(join(dir(), 'skills/skill-qa-plan.md'), 'x');
     const out = await runSessionStart({ projectDir: project, home, getToken });
     expect(JSON.parse(out).systemMessage).toMatch(/sdlc catalog sync --force/);
+  });
+
+  it('después de sincronizar declara el catálogo con PUT /catalog/claim (historia #131)', async () => {
+    expect(await runSessionStart({ projectDir: project, home, getToken })).toBe('');
+    expect(server.requests.at(-1)).toBe('PUT /catalog/claim');
+    expect(server.claims).toEqual([
+      { digest: server.digest, have: localCatalogClaim(home)!.have },
+    ]);
+    expect(server.claims[0]!.have).toHaveLength(4);
+  });
+
+  it('un archivo alterado no entra en el claim', async () => {
+    await runSessionStart({ projectDir: project, home, getToken });
+    writeFileSync(join(dir(), 'skills/skill-qa-plan.md'), 'x');
+    await runSessionStart({ projectDir: project, home, getToken });
+    expect(server.claims.at(-1)!.have).toHaveLength(3);
+  });
+
+  it('si el claim falla avisa y la sesión sigue (el server manda el contenido completo)', async () => {
+    server.claimStatus = 500;
+    const out = await runSessionStart({ projectDir: project, home, getToken });
+    const msg = JSON.parse(out).systemMessage as string;
+    expect(msg).toMatch(/^sdlc: no se pudo declarar el catálogo/);
+    expect(msg).toMatch(/respondió 500/);
+    expect(msg).toMatch(/contenido completo/);
+    // El sync sí quedó hecho.
+    expect(localCatalogClaim(home)).toMatchObject({ digest: server.digest });
+  });
+
+  it('un server anterior a #131 (404 en el claim) se avisa con el motivo', async () => {
+    server.claimStatus = 404;
+    const out = await runSessionStart({ projectDir: project, home, getToken });
+    expect(JSON.parse(out).systemMessage).toMatch(/no expone PUT \/catalog\/claim/);
+  });
+
+  it('el claim respeta el timeout: un server colgado no traba la sesión', async () => {
+    server.claimDelayMs = 3_000;
+    const t0 = Date.now();
+    const out = await runSessionStart({ projectDir: project, home, getToken, timeoutMs: 300 });
+    expect(Date.now() - t0).toBeLessThan(2_500);
+    expect(JSON.parse(out).systemMessage).toMatch(/no se pudo declarar el catálogo.*TimeoutError/);
+  });
+
+  it('sin red no intenta el claim', async () => {
+    writeConfig('http://127.0.0.1:9');
+    await runSessionStart({ projectDir: project, home, getToken, timeoutMs: 1000 });
+    expect(server.claims).toEqual([]);
   });
 
   it('sin config del repo avisa y no falla', async () => {

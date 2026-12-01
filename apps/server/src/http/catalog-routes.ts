@@ -2,10 +2,14 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Catalog } from '@sdlc/catalog';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { AuthError, type AuthRequestLike } from '../auth/oauth-bearer.js';
+import { CatalogDeclarationSchema } from '../mcp/shape/common-input.js';
+import type { CatalogClaims } from '../mcp/shape/catalog-claims.js';
 
 export interface CatalogRoutesDeps {
   catalog: Catalog;
   authenticate: (req: AuthRequestLike) => Promise<TenantCtx>;
+  /** Dónde guarda `PUT /catalog/claim`. Sin esto la ruta no se registra. */
+  claims?: CatalogClaims;
 }
 
 /** Un digest no cambia de contenido nunca: el cliente lo puede guardar para siempre. */
@@ -16,6 +20,9 @@ export const CATALOG_CACHE_CONTROL = 'private, max-age=31536000, immutable';
  *
  * - `GET /catalog/current` → `{ digest, version }`: qué catálogo corre este server.
  * - `GET /catalog/:digest` → `{ manifest, files }` si `digest` es el vigente; 404 si no.
+ * - `PUT /catalog/claim` `{digest, have}` → declara el catálogo local de la sesión
+ *   (historia #131). Lo manda el hook SessionStart del CLI; las llamadas MCP de ese
+ *   usuario que no traen `catalog` lo usan (ver mcp/shape/catalog-claims).
  *
  * Mismo bearer que `/mcp`: el catálogo no tiene datos de clientes, pero se sirve sólo a
  * usuarios autenticados. El server no guarda versiones viejas: sirve únicamente el
@@ -55,6 +62,33 @@ export function registerCatalogRoutes(app: FastifyInstance, deps: CatalogRoutesD
     if (notModified) return reply.code(304).send();
     return snapshot;
   });
+
+  const claims = deps.claims;
+  if (claims) {
+    app.put('/catalog/claim', async (req, reply) => {
+      const ctx = await authenticateOrReply(deps, req, reply);
+      if (!ctx) return reply;
+      const parsed = CatalogDeclarationSchema.strict().safeParse(req.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ ok: false, error: 'Invalid catalog claim', issues: parsed.error.issues });
+      }
+      const { expiresAt } = claims.put({ tenantId: ctx.tenantId, userId: ctx.userId }, parsed.data);
+      const { manifest } = await deps.catalog.snapshot();
+      // Un claim con otro digest se guarda igual (gana la última escritura) pero no da
+      // refs: `current:false` le dice al CLI que sincronice.
+      const current = hex(parsed.data.digest) === hex(manifest.digest);
+      req.log.info(
+        { evt: 'catalog.claim', catalog_digest: parsed.data.digest, have: parsed.data.have.length, current },
+        'catalog claim',
+      );
+      return { ok: true, data: { expires_at: expiresAt.toISOString(), current, have: parsed.data.have.length } };
+    });
+  }
+}
+
+/** `sha256:abc…` y `abc…` son el mismo digest (como en catalog-refs). */
+function hex(value: string): string {
+  return value.trim().toLowerCase().replace(/^sha256:/, '');
 }
 
 /** `If-None-Match` con el digest, con o sin comillas, o `*`. */

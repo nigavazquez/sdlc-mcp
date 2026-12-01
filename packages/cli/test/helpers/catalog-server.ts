@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-/** Server de prueba con los endpoints de catálogo de #108 (`/catalog/current` y `/catalog/:digest`). */
+/**
+ * Server de prueba con los endpoints de catálogo de #108 (`/catalog/current` y
+ * `/catalog/:digest`) y el `PUT /catalog/claim` de #131.
+ */
 export interface FakeCatalogServer {
   url: string;
   digest: string;
@@ -11,6 +14,12 @@ export interface FakeCatalogServer {
   downloads: number;
   /** Requests recibidos, en orden (`METHOD path`). */
   requests: string[];
+  /** Bodies de `PUT /catalog/claim`, en orden. */
+  claims: Array<{ digest: string; have: string[] }>;
+  /** Status con el que responde `PUT /catalog/claim` (200 por defecto). */
+  claimStatus: number;
+  /** Demora de `PUT /catalog/claim` en ms (para probar el timeout). */
+  claimDelayMs: number;
   /** Cambia el catálogo vigente. */
   publish(files: Record<string, string>, version?: string): void;
   /** Reemplaza el body de la descarga (para simular un server que miente). */
@@ -53,6 +62,9 @@ export async function startCatalogServer(
     files: snap.files,
     downloads: 0,
     requests: [],
+    claims: [],
+    claimStatus: 200,
+    claimDelayMs: 0,
     publish(next, version) {
       snap = snapshotOf(next, version);
       state.digest = snap.manifest.digest;
@@ -68,6 +80,22 @@ export async function startCatalogServer(
     };
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { ok: false });
     const url = decodeURIComponent(req.url ?? '');
+    if (req.method === 'PUT' && url === '/catalog/claim') {
+      let raw = '';
+      req.on('data', (b: Buffer) => (raw += b.toString('utf8')));
+      req.on('end', () => {
+        const body = JSON.parse(raw) as { digest: string; have: string[] };
+        state.claims.push(body);
+        setTimeout(() => {
+          if (state.claimStatus !== 200) return send(state.claimStatus, { ok: false });
+          send(200, {
+            ok: true,
+            data: { current: body.digest === snap.manifest.digest, have: body.have.length, expires_at: new Date().toISOString() },
+          });
+        }, state.claimDelayMs);
+      });
+      return;
+    }
     if (url === '/catalog/current') {
       return send(200, { digest: snap.manifest.digest, version: snap.manifest.version });
     }

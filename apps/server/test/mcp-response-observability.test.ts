@@ -142,7 +142,7 @@ describe('tamaño de respuesta en la span de la tool (AC4)', () => {
 });
 
 describe('log evt:"response" (AC4)', () => {
-  it('lleva tool, workspace, bytes, mode, catalog_hit, flow_id y story_id', async () => {
+  it('lleva tool, workspace, bytes, mode, catalog_hit, catalog_source, flow_id y story_id', async () => {
     const { logs, call, story, full } = await setup();
     const { bytes } = await call('claim_story', { story_id: story.story_id, developer_id: 'alice', catalog: full });
 
@@ -154,6 +154,8 @@ describe('log evt:"response" (AC4)', () => {
         bytes,
         mode: 'compact',
         catalog_hit: true,
+        // #131: de dónde salió el catálogo declarado (input, claim o null).
+        catalog_source: 'input',
         flow_id: story.flow_id,
         story_id: story.story_id,
       },
@@ -184,7 +186,7 @@ describe('log evt:"response" (AC4)', () => {
 
     expect(JSON.stringify(logs)).not.toContain('secreto-del-rfc');
     expect(Object.keys(logs[0]!).sort()).toEqual(
-      ['evt', 'tool', 'workspace', 'bytes', 'mode', 'catalog_hit', 'flow_id', 'story_id'].sort(),
+      ['evt', 'tool', 'workspace', 'bytes', 'mode', 'catalog_hit', 'catalog_source', 'flow_id', 'story_id'].sort(),
     );
   });
 

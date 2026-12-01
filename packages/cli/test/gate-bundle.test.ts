@@ -182,6 +182,10 @@ describe('hook SessionStart del bundle (historia #109)', () => {
       expect(current.trim()).toBe(server.digest);
       expect((await run()).stdout).toBe('');
       expect(server.downloads).toBe(1);
+      // Historia #131: cada SessionStart declara el catálogo de la sesión.
+      expect(server.requests.filter((r) => r === 'PUT /catalog/claim')).toHaveLength(2);
+      expect(server.claims.at(-1)).toMatchObject({ digest: server.digest });
+      expect(server.claims.at(-1)!.have).toHaveLength(4);
     } finally {
       await server.close();
     }
@@ -192,5 +196,26 @@ describe('hook SessionStart del bundle (historia #109)', () => {
     const r = await run();
     expect(r.status).toBe(0);
     expect(JSON.parse(r.stdout).systemMessage).toMatch(/^sdlc: no se pudo sincronizar/);
+  });
+});
+
+describe('modo pre-sdlc retirado (historia #131)', () => {
+  it('sale con 0 sin imprimir nada: un settings viejo no cambia el input de la tool', () => {
+    const event = JSON.stringify({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'mcp__sdlc__get_flow_state',
+      tool_input: { flow_id: 'f' },
+    });
+    const home = mkdtempSync(join(tmpdir(), 'sdlc-pre-retired-'));
+    for (const stdin of [event, '']) {
+      const r = spawnSync(process.execPath, [gate, 'pre-sdlc'], {
+        input: stdin,
+        encoding: 'utf8',
+        env: { ...process.env, HOME: home },
+      });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toBe('');
+      expect(r.stderr).toBe('');
+    }
   });
 });

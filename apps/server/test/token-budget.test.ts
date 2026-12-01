@@ -13,7 +13,7 @@ import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js
 import { InMemoryGateStore } from '../src/gate/index.js';
 import { buildToolRegistry, type ToolRegistry } from '../src/mcp/tools/index.js';
 import { buildMcpServer } from '../src/mcp/server.js';
-import { catalogRefSourceFrom } from '../src/mcp/shape/index.js';
+import { catalogRefSourceFrom, InMemoryCatalogClaims } from '../src/mcp/shape/index.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { reviewOk } from './helpers/review-envelope.js';
 
@@ -22,8 +22,10 @@ import { reviewOk } from './helpers/review-envelope.js';
  * Sucesor de la medición descartable `zz-measure-tokens`.
  *
  * Seam: el borde MCP (`buildMcpServer` con `catalogRefs`) con un cliente MCP real sobre un
- * transport en memoria. Se mide el texto que recibe Claude Code, con `catalog` declarado
- * en cada llamada como lo inyecta el hook del CLI (digest vigente y todos los sha).
+ * transport en memoria. Se mide el texto que recibe Claude Code con el catálogo declarado
+ * (digest vigente y todos los sha) de dos formas: en `catalog` en cada llamada, y por
+ * claim de sesión (`PUT /catalog/claim`, historia #131) con las llamadas sin `catalog`,
+ * que es como lo declara hoy el CLI.
  *
  * Conversión: **3,5 bytes por token**, la misma de la medición que fijó el baseline del PRD
  * (21,6k tokens). Se cuentan bytes UTF-8 y no caracteres: con acentos el byte es más que el
@@ -190,6 +192,8 @@ interface Row {
 
 interface Report {
   catalog_version: string;
+  /** La misma historia con el catálogo declarado por claim de sesión (historia #131). */
+  claim: { story: Row[]; story_bytes: number; story_tokens: number; logs: Array<Record<string, unknown>> };
   story: Row[];
   story_bytes: number;
   story_tokens: number;
@@ -319,16 +323,24 @@ function newRegistry(catalog: Catalog) {
   return { store, registry };
 }
 
-/** La historia por el borde MCP, con `catalog` declarado en cada llamada. */
-async function runOverMcp(catalog: Catalog, snapshot: CatalogSnapshot) {
+/**
+ * La historia por el borde MCP con el catálogo declarado: `input` lo pone en `catalog` en
+ * cada llamada; `claim` lo guarda una vez por usuario (como el SessionStart del CLI) y las
+ * llamadas no lo traen.
+ */
+async function runOverMcp(catalog: Catalog, snapshot: CatalogSnapshot, via: 'input' | 'claim' = 'input') {
   const { store, registry } = newRegistry(catalog);
   const { flowId, sid } = await seedFlow(registry, store);
   let as: () => TenantCtx = dev;
   const logs: Array<Record<string, unknown>> = [];
+  const declared = { digest: snapshot.manifest.digest, have: snapshot.manifest.entries.map((e) => e.sha256) };
+  const claims = new InMemoryCatalogClaims();
+  if (via === 'claim') for (const who of [dev, qa, rev]) claims.put(who(), declared);
   const server = buildMcpServer({
     registry,
     resolveCtx: () => as(),
     catalogRefs: catalogRefSourceFrom(catalog),
+    catalogClaims: claims,
     logger: { info: (obj) => logs.push(obj), warn: (obj) => logs.push(obj) },
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -336,12 +348,12 @@ async function runOverMcp(catalog: Catalog, snapshot: CatalogSnapshot) {
   const client = new Client({ name: 'token-budget', version: '0' });
   await client.connect(clientTransport);
 
-  const declared = { digest: snapshot.manifest.digest, have: snapshot.manifest.entries.map((e) => e.sha256) };
   const state: StoryState = { flowId, sid, cases: [] };
   const rows: Row[] = [];
   for (const step of STORY) {
     as = step.as;
-    const res = await client.callTool({ name: step.tool, arguments: { ...step.input(state), catalog: declared } });
+    const args = via === 'input' ? { ...step.input(state), catalog: declared } : step.input(state);
+    const res = await client.callTool({ name: step.tool, arguments: args });
     const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
     const body = JSON.parse(text) as { ok: boolean; error?: string; data?: any };
     if (!body.ok) throw new Error(`${step.key}: ${body.error}`);
@@ -404,14 +416,17 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
   beforeAll(async () => {
     const catalog = await Catalog.load(CATALOG_ROOT);
     const snapshot = await catalog.snapshot();
-    const [{ rows, logs }, baseline, readFirst] = await Promise.all([
+    const [{ rows, logs }, byClaim, baseline, readFirst] = await Promise.all([
       runOverMcp(catalog, snapshot),
+      runOverMcp(catalog, snapshot, 'claim'),
       runBaseline(catalog),
       readFirstKpi(catalog, snapshot),
     ]);
     const storyBytes = rows.reduce((a, r) => a + r.bytes, 0);
+    const claimBytes = byClaim.rows.reduce((a, r) => a + r.bytes, 0);
     report = {
       catalog_version: snapshot.manifest.version,
+      claim: { story: byClaim.rows, story_bytes: claimBytes, story_tokens: tokensOf(claimBytes), logs: byClaim.logs },
       story: rows,
       story_bytes: storyBytes,
       story_tokens: tokensOf(storyBytes),
@@ -433,6 +448,7 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
       `catálogo ${report.catalog_version} · ${BYTES_PER_TOKEN} bytes/token`,
       `historia de referencia: ${report.story_tokens} tokens (${report.story_bytes} B) en ${report.calls} llamadas · baseline ${report.baseline_tokens} tokens · presupuesto ${STORY_BUDGET_TOKENS}`,
       ...rows.map((r) => `  ${r.key.padEnd(38)} ${String(r.bytes).padStart(6)} B ${String(r.tokens).padStart(5)} tok`),
+      `con el catálogo declarado por claim de sesión (#131): ${report.claim.story_tokens} tokens (${report.claim.story_bytes} B)`,
       'topes por tool (bytes, máx(10% del baseline, 256 B)):',
       ...report.caps.map((c) => `  ${c.key.padEnd(38)} ${String(c.bytes).padStart(6)} / ${c.cap} (baseline ${c.baseline_live})`),
       'read_first vs bundle completo (KPI 5):',
@@ -446,6 +462,17 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
 
   it(`el total de la historia con catalog declarado no supera ${STORY_BUDGET_TOKENS} tokens estimados (AC1)`, () => {
     expect(report.story_tokens).toBeLessThanOrEqual(STORY_BUDGET_TOKENS);
+  });
+
+  it(`con el catálogo declarado por claim de sesión, la historia tampoco supera ${STORY_BUDGET_TOKENS} tokens (#131)`, () => {
+    expect(report.claim.story_tokens).toBeLessThanOrEqual(STORY_BUDGET_TOKENS);
+    // Por claim viaja lo mismo que declarándolo en cada llamada: el input no se mide.
+    expect(report.claim.story.map((r) => r.bytes)).toEqual(report.story.map((r) => r.bytes));
+    const withCatalog = report.claim.logs.filter(
+      (l) => l.evt === 'response' && ['claim_story', 'get_implementation_context', 'get_role_prompt'].includes(l.tool as string),
+    );
+    expect(withCatalog.length).toBeGreaterThan(0);
+    for (const l of withCatalog) expect(l, l.tool as string).toMatchObject({ catalog_hit: true, catalog_source: 'claim' });
   });
 
   it('cada tool que cambia estado queda en su tope en bytes: máx(10% del baseline, 256 B) (AC2)', () => {
