@@ -106,7 +106,7 @@ export function analyzeTranscript(text, range = {}) {
     t.weight += estTokens(r.outChars + r.inChars) * Math.max(0, n - 1 - r.callIdx);
   }
   const meanCtx = withUsage.length ? Math.round(withUsage.reduce((s, c) => s + ctx(c), 0) / withUsage.length) : 0;
-  return { calls: n, total, meanCtx, maxCtx, tools, perStory, stories };
+  return { calls: n, usageCalls: withUsage.length, total, meanCtx, maxCtx, tools, perStory, stories };
 }
 
 function walk(root, project) {
@@ -143,14 +143,15 @@ export function collect(args) {
 }
 
 export function merge(rows) {
-  const a = { sessions: rows.length, calls: 0, input: 0, cacheRead: 0, cacheCreate: 0, output: 0, ctxSum: 0, tools: {} };
+  const a = { sessions: rows.length, calls: 0, input: 0, cacheRead: 0, cacheCreate: 0, output: 0, ctxSum: 0, usageCalls: 0, tools: {} };
   for (const r of rows) {
     a.calls += r.calls;
     a.input += r.total.input;
     a.cacheRead += r.total.cacheRead;
     a.cacheCreate += r.total.cacheCreate;
     a.output += r.total.output;
-    a.ctxSum += r.meanCtx * r.calls;
+    a.ctxSum += r.meanCtx * r.usageCalls;
+    a.usageCalls += r.usageCalls;
     for (const [k, t] of Object.entries(r.tools)) {
       const x = (a.tools[k] ||= { calls: 0, inChars: 0, outChars: 0, maxOutChars: 0, weight: 0 });
       x.calls += t.calls;
@@ -160,7 +161,7 @@ export function merge(rows) {
       x.maxOutChars = Math.max(x.maxOutChars, t.maxOutChars);
     }
   }
-  a.meanCtx = a.calls ? Math.round(a.ctxSum / a.calls) : 0;
+  a.meanCtx = a.usageCalls ? Math.round(a.ctxSum / a.usageCalls) : 0;
   return a;
 }
 

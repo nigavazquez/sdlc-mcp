@@ -58,5 +58,7 @@ En subagentes, `Bash` pesa el 71 % y `Write` el 7,9 %.
 
 ## Notas y límites
 
+- Corrección (#216): al combinar sesiones, el contexto medio se ponderaba por todas las llamadas, incluidas las sin `usage`, que contaban como contexto cero y lo subestimaban. Ahora se pondera sólo por las llamadas con `usage`. Las cifras de arriba son las del cálculo anterior: el contexto medio puede subir al recalcular, y las demás métricas no cambian. Cuánto cambia exactamente no se verificó: requiere repetir el comando sobre los transcripts originales.
+
 - Las cifras de este documento difieren algo de las del plan (570 M releídos allí contra 619,6 M acá) (probablemente por el universo de transcripts y el corte de fechas; no se verificó); el orden de las causas se mantiene.
 - Para comparar contra esta línea de base después de aplicar las historias del plan, repetir el comando sobre un rango equivalente.
