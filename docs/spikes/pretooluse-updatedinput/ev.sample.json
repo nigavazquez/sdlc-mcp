@@ -1,0 +1,5 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp__sdlc__get_flow_state",
+  "tool_input": { "flow_id": "x" }
+}

@@ -1,0 +1,1 @@
+{"tool":"mcp__sdlc__get_flow_state","before":{"flow_id":"spike-106-probe"},"after":{"flow_id":"default:sdlc-mcp:backlog-approval-por-workspace"},"hook_ms":4.326458}

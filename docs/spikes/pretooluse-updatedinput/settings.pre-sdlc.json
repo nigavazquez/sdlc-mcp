@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__sdlc__.*",
+        "hooks": [
+          { "type": "command", "command": "HOME=\"$SPIKE_HOME\" node \"$SPIKE_DIR/pre-sdlc.mjs\"" }
+        ]
+      }
+    ]
+  }
+}
