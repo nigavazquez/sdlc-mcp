@@ -7,14 +7,17 @@ import type { DockerOps } from './types.js';
 /**
  * `sdlc server doctor` (RFC cli-sdlc-server, historia C6): chequea una instancia sin
  * tocarla. Sale 0 si todo está bien (las advertencias no cuentan) y 2 si algún chequeo
- * falla, nombrándolo. Los chequeos lentos corren en paralelo y cada uno tiene timeout,
- * para que el total entre en 10 s.
+ * falla, nombrándolo. Los chequeos lentos corren en paralelo y cada uno tiene timeout.
+ *
+ * Los timeouts tienen margen para máquinas chicas: en una e2-micro (1 GB de RAM)
+ * `docker compose ps` tardó más de 3 s y `migrate --check` más de 8 s con la instancia
+ * sana. `--timeout S` los sube para máquinas todavía más lentas.
  */
 
 export const EXIT_DOCTOR_FAILED = 2;
-const CHECK_TIMEOUT_MS = 3_000;
+export const CHECK_TIMEOUT_MS = 10_000;
 /** `run --rm migrate --check` levanta un contenedor: tiene más margen que el resto. */
-const MIGRATE_TIMEOUT_MS = 8_000;
+export const MIGRATE_TIMEOUT_MS = 30_000;
 const BACKUP_MAX_AGE_DAYS = 30;
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
@@ -32,11 +35,16 @@ export interface DoctorDeps {
   fetch: typeof fetch;
   log: (line: string) => void;
   now?: () => Date;
+  /** `--timeout S`: el tiempo de espera de cada chequeo; migrate usa el mayor entre este y el suyo. */
+  timeoutMs?: number;
 }
+
+/** Un chequeo que no respondió a tiempo: falla, pero puede ser la máquina y no la instancia. */
+class CheckTimeout extends Error {}
 
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`${what}: no respondió en ${ms / 1000} s`)), ms);
+    const t = setTimeout(() => reject(new CheckTimeout(`${what}: no respondió en ${ms / 1000} s`)), ms);
     p.then(
       (v) => (clearTimeout(t), resolve(v)),
       (e: unknown) => (clearTimeout(t), reject(e instanceof Error ? e : new Error(String(e)))),
@@ -118,7 +126,11 @@ export function checkBackups(state: ServerState, now: Date): CheckResult {
 export async function runServerDoctor(deps: DoctorDeps): Promise<{ exitCode: number; results: CheckResult[] }> {
   const { log, docker } = deps;
   const now = deps.now ?? (() => new Date());
+  const checkMs = deps.timeoutMs ?? CHECK_TIMEOUT_MS;
+  const migrateMs = Math.max(deps.timeoutMs ?? 0, MIGRATE_TIMEOUT_MS);
   const started = Date.now();
+  const timeoutHint = (err: unknown) =>
+    err instanceof CheckTimeout ? `. Si la máquina es lenta, probá: sdlc server doctor --name ${deps.name} --timeout 60` : '';
   const dir = join(deps.root ?? join(deps.home, '.sdlc', 'servers'), deps.name);
   if (!existsSync(join(dir, 'state.json')) || !existsSync(join(dir, '.env'))) {
     log(`✗ No existe la instancia "${deps.name}" (${dir}).`);
@@ -130,14 +142,14 @@ export async function runServerDoctor(deps: DoctorDeps): Promise<{ exitCode: num
   const publicUrl = envOf(env, 'PUBLIC_URL') ?? state.public_url;
 
   const dockerCheck = async (): Promise<CheckResult> => {
-    const v = await withTimeout(docker.composeVersion(), CHECK_TIMEOUT_MS, 'docker');
+    const v = await withTimeout(docker.composeVersion(), checkMs, 'docker');
     return v
       ? { name: 'docker', status: 'ok', detail: `compose ${v}` }
       : { name: 'docker', status: 'fail', detail: 'no encontré `docker compose`' };
   };
 
   const containersCheck = async (): Promise<CheckResult> => {
-    const r = await withTimeout(docker.compose(dir, ['ps', '--all', '--format', 'json']), CHECK_TIMEOUT_MS, 'docker compose ps');
+    const r = await withTimeout(docker.compose(dir, ['ps', '--all', '--format', 'json']), checkMs, 'docker compose ps');
     if (r.code !== 0) return { name: 'contenedores', status: 'fail', detail: r.output.trim().split('\n').pop() ?? 'docker compose ps falló' };
     // compose imprime un JSON por línea (v2.21+) o un array (versiones anteriores).
     const text = r.output.trim();
@@ -168,11 +180,11 @@ export async function runServerDoctor(deps: DoctorDeps): Promise<{ exitCode: num
   const healthCheck = async (): Promise<CheckResult[]> => {
     let h: { ok?: boolean; version?: string; setup?: Record<string, boolean> };
     try {
-      const r = await withTimeout(deps.fetch(`http://127.0.0.1:${port}/health`), CHECK_TIMEOUT_MS, '/health');
+      const r = await withTimeout(deps.fetch(`http://127.0.0.1:${port}/health`), checkMs, '/health');
       if (!r.ok) return [{ name: 'health', status: 'fail', detail: `/health respondió ${r.status}` }];
       h = (await r.json()) as typeof h;
     } catch (err) {
-      return [{ name: 'health', status: 'fail', detail: `/health en 127.0.0.1:${port}: ${(err as Error).message}` }];
+      return [{ name: 'health', status: 'fail', detail: `/health en 127.0.0.1:${port}: ${(err as Error).message}${timeoutHint(err)}` }];
     }
     const out: CheckResult[] = [
       h.ok ? { name: 'health', status: 'ok', detail: `127.0.0.1:${port}/health ok` } : { name: 'health', status: 'fail', detail: '/health no dice ok' },
@@ -201,7 +213,7 @@ export async function runServerDoctor(deps: DoctorDeps): Promise<{ exitCode: num
   const migrationsCheck = async (): Promise<CheckResult> => {
     const r = await withTimeout(
       docker.compose(dir, ['--profile', 'migrate', 'run', '--rm', '--no-deps', 'migrate', 'node', 'dist/state/migrate-cli.js', '--check']),
-      MIGRATE_TIMEOUT_MS,
+      migrateMs,
       'migrate --check',
     );
     if (r.code === 0) return { name: 'migraciones', status: 'ok', detail: 'sin pendientes' };
@@ -224,7 +236,7 @@ export async function runServerDoctor(deps: DoctorDeps): Promise<{ exitCode: num
       const r = await f();
       return Array.isArray(r) ? r : [r];
     } catch (err) {
-      return [{ name, status: 'fail', detail: (err as Error).message }];
+      return [{ name, status: 'fail', detail: `${(err as Error).message}${timeoutHint(err)}` }];
     }
   };
 
