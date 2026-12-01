@@ -156,6 +156,9 @@ describe('log evt:"response" (AC4)', () => {
         catalog_hit: true,
         // #131: de dónde salió el catálogo declarado (input, claim o null).
         catalog_source: 'input',
+        // #160: skills con contenido y skills como ref en la respuesta de claim_story.
+        skills_sent: 0,
+        skills_ref: expect.any(Number),
         flow_id: story.flow_id,
         story_id: story.story_id,
       },

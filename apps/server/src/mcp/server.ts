@@ -5,7 +5,9 @@ import type { ToolRegistry } from './tools/index.js';
 import { withResponseSpan } from '../telemetry/tracing.js';
 import {
   applyCatalogRefs,
+  applySkillsHave,
   countCatalogInline,
+  countSkills,
   hasCatalogContent,
   responseIds,
   serializeResponse,
@@ -82,7 +84,11 @@ export function buildMcpServer(opts: BuildMcpOptions): McpServer {
           const { common, rest } = splitCommonInput(parsed);
           const { declared, source } = declaredCatalog(common, ctx, opts.catalogClaims);
           const refs = await resolveRefs(tool.name, result, declared, opts.catalogRefs, opts.logger);
-          const { response, mode } = shapeResponse(tool.name, refs.result, {
+          const skillsHave = (rest as { skills_have?: string[] } | null)?.skills_have;
+          const withHave = skillsHave?.length
+            ? applySkillsHave(refs.result, skillsHave, await opts.catalogRefs?.().catch(() => undefined))
+            : refs.result;
+          const { response, mode } = shapeResponse(tool.name, withHave, {
             verbose: common.verbose,
             input: rest,
             ...(opts.verboseWorkspace ? { workspaceVerbose: opts.verboseWorkspace } : {}),
@@ -112,6 +118,7 @@ export function buildMcpServer(opts: BuildMcpOptions): McpServer {
               catalog_source: source,
               flow_id: null,
               story_id: null,
+              ...(tool.name === 'claim_story' ? skillsLog(response) : {}),
               ...responseIds(result, rest),
             },
             'mcp response',
@@ -127,6 +134,12 @@ export function buildMcpServer(opts: BuildMcpOptions): McpServer {
   }
 
   return server;
+}
+
+/** `skills_sent` y `skills_ref` del log de claim_story (#160): sólo números. */
+function skillsLog(response: unknown): { skills_sent?: number; skills_ref?: number } {
+  const c = countSkills(response);
+  return c ? { skills_sent: c.sent, skills_ref: c.ref } : {};
 }
 
 /**
