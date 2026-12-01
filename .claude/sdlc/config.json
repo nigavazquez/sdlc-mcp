@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "server_url": "http://localhost:3100",
+  "workspace": "sdlc-mcp",
+  "default_branch": "main",
+  "exclude": [],
+  "installed_from": "288b14aac55870ae3b2c008987467d84c50520d8",
+  "installed_with": {
+    "version": "0.0.4",
+    "origin": "monorepo"
+  }
+}

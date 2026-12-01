@@ -44,3 +44,7 @@ apps/server/dev.local.sh
 examples/02-fintech/.local/
 # Registro local de sesiones (emails, session ids); capture.sh lo lee pero no se versiona.
 examples/02-fintech/evidence/sessions.tsv
+
+# sdlc (gate)
+.claude/sdlc/lease.json
+.claude/sdlc/cache.json
