@@ -47,6 +47,7 @@ export interface DoctorDeps {
   nodeVersion?: string;
   /** Para los tests: el HOME del catálogo local. */
   home?: string;
+  /** Para los tests: sólo el `GET /catalog/current` (el resto de los chequeos usa `fetch`). */
   fetch?: typeof fetch;
   /** Salida de `claude --version`, o `undefined` si no está instalado. */
   claudeVersion?: () => string | undefined;
@@ -296,7 +297,7 @@ function catalogCheck(
 
 /**
  * La inyección de `catalog` por `updatedInput` se comprobó desde Claude Code
- * ${MIN_CLAUDE_CODE_FOR_CATALOG} (spike #106). En versiones anteriores no está probada: si no
+ * `MIN_CLAUDE_CODE_FOR_CATALOG` (spike #106). En versiones anteriores no está probada: si no
  * aplica, el server no recibe `catalog` y manda el contenido completo (sin romper nada).
  */
 function claudeCodeCheck(deps: DoctorDeps, add: Add): void {
