@@ -49,21 +49,38 @@ auth:
   #   Auth0             → https://<tenant>.auth0.com/.well-known/openid-configuration
 
 # Agrupación opcional de workspaces (puro metadato: no otorga permisos).
+# Ojo: el panel no crea ni asigna groups; si querés groups, van acá.
 groups:
-  - { id: product, name: Product }
+  - { id: producto, name: Producto }
 
 # Los workspaces son el eje del modelo: la membresía (email, workspace) → roles
 # es lo que autoriza el login MCP y las tools de escritura.
+#
+# Regla: UN workspace por backlog (el task_system de cada workspace apunta a un
+# solo repo/board). Ejemplo de empresa con 4 equipos: backend, frontend y app son
+# workspaces; el equipo de QA manual NO es un workspace: es el rol `qa` que se
+# da a sus personas en cada uno de los tres.
+# Guía completa: docs/runbook-organizacion.md.
+#
+# Quedan fuera de este archivo, y se cargan en el panel (/admin):
+#   - los miembros y sus roles (pestaña Miembros de cada workspace)
+#   - las integraciones: backlog, documentos, PRs (pestaña Integración)
+#   - "QA y review propios" (self_signoff), por workspace
 #
 # Los adapters NO se declaran acá: su fuente de verdad es la tabla
 # `tenant_integrations`, editable desde el panel admin, porque esa fila lleva
 # además las referencias de credenciales (PATs, ids de board) que este archivo no
 # tiene dónde expresar. Ver docs/ARCHITECTURE.md § Modelo de adapters.
 workspaces:
-  - id: platform
-    name: Platform
-    group: product
+  - id: backend
+    name: Backend
+    group: producto
 
-  - id: growth
-    name: Growth
-    group: product
+  - id: frontend
+    name: Frontend
+    group: producto
+
+  - id: app
+    name: App móvil
+    group: producto
+
