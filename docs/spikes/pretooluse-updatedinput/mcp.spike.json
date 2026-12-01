@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "sdlc": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${SPIKE_DIR}/echo-server.mjs"],
+      "env": {
+        "SDK_FROM": "${REPO}/apps/server/package.json",
+        "ECHO_LOG": "${SPIKE_DIR}/echo-received.jsonl"
+      }
+    }
+  }
+}
