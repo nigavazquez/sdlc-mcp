@@ -512,15 +512,34 @@ describe('las tools de historia no traen backlog_draft (#155)', () => {
     expect(verbose.data.flow.backlog_draft).toEqual(draft);
   });
 
-  for (const tool of ['create_epic', 'sync_backlog']) {
-    it(`${tool} compacto resume backlog_draft y apunta a verbose; verbose lo trae entero (#172)`, () => {
-      const raw = { ok: true, data: { flow: planFlow, epic_ref: { external_id: '1' } }, next_actions: ['x'] };
+  const ref = (n: number) => ({ external_id: String(n), url: `https://x.test/${n}`, extra: 'x'.repeat(50) });
+  const planRaw: Record<string, Record<string, unknown>> = {
+    create_epic: { flow: planFlow, epic_ref: ref(1) },
+    create_stories: { story_refs: [ref(2), ref(3)], criteria_confirmed: { by: 'pm', at: 't', self_signed: false } },
+    sync_backlog: { flow: planFlow, backlog: { epic: ref(1), stories: [ref(2), ref(3)], subtasks: [ref(4)] } },
+  };
+
+  for (const [tool, data] of Object.entries(planRaw)) {
+    it(`${tool} compacto: ids, urls y conteos, sin backlog_draft; verbose lo trae entero (#172)`, () => {
+      const raw = { ok: true, data, next_actions: ['x'] };
       const compact = shapeResponse(tool, raw, { input: {} }).response as any;
-      expect(compact.data.flow.backlog_draft).toEqual(SUMMARY);
-      expect(compact.data.epic_ref).toEqual({ external_id: '1' });
+      const text = JSON.stringify(compact);
+      expect(text).not.toContain('backlog_draft');
+      expect(text).not.toContain('extra');
       expect(compact.next_actions).toEqual(['x']);
-      expect(compact.detail).toBe('get_flow_state({verbose:true})');
+      expect(compact.detail).toBe('get_flow_state');
       expect(shapeResponse(tool, raw, { verbose: true, input: {} }).response).toBe(raw);
     });
   }
+
+  it('create_epic, create_stories y sync_backlog compactos conservan lo que usa el paso siguiente (#172)', () => {
+    const out = (tool: string) => (shapeResponse(tool, { ok: true, data: planRaw[tool], next_actions: [] }, { input: {} }).response as any).data;
+    expect(out('create_epic')).toEqual({ flow_id: 'f', status: 'rfc_ready', epic_ref: { external_id: '1', url: 'https://x.test/1' } });
+    expect(out('create_stories')).toMatchObject({
+      story_count: 2,
+      story_refs: [{ external_id: '2', url: 'https://x.test/2' }, { external_id: '3', url: 'https://x.test/3' }],
+      criteria_confirmed: { by: 'pm' },
+    });
+    expect(out('sync_backlog')).toMatchObject({ flow_id: 'f', story_count: 2, subtask_count: 1, epic_ref: { external_id: '1' } });
+  });
 });

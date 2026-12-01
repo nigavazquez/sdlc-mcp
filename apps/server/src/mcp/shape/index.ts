@@ -111,14 +111,21 @@ export function summarizeBacklogDraft<T>(flow: T): T {
   } as T;
 }
 
-/** create_epic y sync_backlog: sin proyector propio, en compacto sólo resumen el borrador (#172). */
-const PLANNING_TOOLS: ReadonlySet<string> = new Set(['create_epic', 'sync_backlog']);
-
 /** Las tools de historia: su respuesta no lleva `backlog_draft`, ni verbose ni compacta. */
 const STORY_TOOLS: ReadonlySet<string> = new Set([
   'claim_story', 'report_progress', 'generate_qa_plan', 'submit_qa_results',
   'request_code_review', 'submit_review_outcome', 'block_story', 'discard_story',
 ]);
+
+/** `{external_id, url}` de una ref de task system, sin lo demás. */
+function refOf(v: unknown): Data | undefined {
+  const r = asRecord(v);
+  return r ? pick({ external_id: r.external_id, url: r.url }) : undefined;
+}
+
+function refsOf(v: unknown): Data[] {
+  return Array.isArray(v) ? v.map((x) => refOf(x) ?? {}) : [];
+}
 
 /** Tabla "Respuesta compacta por tool" del RFC. */
 const COMPACT: Record<string, ToolProjection> = {
@@ -194,6 +201,40 @@ const COMPACT: Record<string, ToolProjection> = {
   },
   block_story: { project: storyIdAndStatus, detail: 'get_implementation_context' },
   discard_story: { project: storyIdAndStatus, detail: 'get_flow_state' },
+  // Planificación (#172): sólo ids y urls creados, conteos y el status del flow.
+  create_epic: {
+    project: (data) => {
+      const flow = asRecord(data.flow) ?? {};
+      return pick({ flow_id: flow.flow_id, status: flow.status, epic_ref: refOf(data.epic_ref) });
+    },
+    detail: 'get_flow_state',
+  },
+  create_stories: {
+    project: (data) => {
+      const refs = refsOf(data.story_refs);
+      return pick({
+        story_count: refs.length,
+        story_refs: refs,
+        criteria_confirmed: data.criteria_confirmed,
+      });
+    },
+    detail: 'get_flow_state',
+  },
+  sync_backlog: {
+    project: (data) => {
+      const flow = asRecord(data.flow) ?? {};
+      const backlog = asRecord(data.backlog) ?? {};
+      const stories = refsOf(backlog.stories);
+      return pick({
+        flow_id: flow.flow_id,
+        status: flow.status,
+        epic_ref: refOf(backlog.epic),
+        story_count: stories.length,
+        subtask_count: Array.isArray(backlog.subtasks) ? backlog.subtasks.length : 0,
+      });
+    },
+    detail: 'get_flow_state',
+  },
   get_flow_state: {
     // Igual que hoy salvo los eventos: los últimos 5, sin payload.
     project: (data) => {
@@ -291,11 +332,6 @@ export function shapeResponse(
   if (!r || r.ok !== true) return { response: result, mode };
   const data = asRecord(r.data);
   if (!data) return { response: result, mode };
-  if (!verbose && !projection && PLANNING_TOOLS.has(toolName) && data.flow) {
-    const flow = summarizeBacklogDraft(data.flow);
-    if (flow === data.flow) return { response: result, mode };
-    return { response: { ...r, data: { ...data, flow }, detail: 'get_flow_state({verbose:true})' }, mode };
-  }
   if (verbose || !projection) {
     // Shape completo, salvo el borrador del backlog en las tools de historia (#155).
     if (!STORY_TOOLS.has(toolName) || !data.flow) return { response: result, mode };
