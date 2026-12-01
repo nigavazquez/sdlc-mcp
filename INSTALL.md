@@ -137,8 +137,12 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
 - Cada credencial se puede cargar después con `sdlc server credentials google|drive|github`.
 - La operación se hace con `sdlc server upgrade`, `sdlc server rollback` y
   `sdlc server doctor`.
-- Este camino **no usa `sdlc.config.yaml`**: los admins van en `ADMIN_EMAILS` (`--admin`,
-  separados por coma) y los workspaces se crean en el panel (`/admin`).
+- Por defecto, los admins van en `ADMIN_EMAILS` (`--admin`, separados por coma) y los
+  workspaces se crean en el panel (`/admin`, con id y nombre). Los groups no se pueden crear
+  desde ahí.
+- Si preferís declarar workspaces, groups y dominios permitidos en un archivo, pasá
+  `--config ./sdlc.config.yaml` (CLI 0.0.5 o mayor): el server los crea al arrancar. Ver
+  [docs/runbook-organizacion.md](docs/runbook-organizacion.md).
 
 Paso a paso, flags y operación: [docs/runbook-server-docker.md](docs/runbook-server-docker.md).
 Cómo sacar las credenciales de Google, Drive y GitHub: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
