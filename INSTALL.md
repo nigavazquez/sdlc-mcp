@@ -203,6 +203,8 @@ workspaces:
 - **El archivo gana sobre las variables de entorno**, campo por campo; env completa lo que
   el archivo no dice. El server loguea de dónde salió cada valor (`effective config resolved`).
 - Las integraciones de cada workspace **no** van acá: van en el panel (ver abajo).
+- Cómo repartir una empresa con varios equipos en workspaces, roles y groups, con un ejemplo
+  completo para este camino y para el panel: [docs/runbook-organizacion.md](docs/runbook-organizacion.md).
 
 Referencia completa y comentada: [sdlc.config.example.yaml](sdlc.config.example.yaml).
 
