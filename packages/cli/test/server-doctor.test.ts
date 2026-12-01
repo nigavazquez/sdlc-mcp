@@ -230,7 +230,7 @@ describe('sdlc server doctor: sdlc.config.yaml (H6, #138)', () => {
 
   it('con YAML informa cuántos workspaces declara', async () => {
     instance();
-    writeFileSync(join(dir(), 'sdlc.config.yaml'), YAML, { mode: 0o600 });
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), YAML, { mode: 0o644 });
     writeFileSync(join(dir(), 'compose.yml'), renderCompose('nigav', { config: true }), { mode: 0o600 });
     const r = await runServerDoctor(deps(healthy()));
     expect(r.exitCode, out()).toBe(0);
@@ -241,28 +241,37 @@ describe('sdlc server doctor: sdlc.config.yaml (H6, #138)', () => {
 
   it('con un workspace dice "1 workspace"', async () => {
     instance();
-    writeFileSync(join(dir(), 'sdlc.config.yaml'), 'workspaces:\n  - id: a\n    name: A\n', { mode: 0o600 });
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), 'workspaces:\n  - id: a\n    name: A\n', { mode: 0o644 });
     writeFileSync(join(dir(), 'compose.yml'), renderCompose('nigav', { config: true }), { mode: 0o600 });
     expect(find(await runServerDoctor(deps(healthy()))).detail).toMatch(/declara 1 workspace$/);
   });
 
   it('YAML inválido es falla; YAML sin montar en el compose es advertencia; permisos de más, falla', async () => {
     instance();
-    writeFileSync(join(dir(), 'sdlc.config.yaml'), 'foo: 1\n', { mode: 0o600 });
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), 'foo: 1\n', { mode: 0o644 });
     writeFileSync(join(dir(), 'compose.yml'), renderCompose('nigav', { config: true }), { mode: 0o600 });
     let r = await runServerDoctor(deps(healthy()));
     expect(find(r).status).toBe('fail');
     expect(r.exitCode).toBe(EXIT_DOCTOR_FAILED);
 
-    writeFileSync(join(dir(), 'sdlc.config.yaml'), YAML, { mode: 0o600 });
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), YAML, { mode: 0o644 });
     writeFileSync(join(dir(), 'compose.yml'), 'name: sdlc-nigav\n', { mode: 0o600 });
     r = await runServerDoctor(deps(healthy()));
     expect(find(r).status).toBe('warn');
     expect(find(r).detail).toContain('no está montado');
     expect(r.exitCode).toBe(0);
 
+    // 0644 es el modo correcto: el contenedor (uid 1000) tiene que poder leerlo.
     chmodSync(join(dir(), 'sdlc.config.yaml'), 0o644);
     r = await runServerDoctor(deps(healthy()));
-    expect(r.results.find((x) => x.name === 'permisos')!.status).toBe('fail');
+    expect(r.results.find((x) => x.name === 'permisos')!.status).toBe('ok');
+
+    // 0600 (instancias de antes del arreglo) falla y dice cómo arreglarlo.
+    chmodSync(join(dir(), 'sdlc.config.yaml'), 0o600);
+    r = await runServerDoctor(deps(healthy()));
+    const p = r.results.find((x) => x.name === 'permisos')!;
+    expect(p.status).toBe('fail');
+    expect(p.detail).toContain('sdlc.config.yaml 0600 (esperado 0644');
+    expect(p.detail).toContain('chmod 644');
   });
 });

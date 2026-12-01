@@ -5,6 +5,7 @@ import { lineDiff } from '../init/diff.js';
 import { applyEnvUpdates, driveStep, githubStep, googleStep } from './credentials.js';
 import {
   CONFIG_FILE,
+  CONFIG_FILE_MODE,
   DEFAULT_IMAGE,
   DIAGRAMS_IMAGE,
   NAME_RE,
@@ -215,7 +216,7 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
   log('');
   log(`Se crea ${dir} (0700) con:`);
   for (const f of files) {
-    log(`\n--- ${f.file} (nuevo, 0600)`);
+    log(`\n--- ${f.file} (nuevo, ${f.file === CONFIG_FILE ? '0644' : '0600'})`);
     for (const line of lineDiff(undefined, f.shown)) log(line);
   }
   log('');
@@ -228,8 +229,9 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
   chmodSync(dir, 0o700);
   for (const f of files) {
     const path = join(dir, f.file);
-    writeFileSync(path, f.content, { mode: 0o600 });
-    chmodSync(path, 0o600);
+    const fileMode = f.file === CONFIG_FILE ? CONFIG_FILE_MODE : 0o600;
+    writeFileSync(path, f.content, { mode: fileMode });
+    chmodSync(path, fileMode);
   }
   log(`✓ Archivos escritos en ${dir}`);
 

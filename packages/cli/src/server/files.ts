@@ -18,6 +18,11 @@ export const SECRET_KEYS = [
 
 /** El YAML opcional de estructura (workspaces, grupos) que la instancia monta en el server. */
 export const CONFIG_FILE = 'sdlc.config.yaml';
+/**
+ * 0644 y no 0600: el contenedor lo lee como `node` (uid 1000), y en un host Linux eso no es quien
+ * corrió `init`. No tiene secretos (sólo referencias `aws-sm://…`) y la carpeta de la instancia es 0700.
+ */
+export const CONFIG_FILE_MODE = 0o644;
 const CONFIG_MAX_BYTES = 256 * 1024;
 const CONFIG_KEYS = ['tenantId', 'labels', 'adminEmails', 'auth', 'groups', 'workspaces'];
 
