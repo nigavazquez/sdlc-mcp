@@ -74,6 +74,11 @@ sólo querés usarlo, es más corto el [camino B](#b-instancia-propia-con-el-cli
 Server + Postgres con `infra/compose.yml`, una imagen buildeada del repo y la config en
 archivos que no se versionan.
 
+> **Sin el override de https, este camino es sólo para tu máquina.** Fuera de `localhost`
+> Google rechaza el login sin https, el server queda publicado en todas las interfaces y
+> nada vuelve solo después de reiniciar el host. En un servidor, seguí además
+> [En un servidor con dominio: https](#en-un-servidor-con-dominio-https).
+
 **1. Configuración**
 
 ```bash
@@ -115,6 +120,36 @@ dc --profile migrate run --rm migrate
 dc up -d
 curl -s localhost:3000/health          # → "store":"postgres"
 ```
+
+### En un servidor con dominio: https
+
+Hace falta un dominio cuyo DNS (registro A o AAAA) apunte al servidor y los puertos 80 y
+443 abiertos al mundo: Let's Encrypt valida por el 80. Agregá estas variables a
+`infra/.env.local`:
+
+```bash
+PUBLIC_URL=https://sdlc.example.com
+SDLC_DOMAIN=sdlc.example.com          # el host de PUBLIC_URL
+SDLC_TLS_EMAIL=infra@example.com      # contacto de Let's Encrypt
+SDLC_PORT=127.0.0.1:3000              # el server sólo en loopback; desde afuera se entra por Caddy
+```
+
+`SDLC_PORT` funciona así porque el compose publica `${SDLC_PORT}:3000`: con ese valor queda
+`127.0.0.1:3000:3000`. El redirect URI de Google pasa a ser `https://sdlc.example.com/oauth/callback`.
+
+Y usá los dos archivos en el atajo `dc`: `infra/compose.tls.yml` suma Caddy (que saca y
+renueva el certificado) y `restart: unless-stopped` en Postgres, server y diagramas, para que
+vuelvan solos después de reiniciar el host.
+
+```bash
+dc() { docker compose --env-file infra/.env.local -f infra/compose.yml -f infra/compose.tls.yml "$@"; }
+dc up -d
+curl -s https://sdlc.example.com/health    # → "store":"postgres"
+```
+
+Si falta `SDLC_DOMAIN` o `SDLC_TLS_EMAIL`, compose se niega a arrancar y dice cuál y en qué
+archivo. Si el certificado no sale, `dc logs caddy` dice por qué: casi siempre es el DNS que
+todavía no apunta al servidor o el puerto 80 cerrado.
 
 **Cada vez que edites `infra/.env.local` con el server andando, recrealo:**
 `dc up -d --force-recreate server`. Un `dc restart server` no relee el archivo y el cambio
