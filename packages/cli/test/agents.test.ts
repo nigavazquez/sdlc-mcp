@@ -15,7 +15,7 @@ import { writeServerCredential } from '../src/credentials.js';
 import { installCatalog, parseManifest, writeCurrent } from '../src/catalog/store.js';
 import { runDoctor } from '../src/doctor/doctor.js';
 import { readLease, writeLease } from '../src/gate/session-files.js';
-import { runInit, type InitFlags } from '../src/init/init.js';
+import { isUnattended, runInit, type InitFlags } from '../src/init/init.js';
 import { planInstall } from '../src/init/plan.js';
 import { planUninstall, runUninstall } from '../src/uninstall/uninstall.js';
 import { SAMPLE_FILES, snapshotOf } from './helpers/catalog-server.js';
@@ -160,6 +160,72 @@ describe('sdlc init: subagentes', () => {
   });
 });
 
+describe('sdlc init: ids y avisos (#200)', () => {
+  // El id del manifest va aparte de la ruta del archivo: un catálogo puede traer cualquiera.
+  const installBadId = (badId: string) => {
+    const snap = snapshotOf(
+      { ...SAMPLE_FILES, 'agents/bad.md': agentMd('x'), 'agents/ok.md': agentMd('ok') },
+      '0.19.0',
+    );
+    snap.manifest.entries.find((e) => e.path === 'agents/bad.md')!.id = badId;
+    const manifest = parseManifest(snap.manifest)!;
+    installCatalog(home, manifest, snap.files, new Date());
+    writeCurrent(home, manifest.digest);
+  };
+
+  it.each(['../evil', 'a/b', 'Mayus'])('rechaza el id %s y no escribe nada', async (id) => {
+    installBadId(id);
+    await expect(init()).rejects.toThrow(/id de subagente inválido/);
+    expect(existsSync(join(repo, '.claude'))).toBe(false);
+    expect(existsSync(join(repo, 'evil.md'))).toBe(false);
+    await expect(init({ only: 'agents' })).rejects.toThrow(/id de subagente inválido/);
+    expect(existsSync(join(repo, '.claude'))).toBe(false);
+  });
+
+  it('--only agents pide confirmación sin --yes y con --yes no', async () => {
+    expect(isUnattended({ only: 'agents' })).toBe(false);
+    expect(isUnattended({ only: 'agents', yes: true })).toBe(true);
+    const run = async (yes: boolean) => {
+      const asked: string[] = [];
+      const res = await runInit({
+        cwd: repo,
+        prompter: {
+          ask: async () => '',
+          confirm: async (q) => {
+            asked.push(q);
+            return false;
+          },
+        },
+        log: () => {},
+        gateSource: '//',
+        login: async () => {},
+        listWorkspaces: async () => ['demo'],
+        flags: { only: 'agents', ...(yes ? { yes: true } : {}) },
+        env: { XDG_CONFIG_HOME: xdg },
+        home,
+      });
+      return { res, asked };
+    };
+    const sin = await run(false);
+    expect(sin.asked).toHaveLength(1);
+    expect(sin.res.applied).toBe(false);
+    expect(existsSync(agentFile('sdlc-explorer'))).toBe(false);
+    const con = await run(true);
+    expect(con.asked).toHaveLength(0);
+    expect(existsSync(agentFile('sdlc-explorer'))).toBe(true);
+  });
+
+  it('sin catálogo local avisa y no dice que está al día', async () => {
+    const empty = join(home, 'vacio');
+    mkdirSync(empty);
+    const { res, lines } = await init({ only: 'agents' }, empty);
+    const text = lines.join('\n');
+    expect(text).toMatch(/Sin catálogo local/);
+    expect(text).not.toMatch(/al día/);
+    expect(res.written).toEqual([]);
+  });
+});
+
 describe('sdlc uninstall: subagentes', () => {
   async function withOwn() {
     await init();
@@ -209,6 +275,16 @@ describe('sdlc doctor: subagentes', () => {
     expect(check.detail).toMatch(/faltan: sdlc-explorer/);
     expect(check.detail).toMatch(/desactualizados: sdlc-story-dev/);
     expect(text).toMatch(/! subagentes/);
+  });
+
+  it('un archivo propio con el mismo id se informa como propio, no desactualizado', async () => {
+    await init();
+    writeFileSync(agentFile('sdlc-explorer'), '---\nname: mio\n---\npropio\n');
+    const { out } = await doctor();
+    const check = out.checks.find((c) => c.name === 'subagentes')!;
+    expect(check.ok).toBe(true);
+    expect(check.detail).toMatch(/propio, no gestionado: sdlc-explorer/);
+    expect(check.detail).not.toMatch(/desactualizados/);
   });
 
   it('avisa si Claude Code es menor que la mínima, y no si es igual o mayor', async () => {

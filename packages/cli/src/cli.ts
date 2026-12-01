@@ -7,7 +7,7 @@ import { runBypass } from './bypass/bypass.js';
 import { runDoctor } from './doctor/doctor.js';
 import { runUninstall } from './uninstall/uninstall.js';
 import { runCatalogCommand } from './catalog/command.js';
-import { DEFAULT_SERVER, runInit, type Prompter } from './init/init.js';
+import { DEFAULT_SERVER, isUnattended, runInit, type Prompter } from './init/init.js';
 import { terminalPrompter } from './init/prompter.js';
 import { listWorkspaces } from './init/whoami.js';
 import { login } from './login.js';
@@ -157,8 +157,7 @@ export async function main(argv: string[]): Promise<number> {
       process.stderr.write('--only acepta sólo "agents" en init\n');
       return 2;
     }
-    const unattended =
-      flags.only === 'agents' || (flags.server && flags.workspace && flags.exclude && flags.yes);
+    const unattended = isUnattended(flags);
     const result = await runInit({
       cwd: process.cwd(),
       prompter: unattended ? noPrompts : terminalPrompter(),
