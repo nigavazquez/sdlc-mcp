@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, statSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, statSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { resolveLatestVersion, runServerInit, type Docker, type ServerInitDeps, type ServerPrompter } from '../src/server/init.js';
-import { composeVersionOk, latestSemver, localPort, maskEnv, renderCompose } from '../src/server/files.js';
+import { composeVersionOk, inspectConfigYaml, latestSemver, localPort, maskEnv, renderCompose } from '../src/server/files.js';
 
 /**
  * Historia C3 (#78): `sdlc server init` en local. Seam: `runServerInit` con Docker,
@@ -242,5 +242,122 @@ describe('archivos y versión', () => {
     expect(await resolveLatestVersion(f)).toBe('0.0.10');
     expect(calls[0]).toBe('https://ghcr.io/token?scope=repository:nigavazquez/sdlc-mcp:pull');
     expect(latestSemver([])).toBeUndefined();
+  });
+});
+
+const YAML_OK = `tenantId: acme
+adminEmails: [admin@example.com]
+auth:
+  allowedEmailDomains:
+    - example.com
+workspaces:
+  - id: web
+    name: Web
+  - id: api
+    name: API
+`;
+
+describe('sdlc server init --config (H6, #138)', () => {
+  const cfgPath = () => join(home, 'sdlc.config.yaml');
+  const instDir = () => join(home, '.sdlc', 'servers', 'nigav');
+
+  it('sin --config el compose es idéntico al de antes de H6 (regresión por texto)', () => {
+    const before = readFileSync(join(import.meta.dirname, 'fixtures', 'compose-sin-config.yml'), 'utf8');
+    expect(renderCompose('nigav')).toBe(before);
+    expect(renderCompose('nigav', {})).toBe(before);
+    expect(renderCompose('nigav', { config: false })).toBe(before);
+  });
+
+  it('con config el compose suma el volumen read-only y SDLC_CONFIG sólo al servicio server', () => {
+    const c = renderCompose('nigav', { config: true });
+    const server = c.slice(c.indexOf('  server:'), c.indexOf('  diagrams:'));
+    expect(server).toContain('SDLC_CONFIG: /app/sdlc.config.yaml');
+    expect(server).toContain('      - ./sdlc.config.yaml:/app/sdlc.config.yaml:ro');
+    expect(c.match(/sdlc\.config\.yaml/g)).toHaveLength(3);
+    // Fuera de esas líneas, es el mismo compose.
+    const stripped = c
+      .replace('      SDLC_CONFIG: /app/sdlc.config.yaml\n', '')
+      .replace('    volumes:\n      - ./sdlc.config.yaml:/app/sdlc.config.yaml:ro\n', '');
+    expect(stripped).toBe(renderCompose('nigav'));
+  });
+
+  it('copia el YAML a la instancia con 0600, monta el compose y lo muestra en el diff', async () => {
+    writeFileSync(cfgPath(), YAML_OK);
+    const code = await runServerInit(deps({ flags: { ...deps().flags, config: cfgPath() } }));
+    expect(code, lines.join('\n')).toBe(0);
+    expect(readFileSync(join(instDir(), 'sdlc.config.yaml'), 'utf8')).toBe(YAML_OK);
+    expect(mode(join(instDir(), 'sdlc.config.yaml'))).toBe('600');
+    const compose = readFileSync(join(instDir(), 'compose.yml'), 'utf8');
+    expect(compose).toBe(renderCompose('nigav', { config: true }));
+    expect(lines.join('\n')).toContain('--- sdlc.config.yaml (nuevo, 0600)');
+    expect(lines.join('\n')).toContain('2 workspaces');
+  });
+
+  it('en modo interactivo pregunta por el YAML; Enter lo saltea y una ruta lo usa', async () => {
+    const p1 = prompter({ 'Google client id': 'cid', 'Google client secret': GOOGLE_SECRET });
+    expect(await runServerInit(deps({ prompter: p1 }))).toBe(0);
+    expect(p1.asked.some((q) => q.includes('sdlc.config.yaml'))).toBe(true);
+    expect(existsSync(join(instDir(), 'sdlc.config.yaml'))).toBe(false);
+
+    home = mkdtempSync(join(tmpdir(), 'sdlc-server-init-'));
+    writeFileSync(cfgPath(), YAML_OK);
+    const q = 'Ruta a un sdlc.config.yaml (Enter para no usar uno)';
+    const p2 = prompter({ [q]: cfgPath(), 'Google client id': 'cid', 'Google client secret': GOOGLE_SECRET });
+    expect(await runServerInit(deps({ prompter: p2 }))).toBe(0);
+    expect(existsSync(join(instDir(), 'sdlc.config.yaml'))).toBe(true);
+  });
+
+  it('con --yes no pregunta por el YAML', async () => {
+    const p = prompter({});
+    expect(await runServerInit(deps({ prompter: p, flags: { ...deps().flags, yes: true } }))).toBe(0);
+    expect(p.asked.some((q) => q.includes('sdlc.config.yaml'))).toBe(false);
+  });
+
+  it('se niega si el YAML no existe, es un directorio o es inválido, sin escribir nada ni tocar docker', async () => {
+    const docker = new FakeDocker();
+    const run = (path: string) => runServerInit(deps({ docker, flags: { ...deps().flags, config: path } }));
+    expect(await run(join(home, 'no-existe.yaml'))).toBe(1);
+    expect(lines.join('\n')).toContain('No encontré');
+    expect(await run(home)).toBe(1);
+    writeFileSync(cfgPath(), 'workspaces:\n  - id: web\n');
+    expect(await run(cfgPath())).toBe(1);
+    expect(lines.join('\n')).toContain('name');
+    writeFileSync(cfgPath(), 'workspces:\n  - id: a\n    name: A\n');
+    expect(await run(cfgPath())).toBe(1);
+    expect(lines.join('\n')).toContain('workspces');
+    expect(existsSync(instDir())).toBe(false);
+    expect(docker.calls).toEqual([]);
+  });
+
+  it('el YAML de la instancia no se pisa: si la instancia ya existe, init no toca nada', async () => {
+    mkdirSync(instDir(), { recursive: true });
+    writeFileSync(join(instDir(), 'sdlc.config.yaml'), 'workspaces: []\n');
+    writeFileSync(cfgPath(), YAML_OK);
+    expect(await runServerInit(deps({ flags: { ...deps().flags, config: cfgPath() } }))).toBe(1);
+    expect(readFileSync(join(instDir(), 'sdlc.config.yaml'), 'utf8')).toBe('workspaces: []\n');
+  });
+});
+
+describe('inspectConfigYaml', () => {
+  it('cuenta los workspaces en estilo bloque y en flow', () => {
+    expect(inspectConfigYaml(YAML_OK)).toEqual({ ok: true, workspaces: 2 });
+    expect(inspectConfigYaml('workspaces: []\ngroups: []\n')).toEqual({ ok: true, workspaces: 0 });
+    expect(inspectConfigYaml('workspaces: [{id: a, name: A}, {id: b, name: B}]\n')).toEqual({ ok: true, workspaces: 2 });
+    expect(inspectConfigYaml('# comentario\n---\ntenantId: acme\n')).toEqual({ ok: true, workspaces: 0 });
+  });
+  it('rechaza vacío, tabs, claves desconocidas o repetidas y workspaces sin id o name', () => {
+    const err = (t: string) => {
+      const r = inspectConfigYaml(t);
+      return r.ok ? '' : r.error;
+    };
+    expect(err('')).toContain('vacío');
+    expect(err('# nada\n')).toContain('vacío');
+    expect(err('workspaces:\n\t- id: a\n')).toContain('tab');
+    expect(err('hola\n')).toContain('línea 1');
+    expect(err('foo: 1\n')).toContain('foo');
+    expect(err('tenantId: a\ntenantId: b\n')).toContain('repetida');
+    expect(err('workspaces: uno\n')).toContain('lista');
+    expect(err('workspaces:\n  - id: a\n')).toContain('name');
+    expect(err('workspaces:\n  - name: A\n')).toContain('id');
   });
 });

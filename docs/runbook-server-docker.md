@@ -21,6 +21,7 @@ Para las credenciales externas (Google, Drive, GitHub), ver [runbook-credenciale
 ├── .env                         0600  secretos, PUBLIC_URL, versión de la imagen
 ├── state.json                   0600  versión actual y anterior, backups, historial
 ├── Caddyfile                    0600  sólo con https
+├── sdlc.config.yaml             0600  sólo con --config; se monta en el server (solo lectura)
 └── backups/                     0700  {fecha}-{versión}.sql.gz (0600), los últimos 5
 ```
 
@@ -63,6 +64,18 @@ npx @nigav/sdlc server init --name N --public-url URL --admin a@x.com --version 
 
 `--yes` saltea las credenciales: se cargan después con `sdlc server credentials`.
 
+### Con workspaces desde un YAML (`--config`)
+
+```
+npx @nigav/sdlc server init --name N --public-url URL --admin a@x.com --config ./sdlc.config.yaml
+```
+
+En modo interactivo, `init` pregunta la ruta (Enter para no usar uno). Antes de crear nada valida el archivo (existe, claves conocidas, cada workspace con `id` y `name`) y se niega con el motivo si no sirve. Lo copia a la instancia con permisos 0600, y el compose monta `./sdlc.config.yaml:/app/sdlc.config.yaml:ro` en el servicio `server` con `SDLC_CONFIG=/app/sdlc.config.yaml`: el server crea los workspaces, grupos y dominios permitidos al arrancar, sin pasos manuales. Sin `--config` el compose es el mismo de siempre.
+
+- La copia de la instancia es la que manda: para cambiarla, editá `~/.sdlc/servers/{n}/sdlc.config.yaml` y corré `docker compose -p sdlc-{n} restart server` (se lee al arrancar).
+- El server corre como el usuario `node` (uid 1000) y el archivo es 0600 del usuario que corrió `init`. En Docker Desktop (macOS) alcanza; en un host Linux con otro uid el server no puede leerlo: ahí el usuario que corre `init` tendría que ser el uid 1000.
+- Las instancias creadas antes de esta opción no lo tienen montado: `doctor` avisa si hay un YAML sin montar.
+
 ### Baseline
 
 El 2026-11-29 se midió en Docker Desktop sobre macOS, sin imágenes en local: **51 s** desde `init` hasta healthy, sin contar las credenciales.
@@ -94,6 +107,7 @@ No cambia nada. Tarda menos de 10 s. Sale con 0 si está todo bien (las adverten
 | configuración | falta el login. Sin doc store o sin PRs es solo una advertencia | `sdlc server credentials google`; integraciones en el panel |
 | https | la URL es pública y no es https | recrear la instancia con `https://` |
 | permisos | el directorio no es 0700 o los archivos no son 0600 | el `chmod` que imprime el chequeo |
+| sdlc.config.yaml | el YAML de la instancia es inválido (falla). Informa si hay uno y cuántos workspaces declara; advertencia si está sin montar en `compose.yml` | corregir el archivo y `restart server` |
 | backups | advertencia: no hay backups o el último tiene más de 30 días | `sdlc server upgrade` hace uno |
 
 El doctor también imprime el comando para verificar la procedencia de la imagen:
@@ -113,6 +127,8 @@ npx @nigav/sdlc server upgrade 0.0.3 --name nigav     # sin versión: la última
 3. Cambia la versión en el `.env` y aplica las migraciones con la imagen nueva. Si fallan, el `.env` vuelve a la versión anterior y el server no se toca.
 4. Recrea `server` y `diagrams` y espera hasta 90 s a que respondan healthy con la versión nueva.
 5. Si no llegan, ofrece el rollback en el momento y sale con **3**.
+
+`upgrade` y `rollback` nunca regeneran `compose.yml`: sólo cambian las imágenes del `.env`. Por eso el montaje del `sdlc.config.yaml` y el YAML de la instancia se conservan.
 
 Medido entre 0.0.1 y 0.0.2: 51 s con el pull y unos 5 s con las imágenes ya bajadas.
 
