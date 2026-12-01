@@ -18,7 +18,7 @@ import {
 } from './oauth/index.js';
 import { buildToolRegistry } from './mcp/tools/index.js';
 import { describeTools } from './mcp/server.js';
-import { catalogRefSourceFrom, InMemoryCatalogClaims, verbosePolicyFrom } from './mcp/shape/index.js';
+import { catalogRefSourceFrom, createCatalogClaims, verbosePolicyFrom } from './mcp/shape/index.js';
 import { createFlowStore } from './state/index.js';
 import { createSecretResolver } from './secrets/index.js';
 import { createIntegrationConfigStore } from './integrations/index.js';
@@ -187,6 +187,7 @@ async function main() {
     await storeHandle.close();
     await integrationConfig.close();
     await gateStoreHandle.close();
+    await catalogClaimsHandle.close();
     await adminStoreHandle.close();
     await directoryHandle.close();
     await oauthStoreHandle.close();
@@ -273,8 +274,10 @@ async function main() {
   }));
 
   // Catálogo declarado por sesión (historia #131): lo escribe `PUT /catalog/claim` y lo
-  // lee el borde MCP. En memoria: perderlo sólo cuesta tokens.
-  const catalogClaims = new InMemoryCatalogClaims();
+  // lee el borde MCP. Caché en memoria; con DATABASE_URL también persiste (historia #191).
+  const catalogClaimsHandle = createCatalogClaims({ databaseUrl: config.databaseUrl, logger: app.log });
+  await catalogClaimsHandle.load();
+  const catalogClaims = catalogClaimsHandle.claims;
 
   // El transport MCP de verdad: lo que un cliente estándar usa (Claude Code, Desktop).
   registerMcpTransport(app, {
