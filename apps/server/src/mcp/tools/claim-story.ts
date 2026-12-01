@@ -36,7 +36,7 @@ export function makeClaimStoryTool(
   return {
     name: 'claim_story',
     description:
-      'Marks a story as claimed by the given developer. Idempotent if the same developer re-claims. Transitions the external work item to Active and emits story.claimed.',
+      'Marks a story as claimed by the given developer. Idempotent if the same developer re-claims while the story is claimed, in_progress or blocked: returns the bundle with idempotent=true and a fresh gate_lease, without changing the status or emitting story.claimed (use it to recover the lease in a new session; for blocked, the next step is report_progress in_progress). Other developers, and stories in in_review, qa_passed or merged, are rejected. Otherwise transitions the external work item to Active and emits story.claimed.',
     inputSchema: ClaimStoryInput,
     handler: async (input: ClaimStoryInput, ctx: TenantCtx) => {
       const resolved = await resolveStoryForCtx(store, ctx, input.story_id);
@@ -85,7 +85,11 @@ export function makeClaimStoryTool(
       }
 
       const buildBundle = async (s: typeof story) => {
-        const promptBundle = await catalog.getRolePrompt('developer', 'implement', scenarioForStory(flow, s));
+        const promptBundle = await catalog.getRolePrompt(
+          'developer',
+          'implement',
+          scenarioForStory(flow, s),
+        );
         return {
           story: s,
           rfc_ref: flow.rfc_ref ?? null,
@@ -112,11 +116,22 @@ export function makeClaimStoryTool(
             }
           : {};
 
-      if (story.status === 'claimed' && story.assignee === input.developer_id) {
+      // Re-claim del mismo assignee: sólo reemite el lease (sesión nueva, lease vencido o
+      // revocado). No toca el estado ni emite `story.claimed`. in_review/qa_passed/merged
+      // quedan afuera a propósito: ahí la story ya no es del developer.
+      if (
+        (story.status === 'claimed' ||
+          story.status === 'in_progress' ||
+          story.status === 'blocked') &&
+        story.assignee === input.developer_id
+      ) {
         return {
           ok: true,
           data: { ...(await buildBundle(story)), idempotent: true, ...(await gateLease(story)) },
-          next_actions: ['report_progress({status:"in_progress"})'],
+          next_actions:
+            story.status === 'in_progress'
+              ? ['report_progress({status:"in_review", pr_url})']
+              : ['report_progress({status:"in_progress"})'],
         };
       }
       if (story.status !== 'created') {
