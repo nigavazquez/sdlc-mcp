@@ -6,20 +6,24 @@ Qué es y para qué sirve: [README.md](README.md). Esta guía es sólo cómo pon
 
 | | Para qué | ¿Obligatorio? |
 |---|---|---|
-| Node 20+ y pnpm 9+ | Buildear y correr el server | Sí |
-| Docker | Postgres y la instancia propia (caminos B y C) | Para uso real |
+| Node 20+ (y pnpm 9+ sólo para los caminos A y C) | Correr el CLI, o buildear y correr el server desde el repo | Sí |
+| Docker | Postgres y la instancia propia (caminos B, C y D) | Para uso real |
 | Un proveedor OIDC (Google, Entra ID, Okta, Auth0, Keycloak…) | Login al panel y de los clientes MCP | Para uso real |
 | Cuenta en tu backlog, tu repo de PRs y tu doc store | Que el server escriba historias, comentarios en PRs y documentos | Para cerrar el ciclo |
 | Claude Code (u otro cliente MCP) | El agente que trabaja en cada fase | Sí, para usarlo |
 
 ## Elegí tu camino
 
-| Camino | Para qué | Tiempo |
-|---|---|---|
-| [A. Probar](#a-probar-sin-configurar-nada) | Ver un flow andar, sin base ni login | 5 min |
-| [B. Instancia propia con Docker](#b-instancia-propia-con-docker) | Usarlo de verdad en tu máquina o un servidor | 30 min |
-| [C. Producción en AWS](#c-producción-en-aws) | Un deploy compartido con TLS y secretos administrados | 1-2 h |
-| [D. Habilitar un repo](#d-habilitar-un-repo-con-el-cli) | Hacer obligatorio el ciclo en un repo, con el gate | 10 min |
+| Camino | Para qué |
+|---|---|
+| [A. Probar](#a-probar-sin-configurar-nada) | Ver un flow andar, sin base ni login |
+| **[B. Instancia propia con el CLI (recomendado)](#b-instancia-propia-con-el-cli-recomendado)** | En tu máquina o en un servidor con dominio, con imágenes publicadas y credenciales guiadas |
+| [C. Instancia desde el repo](#c-instancia-propia-desde-el-repo) | Buildear desde el código: para desarrollar sdlc-mcp o correr cambios que no se publicaron |
+| [D. Producción en AWS](#d-producción-en-aws) | Un deploy compartido con TLS y Secrets Manager |
+| [E. Habilitar un repo](#e-habilitar-un-repo-con-el-cli) | Hacer obligatorio el ciclo en un repo, con el gate |
+
+Si vas a poner en marcha la instancia de una empresa, empezá por **B**. Los caminos B, C y D
+crean el server; **E** conecta un repo a un server que ya anda.
 
 ## A. Probar sin configurar nada
 
@@ -37,7 +41,35 @@ El script levanta su propio server en el puerto 3030 si no hay nada escuchando a
 Este modo no cierra el ciclo: sin base no hay integraciones, así que QA y review se
 rechazan. Hasta dónde llega: [docs/CONNECTING_CLIENTS.md § A.0](docs/CONNECTING_CLIENTS.md#a0-hasta-dónde-llega-el-modo-local).
 
-## B. Instancia propia con Docker
+## B. Instancia propia con el CLI (recomendado)
+
+Para quien quiere usar sdlc-mcp, en su máquina o en un servidor con dominio, sin clonar el
+repo. El CLI genera la instancia (Postgres, server, diagramas y, con https, Caddy) con las
+imágenes publicadas en GHCR, aplica las migraciones y te guía por las credenciales.
+
+```bash
+# en tu máquina
+npx @nigav/sdlc server init --name mi-org --public-url http://localhost:3100
+
+# en un servidor con dominio
+npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
+```
+
+- Con `https://` suma Caddy y saca el certificado solo (Let's Encrypt): el DNS del dominio
+  tiene que apuntar al servidor y los puertos 80 y 443 estar abiertos al mundo.
+- Cada credencial se puede cargar después con `sdlc server credentials google|drive|github`.
+- La operación se hace con `sdlc server upgrade`, `sdlc server rollback` y
+  `sdlc server doctor`.
+- Este camino **no usa `sdlc.config.yaml`**: los admins van en `ADMIN_EMAILS` (`--admin`,
+  separados por coma) y los workspaces se crean en el panel (`/admin`).
+
+Paso a paso, flags y operación: [docs/runbook-server-docker.md](docs/runbook-server-docker.md).
+Cómo sacar las credenciales de Google, Drive y GitHub: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
+
+## C. Instancia propia desde el repo
+
+Para desarrollar sdlc-mcp o correr cambios que todavía no se publicaron como imagen. Si
+sólo querés usarlo, es más corto el [camino B](#b-instancia-propia-con-el-cli-recomendado).
 
 Server + Postgres con `infra/compose.yml`, una imagen buildeada del repo y la config en
 archivos que no se versionan.
@@ -181,12 +213,12 @@ Si trabajás para varios clientes, usá un workspace por proyecto y nunca compar
 ni carpeta de Drive entre clientes: el doc store no tiene destino por defecto justamente
 para que un workspace mal configurado falle en vez de publicar en el de otro.
 
-## C. Producción en AWS
+## D. Producción en AWS
 
 EC2 + docker compose + Caddy (TLS) + Secrets Manager, con Terraform en `infra/terraform/`:
 [docs/runbook-deploy-prod.md](docs/runbook-deploy-prod.md).
 
-## D. Habilitar un repo con el CLI
+## E. Habilitar un repo con el CLI
 
 En la raíz del repo, con el server ya andando:
 
