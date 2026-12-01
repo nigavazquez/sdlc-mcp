@@ -1,10 +1,10 @@
 ---
 id: roles.product-manager.phases.acceptance-review
-version: 0.2.0
+version: 0.3.0
 role: product-manager
 phase: acceptance-review
 model_hint: sonnet
-inputs: [backlog_draft]
+inputs: [backlog_doc]
 outputs: [acceptance_criteria_approved]
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el
 # registry test/catalog-tool-calls.test.ts.
@@ -19,7 +19,7 @@ El PMO armó el backlog (épica, historias y sus criterios de aceptación en bor
 
 Procedimiento:
 
-1. Llamá a `get_flow_state`. Esperás `status=rfc_ready` y `pending_approval = {artifact: "acceptance_criteria", owner_role: "product-manager"}`. El documento **Backlog** está en la carpeta del flow en el doc store, con `Estado: Draft`.
+1. Llamá a `get_flow_state`. Esperás `status=rfc_ready` y `pending_approval = {artifact: "acceptance_criteria", owner_role: "product-manager"}`. El documento **Backlog** está en la carpeta del flow en el doc store, con `Estado: Draft`; ahí está el borrador completo (en `get_flow_state` compacto `backlog_draft` llega resumido; el completo también sale con `get_flow_state({flow_id, verbose:true})`).
 2. Leé el Backlog con la persona del rol product-manager. Por cada historia, verificá que sus criterios:
    - Sean verificables por QA: un resultado observable, no "funciona bien".
    - Cubran el comportamiento que importa del PRD (los REQ y las métricas), no detalles de implementación.

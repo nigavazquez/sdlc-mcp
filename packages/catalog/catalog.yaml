@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.20.0
+catalog_version: 0.21.0
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.20.0
-  digest: sha256:4fdce3586cfb6e2093f39591ab274c1e401d6e934ac735c0622153500018f85d
+  sealed_version: 0.21.0
+  digest: sha256:ef8d1e1502b309e7740b069cebd81bc2bbf61a28f837cb1a240f86645aaa38ef
 
 roles:
   product-manager:
@@ -15,14 +15,14 @@ roles:
     phases:
       prd-discovery:
         path: roles/product-manager/phases/prd-discovery.md
-        version: 0.4.0
+        version: 0.5.0
         skills:
           - skill-grilling
           - skill-catalogo-local
         templates: []
       prd-draft:
         path: roles/product-manager/phases/prd-draft.md
-        version: 0.2.0
+        version: 0.3.0
         skills:
           - skill-prd-template
           - skill-approval-link
@@ -31,14 +31,14 @@ roles:
           - prd-template
       prd-validate:
         path: roles/product-manager/phases/prd-validate.md
-        version: 0.3.0
+        version: 0.4.0
         skills:
           - skill-approval-link
           - skill-catalogo-local
         templates: []
       acceptance-review:
         path: roles/product-manager/phases/acceptance-review.md
-        version: 0.2.0
+        version: 0.3.0
         skills:
           - skill-approval-link
           - skill-catalogo-local
@@ -50,7 +50,7 @@ roles:
     phases:
       rfc-draft:
         path: roles/tech-lead/phases/rfc-draft.md
-        version: 0.4.0
+        version: 0.5.0
         skills:
           - skill-rfc-template
           - skill-approval-link
@@ -59,7 +59,7 @@ roles:
           - rfc-template
       rfc-validate:
         path: roles/tech-lead/phases/rfc-validate.md
-        version: 0.3.0
+        version: 0.4.0
         skills:
           - skill-approval-link
           - skill-catalogo-local
@@ -71,7 +71,7 @@ roles:
     phases:
       shaping:
         path: roles/pmo/phases/shaping.md
-        version: 0.4.0
+        version: 0.5.0
         skills:
           - skill-story-shaping
           - skill-approval-link
@@ -85,13 +85,13 @@ roles:
     phases:
       change-note:
         path: roles/developer/phases/change-note.md
-        version: 0.3.0
+        version: 0.4.0
         skills: [skill-repro-antes-del-fix, skill-catalogo-local]
         templates:
           - change-note-template
       implement:
         path: roles/developer/phases/implement.md
-        version: 0.4.0
+        version: 0.5.0
         skills:
           - skill-implementation-checklist
           - skill-catalogo-local
@@ -103,7 +103,7 @@ roles:
     phases:
       qa:
         path: roles/qa/phases/qa.md
-        version: 0.5.0
+        version: 0.6.0
         skills:
           - skill-qa-plan
           - skill-catalogo-local
@@ -116,7 +116,7 @@ roles:
     phases:
       review:
         path: roles/reviewer/phases/review.md
-        version: 0.5.0
+        version: 0.6.0
         skills:
           - skill-review-dos-ejes
           - skill-code-review-checklist
@@ -208,7 +208,7 @@ agents:
     summary: Subagente developer de una historia — claim en su worktree, implementación, commits, PR e in_review
   sdlc-story-qa:
     path: agents/sdlc-story-qa.md
-    version: 0.1.1
+    version: 0.1.2
     summary: Subagente de QA de una historia — plan desde los criterios, prueba del PR y submit_qa_results
   sdlc-story-review:
     path: agents/sdlc-story-review.md

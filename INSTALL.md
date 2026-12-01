@@ -405,6 +405,19 @@ en un servidor remoto: ver el runbook). Va en una línea, entre comillas simples
 `SECRET_GDRIVE_USER`. El server sólo ve lo que crea él (scope `drive.file`), así que
 `rootFolderId` es `root` o una carpeta creada por el server.
 
+**Documentos en el repo (`github-repo`).** Si querés los PRD, RFC y ADR versionados junto
+al código en vez de en Drive, configurá el doc store con `kind: github-repo`, `settings`
+`{ "owner": "...", "repo": "..." }` y un `secret_ref` con un token fine-grained con
+**Contents** en *Read and write* sobre ese repo (opcionales: `branch`, `basePath`,
+`apiBaseUrl` para GitHub Enterprise). Al hacer `submit_prd`, `submit_rfc` o `submit_adr`, el
+server commitea el markdown con la Contents API: **un commit por publish, directo a la rama**
+(`branch`, o la default del repo; si está protegida, apuntá `branch` a otra que exista). El
+archivo queda en `<basePath>/<grupo>/<workspace>/<flow>/prd.md` o `rfc.md` (los ADR en
+`.../adr/<archivo>.md`), con `basePath` por defecto `docs/sdlc`. Publicar de nuevo
+sobreescribe el mismo archivo. Por eso los agentes **no escriben copia local** del documento:
+el commit del server es la única copia, y `verify_artifact` la relee de la rama para detectar
+ediciones posteriores.
+
 **Aislamiento.** Cada workspace resuelve sus propios adapters con sus propios secretos.
 Si trabajás para varios clientes, usá un workspace por proyecto y nunca compartas token
 ni carpeta de Drive entre clientes: el doc store no tiene destino por defecto justamente

@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.prd-validate
-version: 0.3.0
+version: 0.4.0
 role: product-manager
 phase: prd-validate
 delegate:

@@ -1,6 +1,6 @@
 ---
 id: roles.tech-lead.phases.rfc-draft
-version: 0.4.0
+version: 0.5.0
 role: tech-lead
 phase: rfc-draft
 model_hint: opus
@@ -31,8 +31,8 @@ conditional_sections:
 # registry test/catalog-tool-calls.test.ts.
 next_actions:
   - 'generate_rfc_skeleton'
-  - 'submit_rfc'
   - 'validate_rfc'
+  - 'submit_rfc'
 ---
 
 # Fase: Redacción del RFC
@@ -73,10 +73,11 @@ Procedimiento:
 7. Identificá decisiones one-way. Para cada una, decidí si necesita un ADR separado o queda inline.
 8. La sección `rollback` es obligatoria y específica: pasos concretos, no "rollback del deploy".
 9. La sección `risks` debe listar al menos 3 riesgos técnicos con probabilidad/impacto y mitigación.
-10. Cuando termines, llama a `submit_rfc` con `flow_id`, el markdown y el path donde se commiteará en el repo. El server parsea tu frontmatter y persiste la clasificación en el flow. Si el workspace exige aprobación de fases, `submit_rfc` necesita el PRD aprobado y devuelve en `data.approval` el link para el `tech-lead`: mostralo como dice `skill-approval-link` y **no lo abras vos**.
-11. Llama a `validate_rfc`. Corregí issues hasta que pase. Errores comunes:
+10. Cuando termines, validá antes de enviar: llamá `validate_rfc({flow_id, rfc_markdown})` (dry-run, sin efectos) y corregí hasta que pase. Errores comunes:
     - "Missing YAML frontmatter" — agregá el bloque `---` al inicio.
     - "architecture_mode must be one of..." — usá uno de los 3 valores válidos.
     - "Integration points required when..." — completá la sub-sección.
+11. Con el RFC validado, llamá a `submit_rfc` con `flow_id`, el markdown y `repo_path`. El server vuelve a validar, parsea tu frontmatter y persiste la clasificación en el flow. Si el workspace exige aprobación de fases, `submit_rfc` necesita el PRD aprobado y devuelve en `data.approval` el link para el `tech-lead`: mostralo como dice `skill-approval-link` y **no lo abras vos**.
+12. **No escribas una copia local del RFC** (nada en `docs/rfc/` ni en otra carpeta del repo): la única fuente de verdad es el doc store del workspace. `repo_path` es sólo la referencia que guarda el flow. Si el workspace usa `github-repo`, el server mismo commitea el documento en el repo.
 
 No avances a shaping. Eso lo hace el PMO en una sesión separada con la tool `propose_breakdown`.

@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.prd-draft
-version: 0.2.0
+version: 0.3.0
 role: product-manager
 phase: prd-draft
 model_hint: sonnet
@@ -40,7 +40,8 @@ Procedimiento:
 6. Cuando termines, llamá a la tool `submit_prd` con `flow_id` y el markdown completo.
 7. Si la respuesta de `submit_prd` trae `data.approval`, el workspace exige aprobación: mostrale el link a la persona como dice `skill-approval-link` y **no lo abras vos**.
 8. Después de `submit_prd`, llamá a `validate_prd`. Si retorna issues `error`, corregí y reenviá; si retorna `warning`, proponé mejoras al usuario.
-8. **Gate APROBADO**: presentá el draft validado al usuario y preguntá:
+9. **No escribas una copia local del PRD** (nada en `docs/prd/` ni en otra carpeta del repo): la única fuente de verdad es el doc store del workspace. Si el workspace usa `github-repo`, el server mismo commitea el documento en el repo.
+10. **Gate APROBADO**: presentá el draft validado al usuario y preguntá:
    > ¿Deseás ajustar algo o escribís **APROBADO** para finalizar el PRD?
    No cierres la fase sin esa confirmación.
 

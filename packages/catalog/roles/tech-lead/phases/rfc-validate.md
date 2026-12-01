@@ -1,6 +1,6 @@
 ---
 id: roles.tech-lead.phases.rfc-validate
-version: 0.3.0
+version: 0.4.0
 role: tech-lead
 phase: rfc-validate
 delegate:
