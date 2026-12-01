@@ -8,7 +8,7 @@
 //   POST /render   body: texto mermaid (máx. 100 KB)  →  200 image/png | 422 | 413 | 504
 //   GET  /health   →  200 { ok: true }
 import { createServer } from 'node:http';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
@@ -28,29 +28,78 @@ let queue = Promise.resolve();
 const IDLE_MS = Number(process.env.BROWSER_IDLE_MS ?? 60000);
 let idleTimer;
 
-/** Un Chromium para todos los renders; si se cae o se cuelga, se relanza en el próximo. */
+/**
+ * Un Chromium para todos los renders; si se cae o se cuelga, se relanza en el próximo.
+ * `browserP` resuelve a `{ b, home }`: `home` es el HOME y perfil temporal de ese Chromium,
+ * que se borra cuando el Chromium termina (#174: antes quedaba un `chromium-*` en /tmp por
+ * cada relanzamiento, y /tmp es un tmpfs en memoria).
+ */
 let browserP = null;
 function browser() {
-  browserP ??= (async () => {
+  if (browserP) return browserP;
+  const p = (async () => {
     // HOME y perfil en el temporal: el contenedor es read-only.
     const home = await mkdtemp(join(tmpdir(), 'chromium-'));
-    const b = await puppeteer.launch({
-      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
-      userDataDir: join(home, 'profile'),
-      env: { ...process.env, HOME: home },
-      // Sin red: un diagrama no tiene por qué pedir nada afuera.
-      // Sin GPU: dibuja por software y no carga los drivers de mesa (la imagen no los trae).
-      args: ['--no-sandbox', '--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND'],
+    let b;
+    try {
+      b = await puppeteer.launch({
+        executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
+        userDataDir: join(home, 'profile'),
+        env: { ...process.env, HOME: home },
+        // Sin red: un diagrama no tiene por qué pedir nada afuera.
+        // Sin GPU: dibuja por software y no carga los drivers de mesa (la imagen no los trae).
+        args: ['--no-sandbox', '--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND'],
+      });
+    } catch (err) {
+      await removeHome(home);
+      throw err;
+    }
+    const entry = { b, home };
+    b.on('disconnected', () => {
+      // Sólo si sigue siendo el vigente: el disconnected de un Chromium que ya se cerró (por
+      // inactividad o timeout) puede llegar con otro lanzándose, y anularlo dejaría ese
+      // otro huérfano, abierto y sin que nadie lo cierre.
+      if (browserP === p) browserP = null;
+      void dispose(entry);
     });
-    b.on('disconnected', () => (browserP = null));
-    return b;
+    return entry;
   })();
-  browserP.catch(() => (browserP = null));
-  return browserP;
+  browserP = p;
+  p.catch(() => {
+    if (browserP === p) browserP = null;
+  });
+  return p;
+}
+
+function removeHome(home) {
+  return rm(home, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+}
+
+/**
+ * Termina el Chromium de `entry` y borra su perfil. Idempotente: lo llaman el cierre y el
+ * disconnected, y la segunda llamada espera a la primera. El perfil se borra después de que
+ * el proceso terminó, así no escribe en él mientras se borra.
+ */
+function dispose(entry) {
+  entry.disposing ??= (async () => {
+    const proc = entry.b.process();
+    const exited =
+      !proc || proc.exitCode !== null || proc.signalCode !== null
+        ? Promise.resolve()
+        : new Promise((resolve) => proc.once('exit', resolve));
+    let giveUp;
+    await Promise.race([entry.b.close().catch(() => {}), new Promise((r) => (giveUp = setTimeout(r, 5000)))]);
+    clearTimeout(giveUp);
+    // Si close no lo terminó (colgado, o se cortó la conexión con el proceso vivo), se mata.
+    if (proc && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    await exited;
+    await removeHome(entry.home);
+  })();
+  return entry.disposing;
 }
 
 async function draw(source) {
-  const page = await (await browser()).newPage();
+  const page = await (await browser()).b.newPage();
   try {
     await page.setViewport({ width: WIDTH_PX, height: 600, deviceScaleFactor: 1 });
     await page.setContent('<!doctype html><html><body style="background:white"><div id="container"></div></body></html>');
@@ -87,9 +136,9 @@ async function draw(source) {
 }
 
 function closeBrowser() {
-  const b = browserP;
+  const p = browserP;
   browserP = null;
-  return b?.then((x) => x.close()).catch(() => {});
+  return p?.then(dispose).catch(() => {});
 }
 
 async function render(source) {
@@ -142,6 +191,6 @@ const server = createServer(async (req, res) => {
 server.listen(PORT, '0.0.0.0', () => console.log(JSON.stringify({ evt: 'diagrams.listening', port: PORT })));
 process.on('SIGTERM', () => {
   clearTimeout(idleTimer);
-  closeBrowser();
-  server.close(() => process.exit(0));
+  // Espera a que Chromium termine y su perfil se borre antes de salir.
+  Promise.resolve(closeBrowser()).finally(() => server.close(() => process.exit(0)));
 });

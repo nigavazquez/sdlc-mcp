@@ -76,6 +76,16 @@ Para prenderlo después, en `~/.sdlc/servers/{nombre}/`:
 
 Para apagarlo, lo inverso, y `docker compose up -d --remove-orphans`.
 
+**Instancias creadas antes de #126** (diagramas opcionales): su `compose.yml` tiene el servicio `diagrams` sin `profiles: ["diagrams"]` y, en `server`, `DIAGRAMS_URL: http://diagrams:3100` fijo. Ahí tocar `.env` no alcanza: `diagrams` se levanta igual y el server le sigue pidiendo las imágenes. `upgrade` no regenera `compose.yml` (sólo cambia las imágenes en `.env`), así que para apagar diagramas en esas instancias hay que regenerarlo a mano, igualándolo con el que genera `init` hoy:
+
+1. En el servicio `diagrams`, agregá `profiles: ["diagrams"]` debajo de `image:`.
+2. En `server`, cambiá `DIAGRAMS_URL: http://diagrams:3100` por `DIAGRAMS_URL: ${DIAGRAMS_URL:-}` (vacío = sin renderer, el diagrama va como código).
+3. Seguí los pasos de apagado de arriba: sacá `diagrams` de `COMPOSE_PROFILES` y `DIAGRAMS_URL` de `.env`, `"diagrams": false` en `state.json` y `docker compose up -d --remove-orphans`.
+
+Para saber si una instancia es de antes: `grep -c 'profiles: \["diagrams"\]' ~/.sdlc/servers/{nombre}/compose.yml` devuelve `0`.
+
+El servicio cierra Chromium después de `BROWSER_IDLE_MS` (default 60 s) sin pedidos y lo relanza en el próximo. Cada Chromium usa un perfil temporal `/tmp/chromium-*` (tmpfs, en memoria) que se borra al cerrarlo (#174; antes quedaba uno por cada relanzamiento). Con el servicio sin pedidos por más de `BROWSER_IDLE_MS`, `docker exec <contenedor> ls /tmp` no tiene que mostrar ningún `chromium-*`; si muestra, es un bug.
+
 ### Con workspaces desde un YAML (`--config`)
 
 ```
