@@ -10,7 +10,7 @@ import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js
 import { buildToolRegistry } from '../src/mcp/tools/index.js';
 import { createOAuthBearerAuth } from '../src/auth/oauth-bearer.js';
 import { signJwt } from '../src/oauth/crypto.js';
-import { registerMcpTransport } from '../src/http/mcp-transport.js';
+import { ensureDestroySoon, registerMcpTransport } from '../src/http/mcp-transport.js';
 import { registerRateLimit, resolveRateLimitConfig } from '../src/http/rate-limit.js';
 
 /**
@@ -210,6 +210,17 @@ describe('POST /mcp — Streamable HTTP, stateless', () => {
     expect(msg.result.content[0].text).toMatch(/Input validation error/);
   });
 
+  // `@hono/node-server` arma un timer de 500 ms que llama `socket.destroySoon()` después de
+  // responder. El socket simulado de `inject` no lo tiene: sin el arreglo explota como
+  // unhandled error y vitest sale con 1 aunque todos los tests pasen (#198).
+  it('tolera el socket simulado de inject: sin destroySoon, el timer de drenaje no revienta', async () => {
+    const app = await makeApp();
+    const res = await rpc(app, 'tools/list', {}, bearer('ana@example.com'));
+    expect(res.statusCode).toBe(200);
+
+    await new Promise((r) => setTimeout(r, 700));
+  });
+
   // El transport escribe sobre la respuesta cruda: lo que otros hooks dejaron con
   // `reply.header` no llega solo, y el cliente perdía los x-ratelimit-* del borde.
   it('los headers que pusieron los hooks previos llegan a la respuesta del transport', async () => {
@@ -219,5 +230,26 @@ describe('POST /mcp — Streamable HTTP, stateless', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['x-ratelimit-limit']).toBe('240');
     expect(res.headers['x-ratelimit-remaining']).toBe('239');
+  });
+});
+
+describe('ensureDestroySoon', () => {
+  it('le da un destroySoon que delega en destroy a un socket que no lo tiene', () => {
+    let destroyed = 0;
+    const socket: { destroy: () => void; destroySoon?: unknown } = { destroy: () => void destroyed++ };
+    ensureDestroySoon(socket);
+    (socket.destroySoon as () => void)();
+    expect(destroyed).toBe(1);
+  });
+
+  it('no reemplaza un destroySoon existente', () => {
+    const original = () => {};
+    const socket = { destroy: () => {}, destroySoon: original };
+    ensureDestroySoon(socket);
+    expect(socket.destroySoon).toBe(original);
+  });
+
+  it('tolera un request sin socket', () => {
+    expect(() => ensureDestroySoon(undefined)).not.toThrow();
   });
 });

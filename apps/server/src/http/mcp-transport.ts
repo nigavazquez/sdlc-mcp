@@ -79,6 +79,7 @@ export function registerMcpTransport(app: FastifyInstance, deps: McpTransportDep
     // El SDK declara `onclose?: () => void` en la clase y `onclose?: (() => void) | undefined`
     // en la interfaz: bajo `exactOptionalPropertyTypes` no calzan, aunque en runtime sí.
     await server.connect(transport as Transport);
+    ensureDestroySoon(req.raw.socket);
     await ctxStorage.run(ctx, () => transport.handleRequest(req.raw, reply.raw, req.body));
   });
 
@@ -95,6 +96,21 @@ export function registerMcpTransport(app: FastifyInstance, deps: McpTransportDep
       });
   app.get('/mcp', methodNotAllowed);
   app.delete('/mcp', methodNotAllowed);
+}
+
+/**
+ * `@hono/node-server` (bajo el transport del SDK) llama `socket.destroySoon()` 500 ms
+ * después de responder. El socket simulado de `app.inject` (light-my-request) no lo
+ * tiene (ni `destroy`) y explota como unhandled error. Se le da uno que delegue en `destroy()` si existe; un
+ * socket real ya lo trae y no se toca.
+ */
+export function ensureDestroySoon(socket: { destroy?: () => unknown; destroySoon?: unknown } | undefined) {
+  if (socket && typeof socket.destroySoon !== 'function') {
+    socket.destroySoon = () => {
+      // El mock de inject tampoco trae `destroy`: ahí no hay nada que cerrar.
+      socket.destroy?.();
+    };
+  }
 }
 
 async function authenticateOrReply(
