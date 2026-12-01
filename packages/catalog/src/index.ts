@@ -140,6 +140,23 @@ export interface RolePromptBundle {
   system_prompt: string;
   skills: Array<{ id: string; version: string; markdown: string }>;
   templates: Array<{ id: string; content: string }>;
+  /** Recomendaciones de la fase (frontmatter); ausentes si la fase no las declara. */
+  model_hint?: ModelHint;
+  effort_hint?: EffortHint;
+  delegate?: PhaseDelegate;
+}
+
+export const MODEL_HINTS = ['haiku', 'sonnet', 'opus'] as const;
+export const EFFORT_HINTS = ['low', 'medium', 'high'] as const;
+export type ModelHint = (typeof MODEL_HINTS)[number];
+export type EffortHint = (typeof EFFORT_HINTS)[number];
+
+/** A quién delega la fase: `agent` es una clave de `agents`; el resto es contexto libre. */
+export interface PhaseDelegate {
+  agent: string;
+  model?: ModelHint;
+  effort?: EffortHint;
+  [extra: string]: unknown;
 }
 
 /**
@@ -501,6 +518,7 @@ export class Catalog {
       }),
     );
 
+    const fm = phaseDoc.frontmatter;
     return {
       role,
       phase,
@@ -508,6 +526,9 @@ export class Catalog {
       system_prompt: systemPrompt,
       skills,
       templates,
+      ...(fm.model_hint !== undefined ? { model_hint: fm.model_hint as ModelHint } : {}),
+      ...(fm.effort_hint !== undefined ? { effort_hint: fm.effort_hint as EffortHint } : {}),
+      ...(fm.delegate !== undefined ? { delegate: fm.delegate as PhaseDelegate } : {}),
     };
   }
 
@@ -577,11 +598,11 @@ export class Catalog {
  * se filtraría al artefacto. Tira con todos los problemas juntos, no con el primero.
  */
 async function assertFrontmatter(index: CatalogIndex, root: string): Promise<void> {
-  const docs: Array<{ path: string; id: string; version: string; needsDescription: boolean }> = [];
+  const docs: Array<{ path: string; id: string; version: string; needsDescription: boolean; isPhase?: boolean }> = [];
   for (const [role, entry] of Object.entries(index.roles)) {
     docs.push({ path: entry.role_prompt, id: `roles.${role}`, version: entry.version, needsDescription: false });
     for (const [phase, p] of Object.entries(entry.phases)) {
-      docs.push({ path: p.path, id: `roles.${role}.phases.${phase}`, version: p.version, needsDescription: false });
+      docs.push({ path: p.path, id: `roles.${role}.phases.${phase}`, version: p.version, needsDescription: false, isPhase: true });
     }
   }
   for (const [id, skill] of Object.entries(index.skills)) {
@@ -613,6 +634,7 @@ async function assertFrontmatter(index: CatalogIndex, root: string): Promise<voi
       continue;
     }
     const fm = matter(raw).data as Record<string, unknown>;
+    if (doc.isPhase) problems.push(...phaseHintProblems(doc.path, fm, index));
     if (fm.id !== doc.id) {
       problems.push(`${doc.path}: id "${String(fm.id)}" no es la clave que lo indexa, "${doc.id}"`);
     }
@@ -626,6 +648,35 @@ async function assertFrontmatter(index: CatalogIndex, root: string): Promise<voi
   if (problems.length > 0) {
     throw new Error(`Frontmatter del catálogo inconsistente con catalog.yaml:\n- ${problems.join('\n- ')}`);
   }
+}
+
+/** Chequea `model_hint`, `effort_hint` y `delegate` del frontmatter de una fase. */
+function phaseHintProblems(path: string, fm: Record<string, unknown>, index: CatalogIndex): string[] {
+  const out: string[] = [];
+  const oneOf = (v: unknown, allowed: readonly string[]) => typeof v === 'string' && allowed.includes(v);
+  if (fm.model_hint !== undefined && !oneOf(fm.model_hint, MODEL_HINTS)) {
+    out.push(`${path}: model_hint "${String(fm.model_hint)}" no es ${MODEL_HINTS.join('|')}`);
+  }
+  if (fm.effort_hint !== undefined && !oneOf(fm.effort_hint, EFFORT_HINTS)) {
+    out.push(`${path}: effort_hint "${String(fm.effort_hint)}" no es ${EFFORT_HINTS.join('|')}`);
+  }
+  if (fm.delegate !== undefined) {
+    const d = fm.delegate as Record<string, unknown> | null;
+    if (!d || typeof d !== 'object' || Array.isArray(d) || typeof d.agent !== 'string') {
+      out.push(`${path}: delegate tiene que ser un objeto con agent`);
+    } else {
+      if (!(d.agent in index.agents)) {
+        out.push(`${path}: delegate.agent "${d.agent}" no existe en agents de catalog.yaml`);
+      }
+      if (d.model !== undefined && !oneOf(d.model, MODEL_HINTS)) {
+        out.push(`${path}: delegate.model "${String(d.model)}" no es ${MODEL_HINTS.join('|')}`);
+      }
+      if (d.effort !== undefined && !oneOf(d.effort, EFFORT_HINTS)) {
+        out.push(`${path}: delegate.effort "${String(d.effort)}" no es ${EFFORT_HINTS.join('|')}`);
+      }
+    }
+  }
+  return out;
 }
 
 /** El texto del primer H1 (`# …`) del cuerpo, sin el frontmatter; `undefined` si no hay. */

@@ -3,6 +3,11 @@ id: roles.product-manager.phases.prd-discovery
 version: 0.4.0
 role: product-manager
 phase: prd-discovery
+model_hint: opus
+effort_hint: medium
+delegate:
+  agent: sdlc-explorer
+  model: haiku
 inputs: [initiative_brief]
 outputs: [discovery_summary]
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el

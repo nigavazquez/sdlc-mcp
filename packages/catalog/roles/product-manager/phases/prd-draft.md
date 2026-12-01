@@ -3,6 +3,7 @@ id: roles.product-manager.phases.prd-draft
 version: 0.2.0
 role: product-manager
 phase: prd-draft
+model_hint: sonnet
 inputs: [discovery_summary]
 outputs: [prd_markdown]
 required_sections:

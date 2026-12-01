@@ -3,6 +3,9 @@ id: roles.reviewer.phases.review
 version: 0.5.0
 role: reviewer
 phase: review
+delegate:
+  agent: sdlc-story-review
+  model: opus
 inputs: [story_id]
 outputs: [review_outcome]
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el

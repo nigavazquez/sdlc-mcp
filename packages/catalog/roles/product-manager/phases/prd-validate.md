@@ -3,6 +3,10 @@ id: roles.product-manager.phases.prd-validate
 version: 0.3.0
 role: product-manager
 phase: prd-validate
+delegate:
+  agent: sdlc-validator
+  model: opus
+  effort: high
 inputs: [prd_markdown]
 outputs: [prd_validated, prd_json]
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el

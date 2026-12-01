@@ -3,6 +3,9 @@ id: roles.developer.phases.implement
 version: 0.4.0
 role: developer
 phase: implement
+delegate:
+  agent: sdlc-story-dev
+  model: sonnet
 inputs: [story_id]
 outputs: [code, pr_url]
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el

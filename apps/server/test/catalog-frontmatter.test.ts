@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Catalog } from '@sdlc/catalog';
@@ -132,5 +132,59 @@ describe('el frontmatter del catálogo se valida al cargar', () => {
     await expect(Catalog.load(makeFixture({ template: '# Solo el formato\n' }))).resolves.toBeInstanceOf(
       Catalog,
     );
+  });
+
+  describe('hints de fase: model_hint, effort_hint y delegate', () => {
+    const phaseWith = (extra: string) =>
+      `---\nid: roles.product-manager.phases.prd-draft\nversion: 1.0.0\n${extra}---\n\nFase.\n`;
+
+    /** El fixture con un agente `ag` declarado en catalog.yaml. */
+    function withAgent(extra: string): string {
+      const root = makeFixture({ phase: phaseWith(extra) });
+      const yamlPath = join(root, 'catalog.yaml');
+      write(
+        root,
+        'catalog.yaml',
+        readFileSync(yamlPath, 'utf8') + 'agents:\n  ag:\n    path: agents/ag.md\n    version: 1.0.0\n',
+      );
+      write(root, 'agents/ag.md', '---\nname: ag\ndescription: Un agente.\nsdlc_agent: ag\nsdlc_version: 1.0.0\n---\n');
+      return root;
+    }
+
+    it('una fase con hints válidos carga y get_role_prompt los devuelve', async () => {
+      const cat = await Catalog.load(
+        withAgent('model_hint: opus\neffort_hint: high\ndelegate:\n  agent: ag\n  model: haiku\n'),
+      );
+      const b = await cat.getRolePrompt('product-manager', 'prd-draft');
+      expect(b.model_hint).toBe('opus');
+      expect(b.effort_hint).toBe('high');
+      expect(b.delegate).toEqual({ agent: 'ag', model: 'haiku' });
+    });
+
+    it('una fase sin hints no trae las claves', async () => {
+      const cat = await Catalog.load(makeFixture());
+      const b = await cat.getRolePrompt('product-manager', 'prd-draft');
+      expect('model_hint' in b).toBe(false);
+      expect('effort_hint' in b).toBe(false);
+      expect('delegate' in b).toBe(false);
+    });
+
+    it('un model_hint fuera de haiku|sonnet|opus no carga', async () => {
+      await expect(Catalog.load(makeFixture({ phase: phaseWith('model_hint: gpt\n') }))).rejects.toThrow(
+        /model_hint "gpt"/,
+      );
+    });
+
+    it('un effort_hint fuera de low|medium|high no carga', async () => {
+      await expect(Catalog.load(makeFixture({ phase: phaseWith('effort_hint: max\n') }))).rejects.toThrow(
+        /effort_hint "max"/,
+      );
+    });
+
+    it('un delegate.agent que no existe en agents no carga', async () => {
+      await expect(Catalog.load(withAgent('delegate:\n  agent: fantasma\n'))).rejects.toThrow(
+        /delegate\.agent "fantasma"/,
+      );
+    });
   });
 });

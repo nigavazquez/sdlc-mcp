@@ -3,6 +3,7 @@ id: roles.product-manager.phases.acceptance-review
 version: 0.2.0
 role: product-manager
 phase: acceptance-review
+model_hint: sonnet
 inputs: [backlog_draft]
 outputs: [acceptance_criteria_approved]
 # La secuencia de tools de la fase, en orden. La lee get_role_prompt y la cruza contra el

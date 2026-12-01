@@ -3,6 +3,7 @@ id: roles.developer.phases.change-note
 version: 0.3.0
 role: developer
 phase: change-note
+model_hint: sonnet
 inputs: [flow_id]
 outputs: [change_note_markdown, stories]
 required_sections:

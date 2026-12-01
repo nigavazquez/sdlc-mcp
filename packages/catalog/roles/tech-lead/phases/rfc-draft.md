@@ -3,6 +3,11 @@ id: roles.tech-lead.phases.rfc-draft
 version: 0.4.0
 role: tech-lead
 phase: rfc-draft
+model_hint: opus
+effort_hint: high
+delegate:
+  agent: sdlc-explorer
+  model: haiku
 inputs: [prd_markdown]
 outputs: [rfc_markdown]
 required_sections:
