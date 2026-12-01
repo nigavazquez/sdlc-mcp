@@ -209,7 +209,7 @@ describe('https y --insecure', () => {
     const env = readFileSync(join(home, '.sdlc', 'servers', 'nigav', '.env'), 'utf8');
     expect(env).toContain('SDLC_BIND=0.0.0.0');
     expect(env).toContain('SDLC_PORT=8080');
-    expect(env).not.toContain('COMPOSE_PROFILES');
+    expect(env).not.toMatch(/^COMPOSE_PROFILES=/m);
     expect(out()).toContain('! --insecure');
   });
 

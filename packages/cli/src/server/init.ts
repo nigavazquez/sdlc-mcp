@@ -49,6 +49,8 @@ export interface ServerInitFlags {
   tlsEmail?: string;
   /** Ruta a un `sdlc.config.yaml` para montar en el server (workspaces, grupos, dominios). */
   config?: string;
+  /** Diagramas mermaid como imagen: suma la imagen de diagramas (~600 MB). Default no. */
+  diagrams?: boolean;
   yes?: boolean;
 }
 
@@ -182,6 +184,12 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
     log(`! --insecure: el server queda en 0.0.0.0:${port} sin TLS. Los tokens viajan en claro y el login de Google no acepta este redirect.`);
   }
 
+  // Diagramas como imagen: es la imagen más pesada (Chromium), así que es opt-in. Sin ella
+  // el server publica el mermaid como código.
+  const diagrams =
+    flags.diagrams ??
+    (flags.yes ? false : await prompter.confirm('¿Dibujar los diagramas como imagen en los documentos? Baja ~600 MB más; si no, van como código'));
+
   // 6. Google OAuth (opcional acá: sin esto el server arranca, pero nadie puede entrar).
   const stepCtx = { dir, publicUrl, prompter, docker, fetch: deps.fetch, log };
   const google = flags.yes ? null : await googleStep(stepCtx);
@@ -195,6 +203,7 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
     SDLC_PORT: String(port),
     SDLC_BIND: plan.bind,
     ...(plan.mode === 'tls' ? { SDLC_DOMAIN: plan.domain, SDLC_TLS_EMAIL: tlsEmail! } : {}),
+    diagrams,
     ADMIN_EMAILS: admins.join(','),
     POSTGRES_PASSWORD: random(32),
     OAUTH_SIGNING_SECRET: random(32),
@@ -203,7 +212,7 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
     GOOGLE_CLIENT_SECRET: google?.GOOGLE_CLIENT_SECRET ?? '',
   });
   const compose = renderCompose(name, { config: configText !== undefined });
-  const state: ServerState = initialState({ name, image: DEFAULT_IMAGE, version, publicUrl, now: now() });
+  const state: ServerState = initialState({ name, image: DEFAULT_IMAGE, version, publicUrl, diagrams, now: now() });
   const files: Array<{ file: string; content: string; shown: string }> = [
     { file: 'compose.yml', content: compose, shown: compose },
     // Del .env se muestra la versión con los secretos tapados, nunca la real.
@@ -279,6 +288,9 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
         waitHealthy: async () => (await waitHealthy({ fetch: deps.fetch, port, now, sleep, timeoutMs: deps.healthTimeoutMs ?? 90_000 }))?.ok === true,
       });
     }
+  }
+  if (!diagrams) {
+    log('Los diagramas van como código en los documentos. Para dibujarlos como imagen, mirá "Diagramas" en el runbook.');
   }
   if (plan.mode === 'tls') {
     log(`Cuando el DNS apunte acá, Caddy saca el certificado solo. Probá: curl ${publicUrl}/health`);

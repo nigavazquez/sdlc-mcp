@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ServerState } from './files.js';
-import { CONFIG_FILE, CONFIG_FILE_MODE, inspectConfigYaml, localPort } from './files.js';
+import { CONFIG_FILE, CONFIG_FILE_MODE, diagramsEnabled, inspectConfigYaml, localPort } from './files.js';
 import type { DockerOps } from './types.js';
 
 /**
@@ -158,7 +158,13 @@ export async function runServerDoctor(deps: DoctorDeps): Promise<{ exitCode: num
       State: string;
       Health?: string;
     }>;
-    const expected = ['postgres', 'server', 'diagrams', ...(envOf(env, 'COMPOSE_PROFILES')?.includes('tls') ? ['caddy'] : [])];
+    const profiles = (envOf(env, 'COMPOSE_PROFILES') ?? '').split(',');
+    const expected = [
+      'postgres',
+      'server',
+      ...(diagramsEnabled(state) ? ['diagrams'] : []),
+      ...(profiles.includes('tls') ? ['caddy'] : []),
+    ];
     const rowOf = (svc: string) => rows.find((x) => x.Service === svc);
     // `starting` es el start_period del healthcheck (justo después de un up o un
     // upgrade): no es una falla todavía.

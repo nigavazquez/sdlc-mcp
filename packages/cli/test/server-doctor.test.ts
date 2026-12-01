@@ -178,6 +178,17 @@ describe('sdlc server doctor', () => {
     expect(r.results.find((x) => x.name === 'https')).toMatchObject({ status: 'ok' });
   });
 
+  it('sin diagramas (#126) no espera el contenedor diagrams', async () => {
+    instance({ state: { diagrams: false } });
+    const w = healthy();
+    w.ps = w.ps.filter((r) => r.Service !== 'diagrams');
+    const r = await runServerDoctor(deps(w));
+    expect(r.results.find((x) => x.name === 'contenedores'), out()).toMatchObject({ status: 'ok', detail: 'postgres, server corriendo' });
+    // Una instancia sin el campo (anterior a #126) sí lo espera.
+    instance();
+    expect((await runServerDoctor(deps(w))).results.find((x) => x.name === 'contenedores')!.detail).toContain('diagrams');
+  });
+
   it('con https exige que caddy esté corriendo', async () => {
     instance({ publicUrl: 'https://sdlc.example.com', extraEnv: 'COMPOSE_PROFILES=tls\n' });
     const r = await runServerDoctor(deps(healthy()));

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, wr
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { setEnvKeys } from './credentials.js';
-import { DEFAULT_IMAGE, DIAGRAMS_IMAGE, type ServerState } from './files.js';
+import { DEFAULT_IMAGE, DIAGRAMS_IMAGE, diagramsEnabled, type ServerState } from './files.js';
 import { resolveLatestVersion, waitHealthy } from './init.js';
 import type { DockerOps, ServerPrompter } from './types.js';
 
@@ -68,6 +68,20 @@ function imagesFor(state: ServerState, version: string): Record<string, string> 
     SDLC_IMAGE: `${state.image || DEFAULT_IMAGE}:${version}`,
     SDLC_DIAGRAMS_IMAGE: `${DIAGRAMS_IMAGE}:${version}`,
   };
+}
+
+/** Las imágenes que hay que bajar: la de diagramas sólo si la instancia la usa. */
+function imagesToPull(state: ServerState, version: string): string[] {
+  const images = imagesFor(state, version);
+  return diagramsEnabled(state) ? Object.values(images) : [images.SDLC_IMAGE!];
+}
+
+/**
+ * Los servicios que upgrade y rollback recrean. Nombrar `diagrams` en `up` lo levanta
+ * aunque su profile esté apagado, así que va sólo si la instancia lo usa.
+ */
+function appServices(state: ServerState): string[] {
+  return diagramsEnabled(state) ? ['server', 'diagrams'] : ['server'];
 }
 
 function pushHistory(state: ServerState, entry: ServerState['history'][number]): void {
@@ -139,8 +153,7 @@ export async function runServerUpgrade(deps: UpgradeDeps): Promise<number> {
   }
 
   // 1. Pull. Si falla, no se tocó nada.
-  const images = imagesFor(inst.state, to);
-  for (const image of Object.values(images)) {
+  for (const image of imagesToPull(inst.state, to)) {
     log(`… Bajando ${image}`);
     const r = await docker.pull(image);
     if (r.code !== 0) {
@@ -161,7 +174,7 @@ export async function runServerUpgrade(deps: UpgradeDeps): Promise<number> {
 
   // 3. Versión nueva en el .env y migraciones con la imagen nueva.
   const envPath = join(inst.dir, '.env');
-  writePrivate(envPath, setEnvKeys(inst.env, images));
+  writePrivate(envPath, setEnvKeys(inst.env, imagesFor(inst.state, to)));
   log('… Aplicando migraciones');
   const mig = await docker.compose(inst.dir, ['--profile', 'migrate', 'run', '--rm', 'migrate']);
   if (mig.code !== 0) {
@@ -172,9 +185,9 @@ export async function runServerUpgrade(deps: UpgradeDeps): Promise<number> {
     return 1;
   }
 
-  // 4. Recrear server y diagrams con la versión nueva.
+  // 4. Recrear server (y diagrams, si la instancia lo usa) con la versión nueva.
   log('… Recreando el server');
-  const up = await docker.compose(inst.dir, ['up', '-d', 'server', 'diagrams']);
+  const up = await docker.compose(inst.dir, ['up', '-d', ...appServices(inst.state)]);
   const ok = up.code === 0 && (await healthyAt(deps, inst.port, to));
   const ms = now().getTime() - started;
   if (!ok) {
@@ -270,7 +283,7 @@ export async function runServerRollback(deps: RollbackDeps): Promise<number> {
   }
 
   log(`… Volviendo a ${to}`);
-  const up = await docker.compose(inst.dir, ['up', '-d', 'server', 'diagrams']);
+  const up = await docker.compose(inst.dir, ['up', '-d', ...appServices(inst.state)]);
   const ok = up.code === 0 && (await healthyAt(deps, inst.port, to));
   const ms = now().getTime() - started;
   inst.state.current = to;

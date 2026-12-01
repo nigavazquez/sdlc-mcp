@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { resolveLatestVersion, runServerInit, type Docker, type ServerInitDeps, type ServerPrompter } from '../src/server/init.js';
-import { composeVersionOk, inspectConfigYaml, latestSemver, localPort, maskEnv, renderCompose } from '../src/server/files.js';
+import { composeVersionOk, inspectConfigYaml, latestSemver, localPort, maskEnv, renderCompose, renderEnv } from '../src/server/files.js';
 
 /**
  * Historia C3 (#78): `sdlc server init` en local. Seam: `runServerInit` con Docker,
@@ -62,7 +62,7 @@ let seq: number;
 function deps(over: Partial<ServerInitDeps> = {}): ServerInitDeps {
   return {
     home,
-    flags: { name: 'nigav', publicUrl: 'http://localhost:3199', admins: ['Admin@Example.com'], version: '0.0.1' },
+    flags: { name: 'nigav', publicUrl: 'http://localhost:3199', admins: ['Admin@Example.com'], version: '0.0.1', diagrams: false },
     prompter: prompter({ 'Google client id': 'cid.apps.googleusercontent.com', 'Google client secret': GOOGLE_SECRET }),
     docker: new FakeDocker(),
     fetch: healthFetch(),
@@ -97,7 +97,7 @@ describe('sdlc server init', () => {
     expect(env).toContain('PUBLIC_URL=http://localhost:3199');
     expect(env).toContain('SDLC_PORT=3199');
     expect(env).toContain('SDLC_BIND=127.0.0.1');
-    expect(env).not.toContain('COMPOSE_PROFILES');
+    expect(env).not.toMatch(/^COMPOSE_PROFILES=/m);
     expect(existsSync(join(dir, 'Caddyfile'))).toBe(false);
     expect(env).toContain('ADMIN_EMAILS=admin@example.com');
     expect(env).toContain(`GOOGLE_CLIENT_SECRET=${GOOGLE_SECRET}`);
@@ -216,6 +216,52 @@ describe('sdlc server init', () => {
 });
 
 describe('archivos y versión', () => {
+  // #126: la imagen de diagramas (Chromium, ~600 MB) es la que más tarda en bajar en una
+  // máquina chica; es opt-in y sin ella los documentos llevan el mermaid como código.
+  it('sin --diagrams no levanta diagramas: sin profile ni DIAGRAMS_URL, y state lo guarda', async () => {
+    for (const flags of [{ diagrams: false }, { yes: true }]) {
+      home = mkdtempSync(join(tmpdir(), 'sdlc-server-init-'));
+      const { diagrams: _d, ...base } = deps().flags;
+      expect(await runServerInit(deps({ flags: { ...base, ...flags } }))).toBe(0);
+      const dir = join(home, '.sdlc', 'servers', 'nigav');
+      const env = readFileSync(join(dir, '.env'), 'utf8');
+      expect(env).not.toMatch(/^COMPOSE_PROFILES=/m);
+      expect(env).not.toMatch(/^DIAGRAMS_URL=/m);
+      expect(JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')).diagrams).toBe(false);
+      expect(lines.join('\n')).toContain('Los diagramas van como código');
+    }
+  });
+
+  it('con --diagrams, o respondiendo que sí, suma el profile y DIAGRAMS_URL', async () => {
+    expect(await runServerInit(deps({ flags: { ...deps().flags, diagrams: true } }))).toBe(0);
+    let env = readFileSync(join(home, '.sdlc', 'servers', 'nigav', '.env'), 'utf8');
+    expect(env).toMatch(/^COMPOSE_PROFILES=diagrams$/m);
+    expect(env).toMatch(/^DIAGRAMS_URL=http:\/\/diagrams:3100$/m);
+
+    home = mkdtempSync(join(tmpdir(), 'sdlc-server-init-'));
+    const { diagrams: _d, ...base } = deps().flags;
+    const p = prompter({ 'Google client id': '' });
+    const asked: string[] = [];
+    p.confirm = async (q) => (asked.push(q), true);
+    expect(await runServerInit(deps({ flags: base, prompter: p }))).toBe(0);
+    expect(asked.some((q) => q.includes('diagramas como imagen'))).toBe(true);
+    env = readFileSync(join(home, '.sdlc', 'servers', 'nigav', '.env'), 'utf8');
+    expect(env).toMatch(/^COMPOSE_PROFILES=diagrams$/m);
+    expect(JSON.parse(readFileSync(join(home, '.sdlc', 'servers', 'nigav', 'state.json'), 'utf8')).diagrams).toBe(true);
+  });
+
+  it('con https y diagramas, COMPOSE_PROFILES lleva los dos', () => {
+    const env = renderEnv({
+      SDLC_IMAGE: 'i', SDLC_DIAGRAMS_IMAGE: 'd', SDLC_VERSION: '0.0.1', PUBLIC_URL: 'https://x.example.com', SDLC_PORT: '3100',
+      SDLC_BIND: '127.0.0.1', SDLC_DOMAIN: 'x.example.com', SDLC_TLS_EMAIL: 'a@x.com', diagrams: true, ADMIN_EMAILS: 'a@x.com',
+      POSTGRES_PASSWORD: 'p', OAUTH_SIGNING_SECRET: 'o', ADMIN_SESSION_SECRET: 's', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '',
+    });
+    expect(env).toMatch(/^COMPOSE_PROFILES=tls,diagrams$/m);
+    const compose = renderCompose('nigav');
+    expect(compose).toContain('profiles: ["diagrams"]');
+    expect(compose).toContain('DIAGRAMS_URL: ${DIAGRAMS_URL:-}');
+  });
+
   it('el compose no publica Postgres y el server sólo escucha en loopback', () => {
     const c = renderCompose('nigav');
     expect(c).toContain('name: sdlc-nigav');

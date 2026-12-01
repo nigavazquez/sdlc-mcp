@@ -52,7 +52,8 @@ services:
       NODE_ENV: production
       SECRETS_BACKEND: env
       DATABASE_URL: postgresql://sdlc:${POSTGRES_PASSWORD}@postgres:5432/sdlc
-      DIAGRAMS_URL: http://diagrams:3100
+      # Vacío = sin renderer: el server publica los diagramas como código.
+      DIAGRAMS_URL: ${DIAGRAMS_URL:-}
     ports:
       - "${SDLC_BIND:-127.0.0.1}:${SDLC_PORT:-3100}:3000"
     depends_on:
@@ -70,8 +71,10 @@ services:
       start_period: 30s
     logging: *logging
 
+  # Diagramas como imagen (Chromium, ~600 MB), sólo con COMPOSE_PROFILES=diagrams en .env.
   diagrams:
     image: ${SDLC_DIAGRAMS_IMAGE:?falta SDLC_DIAGRAMS_IMAGE en .env}
+    profiles: ["diagrams"]
     restart: unless-stopped
     logging: *logging
 
