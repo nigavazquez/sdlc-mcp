@@ -9,11 +9,15 @@ import type { CommonInput } from './common-input.js';
  * del server, lo que el cliente ya tiene viaja como referencia y no como contenido:
  *
  *  - `claim_story` y `get_implementation_context`: cada skill con su sha en `have` sale
- *    como `{id, version, sha256, path, summary}`; las que faltan, inline como hoy.
+ *    como `{id, version, path, summary}`, con `path` relativo a `base_path`, que va una
+ *    sola vez en `data`; las que faltan, inline como hoy.
  *  - `get_role_prompt`: si el cliente tiene todos los archivos del bundle (rol, fase,
  *    skills y templates), sale el índice `{role, phase, version, read_first, on_demand,
- *    base_path}` sin markdown. Si le falta alguno, el bundle de siempre con refs para
- *    las skills y templates que sí tiene; el system prompt va inline.
+ *    base_path}` sin markdown. Si le falta alguno, el bundle de siempre con refs (y su
+ *    `base_path`) para las skills y templates que sí tiene; el system prompt va inline.
+ *
+ * Las refs no llevan el sha256 (#112): el hook ya lo verificó antes de declararlo en
+ * `have`, y el agente lee el archivo, no lo compara.
  *
  * Nunca da error: sin `catalog`, con otro digest, con sha desconocidos o si el snapshot
  * no se pudo armar, sale el contenido completo de lo que el cliente no tiene verificado.
@@ -36,8 +40,7 @@ export const TEMPLATE_WHEN = 'al redactar el artefacto de la fase';
 export interface CatalogRef {
   id: string;
   version: string;
-  sha256: string;
-  /** Ruta del archivo en el catálogo local: `{LOCAL_CATALOG_ROOT}/{digest}/{path}`. */
+  /** Relativa al `base_path` de la respuesta (`{LOCAL_CATALOG_ROOT}/{digest}/`). */
   path: string;
   summary: string;
 }
@@ -47,8 +50,22 @@ export interface CatalogIndexEntry {
   kind: 'skill' | 'template';
   /** Relativa a `base_path`. */
   path: string;
-  summary: string;
+  /** Cuándo leerla: la primera oración de la `description` de la skill, recortada. */
   when: string;
+}
+
+/** Tope de `when` en el índice (#112): una línea que alcanza para decidir si leer. */
+export const WHEN_MAX_CHARS = 100;
+
+/** La primera oración de `text`, cortada a `WHEN_MAX_CHARS` (con `…` si se cortó). */
+export function shortWhen(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const m = /^(.+?[.!?])(\s|$)/.exec(flat);
+  const first = m ? m[1]! : flat;
+  if (first.length <= WHEN_MAX_CHARS) return first;
+  const cut = first.slice(0, WHEN_MAX_CHARS - 1);
+  const atWord = cut.lastIndexOf(' ');
+  return `${(atWord > WHEN_MAX_CHARS / 2 ? cut.slice(0, atWord) : cut).replace(/[\s,;:]+$/, '')}…`;
 }
 
 export interface RolePromptIndex {
@@ -136,7 +153,7 @@ function resolverFor(declared: NonNullable<CommonInput['catalog']>, manifest: Ca
       const e = byKey.get(`${kind}:${id}`);
       return e && have.has(e.sha256) ? e : undefined;
     },
-    ref: (e) => ({ id: e.id, version: e.version, sha256: e.sha256, path: `${base}${e.path}`, summary: e.summary }),
+    ref: (e) => ({ id: e.id, version: e.version, path: e.path, summary: e.summary }),
   };
 }
 
@@ -193,8 +210,7 @@ function rolePromptIndex(data: Data, r: Resolver, source: CatalogRefSource): Rol
         id,
         kind,
         path: e.path,
-        summary: e.summary,
-        when: kind === 'skill' ? source.skillWhen[id] || e.summary : TEMPLATE_WHEN,
+        when: shortWhen(kind === 'skill' ? source.skillWhen[id] || e.summary : TEMPLATE_WHEN),
       });
     }
   }
@@ -235,7 +251,8 @@ export function applyCatalogRefs(
   const stats: CatalogRefStats = { hit: true, refs: 0, inline: 0 };
 
   if (TOOLS_WITH_SKILLS.has(toolName)) {
-    return { result: { ...r0, data: { ...data, skills: refItems(data.skills, 'skill', r, stats) } }, stats };
+    const skills = refItems(data.skills, 'skill', r, stats);
+    return { result: { ...r0, data: withBase({ ...data, skills }, r, stats) }, stats };
   }
 
   // get_role_prompt
@@ -249,5 +266,10 @@ export function applyCatalogRefs(
   // El system prompt (rol + fase) va inline: al cliente le falta al menos uno de los dos
   // o alguna pieza del índice, y el bundle de siempre es lo que sabe leer.
   stats.inline += 1;
-  return { result: { ...r0, data: { ...data, skills, templates } }, stats };
+  return { result: { ...r0, data: withBase({ ...data, skills, templates }, r, stats) }, stats };
+}
+
+/** `base_path` una vez por respuesta, sólo si salió alguna ref (sus paths son relativos). */
+function withBase(data: Data, r: Resolver, stats: CatalogRefStats): Data {
+  return stats.refs > 0 ? { ...data, base_path: r.base } : data;
 }
