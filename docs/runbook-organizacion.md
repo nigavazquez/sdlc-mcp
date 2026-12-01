@@ -1,0 +1,179 @@
+# Modelar tu organización
+
+Cómo traducir una empresa con varios equipos a workspaces, roles y groups de sdlc-mcp. Se
+lee después de tener el server andando ([INSTALL.md](../INSTALL.md), caminos B o C) y antes
+de dar de alta a las personas.
+
+## Las reglas
+
+1. **Un workspace por backlog.** La integración de backlog (`task_system`) de un workspace
+   apunta a un solo repo, board o proyecto. Si dos equipos trabajan en repos distintos, son
+   dos workspaces.
+2. **El group sólo agrupa.** Es metadato para ordenar la lista: no da permisos ni comparte
+   miembros ni comparte backlog.
+3. **Los roles valen por workspace.** La membresía es `(email, workspace) → roles`. Una
+   persona puede estar en varios workspaces con roles distintos, y el alta en uno no le da
+   nada en los otros.
+4. **Un equipo que es un rol no es un workspace.** El QA manual no tiene un repo propio:
+   trabaja sobre las historias de los otros equipos. Se modela dándole el rol `qa` en cada
+   workspace donde prueba.
+
+Los roles que existen son `product-manager`, `tech-lead`, `pmo`, `developer`, `qa` y
+`reviewer`. Para el circuito de este documento importan tres: `developer` implementa,
+`qa` (o `tech-lead`) firma el QA, y `reviewer` (o `tech-lead`) firma el review.
+
+## El ejemplo: una empresa con 4 equipos
+
+Empresa genérica con tres equipos de desarrollo, cada uno con su repo, y un equipo de QA
+manual que prueba para los tres.
+
+| Equipo | Qué es en sdlc-mcp | Repo de su backlog |
+|---|---|---|
+| Backend | workspace `backend` | `empresa/backend` |
+| Frontend | workspace `frontend` | `empresa/frontend` |
+| App móvil | workspace `app` | `empresa/app` |
+| QA manual | **rol `qa`** en los tres | (usa el de cada workspace) |
+
+Personas de ejemplo (todas con el dominio `empresa.com`):
+
+| Persona | `backend` | `frontend` | `app` |
+|---|---|---|---|
+| `ana@empresa.com` (líder de backend) | `tech-lead`, `developer` | | |
+| `beto@empresa.com` (dev backend) | `developer` | | |
+| `carla@empresa.com` (dev frontend) | | `developer` | |
+| `dani@empresa.com` (dev app) | | | `developer` |
+| `eva@empresa.com` (QA manual) | `qa` | `qa` | `qa` |
+| `fede@empresa.com` (reviewer de producto) | `reviewer` | `reviewer` | `reviewer` |
+
+### Camino C: el YAML
+
+Es [sdlc.config.example.yaml](../sdlc.config.example.yaml). Lo que importa:
+
+```yaml
+tenantId: default
+
+adminEmails:
+  - admin@empresa.com
+
+auth:
+  allowedEmailDomains:
+    - empresa.com
+
+groups:
+  - { id: producto, name: Producto }
+
+workspaces:
+  - { id: backend,  name: Backend,   group: producto }
+  - { id: frontend, name: Frontend,  group: producto }
+  - { id: app,      name: App móvil, group: producto }
+```
+
+Al arrancar con Postgres el server crea los workspaces y el group que falten (no borra
+nada). Pero el YAML **no tiene** miembros, roles, integraciones ni el interruptor de QA y
+review propios: eso se carga en el panel con los pasos de abajo, a partir del paso 4.
+
+### Camino B: los pasos del panel
+
+El camino B no usa `sdlc.config.yaml`: todo se hace en `{PUBLIC_URL}/admin`, con un email
+de `ADMIN_EMAILS`.
+
+1. **Crear los workspaces.** Página de inicio del panel (la lista *Workspaces*), tarjeta *Nuevo workspace*: `workspace_id`
+   en kebab-case (`backend`) y *Nombre* (`Backend`), botón *Crear*. Repetilo para
+   `frontend` y `app`.
+2. **Groups.** El panel no crea ni asigna groups. Como sólo agrupan, en el camino B podés
+   prescindir de ellos; si los querés, hace falta el camino C.
+3. **Integración de cada workspace.** Entrá al workspace, pestaña *Integración*, sección
+   *Upsert integración*: pegá el JSON y *Guardar*. Para `backend`:
+
+   ```json
+   {
+     "task_system": { "kind": "github", "secret_ref": "aws-sm://github-empresa", "settings": { "owner": "empresa", "repo": "backend" } },
+     "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-empresa", "settings": {} }
+   }
+   ```
+
+   En `frontend` y `app` cambia sólo `repo`. Los `kind` y `settings` válidos, y cómo se
+   resuelve `secret_ref`, están en [INSTALL.md](../INSTALL.md#integraciones-por-workspace).
+4. **Miembros.** En cada workspace, pestaña *Miembros*, tarjeta *Alta / actualización de
+   miembro*: email, tildar los roles y *Guardar*. Con la tabla de personas de arriba, en
+   `backend` van `ana` (`tech-lead` + `developer`), `beto` (`developer`), `eva` (`qa`) y
+   `fede` (`reviewer`); en `frontend`, `carla`, `eva` y `fede`; en `app`, `dani`, `eva` y
+   `fede`. Eva y Fede se dan de alta tres veces, una por workspace. El alta es lo que
+   autoriza el login por MCP.
+5. **QA y review propios.** En cada workspace, la tarjeta *QA y review propios* (ver la
+   sección siguiente).
+
+## Cuándo apagar "QA y review propios"
+
+La opción (`self_signoff`) está **prendida por defecto**: quien implementó una historia
+puede firmar su propio QA y su propio review, y queda marcado en el issue y en el PR
+(`sdlc:qa-propio`, `sdlc:review-propio`).
+
+- **Dejala prendida** si el workspace lo trabaja una persona sola, o un equipo tan chico
+  que no hay quién más firme. Apagarla ahí deja las historias trabadas.
+- **Apagala** cuando hay equipo: ahí el QA y el review los tiene que firmar otra persona,
+  y por eso en el ejemplo `eva` y `fede` tienen los roles `qa` y `reviewer`. Se apaga en la
+  tarjeta *QA y review propios* de cada workspace (la tabla *Workspaces* muestra el estado
+  en la columna del mismo nombre).
+- Apagarla no crea a esas personas: antes de apagarla, verificá que el workspace tiene al
+  menos una persona con `qa` (o `tech-lead`) y una con `reviewer` (o `tech-lead`) que no
+  sea quien implementa.
+
+Un operador puede además forzar el apagado en toda la instancia con
+`SELF_SIGNOFF_ENABLED=false`, sin tocar la base.
+
+## Features que cruzan equipos
+
+Una historia pertenece a un workspace, y un flow a un workspace. Una feature que toca
+backend y app se parte en **una historia por workspace**, cada una con su PR en su repo y
+su propio circuito de QA y review. Hoy no hay épicas compartidas entre workspaces: la
+coordinación (qué historia va primero, qué contrato acuerdan) se escribe en la descripción
+de cada historia y se enlaza a mano entre ellas.
+
+## El circuito de QA manual
+
+La persona de QA tiene el rol `qa` en el workspace de la historia. Para cada historia en
+revisión:
+
+1. **`generate_qa_plan`** con el `story_id`: arma un plan determinístico a partir de los
+   criterios de aceptación.
+2. **Probar en el entorno del PR** (preview, staging o el branch levantado): un caso por
+   criterio, más los bordes.
+3. **`submit_qa_results`** con el veredicto (`passed` o `blocked`), un resultado por caso y
+   un `evidence_url` http(s) en **todos** los casos, pasen o fallen: el video, la captura
+   en Drive, el ticket, la corrida. Va con el envelope `sdlc.qa-result/v1` (`test_command`,
+   `test_exit_code`, `test_output_hash`, `acceptance_criteria "N/M"`). Un `passed` exige
+   cobertura total y código de salida 0.
+
+### Cuándo hace falta `QA_EVIDENCE_HOST_ALLOWLIST`
+
+Sin la variable, el server acepta cualquier URL http(s) a un sistema real y rechaza los
+hosts de relleno: `example.com` y sus subdominios, `localhost`, IPs privadas y de loopback,
+dominios `.test`/`.local`/`.internal` y cualquier host sin punto. Eso alcanza para empezar.
+
+Seteala cuando quieras **acotar dónde puede vivir la evidencia**, por ejemplo para que
+nadie pegue links a un sitio que el resto del equipo no puede abrir. Es una lista de hosts
+separados por coma; el host de la URL tiene que ser uno de la lista o un subdominio suyo
+(sin distinguir mayúsculas):
+
+```bash
+# infra/.env.local (camino C) o .env de la instancia (camino B)
+QA_EVIDENCE_HOST_ALLOWLIST=drive.google.com,staging.empresa.com
+```
+
+Con eso `https://drive.google.com/file/d/abc/view` y `https://app.staging.empresa.com/pr/42`
+pasan, y `https://wetransfer.com/x` se rechaza con un mensaje que nombra la variable. Si
+tu QA sube la evidencia a otro lado (Azure DevOps, un CI), sumá ese host. Después de
+editar el archivo, recreá el contenedor del server para que lo tome.
+
+## Una instancia por cliente o groups dentro de una instancia
+
+- **Una instancia por cliente** cuando el cliente es otra organización: otro login (su
+  propio Google Workspace), otros secretos, otra base, y ningún dato compartido. Es el
+  aislamiento más fuerte y el único que permite que el cliente administre lo suyo.
+- **Groups dentro de una instancia** cuando son áreas de la misma empresa: comparten el
+  login, los admins y la operación. Recordá que el group no aísla nada; lo que separa
+  datos y permisos entre áreas son los workspaces y, debajo, sus integraciones y secretos.
+- Si en una misma instancia trabajás para varios clientes, un workspace por proyecto y
+  nunca compartas token ni carpeta de Drive entre ellos
+  ([INSTALL.md](../INSTALL.md#integraciones-por-workspace)).

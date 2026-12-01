@@ -61,7 +61,7 @@ services:
       HOST: 0.0.0.0
       LOG_LEVEL: ${LOG_LEVEL:-info}
       SECRETS_BACKEND: env
-      # Google SSO: completar con el client OAuth (ver docs/runbook-google-sso.md)
+      # Google SSO: completar con el client OAuth (ver docs/runbook-credenciales.md § 1)
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       OAUTH_SIGNING_SECRET: ${OAUTH_SIGNING_SECRET:-dev-only-signing-secret}

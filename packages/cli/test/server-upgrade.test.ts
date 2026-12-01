@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { EXIT_UPGRADE_UNHEALTHY, runServerRollback, runServerUpgrade, type OpsDeps } from '../src/server/upgrade.js';
 import type { DockerOps, ServerPrompter } from '../src/server/types.js';
-import type { ServerState } from '../src/server/files.js';
+import { renderCompose, type ServerState } from '../src/server/files.js';
 
 /**
  * Historia C5 (#80): `sdlc server upgrade` y `rollback`. Seam: las funciones con un
@@ -257,5 +257,36 @@ describe('sdlc server rollback', () => {
     expect(await runServerRollback({ ...deps(docker), restoreDb: 'nada.sql.gz' })).toBe(1);
     expect(out()).toContain('Disponibles: ninguno');
     expect(docker.calls).toEqual([]);
+  });
+});
+
+describe('el YAML de la instancia sobrevive a upgrade y rollback (H6, #138)', () => {
+  const compose = renderCompose('nigav', { config: true });
+  const seed = () => {
+    instance({ current: '0.0.1' });
+    writeFileSync(join(dir(), 'compose.yml'), compose, { mode: 0o600 });
+    writeFileSync(join(dir(), 'sdlc.config.yaml'), 'workspaces: []\n', { mode: 0o644 });
+  };
+  const same = () => {
+    expect(readFileSync(join(dir(), 'compose.yml'), 'utf8')).toBe(compose);
+    expect(readFileSync(join(dir(), 'sdlc.config.yaml'), 'utf8')).toBe('workspaces: []\n');
+    expect((statSync(join(dir(), 'sdlc.config.yaml')).mode & 0o777).toString(8)).toBe('644');
+  };
+
+  it('upgrade sólo cambia las imágenes del .env: compose.yml y el YAML quedan como estaban', async () => {
+    seed();
+    const docker = new FakeDocker(dir, '0.0.1');
+    expect(await runServerUpgrade(deps(docker, { version: '0.0.2' }))).toBe(0);
+    expect(env()).toContain('SDLC_IMAGE=ghcr.io/nigavazquez/sdlc-mcp:0.0.2');
+    same();
+  });
+
+  it('rollback sólo cambia las imágenes del .env: compose.yml y el YAML quedan como estaban', async () => {
+    seed();
+    const docker = new FakeDocker(dir, '0.0.1');
+    expect(await runServerUpgrade(deps(docker, { version: '0.0.2' }))).toBe(0);
+    expect(await runServerRollback({ ...deps(docker), restoreDb: undefined })).toBe(0);
+    expect(env()).toContain('SDLC_IMAGE=ghcr.io/nigavazquez/sdlc-mcp:0.0.1');
+    same();
   });
 });

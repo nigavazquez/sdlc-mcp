@@ -3,229 +3,12 @@ var __esm = (fn, res) => function __init() {
   return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 
-// src/catalog/store.ts
-import { createHash, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync
-} from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-function sdlcHome(home = homedir()) {
-  return join(home, ".@nigav-sdlc-mcp");
-}
-function catalogRoot(home = homedir()) {
-  return join(sdlcHome(home), "catalog");
-}
-function digestHex(digest) {
-  return typeof digest === "string" ? DIGEST_RE.exec(digest)?.[1] : void 0;
-}
-function digestDir(home, digest) {
-  const hex = digestHex(digest);
-  if (!hex) throw new Error(`digest inv\xE1lido: ${String(digest)}`);
-  return join(catalogRoot(home), hex);
-}
-function isSafeEntryPath(path) {
-  if (typeof path !== "string") return false;
-  const segments = path.split("/");
-  return segments.length >= 2 && segments.every((s) => SEGMENT_RE.test(s) && s !== "..");
-}
-function parseManifest(value) {
-  if (typeof value !== "object" || value === null) return void 0;
-  const m = value;
-  if (m.schema !== MANIFEST_SCHEMA || !digestHex(m.digest) || typeof m.version !== "string")
-    return void 0;
-  if (!Array.isArray(m.entries)) return void 0;
-  const paths = /* @__PURE__ */ new Set();
-  for (const e of m.entries) {
-    if (typeof e !== "object" || e === null) return void 0;
-    const entry = e;
-    if (typeof entry.kind !== "string" || typeof entry.id !== "string" || typeof entry.version !== "string" || typeof entry.summary !== "string" || typeof entry.sha256 !== "string" || !HEX_RE.test(entry.sha256) || !isSafeEntryPath(entry.path) || paths.has(entry.path))
-      return void 0;
-    paths.add(entry.path);
-  }
-  return m;
-}
-function sha256Hex(data) {
-  return createHash("sha256").update(data).digest("hex");
-}
-function readText(path) {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return void 0;
-  }
-}
-function readJsonOrUndefined(path) {
-  const text = readText(path);
-  if (text === void 0) return void 0;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return void 0;
-  }
-}
-function readCurrent(home) {
-  const text = readText(join(catalogRoot(home), "current"))?.trim();
-  return digestHex(text) ? text : void 0;
-}
-function readManifest(home, digest) {
-  const m = parseManifest(readJsonOrUndefined(join(digestDir(home, digest), "manifest.json")));
-  return m && m.digest === digest ? m : void 0;
-}
-function readVerified(home, digest) {
-  const v = readJsonOrUndefined(join(digestDir(home, digest), ".verified"));
-  if (typeof v !== "object" || v === null || v.schema !== VERIFIED_SCHEMA || v.digest !== digest || typeof v.verified_at !== "string" || !Array.isArray(v.files) || !v.files.every(
-    (f) => typeof f === "object" && f !== null && isSafeEntryPath(f.path) && typeof f.sha256 === "string" && HEX_RE.test(f.sha256)
-  ))
-    return void 0;
-  return v;
-}
-function verifyFiles(dir, manifest) {
-  const ok = [];
-  const failed = [];
-  for (const e of manifest.entries) {
-    let bytes;
-    try {
-      bytes = readFileSync(join(dir, e.path));
-    } catch {
-      failed.push(e.path);
-      continue;
-    }
-    if (sha256Hex(bytes) === e.sha256) ok.push({ path: e.path, sha256: e.sha256 });
-    else failed.push(e.path);
-  }
-  return { ok, failed };
-}
-function ensureCatalogRoot(home) {
-  const root = catalogRoot(home);
-  mkdirSync(root, { recursive: true, mode: 448 });
-  chmodSync(sdlcHome(home), 448);
-  chmodSync(root, 448);
-  return root;
-}
-function writeFileAtomic(path, content) {
-  mkdirSync(dirname(path), { recursive: true, mode: 448 });
-  const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    writeFileSync(tmp, content, { mode: 384 });
-    renameSync(tmp, path);
-  } catch (err) {
-    rmSync(tmp, { force: true });
-    throw err;
-  }
-}
-function writeCurrent(home, digest) {
-  writeFileAtomic(join(ensureCatalogRoot(home), "current"), `${digest}
-`);
-}
-function writeVerified(home, digest, files, now) {
-  const list = {
-    schema: VERIFIED_SCHEMA,
-    digest,
-    verified_at: now.toISOString(),
-    files
-  };
-  writeFileAtomic(join(digestDir(home, digest), ".verified"), `${JSON.stringify(list)}
-`);
-  return list;
-}
-function reverify(home, manifest, now) {
-  const v = verifyFiles(digestDir(home, manifest.digest), manifest);
-  return { ...v, verified: writeVerified(home, manifest.digest, v.ok, now) };
-}
-function installCatalog(home, manifest, files, now) {
-  const root = ensureCatalogRoot(home);
-  const target = digestDir(home, manifest.digest);
-  const hex = digestHex(manifest.digest);
-  const nonce = `${process.pid}-${randomBytes(4).toString("hex")}`;
-  const tmp = join(root, `.tmp-${hex}-${nonce}`);
-  try {
-    mkdirSync(tmp, { mode: 448 });
-    for (const e of manifest.entries) {
-      const abs = join(tmp, e.path);
-      mkdirSync(dirname(abs), { recursive: true, mode: 448 });
-      writeFileSync(abs, files[e.path], { mode: 384 });
-    }
-    const local = { ...manifest, synced_at: now.toISOString() };
-    writeFileSync(join(tmp, "manifest.json"), `${JSON.stringify(local, null, 2)}
-`, {
-      mode: 384
-    });
-    const verified = {
-      schema: VERIFIED_SCHEMA,
-      digest: manifest.digest,
-      verified_at: now.toISOString(),
-      files: manifest.entries.map((e) => ({ path: e.path, sha256: e.sha256 }))
-    };
-    writeFileSync(join(tmp, ".verified"), `${JSON.stringify(verified)}
-`, { mode: 384 });
-    chmodSync(tmp, 448);
-    const trash = join(root, `.trash-${hex}-${nonce}`);
-    let moved = false;
-    try {
-      renameSync(target, trash);
-      moved = true;
-    } catch (err) {
-      if (err.code !== "ENOENT") throw err;
-    }
-    try {
-      renameSync(tmp, target);
-    } catch (err) {
-      if (!readManifest(home, manifest.digest)) {
-        if (moved) renameSync(trash, target);
-        throw err;
-      }
-    }
-    if (moved) rmSync(trash, { recursive: true, force: true });
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-}
-function localCatalogClaim(home = homedir()) {
-  const digest = readCurrent(home);
-  if (!digest || !readManifest(home, digest)) return void 0;
-  const verified = readVerified(home, digest);
-  if (!verified) return void 0;
-  const dir = digestDir(home, digest);
-  let since;
-  try {
-    since = statSync(join(dir, ".verified")).mtimeMs;
-  } catch {
-    return void 0;
-  }
-  const have = [];
-  for (const f of verified.files) {
-    try {
-      if (statSync(join(dir, f.path)).mtimeMs <= since) have.push(f.sha256);
-    } catch {
-    }
-  }
-  return { digest, dir, have };
-}
-var MANIFEST_SCHEMA, VERIFIED_SCHEMA, DIGEST_RE, HEX_RE, SEGMENT_RE;
-var init_store = __esm({
-  "src/catalog/store.ts"() {
-    "use strict";
-    MANIFEST_SCHEMA = "sdlc.catalog-manifest/v1";
-    VERIFIED_SCHEMA = "sdlc.catalog-verified/v1";
-    DIGEST_RE = /^sha256:([0-9a-f]{64})$/;
-    HEX_RE = /^[0-9a-f]{64}$/;
-    SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
-  }
-});
-
 // src/gate/config.ts
-import { readFileSync as readFileSync2 } from "node:fs";
-import { join as join2 } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 function readConfig(projectDir) {
   const raw = JSON.parse(
-    readFileSync2(join2(projectDir, CONFIG_PATH), "utf8")
+    readFileSync(join(projectDir, CONFIG_PATH), "utf8")
   );
   if (raw.version !== 1) throw new Error(`${CONFIG_PATH}: version desconocida`);
   for (const k of ["server_url", "workspace", "default_branch"]) {
@@ -261,8 +44,8 @@ var init_config = __esm({
 
 // src/gate/git.ts
 import { execFileSync } from "node:child_process";
-import { existsSync, realpathSync, statSync as statSync2 } from "node:fs";
-import { dirname as dirname2, isAbsolute, resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 function gitTree(dir) {
   let out;
   try {
@@ -277,7 +60,7 @@ function gitTree(dir) {
   return {
     top: realpathSync(top),
     commonDir,
-    mainRoot: dirname2(commonDir),
+    mainRoot: dirname(commonDir),
     branch: currentBranch(dir)
   };
 }
@@ -295,11 +78,11 @@ function git(cwd, args) {
 function nearestExistingDir(path) {
   let p = path;
   while (!existsSync(p)) {
-    const parent = dirname2(p);
+    const parent = dirname(p);
     if (parent === p) return p;
     p = parent;
   }
-  return statSync2(p).isDirectory() ? p : dirname2(p);
+  return statSync(p).isDirectory() ? p : dirname(p);
 }
 var init_git = __esm({
   "src/gate/git.ts"() {
@@ -337,7 +120,7 @@ var init_glob = __esm({
 
 // src/gate/decide.ts
 import { realpathSync as realpathSync2 } from "node:fs";
-import { isAbsolute as isAbsolute2, join as join3, relative, resolve as resolve2, sep } from "node:path";
+import { isAbsolute as isAbsolute2, join as join2, relative, resolve as resolve2, sep } from "node:path";
 function decidePre(event2, projectDir, config) {
   const tool = event2.tool_name;
   const input = event2.tool_input ?? {};
@@ -405,7 +188,7 @@ function location(tree, config, what) {
     }
     return needs();
   }
-  const worktrees = join3(tree.mainRoot, ".claude", "worktrees") + sep;
+  const worktrees = join2(tree.mainRoot, ".claude", "worktrees") + sep;
   if (tree.top.startsWith(worktrees)) return needs();
   return deny(
     `el worktree ${tree.top} est\xE1 fuera de .claude/worktrees/`,
@@ -417,7 +200,7 @@ function deny(reason, next) {
 }
 function canonical(abs) {
   const dir = nearestExistingDir(abs);
-  return join3(realpathSync2(dir), relative(dir, abs));
+  return join2(realpathSync2(dir), relative(dir, abs));
 }
 function inside(rel) {
   return rel !== "" && !rel.startsWith("..") && !isAbsolute2(rel);
@@ -447,23 +230,23 @@ var init_decide = __esm({
 
 // src/credentials.ts
 import {
-  chmodSync as chmodSync2,
-  mkdirSync as mkdirSync2,
+  chmodSync,
+  mkdirSync,
   openSync,
   closeSync,
-  readFileSync as readFileSync3,
-  renameSync as renameSync2,
-  statSync as statSync3,
+  readFileSync as readFileSync2,
+  renameSync,
+  statSync as statSync2,
   unlinkSync,
-  writeFileSync as writeFileSync2
+  writeFileSync
 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join4 } from "node:path";
+import { homedir } from "node:os";
+import { join as join3 } from "node:path";
 function credentialsDir(env = process.env) {
-  return join4(env.XDG_CONFIG_HOME || join4(homedir2(), ".config"), "sdlc");
+  return join3(env.XDG_CONFIG_HOME || join3(homedir(), ".config"), "sdlc");
 }
 function credentialsPath(env = process.env) {
-  return join4(credentialsDir(env), "credentials.json");
+  return join3(credentialsDir(env), "credentials.json");
 }
 function serverKey(serverUrl) {
   return serverUrl.replace(/\/+$/, "");
@@ -471,7 +254,7 @@ function serverKey(serverUrl) {
 function readCredentials(env = process.env) {
   let raw;
   try {
-    raw = readFileSync3(credentialsPath(env), "utf8");
+    raw = readFileSync2(credentialsPath(env), "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return { version: 1, servers: {} };
     throw err;
@@ -484,8 +267,8 @@ function readCredentials(env = process.env) {
 }
 function writeServerCredential(serverUrl, cred, env = process.env) {
   const dir = credentialsDir(env);
-  mkdirSync2(dir, { recursive: true, mode: 448 });
-  chmodSync2(dir, 448);
+  mkdirSync(dir, { recursive: true, mode: 448 });
+  chmodSync(dir, 448);
   let current;
   try {
     current = readCredentials(env);
@@ -495,13 +278,13 @@ function writeServerCredential(serverUrl, cred, env = process.env) {
   current.servers[serverKey(serverUrl)] = cred;
   const path = credentialsPath(env);
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync2(tmp, `${JSON.stringify(current, null, 2)}
+  writeFileSync(tmp, `${JSON.stringify(current, null, 2)}
 `, { mode: 384 });
-  chmodSync2(tmp, 384);
-  renameSync2(tmp, path);
+  chmodSync(tmp, 384);
+  renameSync(tmp, path);
 }
 async function withCredentialsLock(env, fn) {
-  mkdirSync2(credentialsDir(env), { recursive: true, mode: 448 });
+  mkdirSync(credentialsDir(env), { recursive: true, mode: 448 });
   const lock = `${credentialsPath(env)}.lock`;
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   for (; ; ) {
@@ -526,7 +309,7 @@ async function withCredentialsLock(env, fn) {
 }
 function isStale(lock) {
   try {
-    return Date.now() - statSync3(lock).mtimeMs > LOCK_STALE_MS;
+    return Date.now() - statSync2(lock).mtimeMs > LOCK_STALE_MS;
   } catch {
     return false;
   }
@@ -666,11 +449,11 @@ var init_server = __esm({
 });
 
 // src/gate/session-files.ts
-import { createHash as createHash2 } from "node:crypto";
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync3, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname3, join as join5 } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync as renameSync2, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname2, join as join4 } from "node:path";
 function hashLease(leaseId) {
-  return createHash2("sha256").update(leaseId).digest("hex");
+  return createHash("sha256").update(leaseId).digest("hex");
 }
 function readLease(root) {
   const raw = readJson(leasePath(root));
@@ -696,13 +479,13 @@ function writeCache(root, cache) {
   writeJsonAtomic(cachePath(root), cache);
 }
 function clearSession(root) {
-  rmSync2(leasePath(root), { force: true });
-  rmSync2(cachePath(root), { force: true });
+  rmSync(leasePath(root), { force: true });
+  rmSync(cachePath(root), { force: true });
 }
 function readJson(path) {
   let text;
   try {
-    text = readFileSync4(path, "utf8");
+    text = readFileSync3(path, "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return void 0;
     throw err;
@@ -710,17 +493,17 @@ function readJson(path) {
   return JSON.parse(text);
 }
 function writeJsonAtomic(path, value) {
-  mkdirSync3(dirname3(path), { recursive: true });
+  mkdirSync2(dirname2(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync3(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-  renameSync3(tmp, path);
+  writeFileSync2(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+  renameSync2(tmp, path);
 }
 var leasePath, cachePath;
 var init_session_files = __esm({
   "src/gate/session-files.ts"() {
     "use strict";
-    leasePath = (root) => join5(root, ".claude", "sdlc", "lease.json");
-    cachePath = (root) => join5(root, ".claude", "sdlc", "cache.json");
+    leasePath = (root) => join4(root, ".claude", "sdlc", "lease.json");
+    cachePath = (root) => join4(root, ".claude", "sdlc", "cache.json");
   }
 });
 
@@ -946,6 +729,223 @@ var init_version = __esm({
   }
 });
 
+// src/catalog/store.ts
+import { createHash as createHash2, randomBytes } from "node:crypto";
+import {
+  chmodSync as chmodSync2,
+  mkdirSync as mkdirSync3,
+  readFileSync as readFileSync4,
+  renameSync as renameSync3,
+  rmSync as rmSync2,
+  statSync as statSync3,
+  writeFileSync as writeFileSync3
+} from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname3, join as join5 } from "node:path";
+function sdlcHome(home = homedir2()) {
+  return join5(home, ".@nigav-sdlc-mcp");
+}
+function catalogRoot(home = homedir2()) {
+  return join5(sdlcHome(home), "catalog");
+}
+function digestHex(digest) {
+  return typeof digest === "string" ? DIGEST_RE.exec(digest)?.[1] : void 0;
+}
+function digestDir(home, digest) {
+  const hex = digestHex(digest);
+  if (!hex) throw new Error(`digest inv\xE1lido: ${String(digest)}`);
+  return join5(catalogRoot(home), hex);
+}
+function isSafeEntryPath(path) {
+  if (typeof path !== "string") return false;
+  const segments = path.split("/");
+  return segments.length >= 2 && segments.every((s) => SEGMENT_RE.test(s) && s !== "..");
+}
+function parseManifest(value) {
+  if (typeof value !== "object" || value === null) return void 0;
+  const m = value;
+  if (m.schema !== MANIFEST_SCHEMA || !digestHex(m.digest) || typeof m.version !== "string")
+    return void 0;
+  if (!Array.isArray(m.entries)) return void 0;
+  const paths = /* @__PURE__ */ new Set();
+  for (const e of m.entries) {
+    if (typeof e !== "object" || e === null) return void 0;
+    const entry = e;
+    if (typeof entry.kind !== "string" || typeof entry.id !== "string" || typeof entry.version !== "string" || typeof entry.summary !== "string" || typeof entry.sha256 !== "string" || !HEX_RE.test(entry.sha256) || !isSafeEntryPath(entry.path) || paths.has(entry.path))
+      return void 0;
+    paths.add(entry.path);
+  }
+  return m;
+}
+function sha256Hex(data) {
+  return createHash2("sha256").update(data).digest("hex");
+}
+function readText(path) {
+  try {
+    return readFileSync4(path, "utf8");
+  } catch {
+    return void 0;
+  }
+}
+function readJsonOrUndefined(path) {
+  const text = readText(path);
+  if (text === void 0) return void 0;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return void 0;
+  }
+}
+function readCurrent(home) {
+  const text = readText(join5(catalogRoot(home), "current"))?.trim();
+  return digestHex(text) ? text : void 0;
+}
+function readManifest(home, digest) {
+  const m = parseManifest(readJsonOrUndefined(join5(digestDir(home, digest), "manifest.json")));
+  return m && m.digest === digest ? m : void 0;
+}
+function readVerified(home, digest) {
+  const v = readJsonOrUndefined(join5(digestDir(home, digest), ".verified"));
+  if (typeof v !== "object" || v === null || v.schema !== VERIFIED_SCHEMA || v.digest !== digest || typeof v.verified_at !== "string" || !Array.isArray(v.files) || !v.files.every(
+    (f) => typeof f === "object" && f !== null && isSafeEntryPath(f.path) && typeof f.sha256 === "string" && HEX_RE.test(f.sha256)
+  ))
+    return void 0;
+  return v;
+}
+function verifyFiles(dir, manifest) {
+  const ok = [];
+  const failed = [];
+  for (const e of manifest.entries) {
+    let bytes;
+    try {
+      bytes = readFileSync4(join5(dir, e.path));
+    } catch {
+      failed.push(e.path);
+      continue;
+    }
+    if (sha256Hex(bytes) === e.sha256) ok.push({ path: e.path, sha256: e.sha256 });
+    else failed.push(e.path);
+  }
+  return { ok, failed };
+}
+function ensureCatalogRoot(home) {
+  const root = catalogRoot(home);
+  mkdirSync3(root, { recursive: true, mode: 448 });
+  chmodSync2(sdlcHome(home), 448);
+  chmodSync2(root, 448);
+  return root;
+}
+function writeFileAtomic(path, content) {
+  mkdirSync3(dirname3(path), { recursive: true, mode: 448 });
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync3(tmp, content, { mode: 384 });
+    renameSync3(tmp, path);
+  } catch (err) {
+    rmSync2(tmp, { force: true });
+    throw err;
+  }
+}
+function writeCurrent(home, digest) {
+  writeFileAtomic(join5(ensureCatalogRoot(home), "current"), `${digest}
+`);
+}
+function writeVerified(home, digest, files, now) {
+  const list = {
+    schema: VERIFIED_SCHEMA,
+    digest,
+    verified_at: now.toISOString(),
+    files
+  };
+  writeFileAtomic(join5(digestDir(home, digest), ".verified"), `${JSON.stringify(list)}
+`);
+  return list;
+}
+function reverify(home, manifest, now) {
+  const v = verifyFiles(digestDir(home, manifest.digest), manifest);
+  return { ...v, verified: writeVerified(home, manifest.digest, v.ok, now) };
+}
+function installCatalog(home, manifest, files, now) {
+  const root = ensureCatalogRoot(home);
+  const target = digestDir(home, manifest.digest);
+  const hex = digestHex(manifest.digest);
+  const nonce = `${process.pid}-${randomBytes(4).toString("hex")}`;
+  const tmp = join5(root, `.tmp-${hex}-${nonce}`);
+  try {
+    mkdirSync3(tmp, { mode: 448 });
+    for (const e of manifest.entries) {
+      const abs = join5(tmp, e.path);
+      mkdirSync3(dirname3(abs), { recursive: true, mode: 448 });
+      writeFileSync3(abs, files[e.path], { mode: 384 });
+    }
+    const local = { ...manifest, synced_at: now.toISOString() };
+    writeFileSync3(join5(tmp, "manifest.json"), `${JSON.stringify(local, null, 2)}
+`, {
+      mode: 384
+    });
+    const verified = {
+      schema: VERIFIED_SCHEMA,
+      digest: manifest.digest,
+      verified_at: now.toISOString(),
+      files: manifest.entries.map((e) => ({ path: e.path, sha256: e.sha256 }))
+    };
+    writeFileSync3(join5(tmp, ".verified"), `${JSON.stringify(verified)}
+`, { mode: 384 });
+    chmodSync2(tmp, 448);
+    const trash = join5(root, `.trash-${hex}-${nonce}`);
+    let moved = false;
+    try {
+      renameSync3(target, trash);
+      moved = true;
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+    }
+    try {
+      renameSync3(tmp, target);
+    } catch (err) {
+      if (!readManifest(home, manifest.digest)) {
+        if (moved) renameSync3(trash, target);
+        throw err;
+      }
+    }
+    if (moved) rmSync2(trash, { recursive: true, force: true });
+  } finally {
+    rmSync2(tmp, { recursive: true, force: true });
+  }
+}
+function localCatalogClaim(home = homedir2()) {
+  const digest = readCurrent(home);
+  if (!digest || !readManifest(home, digest)) return void 0;
+  const verified = readVerified(home, digest);
+  if (!verified) return void 0;
+  const dir = digestDir(home, digest);
+  let since;
+  try {
+    since = statSync3(join5(dir, ".verified")).mtimeMs;
+  } catch {
+    return void 0;
+  }
+  const have = [];
+  for (const f of verified.files) {
+    try {
+      if (statSync3(join5(dir, f.path)).mtimeMs <= since) have.push(f.sha256);
+    } catch {
+    }
+  }
+  return { digest, dir, have };
+}
+var MANIFEST_SCHEMA, VERIFIED_SCHEMA, DIGEST_RE, HEX_RE, SEGMENT_RE;
+var init_store = __esm({
+  "src/catalog/store.ts"() {
+    "use strict";
+    MANIFEST_SCHEMA = "sdlc.catalog-manifest/v1";
+    VERIFIED_SCHEMA = "sdlc.catalog-verified/v1";
+    DIGEST_RE = /^sha256:([0-9a-f]{64})$/;
+    HEX_RE = /^[0-9a-f]{64}$/;
+    SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+  }
+});
+
 // src/catalog/sync.ts
 import { homedir as homedir3 } from "node:os";
 async function syncCatalog(deps) {
@@ -1061,10 +1061,68 @@ var init_sync = __esm({
   }
 });
 
-// src/catalog/session-start.ts
+// src/catalog/claim.ts
 import { homedir as homedir4 } from "node:os";
-async function runSessionStart(deps) {
+async function sendCatalogClaim(deps) {
   const home = deps.home ?? homedir4();
+  const claim = localCatalogClaim(home);
+  if (!claim) return { sent: false, reason: "no_local_catalog" };
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS2;
+  const base = deps.serverUrl.replace(/\/+$/, "");
+  const token = await withTimeout2(
+    (deps.getToken ?? ((s) => getAccessToken(s)))(deps.serverUrl),
+    timeoutMs
+  );
+  const have = claim.have.slice(0, MAX_HAVE);
+  let res;
+  try {
+    res = await (deps.fetch ?? fetch)(`${base}/catalog/claim`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/json",
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ digest: claim.digest, have }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (err) {
+    throw new CatalogSyncError(`sin respuesta de ${base} (${err.name})`);
+  }
+  if (res.status === 401) throw new LoginRequiredError(base, "el server rechaz\xF3 el token");
+  if (res.status === 404) {
+    throw new CatalogSyncError(`${base} no expone PUT /catalog/claim (server anterior a #131)`);
+  }
+  if (!res.ok) throw new CatalogSyncError(`PUT /catalog/claim respondi\xF3 ${res.status}`);
+  let body;
+  try {
+    body = await res.json();
+  } catch {
+  }
+  return {
+    sent: true,
+    digest: claim.digest,
+    have: have.length,
+    current: body?.data?.current !== false,
+    ...typeof body?.data?.expires_at === "string" ? { expires_at: body.data.expires_at } : {}
+  };
+}
+var MAX_HAVE, DEFAULT_TIMEOUT_MS2;
+var init_claim = __esm({
+  "src/catalog/claim.ts"() {
+    "use strict";
+    init_token();
+    init_store();
+    init_sync();
+    MAX_HAVE = 500;
+    DEFAULT_TIMEOUT_MS2 = 5e3;
+  }
+});
+
+// src/catalog/session-start.ts
+import { homedir as homedir5 } from "node:os";
+async function runSessionStart(deps) {
+  const home = deps.home ?? homedir5();
   const now = deps.now ?? (() => /* @__PURE__ */ new Date());
   let serverUrl;
   try {
@@ -1074,24 +1132,35 @@ async function runSessionStart(deps) {
       `no se pudo leer la config del repo (${err.message})${fallback(home, now)}`
     );
   }
+  const net = {
+    timeoutMs: deps.timeoutMs ?? SESSION_START_TIMEOUT_MS,
+    ...deps.fetch ? { fetch: deps.fetch } : {},
+    ...deps.getToken ? { getToken: deps.getToken } : {}
+  };
+  const notes = [];
   try {
-    const r = await syncCatalog({
-      serverUrl,
-      home,
-      now,
-      timeoutMs: deps.timeoutMs ?? SESSION_START_TIMEOUT_MS,
-      ...deps.fetch ? { fetch: deps.fetch } : {},
-      ...deps.getToken ? { getToken: deps.getToken } : {}
-    });
-    if (r.failed.length === 0) return "";
-    return warn(
-      `${r.failed.length} archivo(s) del cat\xE1logo local no coinciden con el manifest y no se declaran (${r.failed.slice(0, 3).join(", ")}${r.failed.length > 3 ? ", \u2026" : ""}). Corr\xE9 \`sdlc catalog sync --force\`.`
-    );
+    const r = await syncCatalog({ serverUrl, home, now, ...net });
+    if (r.failed.length > 0) {
+      notes.push(
+        `${r.failed.length} archivo(s) del cat\xE1logo local no coinciden con el manifest y no se declaran (${r.failed.slice(0, 3).join(", ")}${r.failed.length > 3 ? ", \u2026" : ""}). Corr\xE9 \`sdlc catalog sync --force\`.`
+      );
+    }
   } catch (err) {
     return warn(
       `no se pudo sincronizar el cat\xE1logo con ${serverUrl}: ${err.message}${fallback(home, now)}`
     );
   }
+  try {
+    const c = await sendCatalogClaim({ serverUrl, home, ...net });
+    if (c.sent && !c.current) {
+      notes.push("el server no reconoce el cat\xE1logo declarado como vigente: va a mandar el contenido completo.");
+    }
+  } catch (err) {
+    notes.push(
+      `no se pudo declarar el cat\xE1logo en ${serverUrl} (${err.message}): el server va a mandar el contenido completo en esta sesi\xF3n.`
+    );
+  }
+  return notes.length === 0 ? "" : warn(notes.join(" "));
 }
 function fallback(home, now) {
   try {
@@ -1114,6 +1183,7 @@ var init_session_start = __esm({
     init_config();
     init_store();
     init_sync();
+    init_claim();
     SESSION_START_TIMEOUT_MS = 5e3;
   }
 });
@@ -1181,42 +1251,6 @@ var init_run = __esm({
 });
 
 // src/gate/main.ts
-import { readFileSync as readFileSync6 } from "node:fs";
-
-// src/catalog/pre-sdlc.ts
-init_store();
-var MAX_HAVE = 500;
-function preSdlcOutput(rawEvent, home) {
-  try {
-    const event2 = JSON.parse(rawEvent);
-    if (typeof event2.tool_name !== "string" || !event2.tool_name.startsWith("mcp__sdlc__"))
-      return "";
-    const input = event2.tool_input;
-    if (typeof input !== "object" || input === null || Array.isArray(input)) return "";
-    const claim = localCatalogClaim(home);
-    if (!claim) return "";
-    return JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        updatedInput: {
-          ...input,
-          catalog: { digest: claim.digest, have: claim.have.slice(0, MAX_HAVE) }
-        }
-      }
-    });
-  } catch {
-    return "";
-  }
-}
-
-// src/gate/main.ts
-if (process.argv[2] === "pre-sdlc") {
-  let raw = "";
-  try {
-    raw = readFileSync6(0, "utf8");
-  } catch {
-  }
-  process.stdout.write(preSdlcOutput(raw));
-} else {
+if (process.argv[2] !== "pre-sdlc") {
   await Promise.resolve().then(() => (init_run(), run_exports));
 }

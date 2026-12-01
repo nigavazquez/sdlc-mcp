@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ServerState } from './files.js';
-import { localPort } from './files.js';
+import { CONFIG_FILE, CONFIG_FILE_MODE, inspectConfigYaml, localPort } from './files.js';
 import type { DockerOps } from './types.js';
 
 /**
@@ -52,7 +52,11 @@ function envOf(env: string, key: string): string | undefined {
   return v?.replace(/^'(.*)'$/, '$1');
 }
 
-/** Permisos: directorio 0700, archivos 0600 (tienen secretos o los describen). */
+/**
+ * Permisos: directorio 0700, archivos 0600 (tienen secretos o los describen). La excepción
+ * es el sdlc.config.yaml, que va 0644: el contenedor lo lee como `node` (uid 1000), que en un
+ * host Linux no es quien corrió `init`, y el YAML sólo tiene referencias a secretos, no secretos.
+ */
 export function checkPermissions(dir: string): CheckResult {
   const wrong: string[] = [];
   if (mode(dir) !== 0o700) wrong.push(`${dir} ${octal(mode(dir))} (esperado 0700)`);
@@ -60,13 +64,17 @@ export function checkPermissions(dir: string): CheckResult {
     const p = join(dir, f);
     if (existsSync(p) && mode(p) !== 0o600) wrong.push(`${f} ${octal(mode(p))} (esperado 0600)`);
   }
+  const cfg = join(dir, CONFIG_FILE);
+  if (existsSync(cfg) && mode(cfg) !== CONFIG_FILE_MODE) {
+    wrong.push(`${CONFIG_FILE} ${octal(mode(cfg))} (esperado 0644: el contenedor lo lee como uid 1000)`);
+  }
   const backups = join(dir, 'backups');
   if (existsSync(backups)) {
     if (mode(backups) !== 0o700) wrong.push(`backups/ ${octal(mode(backups))} (esperado 0700)`);
   }
   return wrong.length === 0
-    ? { name: 'permisos', status: 'ok', detail: 'directorio 0700, archivos 0600' }
-    : { name: 'permisos', status: 'fail', detail: `${wrong.join('; ')}. Arreglo: chmod 700 ${dir} && chmod 600 ${dir}/.env ${dir}/state.json ${dir}/compose.yml` };
+    ? { name: 'permisos', status: 'ok', detail: 'directorio 0700, archivos 0600 (sdlc.config.yaml 0644)' }
+    : { name: 'permisos', status: 'fail', detail: `${wrong.join('; ')}. Arreglo: chmod 700 ${dir} && chmod 600 ${dir}/.env ${dir}/state.json ${dir}/compose.yml && chmod 644 ${dir}/${CONFIG_FILE}` };
 }
 
 /** https fuera de localhost: el login OIDC no anda sin TLS. */
@@ -78,6 +86,23 @@ export function checkHttps(publicUrl: string): CheckResult {
     status: 'fail',
     detail: `${publicUrl} es pública y sin https: el login no anda (la cookie es Secure) y los tokens viajan en claro. Recreá la instancia con https://{dominio}.`,
   };
+}
+
+/** El `sdlc.config.yaml` de la instancia: si hay, que sea válido, esté montado y cuántos workspaces declara. */
+export function checkConfig(dir: string): CheckResult {
+  const name = CONFIG_FILE;
+  const path = join(dir, CONFIG_FILE);
+  if (!existsSync(path)) {
+    return { name, status: 'ok', detail: `sin ${CONFIG_FILE}: la estructura se arma en el panel (se suma con \`sdlc server init --config\`)` };
+  }
+  const inspected = inspectConfigYaml(readFileSync(path, 'utf8'));
+  if (!inspected.ok) return { name, status: 'fail', detail: `${CONFIG_FILE} inválido: ${inspected.error}` };
+  const n = inspected.workspaces;
+  const composePath = join(dir, 'compose.yml');
+  if (existsSync(composePath) && !readFileSync(composePath, 'utf8').includes(`./${CONFIG_FILE}:/app/${CONFIG_FILE}`)) {
+    return { name, status: 'warn', detail: `hay ${CONFIG_FILE} (${n} ${n === 1 ? 'workspace' : 'workspaces'}) pero compose.yml no está montado: el server no lo lee` };
+  }
+  return { name, status: 'ok', detail: `montado en el server, declara ${n} ${n === 1 ? 'workspace' : 'workspaces'}` };
 }
 
 export function checkBackups(state: ServerState, now: Date): CheckResult {
@@ -214,6 +239,7 @@ export async function runServerDoctor(deps: DoctorDeps): Promise<{ exitCode: num
     checkHttps(publicUrl),
     checkPermissions(dir),
     checkBackups(state, now()),
+    checkConfig(dir),
   ];
 
   const icon: Record<CheckStatus, string> = { ok: '✓', warn: '!', fail: '✗' };

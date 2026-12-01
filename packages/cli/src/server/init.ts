@@ -1,14 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { lineDiff } from '../init/diff.js';
 import { applyEnvUpdates, driveStep, githubStep, googleStep } from './credentials.js';
 import {
+  CONFIG_FILE,
+  CONFIG_FILE_MODE,
   DEFAULT_IMAGE,
   DIAGRAMS_IMAGE,
   NAME_RE,
   composeVersionOk,
   initialState,
+  inspectConfigYaml,
   latestSemver,
   maskEnv,
   renderCaddyfile,
@@ -44,6 +47,8 @@ export interface ServerInitFlags {
   port?: number;
   /** Contacto ACME de Let's Encrypt; default, el primer admin. */
   tlsEmail?: string;
+  /** Ruta a un `sdlc.config.yaml` para montar en el server (workspaces, grupos, dominios). */
+  config?: string;
   yes?: boolean;
 }
 
@@ -120,6 +125,23 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
     return fail(`${dir} queda adentro de un repo git: los secretos de la instancia terminarían versionados. Usá otro --root.`);
   }
 
+  // 2b. YAML de estructura (opcional). Se valida ahora, antes de preguntar el resto o
+  // tocar disco o docker: un archivo malo no deja una instancia a medias.
+  const configPath =
+    flags.config ?? (flags.yes ? '' : (await prompter.ask(`Ruta a un ${CONFIG_FILE} (Enter para no usar uno)`)).trim());
+  let configText: string | undefined;
+  let configWorkspaces = 0;
+  if (configPath) {
+    const abs = resolve(configPath);
+    if (!existsSync(abs)) return fail(`No encontré ${abs}. Pasá la ruta a un ${CONFIG_FILE} o dejá --config afuera.`);
+    if (!statSync(abs).isFile()) return fail(`${abs} no es un archivo.`);
+    configText = readFileSync(abs, 'utf8');
+    const inspected = inspectConfigYaml(configText);
+    if (!inspected.ok) return fail(`${abs} no sirve como ${CONFIG_FILE}: ${inspected.error}`);
+    configWorkspaces = inspected.workspaces;
+    log(`Config: ${abs} (${configWorkspaces} ${configWorkspaces === 1 ? 'workspace' : 'workspaces'})`);
+  }
+
   // 3. URL pública: localhost, https con Caddy, o http público con --insecure.
   const publicUrl = (flags.publicUrl ?? (await prompter.ask('URL pública', 'http://localhost:3100'))).trim().replace(/\/$/, '');
   const plan = urlPlan(publicUrl, flags.insecure === true);
@@ -180,20 +202,21 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
     GOOGLE_CLIENT_ID: google?.GOOGLE_CLIENT_ID ?? '',
     GOOGLE_CLIENT_SECRET: google?.GOOGLE_CLIENT_SECRET ?? '',
   });
-  const compose = renderCompose(name);
+  const compose = renderCompose(name, { config: configText !== undefined });
   const state: ServerState = initialState({ name, image: DEFAULT_IMAGE, version, publicUrl, now: now() });
   const files: Array<{ file: string; content: string; shown: string }> = [
     { file: 'compose.yml', content: compose, shown: compose },
     // Del .env se muestra la versión con los secretos tapados, nunca la real.
     { file: '.env', content: env, shown: maskEnv(env) },
     { file: 'state.json', content: `${JSON.stringify(state, null, 2)}\n`, shown: `${JSON.stringify(state, null, 2)}\n` },
+    ...(configText !== undefined ? [{ file: CONFIG_FILE, content: configText, shown: configText }] : []),
     ...(plan.mode === 'tls' ? [{ file: 'Caddyfile', content: renderCaddyfile(), shown: renderCaddyfile() }] : []),
   ];
 
   log('');
   log(`Se crea ${dir} (0700) con:`);
   for (const f of files) {
-    log(`\n--- ${f.file} (nuevo, 0600)`);
+    log(`\n--- ${f.file} (nuevo, ${f.file === CONFIG_FILE ? '0644' : '0600'})`);
     for (const line of lineDiff(undefined, f.shown)) log(line);
   }
   log('');
@@ -206,8 +229,9 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
   chmodSync(dir, 0o700);
   for (const f of files) {
     const path = join(dir, f.file);
-    writeFileSync(path, f.content, { mode: 0o600 });
-    chmodSync(path, 0o600);
+    const fileMode = f.file === CONFIG_FILE ? CONFIG_FILE_MODE : 0o600;
+    writeFileSync(path, f.content, { mode: fileMode });
+    chmodSync(path, fileMode);
   }
   log(`✓ Archivos escritos en ${dir}`);
 

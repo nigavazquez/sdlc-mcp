@@ -322,7 +322,7 @@ claude mcp list
 
 La primera vez abre el browser para el login OAuth; después, `/mcp` en una sesión de Claude
 Code tiene que listar las tools y `whoami` devolver lo mismo que en 6.3. Esa es la URL que se
-reparte a las squads (`runbook-google-sso.md` § 4).
+reparte a los equipos (`runbook-google-sso.md` § 4).
 
 ---
 
