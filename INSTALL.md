@@ -84,12 +84,27 @@ cp sdlc.config.example.yaml sdlc.config.yaml     # tu organización (ver más ab
 En `infra/.env.local`:
 
 - `COMPOSE_PROJECT_NAME` separa contenedores, red y volumen de otras instancias.
-- `SDLC_PORT` es el puerto del server en el host; `SDLC_PG_BIND` el de Postgres (dejalo en
-  `127.0.0.1`).
+- `SDLC_PORT` es el puerto del server en el host; `SDLC_PG_BIND` el de Postgres. **Dejá
+  `SDLC_PG_BIND` en `127.0.0.1`**: sin la variable, el compose publica Postgres en todas las
+  interfaces del host.
 - `PUBLIC_URL` tiene que coincidir con el redirect URI registrado en tu proveedor:
   `<PUBLIC_URL>/oauth/callback`.
 - `OAUTH_SIGNING_SECRET` y `ADMIN_SESSION_SECRET`: `openssl rand -hex 32`. No los rotes sin
   avisar: invalidan todos los tokens y sesiones.
+- `ADMIN_EMAILS`: quiénes entran al panel `/admin`, separados por coma y en una línea, sin
+  comillas: `ADMIN_EMAILS=ana@empresa.com,beto@empresa.com`. **Sin admins nadie puede
+  entrar al panel**, y sin el panel no hay quien dé de alta a las demás personas. Si tu
+  `sdlc.config.yaml` declara `adminEmails`, el archivo gana y esta variable se ignora.
+- `POSTGRES_PASSWORD` (opcional): la contraseña de Postgres. **Si no la definís es `sdlc`**,
+  igual para todo el que lea este repo: está bien en tu máquina y no en un servidor. Ver
+  [la contraseña de Postgres](#la-contraseña-de-postgres) antes del primer `up`.
+
+> **No borres `SDLC_CONFIG_FILE`.** Sin esa línea el compose monta
+> `sdlc.config.example.yaml` y, al arrancar con Postgres, el server crea en la base los
+> workspaces de ejemplo (`platform`, `growth`). **Nunca los borra**: quedan para siempre y
+> hay que sacarlos a mano de la base. Para detectarlo, mirá el log
+> `dc logs server | grep "effective config resolved"` (dice de dónde salió cada valor) o
+> los workspaces en el panel.
 
 **2. Levantar**
 
@@ -100,6 +115,40 @@ dc --profile migrate run --rm migrate
 dc up -d
 curl -s localhost:3000/health          # → "store":"postgres"
 ```
+
+**Cada vez que edites `infra/.env.local` con el server andando, recrealo:**
+`dc up -d --force-recreate server`. Un `dc restart server` no relee el archivo y el cambio
+parece no hacer nada.
+
+### La contraseña de Postgres
+
+Postgres toma `POSTGRES_PASSWORD` **sólo cuando crea el volumen**, en el primer `up`.
+Definila en `infra/.env.local` antes de ese momento, con algo como `openssl rand -hex 24`
+(un hex no rompe la URL de conexión).
+
+Si la instancia ya existe con la contraseña `sdlc`, cambiar la variable no alcanza: el
+server dejaría de poder conectarse. Primero cambiala en la base y después en el archivo:
+
+```bash
+dc exec postgres psql -U sdlc -d sdlc -c "ALTER USER sdlc PASSWORD 'la-nueva'"
+# agregá POSTGRES_PASSWORD=la-nueva a infra/.env.local y recreá:
+dc up -d --force-recreate server
+```
+
+Una instancia que nunca define la variable sigue andando igual que siempre.
+
+### Backups
+
+**Este camino no hace backups solo** (el CLI del camino B sí). Un volcado de la base:
+
+```bash
+mkdir -p backups
+dc exec -T postgres pg_dump -U sdlc sdlc | gzip > backups/sdlc-$(date +%F).sql.gz
+```
+
+Programalo con cron (por ejemplo, una vez por día) y copiá los archivos a otro lugar:
+están en el mismo disco que la base. Para restaurar sobre una base vacía:
+`gunzip -c backups/sdlc-AAAA-MM-DD.sql.gz | dc exec -T postgres psql -U sdlc -d sdlc`.
 
 Opcionales de operación, todos con default razonable: traces (`OTEL_TRACES_ENABLED` +
 `OTEL_EXPORTER_OTLP_ENDPOINT`), límites (`RATE_LIMIT_*`) y de qué hosts se acepta evidencia
