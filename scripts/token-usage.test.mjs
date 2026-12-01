@@ -56,3 +56,17 @@ test('separa sesión principal y subagentes', () => {
   assert.equal(rows.filter((r) => r.kind === 'subagent').length, 1);
   assert.equal(merge(rows).calls, 6);
 });
+
+test('el contexto medio combinado pondera sólo por las llamadas con usage', () => {
+  const a = jsonl([asst('2026-11-25T10:00:00Z', 'a1', 'u1', 'Bash', {}, usage(0, 1000, 0, 1))]);
+  const b = jsonl([
+    asst('2026-11-25T10:00:00Z', 'b1', 'v1', 'Bash', {}, usage(0, 100, 0, 1)),
+    asst('2026-11-25T10:00:01Z', 'b2', 'v2', 'Bash', {}, undefined),
+    asst('2026-11-25T10:00:02Z', 'b3', 'v3', 'Bash', {}, undefined),
+  ]);
+  const range = { from: '2026-11-23', to: '2026-12-01' };
+  const rows = [analyzeTranscript(a, range), analyzeTranscript(b, range)];
+  assert.equal(rows[1].calls, 3);
+  assert.equal(rows[1].usageCalls, 1);
+  assert.equal(merge(rows).meanCtx, 550); // (1000 + 100) / 2, no (1000 + 100*3) / 4
+});

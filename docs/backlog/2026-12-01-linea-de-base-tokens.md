@@ -58,5 +58,7 @@ En subagentes, `Bash` pesa el 71 % y `Write` el 7,9 %.
 
 ## Notas y límites
 
+- Corrección (#216): al combinar sesiones, el contexto medio se ponderaba por todas las llamadas, incluidas las sin `usage`, que contaban como contexto cero y lo subestimaban. Ahora se pondera sólo por las llamadas con `usage`. Verificado el 2026-12-01: se recalculó con el mismo comando y rango (`--from 2026-11-23 --to 2026-12-01 --project nigav-sass`) con el script anterior y con el corregido, y el contexto medio es idéntico (sesión principal 243.511, subagentes 86.713). La corrección no cambia la cifra en este rango. La diferencia con la tabla (240.706 y 110.036) se debe a que los transcripts crecieron desde la medición original, no a la corrección. Las cifras de la tabla no se modificaron.
+
 - Las cifras de este documento difieren algo de las del plan (570 M releídos allí contra 619,6 M acá) (probablemente por el universo de transcripts y el corte de fechas; no se verificó); el orden de las causas se mantiene.
 - Para comparar contra esta línea de base después de aplicar las historias del plan, repetir el comando sobre un rango equivalente.
