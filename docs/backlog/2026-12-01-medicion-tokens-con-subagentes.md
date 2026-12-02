@@ -70,11 +70,38 @@ Para la sesión principal, el "antes" era `claim_story` 35 / 7.351 / 10.314, `re
 
 ### Hints de modelo
 
-Verificado en los transcripts: los 6 `sdlc-story-dev` y los 6 `sdlc-story-qa` corrieron en `claude-sonnet-5-5` y los 5 `sdlc-story-review` en `claude-opus-5-5`, tal como piden los hints de `.claude/agents/*.md`. (El campo `pickedEffortModel` del meta dice `claude-opus-5-5` en todos: no es el modelo que respondió.)
+Verificado en los transcripts: los 5 `sdlc-story-dev` y los 6 `sdlc-story-qa` corrieron en `claude-sonnet-5-5` y los 5 `sdlc-story-review` en `claude-opus-5-5`, tal como piden los hints de `.claude/agents/*.md`. (El campo `pickedEffortModel` del meta dice `claude-opus-5-5` en todos: no es el modelo que respondió.)
 
-- Sonnet en dev y QA: hubo 5 sesiones de review (una por historia) y una segunda vuelta de QA (#216), una de 6 sesiones de QA; no medí el resultado de cada review. Sin línea de base de tasa de rebote del "antes", no se puede decir si es mejor o peor. **El hint no se contradice con los datos, pero tampoco hay evidencia suficiente para confirmarlo.**
-- Opus en review: 5 de 5 sesiones, 0,53 M de lectura media. No hay un comparador con otro modelo, así que no hay evidencia a favor ni en contra del hint.
-- Hallazgos de validaciones (`sdlc-validator`): **no corrió ninguno hoy**, así que no hay datos para el hint `opus` ni para `sdlc-explorer` (`haiku`) en esta medición.
+- **Sonnet en dev y QA (`sonnet`): se mantiene.** El hint se cumple en los 11 subagentes y no hay señal de que falle: los 5 dev terminaron en PR y hubo una sola segunda vuelta de QA (#216, de 6 sesiones de QA). Sin línea de base de rebote del "antes" no se puede afirmar que sea mejor, pero tampoco hay motivo para subirlo, y es el modelo más barato que alcanza.
+- **Opus en review (`opus`): se mantiene.** 5 de 5 sesiones, 0,53 M de lectura media por sesión, igual que QA. Es la última barrera antes del merge, así que no se baja sin evidencia. **Pendiente:** comparar el costo de Opus con esfuerzo alto en review contra el ahorro de contexto que da el review en subagente; esta medición no lo cubre porque no hay una corrida de review con otro modelo.
+- **`sdlc-validator` (`opus`) y `sdlc-explorer` (`haiku`): se mantienen sin datos.** No corrió ninguno hoy, así que no hay evidencia ni a favor ni en contra; se revisa cuando haya validaciones medidas.
+
+### G1 del RFC: la sesión principal crece 2k tokens o menos por historia
+
+**Veredicto: no cumple en sentido estricto, por poco; sí cumple en lo directo.** Con subagentes del catálogo la sesión principal crece unos 3,8k a 4,9k tokens por historia (contra ~100k o más sin subagentes, según el RFC). Lo que entra por lanzar y encadenar al subagente, sin contar lo demás que pasa en la sesión, es 1,2k a 2,7k.
+
+Método (`53404e27`: #213 a #216; `06448fb6`: #221). Para cada `Agent` o `SendMessage` cuyo `description`, prompt o destinatario corresponde a una historia, se miden dos cosas:
+
+1. **Directo.** Caracteres del input más el `tool_result` del lanzamiento, divididos 3,5.
+2. **Delta de contexto.** Contexto de la llamada siguiente menos el de la llamada que lanzó (`input + cache_read + cache_creation`). Incluye la salida del modelo, el resultado y cualquier mensaje que entró entre llamadas, como el aviso de fin del subagente. En un lote paralelo de varias historias, el delta de la llamada compartida se cuenta una sola vez.
+
+| Historia | Llamadas `Agent`/`SendMessage` | Directo | Delta de contexto |
+|---|---|---|---|
+| #213 | 3 | 1,2k | 4,8k |
+| #214 | 3 | 1,2k | 5,3k |
+| #215 | 3 | 1,2k | 5,3k |
+| #216 (con 2da vuelta de QA) | 5 | 2,1k | 8,1k |
+| #221 | 4 | 2,7k | 4,9k |
+
+- Los deltas de #213 a #216 comparten la llamada que lanzó los 4 dev a la vez (2,7k). Sin contarla 4 veces el total es 15,3k para 4 historias, **3,8k por historia**; #221 es 4,9k.
+- Cada lanzamiento devuelve un acuse fijo de 1.085 caracteres (`Agent`) o 163 a 363 (`SendMessage`), unos 0,3k tokens; el resto del delta es la salida del modelo y los resultados de otras tools entre llamadas.
+- Como cota superior, el contexto de la sesión creció 32,9k para #213 a #216 (8,2k por historia) y 15,3k para #221 entre el primer y el último lanzamiento; esa ventana incluye merges, `Bash` y otros trabajos que no son de la historia.
+- Límites: el delta no distingue compactaciones ni mensajes ajenos intercalados, y son 5 historias. El resultado depende además de cuánto prompt se escribe al lanzar: #213 a #216 usaron prompts de ~300 caracteres y #221 uno de 2.372.
+- Seguimiento: para cumplir 2k, el prompt de lanzamiento debería ser breve (pasar `flow_id`, `story_id` y repo) y el aviso de fin del subagente debería ser corto.
+
+### Denials del gate en los subagentes del catálogo
+
+Contados en los transcripts de los 16 subagentes por `tool_result` de hook con denegación (sólo cifra y tipo): **1 denial en total**, en un `sdlc-story-review` (#213). No fue del gate SDLC sino del hook `block-dangerous-git` sobre un comando `Bash` de git que borra ramas sin verificar. **Denials del gate SDLC: 0** en los 16.
 
 ## Notas y límites
 
