@@ -427,6 +427,41 @@ Si trabajás para varios clientes, usá un workspace por proyecto y nunca compar
 ni carpeta de Drive entre clientes: el doc store no tiene destino por defecto justamente
 para que un workspace mal configurado falle en vez de publicar en el de otro.
 
+**Proceso del workspace (opcional).** Además de las integraciones, cada workspace puede
+elegir tres cosas con el campo `process` y con `doc_store` como lista. Sin nada de esto el
+workspace se comporta como siempre. Hoy se carga con `seed:integrations` o con
+`PUT /admin/api/workspaces/<id>/integration`; la sección del panel llega en otra entrega.
+
+```json
+{
+  "project": "mi-workspace",
+  "doc_store": [
+    { "kind": "google-drive", "secret_ref": "aws-sm://gdrive-user", "settings": { "rootFolderId": "root" } },
+    { "kind": "github-repo", "secret_ref": "aws-sm://github-token", "settings": { "owner": "org", "repo": "docs" } }
+  ],
+  "process": {
+    "flow_origins": ["standard"],
+    "default_origin": "standard",
+    "creation": { "default": "managed", "allow_override": false },
+    "docs": { "allow_override": false },
+    "functional_qa": "off"
+  }
+}
+```
+
+| Campo | Qué decide | Default |
+|---|---|---|
+| `process.flow_origins`, `process.default_origin` | Desde dónde arranca un flow: `standard` o `ticket` | `["standard"]`, `standard` |
+| `doc_store` (objeto o lista) | Dónde quedan los documentos; el primero es el principal y no puede haber dos del mismo `kind` | el `doc_store` de hoy |
+| `process.creation.default` | Quién crea las tareas: `managed` (sdlc-mcp) o `external` | `managed` |
+| `process.creation.allow_override`, `process.docs.allow_override` | Dejan que `start_flow` reciba `creation` y `doc_stores`; lo elegido queda fijo en el flow | `false` |
+| `process.functional_qa` | `off`, `optional` o `required` | `off` |
+
+Al guardar se valida todo junto y cada error nombra el campo y el valor permitido: `ticket`
+exige `task_system.kind = "jira"` con `component_map` no vacío, `default_origin` tiene que
+estar en `flow_origins`, y con Jira `creation.default` tiene que ser `external`. Esta
+migración (`0019`) se aplica sola con el resto y no cambia nada de lo existente.
+
 ## D. Producción en AWS
 
 EC2 + docker compose + Caddy (TLS) + Secrets Manager, con Terraform en `infra/terraform/`:

@@ -15,8 +15,10 @@ import type {
   CurrentPhase,
   Flow,
   FlowComponent,
+  FlowCreation,
   FlowEvent,
   FlowEventType,
+  FlowOrigin,
   FlowStatus,
   InitiativeType,
   QaVerdict,
@@ -74,6 +76,9 @@ export class PostgresFlowStore implements FlowStore {
         status: 'draft',
         current_phase: 'prd',
         initiative_type: input.initiative_type ?? null,
+        origin: input.origin ?? null,
+        creation: input.creation ?? null,
+        doc_stores: input.doc_stores ?? null,
         // adr_refs and adr_count use column defaults
       })
       .returning();
@@ -214,6 +219,7 @@ export class PostgresFlowStore implements FlowStore {
         criteria_confirmed_by: input.criteria_confirmation?.by ?? null,
         criteria_confirmed_at: input.criteria_confirmation ? new Date(input.criteria_confirmation.at) : null,
         criteria_self_signed: input.criteria_confirmation?.self_signed ?? null,
+        blocked_by: input.blocked_by ?? [],
       })
       .returning();
     const row = rows[0];
@@ -414,6 +420,9 @@ function flowUpdateSet(patch: UpdateFlowInput): Record<string, unknown> {
   if (patch.initiative_type !== undefined) update.initiative_type = patch.initiative_type;
   if (patch.doc_folder_path !== undefined) update.doc_folder_path = patch.doc_folder_path;
   if (patch.backlog_draft !== undefined) update.backlog_draft = patch.backlog_draft;
+  if (patch.spec_ref !== undefined) update.spec_ref = patch.spec_ref;
+  if (patch.spec_context !== undefined) update.spec_context = patch.spec_context;
+  if (patch.functional_qa !== undefined) update.functional_qa = patch.functional_qa;
   return update;
 }
 
@@ -439,6 +448,12 @@ function rowToFlow(row: typeof flows.$inferSelect): Flow {
     adr_refs: (row.adr_refs as ArtifactRef[] | null) ?? undefined,
     adr_count: row.adr_count ?? undefined,
     backlog_draft: (row.backlog_draft as BacklogDraft | null) ?? undefined,
+    origin: (row.origin as FlowOrigin | null) ?? undefined,
+    creation: (row.creation as FlowCreation | null) ?? undefined,
+    doc_stores: row.doc_stores ?? undefined,
+    spec_ref: (row.spec_ref as Flow['spec_ref'] | null) ?? undefined,
+    spec_context: (row.spec_context as Flow['spec_context'] | null) ?? undefined,
+    functional_qa: (row.functional_qa as Flow['functional_qa'] | null) ?? undefined,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };
@@ -467,6 +482,7 @@ function rowToStory(row: typeof stories.$inferSelect): Story {
     ...(row.criteria_confirmed_by ? { criteria_confirmed_by: row.criteria_confirmed_by } : {}),
     ...(row.criteria_confirmed_at ? { criteria_confirmed_at: row.criteria_confirmed_at.toISOString() } : {}),
     ...(row.criteria_self_signed !== null && row.criteria_self_signed !== undefined ? { criteria_self_signed: row.criteria_self_signed } : {}),
+    ...(Array.isArray(row.blocked_by) && row.blocked_by.length > 0 ? { blocked_by: row.blocked_by as string[] } : {}),
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };

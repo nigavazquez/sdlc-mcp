@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { tenant_integrations } from '../state/schema.js';
-import type { IntegrationRef } from './types.js';
+import { ProcessConfig, type DocStoreConfig, type IntegrationConfig, type IntegrationRef } from './types.js';
+import { validateIntegrationConfig } from './validate.js';
 
 export const IntegrationRefSchema = z.object({
   kind: z.string().min(1),
@@ -10,15 +11,24 @@ export const IntegrationRefSchema = z.object({
   settings: z.record(z.unknown()).default({}),
 });
 
+/** `doc_store`: un destino o una lista (el primero es el principal). */
+export const DocStoreSchema = z.union([IntegrationRefSchema, z.array(IntegrationRefSchema).min(1)]);
+
 const ProjectSchema = z
   .object({
     project: z.string().min(1),
     task_system: IntegrationRefSchema.optional(),
-    doc_store: IntegrationRefSchema.optional(),
+    doc_store: DocStoreSchema.optional(),
     pr_provider: IntegrationRefSchema.optional(),
+    process: ProcessConfig.optional(),
   })
   .refine((p) => p.task_system ?? p.doc_store ?? p.pr_provider, {
     message: 'project must define at least one of task_system, doc_store, or pr_provider',
+  })
+  .superRefine((p, ctx) => {
+    for (const e of validateIntegrationConfig(p as unknown as IntegrationConfig)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: e.message, path: e.path.split('.') });
+    }
   });
 
 export const IntegrationsConfigSchema = z.object({
@@ -75,8 +85,9 @@ export async function seedIntegrations(
         tenant_id: tenant.tenant_id,
         project: proj.project,
         task_system: (proj.task_system as IntegrationRef | undefined) ?? null,
-        doc_store: (proj.doc_store as IntegrationRef | undefined) ?? null,
+        doc_store: (proj.doc_store as DocStoreConfig | undefined) ?? null,
         pr_provider: (proj.pr_provider as IntegrationRef | undefined) ?? null,
+        process: proj.process ?? null,
       };
 
       await db
@@ -88,6 +99,7 @@ export async function seedIntegrations(
             task_system: values.task_system,
             doc_store: values.doc_store,
             pr_provider: values.pr_provider,
+            process: values.process,
             updated_at: new Date(),
           },
         });
