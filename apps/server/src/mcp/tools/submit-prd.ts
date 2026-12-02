@@ -6,9 +6,11 @@ import { resolveFlowForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 import { validatePrd } from '../../validation/prd.js';
-import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import type { ArtifactMirror } from '@sdlc/core';
 import type { AdminStore } from '../../admin/store.js';
 import { resolveDocFolderPath } from '../../docs/folder-path.js';
+import { publishToSecondaries, recordPrimaryPublish, type MirrorRun } from '../../docs/mirrors.js';
 import {
   APPROVALS_OFF,
   hasCurrentApproval,
@@ -120,6 +122,7 @@ export function makeSubmitPrdTool(
         sha256: string;
         external_id?: string;
         gdoc_id?: string;
+        mirrors?: ArtifactMirror[];
       } = { sha256 };
       if (input.doc_url) prd_ref.url = input.doc_url;
       if (input.repo_path) prd_ref.repo_path = input.repo_path;
@@ -136,15 +139,32 @@ export function makeSubmitPrdTool(
       // Track whether the publish actually succeeded so the caller knows.
       let published = false;
       let publish_error: string | undefined;
+      let mirrorRun: MirrorRun | undefined;
       try {
-        const ds = await docStoreProvider.resolve(ctx, flow);
-        const docRef = await ds.publish({
+        const { primary: ds, secondaries } = await docStoreProvider.resolve(ctx, flow);
+        const publishInput = {
           title: `PRD: ${flow.title}`,
           markdown: input.prd_markdown,
-          doc_kind: 'prd',
+          doc_kind: 'prd' as const,
           flow_folder: flow.slug,
           folder_path: folderPath,
-        }, ctx);
+        };
+        let docRef;
+        try {
+          docRef = await ds.publish(publishInput, ctx);
+        } catch (err) {
+          if (!isNoOpDocStoreAdapter(ds)) recordPrimaryPublish(ds.kind, false);
+          // Con destinos secundarios el principal es obligatorio: sin él, no se guarda nada.
+          if (secondaries.length > 0) {
+            return { ok: false, error: `El destino principal (${ds.kind}) falló: ${(err as Error).message}. No se guardó nada; reintentá submit_prd.` };
+          }
+          throw err;
+        }
+        if (!isNoOpDocStoreAdapter(ds)) recordPrimaryPublish(ds.kind, true);
+        if (secondaries.length > 0 && docRef.id && docRef.id !== 'noop') {
+          mirrorRun = await publishToSecondaries({ store, flow, ctx, secondaries, publishInput, target: { kind: 'prd' }, sha256 });
+          prd_ref.mirrors = mirrorRun.mirrors;
+        }
         // Only persist Drive-derived fields when publish returned a real DocRef.
         if (docRef.id && docRef.id !== 'noop') {
           // Successful real publish — capture all Drive fields
@@ -193,6 +213,7 @@ export function makeSubmitPrdTool(
         'submit_prd',
       );
       if (!written.ok) return { ok: false, error: written.error };
+      mirrorRun?.startRetries();
       const updated = written.flow;
       await store.appendEvent({
         flow_id: flow.flow_id,

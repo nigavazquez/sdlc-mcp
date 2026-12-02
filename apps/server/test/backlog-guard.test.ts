@@ -9,7 +9,7 @@ import { PostgresFlowStore } from '../src/state/postgres.js';
 import { InMemoryTaskSystemAdapter } from '../src/adapters/in-memory-task-system.js';
 import type { TaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import type { DocStoreProvider } from '../src/adapters/doc-store-provider.js';
-import { NoOpDocStoreAdapter } from '../src/adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, singleDocStore } from '../src/adapters/doc-store-provider.js';
 import { makeCreateEpicTool } from '../src/mcp/tools/create-epic.js';
 import { makeCreateStoriesTool } from '../src/mcp/tools/create-stories.js';
 import { makeSubmitBacklogDraftTool } from '../src/mcp/tools/submit-backlog-draft.js';
@@ -41,7 +41,7 @@ describe('guarda de creación con criterios confirmados', () => {
   const metrics: ApprovalMetrics = { granted: () => {}, timeToApprove: () => {}, rejectedMissingApproval: (a) => rejected.push(a) };
   const policy = approvalPolicyFrom([], { backlogRequired: true, metrics });
   const provider = () => ({ resolve: async () => tasks }) as unknown as TaskSystemProvider;
-  const docs: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+  const docs: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
   const epicTool = () => makeCreateEpicTool(store, provider(), policy);
   const storiesTool = () => makeCreateStoriesTool(store, provider(), policy);
 

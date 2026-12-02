@@ -3,7 +3,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { makeSubmitPrdTool } from '../src/mcp/tools/submit-prd.js';
 import { makeSubmitRfcTool } from '../src/mcp/tools/submit-rfc.js';
-import { NoOpDocStoreAdapter } from '../src/adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, singleDocStore } from '../src/adapters/doc-store-provider.js';
 import type { DocStoreProvider } from '../src/adapters/doc-store-provider.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -30,7 +30,7 @@ const ctx: TenantCtx = testCtx({
   },
 });
 
-const noopProvider: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+const noopProvider: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
 
 // PRD válido: cubre las seis secciones que exige validatePrd.
 const VALID_PRD = `# PRD: Pago en cuotas

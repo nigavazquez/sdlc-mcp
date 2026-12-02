@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
+import type { ArtifactRef } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
 import { resolveFlowForCtx } from './flow-access.js';
@@ -6,6 +8,7 @@ import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { isNoOpDocStoreAdapter } from '../../adapters/doc-store-provider.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { publishToSecondaries, recordPrimaryPublish } from '../../docs/mirrors.js';
 import type { AdminStore } from '../../admin/store.js';
 import { resolveDocFolderPath } from '../../docs/folder-path.js';
 
@@ -60,9 +63,10 @@ export function makeSubmitAdrTool(
 
       // Resolve doc store and publish FIRST — failure is FATAL for ADR.
       // Unlike PRD/RFC, ADR has no sha256 fallback; the Drive copy IS the artifact.
-      let ds: Awaited<ReturnType<typeof docStoreProvider.resolve>>;
+      let ds: Awaited<ReturnType<typeof docStoreProvider.resolve>>['primary'];
+      let secondaries: Awaited<ReturnType<typeof docStoreProvider.resolve>>['secondaries'];
       try {
-        ds = await docStoreProvider.resolve(ctx, flow);
+        ({ primary: ds, secondaries } = await docStoreProvider.resolve(ctx, flow));
       } catch (err) {
         return { ok: false, error: `ADR publish failed: ${(err as Error).message}` };
       }
@@ -90,26 +94,42 @@ export function makeSubmitAdrTool(
           : [flow.project]);
 
       let publishResult: { id?: string; url?: string; gdoc_id?: string };
+      const publishInput = {
+        title: input.title,
+        markdown: input.adr_markdown,
+        doc_kind: 'adr' as const,
+        flow_folder: flow.slug,
+        folder_path: folderPath,
+        adr_filename,
+      };
       try {
-        publishResult = await ds.publish({
-          title: input.title,
-          markdown: input.adr_markdown,
-          doc_kind: 'adr',
-          flow_folder: flow.slug,
-          folder_path: folderPath,
-          adr_filename,
-        }, ctx);
+        publishResult = await ds.publish(publishInput, ctx);
+        recordPrimaryPublish(ds.kind, true);
       } catch (err) {
+        recordPrimaryPublish(ds.kind, false);
         return { ok: false, error: `ADR publish failed: ${(err as Error).message}` };
       }
 
       // Build ref only from a successful, real publish
-      const newRef: Record<string, string> = {};
+      const newRef: ArtifactRef = {};
       if (publishResult.url) newRef.url = publishResult.url;
       if (publishResult.id && publishResult.id !== 'noop') newRef.external_id = publishResult.id;
       if (publishResult.gdoc_id) newRef.gdoc_id = publishResult.gdoc_id;
 
       const existingRefs = flow.adr_refs ?? [];
+      const mirrorRun =
+        secondaries.length > 0
+          ? await publishToSecondaries({
+              store,
+              flow,
+              ctx,
+              secondaries,
+              publishInput,
+              target: { kind: 'adr', index: existingRefs.length },
+              sha256: createHash('sha256').update(input.adr_markdown).digest('hex'),
+            })
+          : undefined;
+      if (mirrorRun) newRef.mirrors = mirrorRun.mirrors;
       const updated = await store.updateFlow(flow.flow_id, {
         adr_refs: [...existingRefs, newRef],
         adr_count: adrIndex,
@@ -118,6 +138,7 @@ export function makeSubmitAdrTool(
         ...(flow.doc_folder_path === undefined ? { doc_folder_path: folderPath } : {}),
       });
 
+      mirrorRun?.startRetries();
       await store.appendEvent({
         flow_id: flow.flow_id,
         type: 'adr.submitted',

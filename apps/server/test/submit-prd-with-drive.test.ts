@@ -4,7 +4,7 @@ import type { Flow } from '@sdlc/core';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { makeSubmitPrdTool } from '../src/mcp/tools/submit-prd.js';
 import type { DocStoreProvider } from '../src/adapters/doc-store-provider.js';
-import { NoOpDocStoreAdapter } from '../src/adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, singleDocStore } from '../src/adapters/doc-store-provider.js';
 import { InMemoryAdminStore } from '../src/admin/in-memory.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -64,7 +64,7 @@ describe('submit_prd with DocStoreProvider', () => {
     };
     const fakeAdapter = { kind: 'google-drive' as const, publish: vi.fn().mockResolvedValue(fakeRef), fetch: vi.fn() };
     const docStoreProvider: DocStoreProvider = {
-      resolve: vi.fn().mockResolvedValue(fakeAdapter),
+      resolve: vi.fn().mockResolvedValue(singleDocStore(fakeAdapter)),
     };
 
     const tool = makeSubmitPrdTool(store, docStoreProvider);
@@ -91,7 +91,7 @@ describe('submit_prd with DocStoreProvider', () => {
       tenant_id: 't1', project: 'p1', slug: 'noop-test', title: 'Noop',
     });
     const docStoreProvider: DocStoreProvider = {
-      resolve: vi.fn().mockResolvedValue(new NoOpDocStoreAdapter()),
+      resolve: vi.fn().mockResolvedValue(singleDocStore(new NoOpDocStoreAdapter())),
     };
     const tool = makeSubmitPrdTool(store, docStoreProvider);
     const result = await tool.handler({ flow_id: flow.flow_id, prd_markdown: PRD }, ctx);
@@ -115,7 +115,7 @@ describe('submit_prd with DocStoreProvider', () => {
       publish: vi.fn().mockRejectedValue(new Error('Drive quota exceeded')),
       fetch: vi.fn(),
     };
-    const docStoreProvider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(failingAdapter) };
+    const docStoreProvider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(singleDocStore(failingAdapter)) };
 
     const tool = makeSubmitPrdTool(store, docStoreProvider);
     const result = await tool.handler({ flow_id: flow.flow_id, prd_markdown: PRD }, ctx);
@@ -150,7 +150,7 @@ describe('submit_prd with DocStoreProvider', () => {
       fetch: vi.fn(),
     };
     const docStoreProvider: DocStoreProvider = {
-      resolve: vi.fn().mockResolvedValue(fakeAdapter),
+      resolve: vi.fn().mockResolvedValue(singleDocStore(fakeAdapter)),
     };
 
     const tool = makeSubmitPrdTool(store, docStoreProvider, adminStore);
@@ -182,7 +182,7 @@ describe('submit_prd with DocStoreProvider', () => {
       fetch: vi.fn(),
     };
     const docStoreProvider: DocStoreProvider = {
-      resolve: vi.fn().mockResolvedValue(fakeAdapter),
+      resolve: vi.fn().mockResolvedValue(singleDocStore(fakeAdapter)),
     };
 
     const tool = makeSubmitPrdTool(store, docStoreProvider, adminStore);
@@ -210,7 +210,7 @@ describe('submit_prd with DocStoreProvider', () => {
       fetch: vi.fn(),
     };
     const docStoreProvider: DocStoreProvider = {
-      resolve: vi.fn().mockResolvedValue(failingAdapter),
+      resolve: vi.fn().mockResolvedValue(singleDocStore(failingAdapter)),
     };
 
     const tool = makeSubmitPrdTool(store, docStoreProvider, adminStore);

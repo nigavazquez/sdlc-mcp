@@ -48,11 +48,21 @@ export const ExternalRefZ = z.object({
 });
 export type ExternalRefZ = z.infer<typeof ExternalRefZ>;
 
+/** Copia del documento en un destino secundario (RFC: documentos en varios destinos). */
+export const ArtifactMirror = z.object({
+  store_kind: z.string().min(1),
+  url: z.string().optional(),
+  external_id: z.string().optional(),
+  status: z.enum(['published', 'failed']),
+});
+export type ArtifactMirror = z.infer<typeof ArtifactMirror>;
+
 /** Documento "Backlog" publicado en el doc store (como el PRD y el RFC). */
 export const BacklogDocRef = z.object({
   url: z.string().optional(),
   external_id: z.string().optional(),
   gdoc_id: z.string().optional(),
+  mirrors: z.array(ArtifactMirror).optional(),
 });
 export type BacklogDocRef = z.infer<typeof BacklogDocRef>;
 

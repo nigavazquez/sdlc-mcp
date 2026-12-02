@@ -94,20 +94,41 @@ export async function updateDocStatus(
       // Se reenvió el documento mientras tanto: la aprobación ya no es la vigente y el
       // documento nuevo tiene que mostrar su propio estado, no éste.
       if (!ref?.external_id || ref.sha256 !== approval.sha256) return undefined;
-      const ds = await deps.docs.resolve(deps.ctx, flow);
+      const { primary: ds, secondaries } = await deps.docs.resolve(deps.ctx, flow);
       if (isNoOpDocStoreAdapter(ds)) return undefined;
 
+      const title = `${artifact === 'prd' ? 'PRD' : artifact === 'rfc' ? 'RFC' : 'Backlog'}: ${flow.title}`;
+      const doc_kind = artifact === 'acceptance_criteria' ? ('backlog' as const) : artifact;
+      const label = approvedLabel(approval);
       const { markdown } = await ds.fetch(ref.external_id, deps.ctx);
       await ds.publish(
         {
-          title: `${artifact === 'prd' ? 'PRD' : artifact === 'rfc' ? 'RFC' : 'Backlog'}: ${flow.title}`,
-          markdown: rewriteEstado(markdown, approvedLabel(approval)),
-          doc_kind: artifact === 'acceptance_criteria' ? 'backlog' : artifact,
+          title,
+          markdown: rewriteEstado(markdown, label),
+          doc_kind,
           flow_folder: flow.slug,
           folder_path: folderOf(flow),
         },
         deps.ctx,
       );
+      // El estado también va a cada destino secundario que ya tiene la copia. Es
+      // best-effort: la aprobación vale sobre el sha256 y el principal ya quedó.
+      for (const sec of secondaries) {
+        const mirror = ref.mirrors?.find((m) => m.store_kind === sec.kind && m.status === 'published');
+        if (!mirror?.external_id) continue;
+        try {
+          const { markdown: md } = await sec.fetch(mirror.external_id, deps.ctx);
+          await sec.publish(
+            { title, markdown: rewriteEstado(md, label), doc_kind, flow_folder: flow.slug, folder_path: folderOf(flow) },
+            deps.ctx,
+          );
+        } catch (err) {
+          deps.log?.warn(
+            { evt: 'doc.status.mirror_failed', flow_id: flowId, artifact, store_kind: sec.kind, error: err instanceof Error ? err.message : String(err) },
+            'doc status update failed on a secondary store',
+          );
+        }
+      }
       return await emit(deps, flowId, { artifact, sha256: approval.sha256, status: 'updated', attempts: attempt });
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
