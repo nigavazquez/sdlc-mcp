@@ -448,9 +448,10 @@ y entradas en `.gitignore`. Commiteá esos archivos: el gate corre para todo el 
 repo con Claude Code.
 
 Desde ahí, el agente no edita código ni commitea sin una historia reclamada con
-`claim_story` (salvo `CLAUDE.md`, `docs/**/*.md` y las skills, commands y agents de
+`claim_story` (salvo `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md` y las skills, commands y agents de
 `.claude/`). Si el server está caído, `sdlc bypass --reason "…"` da un permiso temporal
 que queda registrado. `sdlc uninstall` saca todo. Detalle: [packages/cli/README.md](packages/cli/README.md).
+Las instrucciones propias del repo (`CLAUDE.md`, `AGENTS.md`, las skills de `.claude/skills/`) mandan sobre el catálogo; los controles del gate se cumplen igual.
 
 ## Conectar los clientes MCP
 
