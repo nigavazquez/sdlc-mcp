@@ -14,7 +14,7 @@ import { buildToolRegistry } from '../src/mcp/tools/index.js';
 import { slugify, storyBranchFields } from '../src/mcp/tools/story-component.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
-import { reviewOk } from './helpers/review-envelope.js';
+import { reviewOk, reviewConHallazgos } from './helpers/review-envelope.js';
 
 // Historia #269: rama, título del PR y rama base por componente.
 
@@ -155,7 +155,7 @@ describe('claim_story: rama, prefijo del PR y rama base', () => {
   });
 });
 
-async function toReview(s: Awaited<ReturnType<typeof setup>>) {
+async function toReview(s: Awaited<ReturnType<typeof setup>>, outcome: 'approved' | 'changes_requested' = 'approved') {
   const { store, flow, story } = s;
   await seedFlowStatus(store, flow.flow_id, { status: 'impl_in_review', current_phase: 'review' });
   await store.updateStory(story.story_id, { status: 'qa_passed', pr_url: PR_URL, assignee: 'alice' });
@@ -166,7 +166,7 @@ async function toReview(s: Awaited<ReturnType<typeof setup>>) {
     payload: { story_id: story.story_id, reviewer_ids: ['bob'], pr_url: PR_URL },
   });
   return (await s.registry.get('submit_review_outcome')!.handler(
-    { story_id: story.story_id, outcome: 'approved', comment: 'ok', review: reviewOk() },
+    { story_id: story.story_id, outcome, comment: 'ok', review: outcome === 'approved' ? reviewOk() : reviewConHallazgos() },
     ctx('bob', ['reviewer']),
   )) as { ok: boolean; error?: string; data?: { observations?: string[] } };
 }
@@ -178,6 +178,25 @@ describe('submit_review_outcome: rama base y título del PR', () => {
     expect(out.ok).toBe(false);
     expect(out.error).toMatch(/"release"/);
     expect(out.error).toMatch(/"master"/);
+  });
+
+  it('PR contra otra rama base con changes_requested: se acepta (no firma el merge)', async () => {
+    prBase = 'master';
+    const out = await toReview(await setup({ ticket: true, baseBranch: 'release', externalId: 'PRJ-102' }), 'changes_requested');
+    expect(out.ok, JSON.stringify(out)).toBe(true);
+  });
+
+  it('la clave PRJ-1 no se da por presente en un título PRJ-10', async () => {
+    prTitle = 'PRJ-10 | Otra cosa';
+    const out = await toReview(await setup({ ticket: true, baseBranch: 'release', externalId: 'PRJ-1' }));
+    expect(out.ok).toBe(true);
+    expect(out.data?.observations?.[0]).toMatch(/PRJ-1\b/);
+  });
+
+  it('la clave PRJ-1 sí está en "[PRJ-1] título"', async () => {
+    prTitle = '[PRJ-1] Apagar';
+    const out = await toReview(await setup({ ticket: true, baseBranch: 'release', externalId: 'PRJ-1' }));
+    expect(out.data?.observations).toBeUndefined();
   });
 
   it('PR contra la rama base del componente: pasa', async () => {

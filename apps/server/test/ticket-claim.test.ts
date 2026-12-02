@@ -13,7 +13,7 @@ import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js
 import { ProcessConfig } from '../src/integrations/types.js';
 import { JiraSettings, JiraTaskSystemAdapter } from '../src/adapters/jira-task-system.js';
 import type { TaskSystemProvider } from '../src/adapters/task-system-provider.js';
-import { singleDocStore, type DocStoreProvider } from '../src/adapters/doc-store-provider.js';
+import { singleDocStore, PrimaryDocStoreUnavailableError, type DocStoreProvider } from '../src/adapters/doc-store-provider.js';
 import { makeStartFlowTool } from '../src/mcp/tools/start-flow.js';
 import { makeCreateStoriesTool } from '../src/mcp/tools/create-stories.js';
 import { makeClaimStoryTool } from '../src/mcp/tools/claim-story.js';
@@ -138,6 +138,8 @@ async function world() {
   return {
     store,
     jira,
+    provider,
+    integrations,
     catalog,
     start: makeStartFlowTool(store, integrations, docDeps),
     stories: makeCreateStoriesTool(store, provider, policy, integrations),
@@ -229,6 +231,31 @@ describe('claim_story en un flow ticket', () => {
     const other = await claim('PRJ-103');
     expect(other.ok).toBe(false);
     expect(other.error).toContain('aprobación vigente');
+  });
+
+  it('una historia created que ya no está en el ticket se rechaza nombrándola y sugiriendo discard_story', async () => {
+    await open();
+    w.jira.set('PRJ-101', { md: body('El operador apaga la luz', 'El usuario ve el estado'), subtasks: ['PRJ-103'] });
+    const r = await claim('PRJ-102');
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('PRJ-102');
+    expect(r.error).toContain('discard_story');
+    expect((await w.store.getStory(`${flow.flow_id}::PRJ-102`))!.status).toBe('created');
+    expect(rejectedReasons()).toEqual([]);
+    expect((await claim('PRJ-103')).ok).toBe(true);
+  });
+
+  it('reintentos de claim sin sync sobre el mismo cambio cuentan spec.changed y la métrica una sola vez por sha', async () => {
+    await open();
+    w.jira.set('PRJ-101', { md: body('Otro criterio del ancla'), subtasks: ['PRJ-102', 'PRJ-103'] });
+    for (let i = 0; i < 3; i++) expect((await claim('PRJ-102')).ok).toBe(false);
+    expect((await w.store.listEvents(flow.flow_id)).filter((e) => e.type === 'spec.changed')).toHaveLength(1);
+    expect(rejectedReasons()).toEqual(['spec_changed']);
+    // Un cambio nuevo (otro sha) sí cuenta.
+    w.jira.set('PRJ-101', { md: body('Otro más'), subtasks: ['PRJ-102', 'PRJ-103'] });
+    expect((await claim('PRJ-102')).ok).toBe(false);
+    expect((await w.store.listEvents(flow.flow_id)).filter((e) => e.type === 'spec.changed')).toHaveLength(2);
+    expect(rejectedReasons()).toEqual(['spec_changed', 'spec_changed']);
   });
 
   it('el ancla con puntos PROPUESTO rechaza con la cantidad y el texto de cada uno', async () => {
@@ -338,6 +365,27 @@ describe('claim_story en un flow ticket', () => {
       expect(r.data.removed_from_ticket.taken).toEqual(['PRJ-102']);
       expect(r.next_actions.join(' ')).toContain('discard_story');
       expect((await w.store.getStory(`${flow.flow_id}::PRJ-102`))!.status).toBe('claimed');
+    });
+
+    it('si el destino de documentos falla, la aprobación anterior queda invalidada y el claim no pasa con el contenido viejo', async () => {
+      await open();
+      w.jira.set('PRJ-101', { md: body('Criterio nuevo del ancla'), subtasks: ['PRJ-102', 'PRJ-103'] });
+      const failing = makeSyncTicketSpecTool(w.store, {
+        taskSystemProvider: w.provider,
+        docStoreProvider: {
+          resolve: async () => {
+            throw new PrimaryDocStoreUnavailableError('google-drive', new Error('drive caído'));
+          },
+        },
+        approvals: approvalPolicyFrom([], { publicUrl: 'https://sdlc.example' }),
+        integrations: w.integrations,
+      });
+      const r = (await failing.handler({ flow_id: flow.flow_id } as never, pm)) as any;
+      expect(r.ok).toBe(false);
+      expect((await w.store.listApprovals(flow.flow_id)).every((a) => a.invalidated_reason === 'content_changed')).toBe(true);
+      const c = await claim('PRJ-102');
+      expect(c.ok).toBe(false);
+      expect((await w.store.getStory(`${flow.flow_id}::PRJ-102`))!.status).toBe('created');
     });
 
     it('sin cambios no rearma nada; Jira caído no cambia nada; sólo roles de producto y sólo flows ticket', async () => {
