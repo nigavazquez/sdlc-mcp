@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { metrics } from '@opentelemetry/api';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
-import type { RoleId } from '@sdlc/core';
+import type { Flow, RoleId, Story } from '@sdlc/core';
 import { QA_ENVELOPE_SCHEMA, QaRunEnvelopeInput, StoryQaResult } from '@sdlc/core';
 import type { FlowStore } from '../../state/index.js';
 import type { AdminStore } from '../../admin/store.js';
@@ -11,6 +11,8 @@ import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 import { selfSignoffPolicy, type SignoffLogger } from './self-signoff.js';
 import { closeFlowIfSettled, countPending, reopenPending } from './flow-closure.js';
 import { evidenceHostAllowlist, evidenceProblem, MAX_QA_PAYLOAD_BYTES } from './submit-qa-results.js';
+import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
+import { publishQaComment, qaCommentEnabled, renderQaComment } from '../../signoff/qa-comment.js';
 import { QA_ENVELOPE_TEMPLATE, validateQaEnvelope } from '../../validation/qa-envelope.js';
 
 /**
@@ -25,6 +27,10 @@ export const SubmitFlowQaResultsInput = z.object({
   results: z.array(StoryQaResult).min(1),
   /** Claves de los tickets a reabrir. Obligatorio si el QA falla; no va con un QA que pasa. */
   reopen: z.array(z.string().min(1)).optional(),
+  /** Ambiente donde corrió la prueba. Va al comentario del ticket ancla y al evento. */
+  environment: z.string().trim().min(1).max(200).optional(),
+  /** Módulo probado. Va al comentario del ticket ancla y al evento. */
+  module: z.string().trim().min(1).max(200).optional(),
 });
 export type SubmitFlowQaResultsInput = z.infer<typeof SubmitFlowQaResultsInput>;
 
@@ -39,6 +45,8 @@ const FLOW_QA_ROLES: readonly RoleId[] = ['qa'];
 export interface SubmitFlowQaDeps {
   adminStore?: AdminStore;
   logger?: SignoffLogger;
+  /** Para comentar el resultado en el ticket ancla (`qa_comment`). Sin él no se comenta. */
+  taskSystemProvider?: TaskSystemProvider;
 }
 
 export function makeSubmitFlowQaResultsTool(store: FlowStore, deps: SubmitFlowQaDeps = {}) {
@@ -203,6 +211,8 @@ export function makeSubmitFlowQaResultsTool(store: FlowStore, deps: SubmitFlowQa
         envelope,
         ...(reopen.length > 0 ? { reopen } : {}),
         ...(selfSigned ? { self_signed: true } : {}),
+        ...(input.environment ? { environment: input.environment } : {}),
+        ...(input.module ? { module: input.module } : {}),
       };
       const bytes = Buffer.byteLength(JSON.stringify(eventPayload), 'utf8');
       if (bytes > MAX_QA_PAYLOAD_BYTES) {
@@ -227,6 +237,16 @@ export function makeSubmitFlowQaResultsTool(store: FlowStore, deps: SubmitFlowQa
       await store.appendEvent({ flow_id: flow.flow_id, type: 'flow.qa.submitted', actor: ctx.userId, payload: eventPayload });
       functionalQaCounter.add(1, { verdict });
 
+      // Comentario en el ticket ancla. El QA ya quedó registrado: un fallo no lo deshace.
+      const qaComment = await commentFlowQa(deps, store, ctx, flow, {
+        verdict,
+        envelope,
+        input,
+        reopen,
+        at,
+        vivas,
+      });
+
       if (verdict === 'failed') {
         const moved = await updateFlowUnlessAborted(
           store,
@@ -238,7 +258,7 @@ export function makeSubmitFlowQaResultsTool(store: FlowStore, deps: SubmitFlowQa
         current = moved.flow;
         return {
           ok: true,
-          data: { flow: current, verdict, reopen, envelope },
+          data: { flow: current, verdict, reopen, envelope, qa_comment: qaComment },
           next_actions: reopen.map((k) => `create_stories({stories:[{reopen_of:"${k}", ...}]})`),
         };
       }
@@ -246,9 +266,64 @@ export function makeSubmitFlowQaResultsTool(store: FlowStore, deps: SubmitFlowQa
       const closure = await closeFlowIfSettled(store, current);
       return {
         ok: true,
-        data: { flow: closure.flow, verdict, closed: closure.closed, envelope },
+        data: { flow: closure.flow, verdict, closed: closure.closed, envelope, qa_comment: qaComment },
         next_actions: closure.closed ? [] : ['get_flow_state'],
       };
     },
   };
+}
+
+async function commentFlowQa(
+  deps: SubmitFlowQaDeps,
+  store: FlowStore,
+  ctx: TenantCtx,
+  flow: Flow,
+  p: {
+    verdict: 'passed' | 'failed';
+    envelope: { test_command: string; test_exit_code: number; acceptance_criteria: { covered: number; total: number } };
+    input: SubmitFlowQaResultsInput;
+    reopen: string[];
+    at: string;
+    vivas: Story[];
+  },
+): Promise<'posted' | 'retrying' | 'skipped'> {
+  const anchor = flow.spec_ref?.external_id;
+  if (!deps.taskSystemProvider || !anchor) return 'skipped';
+  const provider = deps.taskSystemProvider;
+  try {
+    const adapter = await provider.resolve(ctx, flow);
+    if (!qaCommentEnabled(adapter)) return 'skipped';
+    const annotation = renderQaComment({
+      scope: 'flow',
+      key: flow.flow_id,
+      title: `${anchor} ${flow.title}`,
+      verdict: p.verdict,
+      environment: p.input.environment,
+      module: p.input.module,
+      envelope: p.envelope,
+      signer: ctx.userId,
+      at: p.at,
+      reopen: p.reopen,
+      results: p.input.results.map((r) => ({
+        case_id: r.case_id,
+        status: r.status,
+        ...(r.evidence_url ? { evidence_url: r.evidence_url } : {}),
+        ...(r.notes ? { notes: r.notes } : {}),
+      })),
+    });
+    return await publishQaComment(
+      { store, flowId: flow.flow_id, ctx, log: deps.logger },
+      async () => adapter,
+      { scope: 'flow', external_id: anchor, annotation },
+    );
+  } catch (err) {
+    // No poder ni armar el adapter tampoco deshace el QA: se deja el evento y listo.
+    await store.appendEvent({
+      flow_id: flow.flow_id,
+      type: 'qa.comment.failed',
+      actor: 'sdlc-server',
+      payload: { target: 'flow', external_id: anchor, attempts: 1, retrying: false, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) },
+    });
+    return 'skipped';
+  }
 }

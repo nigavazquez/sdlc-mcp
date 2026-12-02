@@ -413,7 +413,7 @@ describe('logging y robustez (review)', () => {
     });
     const { adapter } = make({ capabilities: ['read', 'comment'] });
     await adapter.annotate('PRJ-1', { labels: [], body: 'QA <!-- sdlc-annotation:k -->' }, ctx);
-    expect(calls.at(-1)).toMatch(/^PUT .*\/comment\/500$/);
+    expect(calls.at(-1)).toMatch(/^PUT .*\/comment\/500\?notifyUsers=false$/);
     expect(calls.filter((c) => c.startsWith('POST'))).toHaveLength(0);
   });
 });
