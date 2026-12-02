@@ -36,6 +36,8 @@ const SITE_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)
 export const JIRA_TIMEOUT_MS = 4000;
 const MAX_RETRY_AFTER_S = 2;
 const BATCH_SIZE = 50;
+const MAX_COMMENT_PAGES = 50;
+const MARKER_PROPERTY = 'sdlc-annotation';
 const FIELDS = [
   'summary',
   'description',
@@ -145,7 +147,7 @@ export function validateJiraSettings(settings: Record<string, unknown>): JiraSet
     for (const issue of parsed.error.issues) {
       const path = ['task_system', 'settings', ...issue.path].join('.');
       if (errors.some((e) => e.path === path)) continue;
-      errors.push({ path, allowed: issue.message, message: `${path}: ${issue.message}. Valor permitido: ${issue.message}.` });
+      errors.push({ path, allowed: issue.message, message: `${path}: se esperaba ${issue.message}.` });
     }
   } else if (parsed.data.qa_comment && !parsed.data.capabilities.includes('comment')) {
     errors.push({
@@ -163,6 +165,10 @@ export function validateJiraSettings(settings: Record<string, unknown>): JiraSet
 
 export interface JiraLogRecord {
   evt: 'jira.request';
+  tenant_id?: string;
+  workspace_id?: string;
+  flow_id?: string;
+  external_id: string;
   host: string;
   op: string;
   status: string;
@@ -176,6 +182,13 @@ export interface JiraAdapterOptions {
   metrics?: JiraMetrics;
   /** Un registro por request: host, operación, status y latencia. Nunca credenciales ni descripciones. */
   log?: (record: JiraLogRecord) => void;
+  /**
+   * Logger estilo pino (`info(obj, msg)`). Sin `log` ni `logger` el adapter no escribe nada:
+   * en el server stdio stdout es el canal MCP y cualquier línea suelta corrompe el JSON-RPC.
+   */
+  logger?: { info(obj: Record<string, unknown>, msg?: string): void };
+  /** Identifica el flow en cada registro (el ctx del adapter no lo trae). */
+  logContext?: { tenant_id: string; workspace_id: string; flow_id: string };
   /** Para los tests: espera del reintento por 429. */
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
@@ -229,6 +242,7 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
   private readonly credential: string;
   private readonly metrics: JiraMetrics;
   private readonly log: (record: JiraLogRecord) => void;
+  private readonly logContext: Partial<NonNullable<JiraAdapterOptions['logContext']>>;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly timeoutMs: number;
 
@@ -245,7 +259,9 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     this.base = `https://${this.host}`;
     this.capabilities = new Set(opts.settings.capabilities as TaskSystemCapability[]);
     this.metrics = opts.metrics ?? otelJiraMetrics;
-    this.log = opts.log ?? ((r) => process.stdout.write(`${JSON.stringify(r)}\n`));
+    const logger = opts.logger;
+    this.logContext = opts.logContext ?? {};
+    this.log = opts.log ?? (logger ? (r) => logger.info({ ...r }, 'jira.request') : () => {});
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.timeoutMs = opts.timeoutMs ?? JIRA_TIMEOUT_MS;
   }
@@ -256,7 +272,7 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     this.require('read', 'getItem');
     assertKey(id);
     const res = await this.request('get_issue', id, `/rest/api/3/issue/${id}?fields=${FIELDS.join(',')}`);
-    return this.toItem((await res.json()) as JiraIssue);
+    return this.toItem(await this.readJson<JiraIssue>(res, id));
   }
 
   async getItems(ids: string[], _ctx: TenantCtx): Promise<TaskItem[]> {
@@ -265,9 +281,24 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     const found = new Map<string, TaskItem>();
     for (let i = 0; i < ids.length; i += BATCH_SIZE) {
       const chunk = ids.slice(i, i + BATCH_SIZE);
-      for (const item of await this.searchJql('get_issues', `key in (${chunk.join(',')})`, chunk.length, chunk.join(','))) {
-        found.set(item.external_id, item);
+      let items: TaskItem[];
+      try {
+        items = await this.searchJql('get_issues', `key in (${chunk.join(',')})`, chunk.length, chunk.join(','));
+      } catch (err) {
+        // Jira Cloud responde 400 si alguna clave no existe o no se ve: se lee de a una y se omiten esas.
+        if (!(err instanceof JiraUnavailableError) || err.status !== 400) throw err;
+        items = [];
+        for (const key of chunk) {
+          try {
+            const res = await this.request('get_issue', key, `/rest/api/3/issue/${key}?fields=${FIELDS.join(',')}`);
+            items.push(this.toItem(await this.readJson<JiraIssue>(res, key)));
+          } catch (e) {
+            if (e instanceof JiraUnavailableError && (e.status === 400 || e.status === 404)) continue;
+            throw e;
+          }
+        }
       }
+      for (const item of items) found.set(item.external_id, item);
     }
     // Sólo vuelven los que existen, en el orden pedido.
     return ids.flatMap((id) => (found.has(id) ? [found.get(id)!] : []));
@@ -298,17 +329,46 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     assertKey(id);
     if (!annotation.body) return;
     const marker = findAnnotationMarker(annotation.body);
-    const adf = textToAdf(annotation.body);
+    // El marcador no se ve en el comentario: viaja como propiedad del comentario.
+    const visible = marker ? annotation.body.split(marker).join('') : annotation.body;
+    const payload: Record<string, unknown> = {
+      body: textToAdf(visible),
+      ...(marker ? { properties: [{ key: MARKER_PROPERTY, value: { marker } }] } : {}),
+    };
     if (marker) {
-      const res = await this.request('list_comments', id, `/rest/api/3/issue/${id}/comment?maxResults=100`);
-      const data = (await res.json()) as { comments?: Array<{ id: string; body?: unknown }> };
-      const existing = (data.comments ?? []).find((c) => JSON.stringify(c.body ?? '').includes(marker));
+      const existing = await this.findCommentByMarker(id, marker);
       if (existing) {
-        await this.request('update_comment', id, `/rest/api/3/issue/${id}/comment/${existing.id}`, 'PUT', { body: adf });
+        await this.request('update_comment', id, `/rest/api/3/issue/${id}/comment/${existing}`, 'PUT', payload);
         return;
       }
     }
-    await this.request('add_comment', id, `/rest/api/3/issue/${id}/comment`, 'POST', { body: adf });
+    await this.request('add_comment', id, `/rest/api/3/issue/${id}/comment`, 'POST', payload);
+  }
+
+  /** Recorre todas las páginas de comentarios: con más de 100 el marcador puede estar en cualquiera. */
+  private async findCommentByMarker(id: string, marker: string): Promise<string | undefined> {
+    const pageSize = 100;
+    for (let startAt = 0, page = 0; page < MAX_COMMENT_PAGES; page++) {
+      const res = await this.request(
+        'list_comments',
+        id,
+        `/rest/api/3/issue/${id}/comment?maxResults=${pageSize}&startAt=${startAt}&expand=properties`,
+      );
+      const data = await this.readJson<{
+        comments?: Array<{ id: string; body?: unknown; properties?: Array<{ key?: string; value?: { marker?: string } }> }>;
+        total?: number;
+      }>(res, id);
+      const comments = data.comments ?? [];
+      const hit = comments.find(
+        (c) =>
+          c.properties?.some((p) => p.key === MARKER_PROPERTY && p.value?.marker === marker) ||
+          JSON.stringify(c.body ?? '').includes(marker),
+      );
+      if (hit) return hit.id;
+      startAt += comments.length;
+      if (comments.length === 0 || startAt >= (data.total ?? 0)) return undefined;
+    }
+    return undefined;
   }
 
   createEpic(_input: EpicInput, _ctx: TenantCtx): Promise<ExternalRef> {
@@ -343,8 +403,18 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
       fields: FIELDS,
       maxResults: max,
     });
-    const data = (await res.json()) as { issues?: JiraIssue[] };
+    const data = await this.readJson<{ issues?: JiraIssue[] }>(res, keyForErrors);
     return (data.issues ?? []).map((i) => this.toItem(i));
+  }
+
+  /** Leer el body también puede colgarse o cortarse: sale como JiraUnavailableError. */
+  private async readJson<T>(res: Response, key: string): Promise<T> {
+    try {
+      return (await res.json()) as T;
+    } catch (err) {
+      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      throw new JiraUnavailableError(timedOut ? 'timeout' : 'network_error', key, timedOut ? `leyendo el body, más de ${this.timeoutMs} ms` : 'body ilegible');
+    }
   }
 
   private async request(op: string, key: string, path: string, method = 'GET', body?: unknown): Promise<Response> {
@@ -366,10 +436,10 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
       } catch (err) {
         const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
         const status = timedOut ? 'timeout' : 'network_error';
-        this.record(op, status, started);
+        this.record(op, status, started, key);
         throw new JiraUnavailableError(status, key, timedOut ? `más de ${this.timeoutMs} ms` : undefined);
       }
-      this.record(op, String(res.status), started);
+      this.record(op, String(res.status), started, key);
       if (res.ok) return res;
       if (res.status === 429 && attempt === 0) {
         const wait = Number(res.headers.get('Retry-After'));
@@ -382,10 +452,10 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     }
   }
 
-  private record(op: string, status: string, started: number): void {
+  private record(op: string, status: string, started: number, key: string): void {
     const ms = Date.now() - started;
     this.metrics.request({ op, status }, ms);
-    this.log({ evt: 'jira.request', host: this.host, op, status, ms });
+    this.log({ evt: 'jira.request', ...this.logContext, external_id: key, host: this.host, op, status, ms });
   }
 
   private toItem(issue: JiraIssue): TaskItem {
@@ -412,12 +482,13 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
         target_status_category: category(other.fields?.status?.statusCategory?.key),
       });
     }
+    const markdown = adfToMarkdown(f.description);
     return {
       external_id: issue.key,
       url: `${this.base}/browse/${issue.key}`,
       title: f.summary ?? '',
-      description: adfToMarkdown(f.description),
-      description_markdown: adfToMarkdown(f.description),
+      description: markdown,
+      description_markdown: markdown,
       description_sha256: adfSha256(f.description),
       status: f.status?.name ?? '',
       status_category: category(f.status?.statusCategory?.key),
@@ -433,11 +504,15 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
 }
 
 function textToAdf(markdown: string): unknown {
+  // Jira rechaza (400) un nodo text vacío: se descartan los párrafos en blanco.
+  const paragraphs = markdown
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter((p) => p !== '');
+  if (paragraphs.length === 0) paragraphs.push('Anotación del SDLC');
   return {
     type: 'doc',
     version: 1,
-    content: markdown
-      .split(/\n{2,}/)
-      .map((p) => ({ type: 'paragraph', content: [{ type: 'text', text: p }] })),
+    content: paragraphs.map((p) => ({ type: 'paragraph', content: [{ type: 'text', text: p }] })),
   };
 }

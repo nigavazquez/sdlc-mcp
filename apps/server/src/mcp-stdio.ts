@@ -141,6 +141,7 @@ async function main() {
   const taskSystemProvider = new ConfigBackedTaskSystemProvider({
     configStore: integrationConfig.store,
     inMemory: new InMemoryTaskSystemAdapter(),
+    logger: stderrLogger,
   });
   const docStoreProvider = new ConfigBackedDocStoreProvider({
     configStore: integrationConfig.store,

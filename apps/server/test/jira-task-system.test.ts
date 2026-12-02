@@ -311,17 +311,17 @@ describe('métricas y secretos', () => {
       const adapter = new JiraTaskSystemAdapter({ credential: SECRET, settings: settings(), metrics, log: (r) => logs.push(r) });
       await adapter.getItem('PRJ-1', ctx);
       const err = await adapter.getItem('PRJ-1', ctx).catch((e) => e as Error);
-      // Y con el logger por defecto, que escribe a stdout.
+      // Y con el adapter por defecto (sin log ni logger): no escribe nada en stdout.
       stubFetch(() => json(issue('PRJ-2')));
       await new JiraTaskSystemAdapter({ credential: SECRET, settings: settings() }).getItem('PRJ-2', ctx);
+      expect(lines).toEqual([]);
 
       const everything = JSON.stringify([logs, metrics.request.mock.calls, (err as Error).message, lines]);
       expect(everything).not.toContain(SECRET);
       expect(everything).not.toContain('ATATT');
       expect(everything).not.toContain(Buffer.from(SECRET).toString('base64'));
       expect(everything).not.toContain(DESC_TEXT);
-      expect(lines.join('')).toContain('jira.request');
-      expect(logs[0]).toEqual({ evt: 'jira.request', host: 'empresa.atlassian.net', op: 'get_issue', status: '200', ms: expect.any(Number) });
+      expect(logs[0]).toEqual({ evt: 'jira.request', external_id: 'PRJ-1', host: 'empresa.atlassian.net', op: 'get_issue', status: '200', ms: expect.any(Number) });
     } finally {
       write.mockRestore();
       spies.forEach((s) => s.mockRestore());
@@ -343,5 +343,77 @@ describe('comment', () => {
     expect(calls[1]!.url).toContain('/comment/77');
     await adapter.annotate('PRJ-1', { labels: [], body: 'sin marcador' }, ctx);
     expect(calls[2]).toMatchObject({ method: 'POST' });
+  });
+});
+
+describe('logging y robustez (review)', () => {
+  it('con logger pino y logContext cada registro lleva tenant, workspace, flow y external_id', async () => {
+    stubFetch(() => json(issue('PRJ-1')));
+    const info = vi.fn();
+    const adapter = new JiraTaskSystemAdapter({
+      credential: SECRET,
+      settings: settings(),
+      metrics: { request: vi.fn() },
+      logger: { info },
+      logContext: { tenant_id: 't', workspace_id: 'ws', flow_id: 'f1' },
+    });
+    await adapter.getItem('PRJ-1', ctx);
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ evt: 'jira.request', tenant_id: 't', workspace_id: 'ws', flow_id: 'f1', external_id: 'PRJ-1' }),
+      'jira.request',
+    );
+  });
+
+  it('un timeout leyendo el body sale como JiraUnavailableError', async () => {
+    const broken = () => ({ ok: true, status: 200, headers: new Headers(), json: async () => { throw Object.assign(new Error('t'), { name: 'TimeoutError' }); } }) as unknown as Response;
+    stubFetch(broken);
+    const { adapter } = make();
+    await expect(adapter.getItem('PRJ-1', ctx)).rejects.toBeInstanceOf(JiraUnavailableError);
+    await expect(adapter.getItems(['PRJ-1'], ctx)).rejects.toMatchObject({ status: 'timeout' });
+  });
+
+  it('getItems ante un 400 del lote lee de a una clave y omite las que no existen', async () => {
+    const urls: string[] = [];
+    stubFetch((url, init) => {
+      urls.push(`${init.method} ${url}`);
+      if (init.method === 'POST') return json({ errorMessages: ['no existe'] }, 400);
+      if (url.includes('/issue/PRJ-2?')) return json({}, 404);
+      return json(issue(url.includes('PRJ-1') ? 'PRJ-1' : 'PRJ-3'));
+    });
+    const { adapter } = make();
+    const items = await adapter.getItems(['PRJ-1', 'PRJ-2', 'PRJ-3'], ctx);
+    expect(items.map((i) => i.external_id)).toEqual(['PRJ-1', 'PRJ-3']);
+  });
+
+  it('annotate: sin párrafos vacíos y con el marcador fuera del texto visible', async () => {
+    const bodies: Array<Record<string, any>> = [];
+    stubFetch((_url, init) => {
+      if (init.method === 'GET') return json({ comments: [], total: 0 });
+      bodies.push(JSON.parse(String(init.body)));
+      return json({});
+    });
+    const { adapter } = make({ capabilities: ['read', 'comment'] });
+    await adapter.annotate('PRJ-1', { labels: [], body: '\n\nQA ok\n\n<!-- sdlc-annotation:k -->\n\n' }, ctx);
+    const doc = bodies[0]!.body;
+    expect(doc.content).toEqual([{ type: 'paragraph', content: [{ type: 'text', text: 'QA ok' }] }]);
+    expect(JSON.stringify(doc)).not.toContain('sdlc-annotation');
+    expect(bodies[0]!.properties[0].value.marker).toBe('<!-- sdlc-annotation:k -->');
+  });
+
+  it('annotate pagina los comentarios y actualiza el existente en la segunda página', async () => {
+    const calls: string[] = [];
+    stubFetch((url, init) => {
+      calls.push(`${init.method} ${url}`);
+      if (init.method === 'GET') {
+        return url.includes('startAt=0')
+          ? json({ comments: Array.from({ length: 100 }, (_, i) => ({ id: String(i), body: 'x' })), total: 101 })
+          : json({ comments: [{ id: '500', body: 'x', properties: [{ key: 'sdlc-annotation', value: { marker: '<!-- sdlc-annotation:k -->' } }] }], total: 101 });
+      }
+      return json({});
+    });
+    const { adapter } = make({ capabilities: ['read', 'comment'] });
+    await adapter.annotate('PRJ-1', { labels: [], body: 'QA <!-- sdlc-annotation:k -->' }, ctx);
+    expect(calls.at(-1)).toMatch(/^PUT .*\/comment\/500$/);
+    expect(calls.filter((c) => c.startsWith('POST'))).toHaveLength(0);
   });
 });

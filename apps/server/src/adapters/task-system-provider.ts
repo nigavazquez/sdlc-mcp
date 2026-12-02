@@ -27,6 +27,8 @@ export interface ConfigBackedTaskSystemProviderDeps {
   configStore: IntegrationConfigStore;
   /** Shared fake used for the default `in-memory` kind (tests/dev). */
   inMemory: InMemoryTaskSystemAdapter;
+  /** Logger estilo pino para los adapters que loguean (Jira). Sin él no escriben nada. */
+  logger?: { info(obj: Record<string, unknown>, msg?: string): void };
 }
 
 export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
@@ -92,7 +94,12 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
         }
         const settings = JiraSettings.parse(cfg.settings);
         const credential = await ctx.resolveSecret(cfg.secret_ref);
-        return new JiraTaskSystemAdapter({ credential, settings });
+        return new JiraTaskSystemAdapter({
+          credential,
+          settings,
+          ...(this.deps.logger ? { logger: this.deps.logger } : {}),
+          logContext: { tenant_id: ctx.tenantId, workspace_id: flow.project, flow_id: flow.flow_id },
+        });
       }
       default:
         throw new Error(`unknown task_system kind: ${cfg.kind}`);
