@@ -57,6 +57,11 @@ const md = (t: TaskItem): string => t.description_markdown ?? t.description ?? '
 const refText = (t: TaskItem): string =>
   `Ticket ${t.external_id}: ${t.url}${t.description_sha256 ? ` (description_sha256 ${t.description_sha256})` : ''}`;
 
+/** El description_sha256 que quedó en la historia del borrador (ver `refText`), o `undefined`. */
+export function approvedShaOf(story: Pick<StoryInput, 'description'>): string | undefined {
+  return /\(description_sha256 ([^)\s]+)\)/.exec(story.description)?.[1];
+}
+
 export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
   const { anchor, settings } = input;
   const problems: TicketProblem[] = [];

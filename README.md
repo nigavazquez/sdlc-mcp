@@ -76,7 +76,11 @@ después llama a las tools de esa fase:
   Component y deja el flow en `spec_ready` con el Backlog publicado y su link de aprobación.
   Lo aprueba un product-manager o, como reemplazo, un tech-lead (en todo workspace, aunque
   no esté en `BACKLOG_APPROVAL_REQUIRED`); registrar historias sin esa aprobación se rechaza
-  con un link nuevo. QA y review no se relajan.
+  con un link de aprobación (un reintento reusa el pedido reciente). Con las tareas creadas en Jira
+  (`creation: external`), el product-manager registra el borrador con `create_stories` y
+  `from_draft`: una sola lectura en lote a Jira, ninguna escritura, y todo o nada (proyecto,
+  padre o link, Component, contenido aprobado y clave no tomada; cada rechazo deja el evento
+  `ticket.rejected`). QA y review no se relajan.
 
 Lo que el server hace cumplir en cualquier track:
 

@@ -131,6 +131,10 @@ describe('confirmación del borrador de un flow ticket', () => {
   });
 
   it('registrar historias sin la aprobación se rechaza con un link de aprobación, aunque el workspace no exija el backlog', async () => {
+    // El link que emitió start_flow ya venció para el reuso (más de una hora): el rechazo emite uno nuevo.
+    for (const e of (c.store as unknown as { events: Array<{ type: string; ts: string }> }).events) {
+      if (e.type === 'approval.requested') e.ts = '2020-01-01T00:00:00.000Z';
+    }
     const draft = c.flow.backlog_draft!;
     const r = (await makeCreateStoriesTool(c.store, provider, policy).handler(
       { flow_id: c.flow.flow_id, epic_id: 'PRJ-101', stories: draft.stories } as never,
