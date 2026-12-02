@@ -42,6 +42,7 @@ import { makeAbortFlowTool } from './abort-flow.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { SignoffLogger } from './self-signoff.js';
+import type { CapabilityLogger } from './task-system-capabilities.js';
 import { splitCommonInput, withCommonInput } from '../shape/common-input.js';
 
 export interface ToolDef<
@@ -74,6 +75,8 @@ export interface BuildRegistryDeps {
   adminStore?: AdminStore;
   /** Logger de las decisiones de firma propia (`evt: "signoff"`). El server pasa `app.log`. */
   signoffLogger?: SignoffLogger;
+  /** Logger de `task_system.capability_skipped` (transiciones salteadas). El server pasa un child de `app.log`. */
+  capabilityLogger?: CapabilityLogger;
   /** Opcional: sin esto `claim_story` no emite `gate_lease` (ver ClaimStoryGate). */
   gate?: ClaimStoryGate;
   /** Qué workspaces exigen aprobación de fases. Default: ninguno (comportamiento de antes). */
@@ -99,6 +102,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     pullRequestProvider = _noopPullRequestProvider,
     adminStore,
     signoffLogger,
+    capabilityLogger,
     gate,
     approvals = APPROVALS_OFF,
   } = deps;
@@ -126,21 +130,22 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeCreateStoriesTool(store, taskSystemProvider, approvals) as unknown as ToolDef,
     makeLinkSubtasksTool(store, taskSystemProvider) as unknown as ToolDef,
     makeSyncBacklogTool(store) as unknown as ToolDef,
-    makeClaimStoryTool(store, taskSystemProvider, catalog, gate) as unknown as ToolDef,
-    makeReportProgressTool(store, taskSystemProvider) as unknown as ToolDef,
+    makeClaimStoryTool(store, taskSystemProvider, catalog, gate, capabilityLogger) as unknown as ToolDef,
+    makeReportProgressTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
     makeGetImplementationContextTool(store, catalog) as unknown as ToolDef,
     makeGenerateQaPlanTool(store) as unknown as ToolDef,
     makeSubmitQaResultsTool(store, taskSystemProvider, {
       ...(adminStore ? { adminStore } : {}),
       ...(deps.pullRequestProvider ? { pullRequestProvider: deps.pullRequestProvider } : {}),
       ...(deps.signoffLogger ? { logger: deps.signoffLogger } : {}),
+      ...(capabilityLogger ? { capabilityLogger } : {}),
     }) as unknown as ToolDef,
     makeSubmitFlowQaResultsTool(store, {
       ...(adminStore ? { adminStore } : {}),
       ...(deps.signoffLogger ? { logger: deps.signoffLogger } : {}),
     }) as unknown as ToolDef,
-    makeBlockStoryTool(store, taskSystemProvider) as unknown as ToolDef,
-    makeDiscardStoryTool(store, taskSystemProvider) as unknown as ToolDef,
+    makeBlockStoryTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
+    makeDiscardStoryTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
     makeSubmitAdrTool(store, docStoreProvider, adminStore) as unknown as ToolDef,
     makeVerifyArtifactTool(store, docStoreProvider) as unknown as ToolDef,
     makeRequestCodeReviewTool(store, pullRequestProvider, signoff) as unknown as ToolDef,
