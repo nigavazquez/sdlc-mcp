@@ -4,6 +4,7 @@ import type { IntegrationConfigStore } from '../integrations/types.js';
 import type { InMemoryTaskSystemAdapter } from './in-memory-task-system.js';
 import { AzureDevOpsTaskSystemAdapter } from './azure-devops-task-system.js';
 import { LinearTaskSystemAdapter } from './linear-task-system.js';
+import { JiraSettings, JiraTaskSystemAdapter } from './jira-task-system.js';
 import {
   GitHubIssuesTaskSystemAdapter,
   type GitHubIssueState,
@@ -84,6 +85,14 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
           ...(s.estimateLabelPrefix !== undefined ? { estimateLabelPrefix: s.estimateLabelPrefix as string } : {}),
           ...(s.stateMap            !== undefined ? { stateMap:            s.stateMap            as Record<string, GitHubIssueState> } : {}),
         });
+      }
+      case 'jira': {
+        if (!cfg.secret_ref) {
+          throw new Error('jira adapter: secret_ref is required in task_system config');
+        }
+        const settings = JiraSettings.parse(cfg.settings);
+        const credential = await ctx.resolveSecret(cfg.secret_ref);
+        return new JiraTaskSystemAdapter({ credential, settings });
       }
       default:
         throw new Error(`unknown task_system kind: ${cfg.kind}`);

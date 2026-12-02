@@ -1,3 +1,4 @@
+import { validateJiraSettings } from '../adapters/jira-task-system.js';
 import { docStoreList, ProcessConfig, type IntegrationConfig } from './types.js';
 
 /** Un error de configuración: la ruta del campo y el valor permitido, ya dentro del mensaje. */
@@ -35,6 +36,8 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
   const process = parsed.data;
   const taskSystem = config.task_system;
   const isJira = taskSystem?.kind === 'jira';
+
+  if (isJira) errors.push(...validateJiraSettings(taskSystem?.settings ?? {}));
 
   if (process.flow_origins.includes('ticket')) {
     if (!isJira) {
