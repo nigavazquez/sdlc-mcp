@@ -10,6 +10,7 @@ sale de cada paso.
 
 - **Licencia:** MIT · **Requisitos:** Node 20+, pnpm 9+ · Postgres para uso real
 - **Instalar:** [INSTALL.md](INSTALL.md)
+- **Sitio:** [nigav.net/en/projects/sdlc-mcp](https://nigav.net/en/projects/sdlc-mcp)
 
 ## El problema
 
