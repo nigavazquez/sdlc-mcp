@@ -13,7 +13,8 @@ import { JIRA_KEY_RE, JiraSettings } from '../../adapters/task-system-provider.j
 import type { AdminStore } from '../../admin/store.js';
 import type { Labels } from '../../config/labels.js';
 import { APPROVALS_OFF, type ApprovalPolicy } from '../../approvals/policy.js';
-import { buildTicketDraft } from '../../shaping/ticket-draft.js';
+import type { buildTicketDraft } from '../../shaping/ticket-draft.js';
+import { readAnchorDraft } from '../../shaping/ticket-read.js';
 import { storeBacklogDraft } from '../../shaping/store-draft.js';
 
 const flowsStarted = metrics.getMeter('sdlc-mcp').createCounter('flows_started_total', {
@@ -264,9 +265,6 @@ type ReadResult =
   | { ok: true; spec: TicketSpec }
   | { ok: false; error: string; data?: Record<string, unknown> };
 
-const problemLines = (problems: { external_id: string; problem: string }[]): string =>
-  problems.map((p) => `- ${p.external_id}: ${p.problem}`).join('\n');
-
 /**
  * Pasos 2 a 7 de "Flow desde un ticket ancla": lee el ancla y, en una segunda llamada, sus
  * hijos o links; valida; arma el borrador. No escribe nada: si algo falla, no hay flow.
@@ -319,66 +317,16 @@ async function readTicketSpec(
     updated_at: now,
   } satisfies Flow;
 
-  let anchor: TaskItem | undefined;
-  let others: TaskItem[] = [];
-  let otherIds: string[] = [];
-  try {
-    const adapter = await deps.taskSystemProvider.resolve(ctx, provisional);
-    [anchor] = await adapter.getItems([key], ctx);
-    if (anchor) {
-      otherIds = [
-        ...new Set((anchor.children?.length ?? 0) > 0 ? anchor.children! : (anchor.links ?? []).map((l) => l.target)),
-      ];
-      if (otherIds.length > 0) others = await adapter.getItems(otherIds, ctx);
-    }
-  } catch (err) {
-    // Sólo un fallo de disponibilidad (red, timeout, 5xx) es reintentable; una clave inválida o
-    // un error de config/credenciales hay que corregirlo antes de volver a llamar.
-    const status = (err as { status?: unknown }).status;
-    const retryable =
-      (err as Error).name === 'JiraUnavailableError' &&
-      (typeof status !== 'number' || status >= 500 || status === 429);
-    return {
-      ok: false,
-      error:
-        `No se pudo leer Jira (${(err as Error).message}). No se creó nada: ` +
-        (retryable
-          ? 'reintentá start_flow en unos minutos.'
-          : 'corregí la config o la clave indicada (ticket, secret_ref o permisos de Jira) antes de volver a llamar start_flow.'),
-    };
-  }
-  if (!anchor) {
-    return { ok: false, error: `external_ref: ${key} no existe en Jira o el token no lo ve. Revisá la clave.` };
-  }
-
-  const bySub = (anchor.children?.length ?? 0) > 0;
-  const result = buildTicketDraft({
-    anchor,
-    subtasks: bySub ? others : [],
-    linked: bySub ? [] : others,
-    settings: {
-      project_key: s.project_key,
-      component_map: s.component_map,
-      blocked_by_link: s.blocked_by_link,
-      spec: s.spec,
-    },
+  const read = await readAnchorDraft({
+    key,
+    settings: s,
+    flow: provisional,
+    ctx,
+    taskSystemProvider: deps.taskSystemProvider,
+    tool: 'start_flow',
   });
-  const missing = bySub ? otherIds.filter((id) => !others.some((o) => o.external_id === id)) : [];
-  if (!result.ok || missing.length > 0) {
-    const problems = [
-      ...(result.ok ? [] : result.problems),
-      ...missing.map((id) => ({
-        external_id: id,
-        problem: `no se pudo leer la subtarea de ${key}: revisá que exista y que el token de Jira la vea`,
-      })),
-    ];
-    return {
-      ok: false,
-      error: `No se creó el flow: ${problems.length} problema(s) en los tickets. Corregilos en Jira y volvé a llamar start_flow.\n${problemLines(problems)}`,
-      data: { problems },
-    };
-  }
-  const { draft } = result;
+  if (!read.ok) return read;
+  const { anchor, draft } = read;
   return {
     ok: true,
     spec: {

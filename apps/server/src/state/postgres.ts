@@ -265,6 +265,14 @@ export class PostgresFlowStore implements FlowStore {
 
   async updateStory(storyId: string, patch: UpdateStoryInput): Promise<Story> {
     const update: Record<string, unknown> = { updated_at: new Date() };
+    if (patch.title !== undefined) update.title = patch.title;
+    if (patch.acceptance_criteria !== undefined) update.acceptance_criteria = patch.acceptance_criteria;
+    if (patch.blocked_by !== undefined) update.blocked_by = patch.blocked_by;
+    if (patch.criteria_confirmation !== undefined) {
+      update.criteria_confirmed_by = patch.criteria_confirmation?.by ?? null;
+      update.criteria_confirmed_at = patch.criteria_confirmation ? new Date(patch.criteria_confirmation.at) : null;
+      update.criteria_self_signed = patch.criteria_confirmation?.self_signed ?? null;
+    }
     if (patch.status !== undefined) update.status = patch.status;
     if (patch.assignee !== undefined) update.assignee = patch.assignee;
     if (patch.pr_url !== undefined) update.pr_url = patch.pr_url;

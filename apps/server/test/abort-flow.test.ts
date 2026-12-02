@@ -21,6 +21,7 @@ import { makeCreateStoriesTool } from '../src/mcp/tools/create-stories.js';
 import { makeLinkSubtasksTool } from '../src/mcp/tools/link-subtasks.js';
 import { makeSyncBacklogTool } from '../src/mcp/tools/sync-backlog.js';
 import { makeClaimStoryTool } from '../src/mcp/tools/claim-story.js';
+import { makeSyncTicketSpecTool } from '../src/mcp/tools/sync-ticket-spec.js';
 import { makeReportProgressTool } from '../src/mcp/tools/report-progress.js';
 import { makeGenerateQaPlanTool } from '../src/mcp/tools/generate-qa-plan.js';
 import { makeBlockStoryTool } from '../src/mcp/tools/block-story.js';
@@ -413,6 +414,16 @@ const terminalCases: TerminalCase[] = [
     run: async (store) => {
       const flow = await seedFlow(store, { status: 'aborted', epic_external_id: 'E-1' });
       return (await makeSyncBacklogTool(store).handler({ flow_id: flow.flow_id }, pmoCtx)) as Res;
+    },
+  },
+  {
+    tool: 'sync_ticket_spec',
+    run: async (store) => {
+      const flow = await seedFlow(store, { status: 'aborted' });
+      return (await makeSyncTicketSpecTool(store, { taskSystemProvider: explodingProvider, docStoreProvider: explodingProvider as never }).handler(
+        { flow_id: flow.flow_id },
+        pmoCtx,
+      )) as Res;
     },
   },
   {
