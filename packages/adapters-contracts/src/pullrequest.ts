@@ -39,6 +39,10 @@ export interface PrDetails {
   /** Raw platform status: ADO 'active'|'completed'|'abandoned'; GitHub 'open'|'closed'. */
   status: string;
   created_by: string;
+  /** Rama destino del PR (sin `refs/heads/`), si el provider la informa. */
+  base_ref?: string;
+  /** Rama origen del PR (sin `refs/heads/`), si el provider la informa. */
+  head_ref?: string;
 }
 
 export interface PullRequestAdapter {
