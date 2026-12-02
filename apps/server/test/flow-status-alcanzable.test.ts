@@ -32,6 +32,7 @@ const ESCRITO_POR: Record<FlowStatus, string[]> = {
   rfc_ready: ['submit_rfc'],
   // Dos caminos: el shaping del track completo y la nota de cambio del liviano.
   backlog_ready: ['sync_backlog', 'submit_change_note'],
+  spec_ready: ['start_flow'],
   impl_in_review: ['request_code_review', 'submit_review_outcome'],
   // Lo escribe `closeFlowIfSettled`, al que llegan estas dos: aprobar la última
   // story y descartar la última pendiente.

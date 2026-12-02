@@ -1,5 +1,6 @@
 import {
   OWNER_ROLE,
+  ownerRolesFor,
   approvalRefsOf,
   currentApprovals,
   type ApprovalArtifact,
@@ -9,6 +10,7 @@ import {
   type StoryInput,
 } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
+import { replacementOf } from './links.js';
 import { otelApprovalMetrics, type ApprovalMetrics } from './metrics.js';
 import { canonicalJson, canonicalStory } from '../shaping/backlog-draft.js';
 
@@ -96,7 +98,7 @@ export async function missingApproval(
   metrics.rejectedMissingApproval({ tool, artifact, workspace: flow.project });
   return (
     `${NOMBRE[artifact][0]!.toUpperCase()}${NOMBRE[artifact].slice(1)} de este flow no tiene una aprobación vigente. ` +
-    `Lo aprueba una persona con rol ${OWNER_ROLE[artifact]} en el workspace "${flow.project}", ` +
+    `Lo aprueba una persona con rol ${ownerRolesFor(flow, artifact).join(' o ')} en el workspace "${flow.project}", ` +
     'desde el link de aprobación (no desde una tool MCP). Si cambió el contenido, la aprobación anterior ya no vale.'
   );
 }
@@ -140,6 +142,8 @@ export async function invalidateApprovalsWithEvents(
 export interface PendingApproval {
   artifact: ApprovalArtifact;
   owner_role: (typeof OWNER_ROLE)[ApprovalArtifact];
+  /** Sólo en flows ticket. */
+  replacement_role?: string;
 }
 
 /**
@@ -153,7 +157,11 @@ export function pendingApprovalOf(
   vigentes: Partial<Record<ApprovalArtifact, unknown>>,
   policy: ApprovalPolicy,
 ): PendingApproval | null {
-  const of = (artifact: ApprovalArtifact): PendingApproval => ({ artifact, owner_role: OWNER_ROLE[artifact] });
+  const of = (artifact: ApprovalArtifact): PendingApproval => ({
+    artifact,
+    owner_role: OWNER_ROLE[artifact],
+    ...replacementOf(flow, artifact),
+  });
   if (flow.status === 'prd_in_review') return of('prd');
   if (flow.status === 'rfc_in_review') return of('rfc');
   if (!policy.required(flow.project)) {
@@ -188,7 +196,8 @@ export async function backlogGuard(
   tool: 'create_epic' | 'create_stories',
   input: { epic?: EpicInput; stories?: StoryInput[] },
 ): Promise<{ error: string } | { confirmation?: CriteriaConfirmation }> {
-  if (!policy.backlogRequired?.(flow.project)) return {};
+  // En un flow con origen ticket la aprobación de los criterios es obligatoria en todo workspace.
+  if (flow.origin !== 'ticket' && !policy.backlogRequired?.(flow.project)) return {};
   const draft = flow.backlog_draft;
   if (!draft) {
     return {

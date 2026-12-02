@@ -40,7 +40,7 @@ import type {
   UpdateFlowInput,
   UpdateStoryInput,
 } from './store.js';
-import { rejectStatusInFlowPatch } from './store.js';
+import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
 import { approval_requests, flow_approvals, flow_events, flows, stories } from './schema.js';
 
 export interface PostgresFlowStoreOptions {
@@ -73,15 +73,32 @@ export class PostgresFlowStore implements FlowStore {
         project: input.project,
         slug: input.slug,
         title: input.title,
-        status: 'draft',
-        current_phase: 'prd',
+        status: input.spec ? 'spec_ready' : 'draft',
+        current_phase: input.spec ? 'shaping' : 'prd',
+        ...(input.spec
+          ? {
+              spec_ref: input.spec.spec_ref,
+              spec_context: input.spec.spec_context,
+              components: input.spec.components,
+              epic_external_id: input.spec.epic_external_id,
+            }
+          : {}),
         initiative_type: input.initiative_type ?? null,
         origin: input.origin ?? null,
         creation: input.creation ?? null,
         doc_stores: input.doc_stores ?? null,
         // adr_refs and adr_count use column defaults
       })
-      .returning();
+      .returning()
+      .catch((err: unknown) => {
+        const e = err as { code?: string; constraint_name?: string; cause?: { code?: string; constraint_name?: string } };
+        const code = e.code ?? e.cause?.code;
+        const constraint = e.constraint_name ?? e.cause?.constraint_name;
+        if (code === '23505' && constraint === 'flows_live_spec_anchor_uq' && input.spec) {
+          throw new AnchorTakenError(input.spec.spec_ref.external_id);
+        }
+        throw err;
+      });
     const row = rows[0];
     if (!row) throw new Error(`Insert returned no rows for ${flow_id}`);
     return rowToFlow(row);

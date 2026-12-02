@@ -47,6 +47,26 @@ export const OWNER_ROLE = {
   acceptance_criteria: 'product-manager',
 } as const satisfies Record<ApprovalArtifact, string>;
 
+/**
+ * Quién más puede aprobar cada artefacto en un flow con origen ticket: el `tech-lead` reemplaza
+ * al `product-manager` en los criterios. Los flows estándar siguen con `OWNER_ROLE` solo.
+ */
+export const OWNER_ROLES = {
+  prd: ['product-manager'],
+  rfc: ['tech-lead'],
+  acceptance_criteria: ['product-manager'],
+} as const satisfies Record<ApprovalArtifact, readonly string[]>;
+
+const TICKET_OWNER_ROLES: Record<ApprovalArtifact, readonly string[]> = {
+  ...OWNER_ROLES,
+  acceptance_criteria: ['product-manager', 'tech-lead'],
+};
+
+/** Los roles que pueden aprobar `artifact` en este flow. */
+export function ownerRolesFor(flow: Pick<Flow, 'origin'>, artifact: ApprovalArtifact): readonly string[] {
+  return flow.origin === 'ticket' ? TICKET_OWNER_ROLES[artifact] : OWNER_ROLES[artifact];
+}
+
 /** El `sha256` vigente de cada artefacto, o `undefined` si todavía no hay referencia. */
 export type ApprovalRefs = Partial<Record<ApprovalArtifact, string | undefined>>;
 

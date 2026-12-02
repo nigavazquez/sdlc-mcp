@@ -23,6 +23,12 @@ export const StoryInput = z.object({
   // References a FlowComponent.name from the flow's registry. The breakdown
   // assigns each story to exactly one component (1 story = 1 repo = 1 PR).
   component: z.string().optional(),
+  /** Clave del ticket externo del que sale la historia (flows con origen ticket). */
+  external_ref: z.string().min(1).optional(),
+  /** Claves de las que depende la historia ("is blocked by"). */
+  blocked_by: z.array(z.string().min(1)).optional(),
+  /** Los criterios son los del ancla, no los de la propia historia. */
+  criteria_inherited: z.boolean().optional(),
 });
 export type StoryInput = z.infer<typeof StoryInput>;
 

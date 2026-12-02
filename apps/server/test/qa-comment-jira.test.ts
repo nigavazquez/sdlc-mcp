@@ -90,6 +90,7 @@ async function seedStory(store: InMemoryFlowStore) {
     status: 'impl_in_review',
     current_phase: 'implementation',
     epic_external_id: 'EPIC-1',
+    functional_qa: { required: false },
     spec_ref: { external_id: 'PRJ-1', url: 'https://empresa.atlassian.net/browse/PRJ-1', sha256: 'x', pending_count: 0 },
     existing_repo: 'https://github.com/acme/app',
   } as never);

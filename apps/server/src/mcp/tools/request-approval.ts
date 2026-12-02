@@ -72,7 +72,7 @@ export function makeRequestApprovalTool(store: FlowStore, approvals: ApprovalPol
         ok: true,
         data: { approval },
         next_actions: [
-          `Pedile a una persona con rol ${approval.owner_role} que apruebe en ${approval.url} (vence ${approval.expires_at}). Vos no abras el link.`,
+          `Pedile a una persona con rol ${approval.owner_role}${approval.replacement_role ? ` (o ${approval.replacement_role}, como reemplazo)` : ''} que apruebe en ${approval.url} (vence ${approval.expires_at}). Vos no abras el link.`,
         ],
       };
     },

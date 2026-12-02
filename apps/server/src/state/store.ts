@@ -36,6 +36,24 @@ export interface CreateFlowInput {
   origin?: FlowOrigin;
   creation?: FlowCreation;
   doc_stores?: string[];
+  /**
+   * Flow que nace listo para el borrador (origen ticket): el ancla, su contexto y los
+   * componentes se escriben en el mismo insert, así que nunca queda un flow ticket a medias.
+   */
+  spec?: {
+    spec_ref: NonNullable<Flow['spec_ref']>;
+    spec_context: NonNullable<Flow['spec_context']>;
+    components: FlowComponent[];
+    epic_external_id: string;
+  };
+}
+
+/** El ticket ancla ya es el ancla de otro flow vivo del workspace (índice único parcial). */
+export class AnchorTakenError extends Error {
+  constructor(public readonly anchor: string) {
+    super(`El ticket ${anchor} ya es el ancla de otro flow vivo.`);
+    this.name = 'AnchorTakenError';
+  }
 }
 
 /**
