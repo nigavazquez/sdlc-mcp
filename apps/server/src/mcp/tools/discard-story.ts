@@ -98,7 +98,7 @@ export function makeDiscardStoryTool(store: FlowStore, taskSystemProvider: TaskS
       }
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      await transitionIfSupported(taskSystem, story.external_id, 'Removed', ctx, 'discard_story', logger);
+      await transitionIfSupported(taskSystem, story.external_id, 'Removed', ctx, 'discard_story', flow, logger);
 
       const updated = await store.updateStory(story.story_id, { status: 'discarded' });
       await store.appendEvent({

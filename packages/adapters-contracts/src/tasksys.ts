@@ -41,21 +41,29 @@ export interface TaskItem {
   type: 'epic' | 'story' | 'subtask' | 'task';
   parent_id?: string;
   labels: string[];
-  /** Tipo nativo del sistema (p. ej. el issue type de Jira), cuando difiere de `type`. */
-  native_type?: string;
-  /** Persona asignada, si el sistema la expone. */
-  assignee?: string;
-  /** Vínculos del item con otros (bloqueos, relaciones, padre/hijo). */
+  project_key?: string;
+  status_category?: 'todo' | 'in_progress' | 'done';
+  components?: string[];
+  /** Vínculos del item con otros tickets (bloqueos, relaciones). */
   links?: TaskLink[];
+  /** Claves de los hijos directos. */
+  children?: string[];
+  /** Descripción en markdown, para validar y para el contexto de implementación. */
+  description_markdown?: string;
+  /** sha256 de la descripción canónica del sistema de origen. */
+  description_sha256?: string;
 }
 
 /** Vínculo entre dos work items. */
 export interface TaskLink {
-  /** Tipo de vínculo tal como lo llama el sistema ("blocks", "relates to", …). */
+  /** Nombre del tipo de link, por ejemplo "Blocks". */
   type: string;
+  /** Descripción desde este ticket, por ejemplo "is blocked by". */
+  label: string;
   direction: 'inward' | 'outward';
-  external_id: string;
-  url?: string;
+  /** Clave del otro ticket. */
+  target: string;
+  target_status_category: 'todo' | 'in_progress' | 'done';
 }
 
 export interface TaskQuery {
@@ -72,12 +80,12 @@ export interface TaskQuery {
  */
 export type TaskSystemCapability = 'read' | 'create' | 'transition' | 'comment';
 
-export const ALL_TASK_SYSTEM_CAPABILITIES: readonly TaskSystemCapability[] = [
+export const ALL_TASK_SYSTEM_CAPABILITIES: ReadonlySet<TaskSystemCapability> = new Set<TaskSystemCapability>([
   'read',
   'create',
   'transition',
   'comment',
-];
+]);
 
 /** Un método de una capacidad que el adapter no declara. */
 export class CapabilityNotSupportedError extends Error {
@@ -95,7 +103,7 @@ export function hasCapability(
   adapter: Pick<TaskSystemAdapter, 'capabilities'>,
   capability: TaskSystemCapability,
 ): boolean {
-  return adapter.capabilities.includes(capability);
+  return adapter.capabilities.has(capability);
 }
 
 /** Tira `CapabilityNotSupportedError` si el adapter no declara la capacidad. */
@@ -112,13 +120,13 @@ export function assertCapability(
 export interface TaskSystemAdapter {
   readonly kind: TaskSystemKind;
   /** Capacidades que el adapter declara: `read`, `create`, `transition`, `comment`. */
-  readonly capabilities: readonly TaskSystemCapability[];
+  readonly capabilities: ReadonlySet<TaskSystemCapability>;
   createEpic(input: EpicInput, ctx: TenantCtx): Promise<ExternalRef>;
   createStory(input: StoryInput, ctx: TenantCtx): Promise<ExternalRef>;
   createSubtask(input: SubtaskInput, ctx: TenantCtx): Promise<ExternalRef>;
   linkChildToParent(parentId: string, childId: string, ctx: TenantCtx): Promise<void>;
   getItem(id: string, ctx: TenantCtx): Promise<TaskItem>;
-  /** Lee varios work items de una vez (capacidad `read`). Los ids que no existen se omiten. */
+  /** Lee varios work items de una vez (capacidad `read`). Quien llama no debe asumir que vuelven todos: compará por `external_id`. Un adapter que lee de a uno (ver `getItemsOneByOne`) falla si algún id no existe; uno que consulta en lote puede omitir los inexistentes. */
   getItems(ids: string[], ctx: TenantCtx): Promise<TaskItem[]>;
   transition(id: string, status: string, ctx: TenantCtx): Promise<void>;
   search(query: TaskQuery, ctx: TenantCtx): Promise<TaskItem[]>;

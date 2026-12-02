@@ -70,7 +70,7 @@ export function makeReportProgressTool(store: FlowStore, taskSystemProvider: Tas
 
       const adoStatus = target === 'in_review' ? 'Resolved' : 'Active';
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      await transitionIfSupported(taskSystem, story.external_id, adoStatus, ctx, 'report_progress', logger);
+      await transitionIfSupported(taskSystem, story.external_id, adoStatus, ctx, 'report_progress', flow, logger);
 
       const updated = await store.updateStory(story.story_id, {
         status: target,

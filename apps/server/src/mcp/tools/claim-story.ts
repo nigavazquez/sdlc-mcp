@@ -144,7 +144,7 @@ export function makeClaimStoryTool(
       }
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'claim_story', logger);
+      await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'claim_story', flow, logger);
       const updated = await store.updateStory(story.story_id, {
         status: 'claimed',
         assignee: input.developer_id,

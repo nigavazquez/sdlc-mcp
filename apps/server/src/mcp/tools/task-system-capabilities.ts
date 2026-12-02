@@ -20,10 +20,11 @@ export async function transitionIfSupported(
   status: string,
   ctx: TenantCtx,
   op: string,
+  flow: { flow_id: string; project: string },
   logger?: CapabilityLogger,
 ): Promise<void> {
   if (!hasCapability(taskSystem, 'transition')) {
-    logCapabilitySkipped(logger, 'transition', op, externalId);
+    logCapabilitySkipped(logger, 'transition', op, externalId, ctx, flow);
     return;
   }
   await taskSystem.transition(externalId, status, ctx);
@@ -34,6 +35,16 @@ export function logCapabilitySkipped(
   capability: TaskSystemCapability,
   op: string,
   externalId: string,
+  ctx: TenantCtx,
+  flow: { flow_id: string; project: string },
 ): void {
-  logger?.info({ evt: 'task_system.capability_skipped', capability, op, external_id: externalId });
+  logger?.info({
+    evt: 'task_system.capability_skipped',
+    tenant_id: ctx.tenantId,
+    workspace_id: flow.project,
+    flow_id: flow.flow_id,
+    capability,
+    op,
+    external_id: externalId,
+  });
 }

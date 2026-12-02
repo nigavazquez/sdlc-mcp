@@ -1,5 +1,8 @@
 import {
   assertCapability,
+  hasCapability,
+  type TaskItem,
+  type TenantCtx,
   type TaskSystemAdapter,
   type TaskSystemCapability,
 } from '@sdlc/adapters-contracts';
@@ -22,11 +25,11 @@ const CAPABILITY_OF_METHOD: Record<string, TaskSystemCapability> = {
  */
 export function restrictCapabilities(
   inner: TaskSystemAdapter,
-  capabilities: readonly TaskSystemCapability[],
+  capabilities: Iterable<TaskSystemCapability>,
 ): TaskSystemAdapter {
   const restricted: TaskSystemAdapter = {
     kind: inner.kind,
-    capabilities,
+    capabilities: new Set(capabilities),
     createEpic: (...a) => guard('createEpic', () => inner.createEpic(...a)),
     createStory: (...a) => guard('createStory', () => inner.createStory(...a)),
     createSubtask: (...a) => guard('createSubtask', () => inner.createSubtask(...a)),
@@ -46,4 +49,24 @@ export function restrictCapabilities(
     return run();
   }
   return restricted;
+}
+
+/** El adapter, ¿tiene la capacidad? Es el nombre que usa el RFC para quien llama. */
+export function supports(
+  adapter: Pick<TaskSystemAdapter, 'capabilities'>,
+  capability: TaskSystemCapability,
+): boolean {
+  return hasCapability(adapter, capability);
+}
+
+/**
+ * `getItems` para adapters sin lectura en lote: un `getItem` por id, en paralelo. Si algún
+ * id no existe, falla igual que `getItem`.
+ */
+export function getItemsOneByOne(
+  adapter: Pick<TaskSystemAdapter, 'getItem'>,
+  ids: string[],
+  ctx: TenantCtx,
+): Promise<TaskItem[]> {
+  return Promise.all(ids.map((id) => adapter.getItem(id, ctx)));
 }

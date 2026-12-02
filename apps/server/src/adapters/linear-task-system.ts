@@ -13,6 +13,7 @@ import type {
 import { ALL_TASK_SYSTEM_CAPABILITIES } from '@sdlc/adapters-contracts';
 import type { TaskSystemCapability } from '@sdlc/adapters-contracts';
 import { findAnnotationMarker } from '@sdlc/adapters-contracts';
+import { getItemsOneByOne } from './capabilities.js';
 
 // ---------------------------------------------------------------------------
 // Mapeo del contrato al modelo de Linear — y qué se pierde
@@ -134,7 +135,7 @@ const ISSUE_FIELDS = `
 
 export class LinearTaskSystemAdapter implements TaskSystemAdapter {
   readonly kind: TaskSystemKind = 'linear';
-  readonly capabilities: readonly TaskSystemCapability[] = ALL_TASK_SYSTEM_CAPABILITIES;
+  readonly capabilities: ReadonlySet<TaskSystemCapability> = ALL_TASK_SYSTEM_CAPABILITIES;
 
   private readonly apiKey: string;
   private readonly teamId: string;
@@ -203,8 +204,8 @@ export class LinearTaskSystemAdapter implements TaskSystemAdapter {
     );
   }
 
-  async getItems(ids: string[], ctx: TenantCtx): Promise<TaskItem[]> {
-    return Promise.all(ids.map((id) => this.getItem(id, ctx)));
+  getItems(ids: string[], ctx: TenantCtx): Promise<TaskItem[]> {
+    return getItemsOneByOne(this, ids, ctx);
   }
 
   async getItem(id: string, _ctx: TenantCtx): Promise<TaskItem> {

@@ -244,6 +244,8 @@ export interface SubmitQaSignoffDeps {
   adminStore?: AdminStore;
   pullRequestProvider?: PullRequestProvider;
   logger?: SignoffLogger;
+  /** Logger de `task_system.capability_skipped`; no es el de la firma propia. */
+  capabilityLogger?: CapabilityLogger;
 }
 
 export function makeSubmitQaResultsTool(
@@ -513,7 +515,7 @@ export function makeSubmitQaResultsTool(
       }
 
       const adoStatus = input.verdict === 'passed' ? 'Closed' : 'Active';
-      await transitionIfSupported(taskSystem, story.external_id, adoStatus, ctx, 'submit_qa_results', signoff.logger);
+      await transitionIfSupported(taskSystem, story.external_id, adoStatus, ctx, 'submit_qa_results', flow, signoff.capabilityLogger);
 
       const updated = await store.updateStory(story.story_id, {
         status: input.verdict === 'passed' ? 'qa_passed' : 'blocked',

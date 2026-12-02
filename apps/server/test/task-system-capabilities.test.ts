@@ -93,6 +93,7 @@ async function setup(caps: Parameters<typeof restrictCapabilities>[1]) {
   const adminStore = new InMemoryAdminStore();
   await adminStore.createWorkspace({ workspace_id: 'demo', name: 'Demo' });
   const logs: Array<Record<string, unknown>> = [];
+  const capLogs: Array<Record<string, unknown>> = [];
   const pullRequestProvider: PullRequestProvider = { resolve: async () => pr };
   const registry = buildToolRegistry({
     catalog,
@@ -101,6 +102,7 @@ async function setup(caps: Parameters<typeof restrictCapabilities>[1]) {
     taskSystemProvider: { resolve: async () => restricted },
     pullRequestProvider,
     signoffLogger: { info: (o) => void logs.push(o) },
+    capabilityLogger: { info: (o) => void capLogs.push(o) },
   });
 
   const flow = await store.createFlow({ tenant_id: 't1', project: 'demo', slug: 'caps', title: 'Caps' });
@@ -124,13 +126,13 @@ async function setup(caps: Parameters<typeof restrictCapabilities>[1]) {
       error?: string;
       data?: { story?: { status: string } };
     }>;
-  const skipped = () => logs.filter((l) => l.evt === 'task_system.capability_skipped');
-  return { store, inner, pr, story, call, logs, skipped };
+  const skipped = () => capLogs.filter((l) => l.evt === 'task_system.capability_skipped');
+  return { store, inner, pr, story, call, logs, capLogs, skipped, flow };
 }
 
 describe('adapter sin transition', () => {
   it('claim, report_progress y submit_qa_results terminan bien y dejan el log', async () => {
-    const { story, call, inner, pr, skipped, logs } = await setup(['read', 'create', 'comment']);
+    const { story, call, inner, pr, skipped, logs, flow } = await setup(['read', 'create', 'comment']);
 
     expect((await call('claim_story', { story_id: story.story_id, developer_id: 'alice' })).ok).toBe(true);
     expect(
@@ -159,7 +161,13 @@ describe('adapter sin transition', () => {
 
     expect(skipped().map((l) => l.op)).toEqual(['claim_story', 'report_progress', 'submit_qa_results']);
     for (const l of skipped()) {
-      expect(l).toMatchObject({ capability: 'transition', external_id: story.external_id });
+      expect(l).toMatchObject({
+        capability: 'transition',
+        external_id: story.external_id,
+        tenant_id: 't1',
+        workspace_id: 'demo',
+        flow_id: flow.flow_id,
+      });
     }
     // El work item no se movió y, con `comment`, el issue sí se anotó (firma propia).
     expect((await inner.getItem(story.external_id, ctx())).status).toBe('New');
@@ -183,7 +191,7 @@ describe('adapter sin transition', () => {
 
 describe('adapter sin comment y firma propia', () => {
   it('la anotación queda en el PR, no en el issue, y se registra signoff.annotate_skipped', async () => {
-    const { story, call, inner, pr, logs } = await setup(['read', 'create', 'transition']);
+    const { story, call, inner, pr, logs, capLogs } = await setup(['read', 'create', 'transition']);
     await call('claim_story', { story_id: story.story_id, developer_id: 'alice' });
     await call('report_progress', { story_id: story.story_id, status: 'in_review', pr_url: PR_URL });
     const plan = (await call('generate_qa_plan', { story_id: story.story_id })) as unknown as {
@@ -209,6 +217,6 @@ describe('adapter sin comment y firma propia', () => {
     expect(pr.annotations).toHaveLength(1);
     expect(inner.annotationsOf(story.external_id).comments).toHaveLength(0);
     expect(logs.filter((l) => l.evt === 'signoff.annotate_skipped')).toHaveLength(1);
-    expect(logs.filter((l) => l.evt === 'task_system.capability_skipped')).toHaveLength(0);
+    expect(capLogs.filter((l) => l.evt === 'task_system.capability_skipped')).toHaveLength(0);
   });
 });

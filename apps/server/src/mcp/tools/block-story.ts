@@ -79,7 +79,7 @@ export function makeBlockStoryTool(store: FlowStore, taskSystemProvider: TaskSys
       }
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'block_story', logger);
+      await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'block_story', flow, logger);
       const updated = await store.updateStory(story.story_id, {
         status: 'blocked',
         qa_verdict: 'blocked',
