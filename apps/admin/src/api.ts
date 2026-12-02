@@ -70,11 +70,15 @@ export interface LabelPair {
 export interface Labels {
   workspace: LabelPair;
   group: LabelPair;
+  flow: LabelPair;
+  story: LabelPair;
 }
 
 export const DEFAULT_LABELS: Labels = {
   workspace: { singular: 'workspace', plural: 'workspaces' },
   group: { singular: 'group', plural: 'groups' },
+  flow: { singular: 'flow', plural: 'flows' },
+  story: { singular: 'story', plural: 'stories' },
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

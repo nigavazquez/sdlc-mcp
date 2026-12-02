@@ -27,12 +27,12 @@ export function WorkspaceDetail({ labels }: { labels: Labels }) {
           Miembros
         </button>
         <button className={tab === 'flows' ? 'active' : ''} onClick={() => setTab('flows')}>
-          Flows
+          {cap(labels.flow.plural)}
         </button>
       </div>
       {tab === 'integration' && <IntegrationTab workspaceId={id} wsLabel={labels.workspace.singular} />}
       {tab === 'members' && <MembersTab workspaceId={id} wsLabel={labels.workspace.singular} />}
-      {tab === 'flows' && <FlowsTab workspaceId={id} wsLabel={labels.workspace.singular} />}
+      {tab === 'flows' && <FlowsTab workspaceId={id} wsLabel={labels.workspace.singular} flowPlural={labels.flow.plural} />}
     </>
   );
 }
@@ -306,7 +306,7 @@ function MembersTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: st
   );
 }
 
-function FlowsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: string }) {
+function FlowsTab({ workspaceId, wsLabel, flowPlural }: { workspaceId: string; wsLabel: string; flowPlural: string }) {
   const [flows, setFlows] = useState<FlowSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -347,7 +347,7 @@ function FlowsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: stri
           {flows.length === 0 && (
             <tr>
               <td colSpan={5} className="muted">
-                Sin flows para este {wsLabel}.
+                Sin {flowPlural} para este {wsLabel}.
               </td>
             </tr>
           )}

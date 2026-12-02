@@ -319,6 +319,8 @@ tenantId: default
 labels:                                   # cómo llamás a los conceptos
   workspace: { singular: squad, plural: squads }
   group: { singular: tribu, plural: tribus }
+  flow: { singular: historia, plural: historias }     # opcional; default flow/flows
+  story: { singular: subtarea, plural: subtareas }    # opcional; default story/stories
 
 auth:
   allowedEmailDomains: [example.com]      # opcional

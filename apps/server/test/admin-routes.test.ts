@@ -32,6 +32,8 @@ describe('GET /admin/api/meta', () => {
     const customLabels: Labels = {
       workspace: { singular: 'squad', plural: 'squads' },
       group: { singular: 'tribe', plural: 'tribes' },
+      flow: { singular: 'historia', plural: 'historias' },
+      story: { singular: 'subtarea', plural: 'subtareas' },
     };
     const { app } = await makeApp({ labels: customLabels });
     const res = await app.inject({ method: 'GET', url: '/admin/api/meta' });
@@ -52,6 +54,8 @@ describe('GET /admin/api/meta', () => {
     expect(body.labels).toEqual({
       workspace: { singular: 'workspace', plural: 'workspaces' },
       group: { singular: 'group', plural: 'groups' },
+      flow: { singular: 'flow', plural: 'flows' },
+      story: { singular: 'story', plural: 'stories' },
     });
   });
 

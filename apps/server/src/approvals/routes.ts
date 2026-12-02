@@ -17,6 +17,7 @@ import { advanceFlowIfStatus } from '../mcp/tools/abort-flow.js';
 import type { RoleId } from '@sdlc/core';
 import type { DocStoreProvider } from '../adapters/doc-store-provider.js';
 import { updateDocStatus } from './doc-status.js';
+import { DEFAULT_LABELS, label, type Labels } from '../config/labels.js';
 import { otelApprovalMetrics, type ApprovalMetrics } from './metrics.js';
 
 /**
@@ -38,6 +39,8 @@ export interface ApprovalRoutesDeps {
   adminStore?: AdminStore;
   sessionSecret: string;
   now?: () => Date;
+  /** Nombres visibles de flow/story (`labels` del config). Default: flow/story. */
+  labels?: Labels;
   metrics?: ApprovalMetrics;
   /**
    * Para llevar `Aprobado por X el Y` al documento en Drive (A5). Sin esto la
@@ -108,6 +111,8 @@ interface Checked {
 
 export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoutesDeps): void {
   const now = deps.now ?? (() => new Date());
+  const flowName = label(deps.labels ?? DEFAULT_LABELS, 'flow');
+  const flowNameCap = flowName.charAt(0).toUpperCase() + flowName.slice(1);
 
   if (!app.hasContentTypeParser('application/x-www-form-urlencoded')) {
     app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => {
@@ -148,7 +153,7 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
 
     const flow = await deps.flowStore.getFlow(ar.flow_id);
     if (!flow || flow.tenant_id !== ar.tenant_id || flow.status === 'aborted') {
-      send(reply, 410, 'El flow ya no está activo', '<p>El flow de este link no existe o fue abandonado.</p>');
+      send(reply, 410, `El ${esc(flowName)} ya no está activo`, `<p>El ${esc(flowName)} de este link no existe o fue abandonado.</p>`);
       return null;
     }
     const current = approvalRefsOf(flow)[ar.artifact];
@@ -202,12 +207,12 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
       200,
       `Aprobar ${NOMBRE[c.req.artifact]}: ${c.flow.title}`,
       `${doc}
-<p>Flow <b>${esc(c.flow.slug)}</b> en el workspace <b>${esc(c.flow.project)}</b>.<br>
+<p>${esc(flowNameCap)} <b>${esc(c.flow.slug)}</b> en el workspace <b>${esc(c.flow.project)}</b>.<br>
 Versión <code>${esc(c.req.sha256.slice(0, 12))}</code>, pedida por ${esc(c.req.requested_by)}.<br>
 Aprobás como <b>${esc(c.email)}</b> (rol ${esc(OWNER_ROLE[c.req.artifact])})${c.selfSigned ? ', con <b>firma propia</b>' : ''}.</p>
 <form method="post" action="/approve/${esc(token)}">
 <input type="hidden" name="csrf" value="${esc(csrf)}">
-<label>Para confirmar, escribí el slug del flow (<code>${esc(c.flow.slug)}</code>):<br>
+<label>Para confirmar, escribí el slug del ${esc(flowName)} (<code>${esc(c.flow.slug)}</code>):<br>
 <input name="slug" autocomplete="off" required style="width:100%;padding:6px;margin:8px 0"></label>
 <button type="submit" style="padding:8px 16px">Aprobar</button>
 </form>`,

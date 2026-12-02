@@ -14,6 +14,8 @@ const LabelPairSchema = z.object({
 const LabelsSchema = z.object({
   workspace: LabelPairSchema.default({ singular: 'workspace', plural: 'workspaces' }),
   group: LabelPairSchema.default({ singular: 'group', plural: 'groups' }),
+  flow: LabelPairSchema.default({ singular: 'flow', plural: 'flows' }),
+  story: LabelPairSchema.default({ singular: 'story', plural: 'stories' }),
 });
 
 const OidcSchema = z.object({
