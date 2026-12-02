@@ -4,7 +4,9 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { AuthError, type AuthRequestLike } from '../src/auth/oauth-bearer.js';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { InMemoryGateStore, registerGateRoutes, sameRepo } from '../src/gate/index.js';
+import { normalizeRemote } from '../src/repos/remote.js';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
+import { normalizeRemote as cliNormalizeRemote } from '../../../packages/cli/src/gate/remote.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
 // Historia #276 (épica jira-y-flujo-configurable). Seam: `GET /gate/repo-config`.
@@ -110,6 +112,41 @@ describe('GET /gate/repo-config', () => {
       origin: 'standard',
       creation: 'managed',
     });
+  });
+});
+
+describe('repos en hosts que no son GitHub ni ADO (scp, puerto)', () => {
+  it('el component_map en forma scp se reconoce con la URL ssh con puerto y devuelve su base_branch', async () => {
+    await integrations.upsertIntegration({
+      tenant_id: 't1',
+      project: 'prj',
+      config: {
+        task_system: {
+          kind: 'jira',
+          settings: { component_map: { Svc: { repo: 'git@git.corp.io:acme/svc.git', base_branch: 'trunk' } } },
+        },
+      },
+    });
+    const res = await get('workspace=prj&repo=ssh://git@git.corp.io:2222/acme/svc&default_branch=main');
+    expect(res.json().data).toMatchObject({ protected_branches: ['main', 'trunk'], in_component_map: true });
+  });
+
+  it.each([
+    ['git@git.corp.io:acme/svc.git', 'git.corp.io/acme/svc', true],
+    ['ssh://git@git.corp.io:2222/acme/svc.git', 'https://git.corp.io/acme/svc', true],
+    ['git@git.corp.io:acme/svc', 'git@git.corp.io:acme/otro', false],
+  ])('sameRepo(%s, %s) -> %s', (a, b, same) => expect(sameRepo(a, b)).toBe(same));
+
+  it('la normalización del server es la del CLI', () => {
+    for (const u of [
+      'git@git.corp.io:acme/svc.git',
+      'ssh://git@git.corp.io:2222/acme/svc.git/',
+      'https://user:tok@GitLab.com/acme/svc.git',
+      'git+ssh://git@host/o/r',
+      'github.com/acme/app',
+    ]) {
+      expect(normalizeRemote(u)).toBe(cliNormalizeRemote(u));
+    }
   });
 });
 

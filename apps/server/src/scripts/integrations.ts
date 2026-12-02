@@ -5,14 +5,16 @@
  * `pnpm seed:integrations`, así los dos caminos (CLI e instancia desde el repo) no divergen:
  *
  *   node dist/scripts/integrations.js validate FILE|-          errores por ruta; no toca la base
- *   node dist/scripts/integrations.js diff FILE|-              diff por workspace contra lo guardado
- *   node dist/scripts/integrations.js apply FILE|- [--yes] [--backup RUTA]
+ *   node dist/scripts/integrations.js diff FILE|- [--exit-code]  diff por workspace contra lo guardado
+ *   node dist/scripts/integrations.js apply FILE|- [--yes] [--no-diff] [--backup RUTA]
  *   node dist/scripts/integrations.js export [WORKSPACE] [--tenant T]
  *   node dist/scripts/integrations.js check WORKSPACE [--tenant T]
  *
  * `-` lee el archivo de stdin (así el CLI del host lo pasa sin montar nada). `apply` sin `--yes`
  * pide confirmación en la terminal; sin terminal exige `--yes`. Salida: 0 bien, 1 error de
- * validación o chequeo fallido, 2 uso incorrecto.
+ * validación o chequeo fallido, 2 uso incorrecto. `diff --exit-code` sale 3 si hay cambios
+ * (así el CLI decide sin parsear el texto). `apply --no-diff` no repite el diff que el
+ * llamador ya mostró. `apply` emite el evento de log `integrations.applied`.
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -39,14 +41,16 @@ export interface ScriptIo {
   writeFile: (path: string, content: string) => Promise<void>;
   confirm: (question: string) => Promise<boolean>;
   isTty: boolean;
+  /** Evento estructurado de log (una línea JSON en stderr en el proceso real). */
+  log?: (event: Record<string, unknown>) => void;
   env: NodeJS.ProcessEnv;
 }
 
 const USAGE = [
   'Uso: integrations <validate|diff|apply|export|check> ...',
   '  validate FILE|-                       lista los errores por ruta; no toca la base',
-  '  diff FILE|-                           muestra el diff por workspace contra lo guardado',
-  '  apply FILE|- [--yes] [--backup RUTA]  valida, muestra el diff, confirma y guarda',
+  '  diff FILE|- [--exit-code]             muestra el diff por workspace; con --exit-code sale 3 si hay cambios',
+  '  apply FILE|- [--yes] [--no-diff] [--backup RUTA]  valida, muestra el diff, confirma y guarda',
   '  export [WORKSPACE] [--tenant T]       escribe el JSON vigente (formato de integrations.example.json)',
   '  check WORKSPACE [--tenant T]          prueba cada adapter del workspace',
 ];
@@ -115,9 +119,10 @@ export async function runIntegrations(
       const conn = openDb();
       try {
         const diffs = await diffIntegrations(conn.db, config);
-        for (const l of formatDiff(diffs)) io.out(l);
-        if (cmd === 'diff') return 0;
-        if (diffs.every((d) => d.kind === 'same')) {
+        const unchanged = diffs.every((d) => d.kind === 'same');
+        if (cmd === 'diff' || !rest.includes('--no-diff')) for (const l of formatDiff(diffs)) io.out(l);
+        if (cmd === 'diff') return rest.includes('--exit-code') && !unchanged ? 3 : 0;
+        if (unchanged) {
           io.out('Nada que aplicar: la base ya tiene esta configuración.');
           return 0;
         }
@@ -136,10 +141,19 @@ export async function runIntegrations(
           await io.writeFile(backup, `${JSON.stringify(await exportIntegrations(conn.db), null, 2)}\n`);
           io.out(`Respaldo guardado en ${backup}.`);
         }
-        const { created, updated } = await applyIntegrations(conn.db, config);
+        // Sólo se escriben los workspaces con diferencias: los demás no figuran como `~ updated`.
+        const changedLabels = new Set(diffs.filter((d) => d.kind !== 'same').map((d) => d.label));
+        const toApply = {
+          ...config,
+          tenants: config.tenants
+            .map((t) => ({ ...t, projects: t.projects.filter((p) => changedLabels.has(`${t.tenant_id}/${p.project}`)) }))
+            .filter((t) => t.projects.length > 0),
+        };
+        const { created, updated } = await applyIntegrations(conn.db, toApply);
         for (const c of created) io.out(`+ created ${c}`);
         for (const u of updated) io.out(`~ updated ${u}`);
         io.out(`done — ${created.length} created, ${updated.length} updated.`);
+        io.log?.({ evt: 'integrations.applied', created, updated, workspaces: [...created, ...updated] });
         return 0;
       } finally {
         await conn.close();
@@ -224,6 +238,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     readFile: (p) => readFile(resolve(baseDir, p), 'utf8'),
     writeFile: (p, c) => writeFile(resolve(baseDir, p), c, { mode: 0o600 }),
     isTty: Boolean(process.stdin.isTTY),
+    log: (e) => console.error(JSON.stringify({ level: 'info', time: new Date().toISOString(), ...e })),
     env: process.env,
     confirm: async (q) => {
       const rl = createInterface({ input: process.stdin, output: process.stdout });

@@ -23,6 +23,7 @@ import {
 } from '../../validation/review-envelope.js';
 import { closeFlowIfSettled, countPending } from './flow-closure.js';
 import { storyTicketKey } from './story-component.js';
+import { hasTicketKey } from '../../shaping/ticket-key.js';
 import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 import { declaredRepoIdentity, prRepoIdentity, DECLARA_EL_REPO } from '../../repos/identity.js';
 
@@ -529,9 +530,9 @@ export function makeSubmitReviewOutcomeTool(
       }
 
       // Rama base del componente (RFC jira-y-flujo-configurable): si la declara, el PR
-      // tiene que apuntar a ella. Sin `base_branch` declarado no se chequea.
+      // tiene que apuntar a ella al aprobar (un changes_requested no firma el merge). Sin `base_branch` declarado no se chequea.
       const expectedBase = resolved.component?.base_branch;
-      if (expectedBase !== undefined && prDetails.base_ref !== expectedBase) {
+      if (input.outcome === 'approved' && expectedBase !== undefined && prDetails.base_ref !== expectedBase) {
         return {
           ok: false,
           error:
@@ -544,7 +545,7 @@ export function makeSubmitReviewOutcomeTool(
       // La clave del ticket en el título no bloquea: queda como observación.
       const ticketKey = storyTicketKey(flow, story);
       const observations: string[] =
-        ticketKey && !(prDetails.title ?? '').includes(ticketKey)
+        ticketKey && !hasTicketKey(prDetails.title ?? '', ticketKey)
           ? [`El título del PR no lleva la clave ${ticketKey}; con "${ticketKey} | " el panel Development de Jira lo vincula.`]
           : [];
 

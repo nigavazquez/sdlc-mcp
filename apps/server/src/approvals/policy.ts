@@ -189,6 +189,12 @@ async function pedidoReciente(store: FlowStore, flowId: string, sha256: string):
     .filter((e) => e.type === 'approval.requested' && e.payload.artifact === 'acceptance_criteria' && e.payload.sha256 === sha256)
     .at(-1);
   if (!ultimo) return undefined;
+  // Un link ya usado (hay una aprobación de esa versión posterior al pedido, aunque después se
+  // invalidara) no se reusa: hace falta uno nuevo.
+  const usado = (await store.listApprovals(flowId)).some(
+    (a) => a.artifact === 'acceptance_criteria' && a.sha256 === sha256 && a.approved_at >= ultimo.ts,
+  );
+  if (usado) return undefined;
   const vence = String(ultimo.payload.expires_at ?? '');
   return ahora - Date.parse(ultimo.ts) < REUSO_DEL_LINK_MS && Date.parse(vence) > ahora ? vence : undefined;
 }

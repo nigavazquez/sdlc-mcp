@@ -123,13 +123,14 @@ export async function runServerIntegrations(deps: IntegrationsDeps): Promise<num
     }
     if (sub === 'validate') return 0;
 
-    const d = await withInput(['diff', '-'], text);
+    // `--exit-code`: 0 sin cambios, 3 con cambios; el texto del diff es sólo para mostrar.
+    const d = await withInput(['diff', '-', '--exit-code'], text);
     show(d.output);
-    if (d.code !== 0) return d.code;
-    if (/^Nada que aplicar/m.test(d.output) || !/\((nuevo|cambia)\)/.test(d.output)) {
+    if (d.code === 0) {
       log('Nada que aplicar: la base ya tiene esta configuración.');
       return 0;
     }
+    if (d.code !== 3) return d.code;
     if (!deps.yes && !(await deps.prompter.confirm('¿Aplicar estos cambios?'))) {
       log('Cancelado: no se aplicó nada.');
       return 1;
@@ -165,7 +166,7 @@ export async function runServerIntegrations(deps: IntegrationsDeps): Promise<num
       log(`Respaldo guardado en ${path}`);
       log(`  Para volver atrás: sdlc server integrations apply ${path} --name ${deps.name}`);
     }
-    const a = await withInput(['apply', '-', '--yes'], text);
+    const a = await withInput(['apply', '-', '--yes', '--no-diff'], text);
     show(a.output);
     if (a.code !== 0) return a.code;
     log('✓ Configuración aplicada.');

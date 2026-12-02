@@ -134,8 +134,10 @@ export async function registrarStoriesExternas(
   items: Map<string, TaskItem>,
   ctx: TenantCtx,
   confirmation?: { by: string; at: string; self_signed: boolean },
+  /** Las que un intento anterior ya dejó registradas: van en el evento final, no se reescriben. */
+  previas: ExternalRef[] = [],
 ): Promise<ExternalRef[]> {
-  const refs: ExternalRef[] = [];
+  const refs: ExternalRef[] = [...previas];
   for (const { story, component } of stories) {
     const item = items.get(story.external_ref!)!;
     await store.createStory({

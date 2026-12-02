@@ -140,7 +140,10 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
   del contenedor del server y acepta el mismo archivo que `seed:integrations`
   ([infra/integrations.example.json](infra/integrations.example.json)). `apply` muestra el
   diff, pide confirmación y guarda un respaldo en la instancia; ver
-  [Integraciones por workspace](#integraciones-por-workspace).
+  [Integraciones por workspace](#integraciones-por-workspace). Sólo escribe los workspaces con
+  cambios y registra el evento de log `integrations.applied`. El CLI y la imagen del server
+  deben ir juntos (`sdlc server upgrade`): `apply` decide por el código de salida del script
+  del server.
 - La operación se hace con `sdlc server upgrade`, `sdlc server rollback` y
   `sdlc server doctor`.
 - Por defecto, los admins van en `ADMIN_EMAILS` (`--admin`, separados por coma) y los
