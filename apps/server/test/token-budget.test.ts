@@ -49,8 +49,11 @@ const tokensOf = (bytes: number) => Math.ceil(bytes / BYTES_PER_TOKEN);
  * en `baseline` y falla si el baseline vivo se aleja: así el tope no queda fijado contra
  * un número que ya no describe nada.
  *
- * El tope es el 10% (Goal del RFC: ≥ 90% menos bytes en modo compacto), con un piso de
- * 256 B decidido en la historia #112.
+ * Los topes son constantes explícitas en `CAP_BYTES`, NO se derivan de este baseline: si se
+ * calcularan (10%) al subir el baseline el tope subiría solo y un crecimiento de la respuesta
+ * pasaría sin que nadie lo decida. Subir un tope es una decisión explícita: se edita
+ * `CAP_BYTES` a propósito, en el PR que hace crecer la respuesta. El baseline sólo se
+ * contrasta con el shape vivo (±15%).
  */
 const BASELINE_BYTES: Record<string, number> = {
   claim_story: 13_688,
@@ -61,9 +64,20 @@ const BASELINE_BYTES: Record<string, number> = {
   request_code_review: 5_292,
   submit_review_outcome: 5_564,
 };
-/** Piso del tope: en las tools chicas el sobre `{ok, data:{story_id, status}, next_actions, detail}` ya ronda los 200 B. */
-const CAP_FLOOR_BYTES = 256;
-const capOf = (key: string) => Math.max(Math.floor(BASELINE_BYTES[key]! * 0.1), CAP_FLOOR_BYTES);
+/**
+ * Topes por tool en bytes. Valores de antes del PR #234 (10% del baseline de entonces, con
+ * piso de 256 B decidido en la historia #112); claim_story queda en 1.141 B.
+ */
+const CAP_BYTES: Readonly<Record<string, number>> = {
+  claim_story: 1_141,
+  'report_progress in_progress': 256,
+  'report_progress in_review': 256,
+  generate_qa_plan: 445,
+  submit_qa_results: 473,
+  request_code_review: 529,
+  submit_review_outcome: 556,
+};
+const capOf = (key: string) => CAP_BYTES[key]!;
 
 /** Llamadas de la historia de referencia: las 13 de hoy. Un compacto que obliga a más consultas, falla. */
 const MAX_CALLS = 13;
@@ -477,7 +491,7 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
       `historia de referencia: ${report.story_tokens} tokens (${report.story_bytes} B) en ${report.calls} llamadas · baseline ${report.baseline_tokens} tokens · presupuesto ${STORY_BUDGET_TOKENS}`,
       ...rows.map((r) => `  ${r.key.padEnd(38)} ${String(r.bytes).padStart(6)} B ${String(r.tokens).padStart(5)} tok`),
       `con el catálogo declarado por claim de sesión (#131): ${report.claim.story_tokens} tokens (${report.claim.story_bytes} B)`,
-      'topes por tool (bytes, máx(10% del baseline, 256 B)):',
+      'topes por tool (bytes, constantes explícitas):',
       ...report.caps.map((c) => `  ${c.key.padEnd(38)} ${String(c.bytes).padStart(6)} / ${c.cap} (baseline ${c.baseline_live})`),
       'read_first vs bundle completo (KPI 5):',
       ...readFirst.map(
@@ -503,18 +517,31 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
     for (const l of withCatalog) expect(l, l.tool as string).toMatchObject({ catalog_hit: true, catalog_source: 'claim' });
   });
 
-  it('cada tool que cambia estado queda en su tope en bytes: máx(10% del baseline, 256 B) (AC2)', () => {
+  it('cada tool que cambia estado queda en su tope fijo en bytes (AC2)', () => {
     const over = report.caps.filter((c) => c.bytes > c.cap).map((c) => `${c.key}: ${c.bytes} B > ${c.cap} B`);
     expect(over).toEqual([]);
   });
 
   it('el baseline de los topes sigue describiendo el shape crudo de hoy (±15%)', () => {
     // Si el handler crece o se achica mucho, el tope fijo deja de ser "10% del baseline":
-    // hay que volver a medir y actualizar BASELINE_BYTES a propósito.
+    // hay que volver a medir y actualizar BASELINE_BYTES a propósito (el tope no se mueve).
     for (const c of report.caps) {
       expect(c.baseline_live, c.key).toBeGreaterThan(BASELINE_BYTES[c.key]! * 0.85);
       expect(c.baseline_live, c.key).toBeLessThan(BASELINE_BYTES[c.key]! * 1.15);
     }
+  });
+
+  it('el tope no depende de BASELINE_BYTES: cambiar el baseline no mueve el tope', () => {
+    const before = Object.keys(CAP_BYTES).map((k) => capOf(k));
+    const saved = { ...BASELINE_BYTES };
+    try {
+      for (const k of Object.keys(BASELINE_BYTES)) BASELINE_BYTES[k] = BASELINE_BYTES[k]! * 10;
+      expect(Object.keys(CAP_BYTES).map((k) => capOf(k))).toEqual(before);
+    } finally {
+      Object.assign(BASELINE_BYTES, saved);
+    }
+    expect(Object.keys(CAP_BYTES).sort()).toEqual(Object.keys(BASELINE_BYTES).sort());
+    expect(CAP_BYTES.claim_story).toBe(1_141);
   });
 
   it(`la historia de referencia se completa en ≤ ${MAX_CALLS} llamadas (AC2)`, () => {
