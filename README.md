@@ -124,7 +124,10 @@ evidencia" ya está escrita.
   el server les dice qué hacer en cada fase y registra lo que hicieron.
 - **No es un método nuevo.** No es spec-driven development ni reemplaza tu proceso: es el
   SDLC clásico, con agentes en cada fase.
-- **No reemplaza a Jira, GitHub o Drive.** Escribe en ellos. Cada workspace elige los suyos.
+- **No reemplaza a Jira, GitHub o Drive.** Escribe en ellos, salvo que el workspace use
+  `creation: external` (con Jira es lo único que admite): ahí **lee** los tickets que ya
+  existen y no crea ni mueve nada. Cada workspace elige los suyos: desde dónde arranca un
+  flow, dónde quedan los documentos y quién crea las tareas.
 - **No es sólo para equipos grandes.** Una persona sola puede firmar su propio QA y su
   propio review: queda marcado como firma propia en el issue y en el PR. Un workspace con
   equipo puede desactivarlo y exigir que firme otra persona.
@@ -136,7 +139,11 @@ evidencia" ya está escrita.
 
 En uso diario en una instancia propia con varios proyectos (incluido este repo, que se
 desarrolla por su propio flow). Lo que se usa todos los días: GitHub Issues, GitHub PRs,
-Google Drive en Mi unidad, login con Google y el gate del CLI. Azure DevOps Boards tiene un
+Google Drive en Mi unidad, login con Google y el gate del CLI. Jira (Cloud) es de **sólo
+lectura**: lee el ticket ancla, sus subtareas o links y los Components, y no crea tickets,
+no mueve estados (comentar el QA es opcional). Con `creation: external` en un flow estándar,
+`export_backlog` entrega el backlog aprobado para crear los tickets en la otra herramienta.
+Azure DevOps Boards tiene un
 [runbook de validación](docs/runbook-ado-validation.md) contra una organización real; Azure
 DevOps Repos, Linear y la unidad compartida de Drive tienen tests pero no uso diario. El deploy de
 producción documentado es AWS (EC2 + compose + Terraform).
@@ -150,7 +157,8 @@ producción documentado es AWS (EC2 + compose + Terraform).
 | [packages/cli/README.md](packages/cli/README.md) | Para el CLI y cómo decide el gate |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Para entender el diseño, los adapters y el modelo de datos |
 | [docs/PROMPT_AUTHORING.md](docs/PROMPT_AUTHORING.md) | Para escribir o adaptar el catálogo de prompts |
-| [docs/runbook-credenciales.md](docs/runbook-credenciales.md) | Para sacar las credenciales de Google, Drive y GitHub |
+| [docs/runbook-credenciales.md](docs/runbook-credenciales.md) | Para sacar las credenciales de Google, Drive, GitHub y Jira |
+| [docs/runbook-organizacion.md](docs/runbook-organizacion.md) | Para repartir una empresa en workspaces, roles y groups (un workspace por backlog, no por repo) |
 | [docs/runbook-google-sso.md](docs/runbook-google-sso.md) | Para el login con Google en el deploy con AWS |
 | [docs/runbook-deploy-prod.md](docs/runbook-deploy-prod.md) | Para el deploy en AWS |
 | [examples/](examples/) | Flujos de punta a punta ejecutables, con transcripts |
