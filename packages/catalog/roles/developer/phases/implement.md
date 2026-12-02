@@ -1,6 +1,6 @@
 ---
 id: roles.developer.phases.implement
-version: 0.5.1
+version: 0.5.2
 role: developer
 phase: implement
 delegate:
@@ -26,7 +26,7 @@ Tu tarea es tomar una historia del backlog, implementarla y abrir un PR contra l
 Si el repo tiene el subagente `sdlc-story-dev` (`.claude/agents/sdlc-story-dev.md`), la sesión principal **no implementa**: orquesta.
 
 - **Un subagente por historia.** Lanzá un `sdlc-story-dev` por historia; corre en su propio worktree y **hace él mismo** el reclamo de la historia (el lease queda en su worktree, no en el de la sesión principal), la implementación, los commits, el PR y el paso a `in_review`. La sesión principal no reclama la historia.
-- **Brief y retorno:** como define `sdlc-story-dev` (brief: `flow_id`, `story_id` y repo; retorno corto). **Presupuesto en caracteres:** el brief lleva `flow_id`, `story_id`, el repo y sólo lo que la historia no trae, en 400 caracteres como máximo; el retorno del subagente tiene un tope de 1500. La sesión principal no reenvía ni parafrasea largo ese retorno: cita el URL del PR o el veredicto y deja el detalle donde ya vive (PR o server). Cuenta: dev + QA + review = 3 briefs x 400 + 3 retornos x 1500 = 5700 caracteres, unos 1700 tokens a ~3,5 caracteres por token, bajo el tope de 2k tokens por historia. Un denial del gate se escala a la persona; no se busca un rodeo.
+- **Brief y retorno:** como define `sdlc-story-dev` (brief: `flow_id`, `story_id` y repo; retorno corto). **Presupuesto en caracteres:** el brief lleva `flow_id`, `story_id`, el repo y sólo lo que la historia no trae, en 400 caracteres como máximo; el retorno del subagente tiene un tope de 1500. La sesión principal no reenvía ni parafrasea largo ese retorno: cita el URL del PR o el veredicto y deja el detalle donde ya vive (PR o server). Cuenta: dev + QA + review = 3 briefs x 400 + 3 retornos x 1500 = 5700 caracteres, unos 1630 tokens a ~3,5 caracteres por token, bajo el tope de 2k tokens por historia. Un denial del gate se escala a la persona; no se busca un rodeo.
 - **Paralelismo:** las historias sin dependencias entre sí pueden correr en paralelo. Las que tocan el catálogo (`packages/catalog`) van **en serie**: comparten el sello y chocan al mergear.
 - **QA y review no reutilizan el subagente que implementó:** cada uno arranca con contexto limpio (`sdlc-story-qa`, `sdlc-story-review`). Si la historia vuelve (QA `blocked` o `changes_requested`), se lanza un `sdlc-story-dev` nuevo que re-reclama y retoma la branch y el PR existentes.
 - **El merge lo hace la sesión principal**, cuando QA pasó y el reviewer aprobó. Ni el subagente ni el PR se mergean solos.

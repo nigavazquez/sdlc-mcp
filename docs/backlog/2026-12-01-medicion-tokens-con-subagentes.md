@@ -15,7 +15,9 @@ Atribución por historia en la sesión principal (#236): el script suma por hist
 node scripts/token-usage.mjs --from 2026-12-01 --to 2026-12-01 --project nigav-sass --only 53404e27,06448fb6
 ```
 
-Mirar la sección "Agent/SendMessage por historia". Con transcripts vivos las cifras de #213 a #216 coinciden con la tabla y las de #221 quedan dentro de ~10 % (directo 2,5k contra 2,7k, delta 5,2k contra 4,9k). La salida sólo tiene cifras e ids de historia.
+Mirar la sección "Agent/SendMessage por historia". La columna "llamadas a la API únicas" cuenta llamadas a la API, no cada `Agent`/`SendMessage`: varios en una misma llamada cuentan una vez, así que la suma por historia puede superar el total.
+
+**Un mensaje que nombra varias historias se atribuye a una sola.** `storyOfLaunch` toma la primera que encuentra: el primer `story_id` (`::N`) en el JSON del input, en el orden de sus campos; si no hay, el primer `#N` de `summary`, `description`, `prompt`, `message` o `content`, en ese orden. Un `SendMessage` con `summary: "QA de #10"` y `message: "pasá #11 y #12"` cuenta sólo para #10; #11 y #12 no suman nada por ese mensaje. Con un lote que lanza varias historias en paralelo, cada `Agent` nombra la suya y el delta de la llamada compartida se cuenta en cada una y una sola vez en el total. Con transcripts vivos las cifras de #213 a #216 coinciden con la tabla y las de #221 quedan dentro de ~10 % (directo 2,5k contra 2,7k, delta 5,2k contra 4,9k). La salida sólo tiene cifras e ids de historia.
 
 Para separar por tipo de subagente usé un script descartable (no se commitea) que importa `collect` y `merge` de `scripts/token-usage.mjs` y lee el `agentType` y la `description` de cada `agent-*.meta.json`. El modelo real de cada subagente salió de `message.model` en su transcript.
 

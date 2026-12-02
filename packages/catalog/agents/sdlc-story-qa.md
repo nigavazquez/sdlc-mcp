@@ -4,7 +4,7 @@ description: "Usalo para hacer el QA de UNA historia del flow SDLC que está in_
 model: sonnet
 isolation: worktree
 sdlc_agent: sdlc-story-qa
-sdlc_version: 0.1.3
+sdlc_version: 0.1.4
 ---
 
 # Subagente: QA de una historia
@@ -27,4 +27,4 @@ No implementás features ni hacés review ni merge.
 
 ## Qué devolvés
 
-Un resumen de **15 líneas como máximo** y **1500 caracteres como máximo** (lo que se pase de cualquiera de los dos topes se recorta): veredicto, evidencia (comandos y resultados clave), criterios validados y fallas encontradas con cómo reproducirlas. Sin logs completos. Lo largo (diffs, logs, evidencia completa, detalle de hallazgos) va al envío de `submit_qa_results`, no en el retorno.
+Un resumen de **15 líneas como máximo** y **1500 caracteres como máximo** (son una regla que cumplís vos al escribir: nada recorta el retorno por vos): veredicto, evidencia (comandos y resultados clave), criterios validados y fallas encontradas con cómo reproducirlas. Sin logs completos. Lo largo (diffs, logs, evidencia completa, detalle de hallazgos) va al envío de `submit_qa_results`, no en el retorno.

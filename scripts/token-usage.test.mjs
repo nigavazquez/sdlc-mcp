@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { analyzeTranscript, collect, merge, estTokens, report, storyOfLaunch } from './token-usage.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { analyzeTranscript, collect, merge, estTokens, report, storyOfLaunch, parseArgs } from './token-usage.mjs';
 
 const usage = (i, cr, cc, o) => ({ input_tokens: i, cache_read_input_tokens: cr, cache_creation_input_tokens: cc, output_tokens: o });
 const asst = (ts, id, uid, name, input, u) => ({
@@ -104,7 +106,7 @@ test('lote paralelo: delta por historia completo, total con la llamada compartid
   assert.equal(r.launchStories['#11'].deltaCtx, 1000);
   assert.equal(r.launchStories['#10'].deltaCtx, 1000);
   assert.equal(r.launchTotal.deltaCtx, 1000);
-  assert.equal(r.launchTotal.calls, 3);
+  assert.equal(r.launchTotal.calls, 2); // llamadas a la API únicas (a1 y a2), no 3 Agent/SendMessage
 });
 
 test('sesión sin subagentes: sin atribución por Agent y claim_story sigue funcionando', () => {
@@ -121,4 +123,28 @@ test('el reporte sólo trae cifras e ids de historia, no contenido', () => {
   const text = report(collect({ root: dir }), {});
   assert.match(text, /#10 \| 2 \|/);
   assert.doesNotMatch(text, /SECRETO|prompt|story_id/);
+});
+
+test('el total por historia cuenta llamadas a la API únicas, no cada Agent/SendMessage', () => {
+  const two = jsonl([
+    // dos Agent de la misma historia en una sola llamada (mismo message.id): una llamada
+    asst('2026-12-01T10:00:00Z', 'b1', 'v1', 'Agent', { prompt: `story_id ${SID(20)}` }, usage(1, 1000, 0, 5)),
+    asst('2026-12-01T10:00:01Z', 'b1', 'v2', 'Agent', { prompt: `story_id ${SID(20)}` }, usage(1, 1000, 0, 5)),
+    asst('2026-12-01T10:01:00Z', 'b2', 'v3', 'SendMessage', { message: `story_id ${SID(20)}` }, usage(1, 1500, 0, 5)),
+  ]);
+  const r = analyzeTranscript(two);
+  assert.equal(r.launchStories['#20'].calls, 2);
+  assert.equal(r.launchTotal.calls, 2);
+  assert.match(report([{ kind: 'main', session: 's', proj: 'p', ...r }], {}), /llamadas a la API únicas/);
+});
+
+test('--only sin valor: error claro y exit distinto de 0, sin TypeError', () => {
+  assert.match(parseArgs(['--only']).error, /--only necesita un valor/);
+  assert.match(parseArgs(['--only', '--json']).error, /--only necesita un valor/);
+  assert.deepEqual(parseArgs(['--only', 'a1,b2']).only, ['a1', 'b2']);
+  const script = fileURLToPath(new URL('./token-usage.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [script, '--only'], { encoding: 'utf8' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /--only necesita un valor/);
+  assert.doesNotMatch(r.stderr, /TypeError/);
 });

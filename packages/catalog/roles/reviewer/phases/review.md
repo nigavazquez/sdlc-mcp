@@ -1,6 +1,6 @@
 ---
 id: roles.reviewer.phases.review
-version: 0.6.2
+version: 0.6.3
 role: reviewer
 phase: review
 delegate:
@@ -27,7 +27,7 @@ corren los dos ejes (en paralelo con subagentes por eje, o en secuencia —stand
 Si el repo tiene el subagente `sdlc-story-review` (`.claude/agents/sdlc-story-review.md`), la sesión principal lanza **uno por historia** y no hace el review ella misma.
 
 - El subagente es de sólo lectura sobre el código y firma con las tools del flow (`submit_review_outcome`).
-- **Brief y retorno:** como define `sdlc-story-review` (brief: `flow_id`, `story_id` y repo; retorno corto con veredicto y hallazgos por gravedad). **Presupuesto en caracteres:** el brief lleva `flow_id`, `story_id`, el repo y sólo lo que la historia no trae, en 400 caracteres como máximo; el retorno del subagente tiene un tope de 1500. La sesión principal no reenvía ni parafrasea largo ese retorno: cita el URL del PR o el veredicto y deja el detalle donde ya vive (PR o server). Cuenta: dev + QA + review = 3 briefs x 400 + 3 retornos x 1500 = 5700 caracteres, unos 1700 tokens a ~3,5 caracteres por token, bajo el tope de 2k tokens por historia.
+- **Brief y retorno:** como define `sdlc-story-review` (brief: `flow_id`, `story_id` y repo; retorno corto con veredicto y hallazgos por gravedad). **Presupuesto en caracteres:** el brief lleva `flow_id`, `story_id`, el repo y sólo lo que la historia no trae, en 400 caracteres como máximo; el retorno del subagente tiene un tope de 1500. La sesión principal no reenvía ni parafrasea largo ese retorno: cita el URL del PR o el veredicto y deja el detalle donde ya vive (PR o server). Cuenta: dev + QA + review = 3 briefs x 400 + 3 retornos x 1500 = 5700 caracteres, unos 1630 tokens a ~3,5 caracteres por token, bajo el tope de 2k tokens por historia.
 - **Nunca reutilices el subagente que implementó ni el que hizo QA**: el review es independiente y arranca con contexto limpio.
 - Si el subagente avisa que la historia sigue en `qa_passed` (nadie pidió el review), la sesión principal se lo hace pedir a QA o al tech lead: el reviewer no puede llamar `request_code_review`.
 - **El merge lo hace la sesión principal** cuando el outcome es `approved`; ni el reviewer ni el subagente mergean.
