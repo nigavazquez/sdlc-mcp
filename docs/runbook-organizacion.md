@@ -167,6 +167,21 @@ pasan, y `https://wetransfer.com/x` se rechaza con un mensaje que nombra la vari
 tu QA sube la evidencia a otro lado (Azure DevOps, un CI), sumá ese host. Después de
 editar el archivo, recreá el contenedor del server para que lo tome.
 
+Si la evidencia vive en Jira (adjuntos o links del ticket), sumá el host del site
+configurado en `task_system.settings.site`, por ejemplo `empresa.atlassian.net`.
+
+### QA publicado como comentario en Jira
+
+Con `task_system.settings.capabilities` que incluya `comment` y `qa_comment: true`,
+`submit_qa_results` y `submit_flow_qa_results` dejan un comentario en el ticket de la
+historia (o en el ancla del flow) con ambiente, módulo, resultado, criterios cubiertos y
+links de evidencia. Las dos tools aceptan `environment` y `module` opcionales. Reenviar el
+QA actualiza el mismo comentario (sin avisar de nuevo a quienes siguen el ticket) y no lo
+duplica. Si Jira falla, el QA queda registrado igual: el evento `qa.comment.failed` lo deja
+a la vista y el server reintenta con el mismo backoff que el estado de los documentos
+(1, 5, 20 y 60 segundos). `qa_comment: true` sin `comment` se rechaza al guardar la
+configuración; sin `comment` o con `qa_comment: false` no hay ninguna llamada a Jira.
+
 ## Una instancia por cliente o groups dentro de una instancia
 
 - **Una instancia por cliente** cuando el cliente es otra organización: otro login (su

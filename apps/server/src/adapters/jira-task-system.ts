@@ -37,6 +37,7 @@ export const JIRA_TIMEOUT_MS = 4000;
 const MAX_RETRY_AFTER_S = 2;
 const BATCH_SIZE = 50;
 const MAX_COMMENT_PAGES = 50;
+const MAX_PROPERTY_LOOKUPS = 100;
 const MARKER_PROPERTY = 'sdlc-annotation';
 const FIELDS = [
   'summary',
@@ -235,6 +236,8 @@ function assertKey(key: string): void {
 export class JiraTaskSystemAdapter implements TaskSystemAdapter {
   readonly kind = 'jira' as const;
   readonly capabilities: ReadonlySet<TaskSystemCapability>;
+  /** `settings.qa_comment`: el server comenta el resultado de QA en el ticket (RFC, "QA publicado en Jira"). */
+  readonly qaComment: boolean;
 
   private readonly base: string;
   private readonly host: string;
@@ -258,6 +261,7 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     this.host = opts.settings.site.toLowerCase();
     this.base = `https://${this.host}`;
     this.capabilities = new Set(opts.settings.capabilities as TaskSystemCapability[]);
+    this.qaComment = opts.settings.qa_comment;
     this.metrics = opts.metrics ?? otelJiraMetrics;
     const logger = opts.logger;
     this.logContext = opts.logContext ?? {};
@@ -338,16 +342,31 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     if (marker) {
       const existing = await this.findCommentByMarker(id, marker);
       if (existing) {
-        await this.request('update_comment', id, `/rest/api/3/issue/${id}/comment/${existing}`, 'PUT', payload);
+        // notifyUsers=false: reenviar el mismo QA no vuelve a avisarle a los watchers.
+        await this.request(
+          'update_comment',
+          id,
+          `/rest/api/3/issue/${id}/comment/${existing}?notifyUsers=false`,
+          'PUT',
+          payload,
+        );
         return;
       }
     }
     await this.request('add_comment', id, `/rest/api/3/issue/${id}/comment`, 'POST', payload);
   }
 
-  /** Recorre todas las páginas de comentarios: con más de 100 el marcador puede estar en cualquiera. */
+  /**
+   * Recorre todas las páginas de comentarios: con más de 100 el marcador puede estar en cualquiera.
+   *
+   * Si Jira no devuelve `properties` en el listado (la expansión no siempre viene), el marcador
+   * no se puede ver ahí y, como el cuerpo visible no lo lleva, reenviar duplicaría el comentario.
+   * Para esos comentarios se consulta la propiedad directamente, del más nuevo al más viejo y
+   * hasta `MAX_PROPERTY_LOOKUPS` (si un ticket tiene más, se prefiere duplicar a un loop largo).
+   */
   private async findCommentByMarker(id: string, marker: string): Promise<string | undefined> {
     const pageSize = 100;
+    const unverified: string[] = [];
     for (let startAt = 0, page = 0; page < MAX_COMMENT_PAGES; page++) {
       const res = await this.request(
         'list_comments',
@@ -365,8 +384,25 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
           JSON.stringify(c.body ?? '').includes(marker),
       );
       if (hit) return hit.id;
+      for (const c of comments) if (c.properties === undefined) unverified.push(c.id);
       startAt += comments.length;
-      if (comments.length === 0 || startAt >= (data.total ?? 0)) return undefined;
+      if (comments.length === 0 || startAt >= (data.total ?? 0)) break;
+    }
+    for (const commentId of unverified.slice(-MAX_PROPERTY_LOOKUPS).reverse()) {
+      if (!/^\d+$/.test(commentId)) continue;
+      try {
+        const res = await this.request(
+          'get_comment_property',
+          id,
+          `/rest/api/3/comment/${commentId}/properties/${MARKER_PROPERTY}`,
+        );
+        const prop = await this.readJson<{ value?: { marker?: string } }>(res, id);
+        if (prop.value?.marker === marker) return commentId;
+      } catch (err) {
+        // 404: el comentario no tiene la propiedad (no es una anotación nuestra).
+        if (err instanceof JiraUnavailableError && err.status === 404) continue;
+        throw err;
+      }
     }
     return undefined;
   }

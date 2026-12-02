@@ -126,12 +126,12 @@ export function selfSignoffAnnotation(input: SelfSignoffCommentInput): Annotatio
 // ---------------------------------------------------------------------------
 
 /** Una línea: los saltos de línea pasan a espacios. */
-function inline(s: string): string {
+export function inline(s: string): string {
   return s.replace(/\s*[\r\n]+\s*/g, ' ').trim();
 }
 
 /** Celda de tabla: una línea y sin pipes que la partan. */
-function cell(s: string): string {
+export function cell(s: string): string {
   return inline(s).replace(/\|/g, '\\|');
 }
 
@@ -146,6 +146,6 @@ function altText(s: string): string {
 }
 
 /** Codifica los caracteres que cerrarían el link o la imagen antes de tiempo. */
-function safeUrl(url: string): string {
+export function safeUrl(url: string): string {
   return url.trim().replace(/[\s()<>]/g, (c) => encodeURIComponent(c));
 }
