@@ -22,6 +22,7 @@ import {
   verdictContradice,
 } from '../../validation/review-envelope.js';
 import { closeFlowIfSettled, countPending } from './flow-closure.js';
+import { storyTicketKey } from './story-component.js';
 import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 import { declaredRepoIdentity, prRepoIdentity, DECLARA_EL_REPO } from '../../repos/identity.js';
 
@@ -527,6 +528,26 @@ export function makeSubmitReviewOutcomeTool(
         };
       }
 
+      // Rama base del componente (RFC jira-y-flujo-configurable): si la declara, el PR
+      // tiene que apuntar a ella. Sin `base_branch` declarado no se chequea.
+      const expectedBase = resolved.component?.base_branch;
+      if (expectedBase !== undefined && prDetails.base_ref !== expectedBase) {
+        return {
+          ok: false,
+          error:
+            `El PR ${story.pr_url} apunta a ${prDetails.base_ref ? `"${prDetails.base_ref}"` : 'una rama que el provider no informó'}, ` +
+            `pero la rama base del componente "${resolved.component?.name}" es "${expectedBase}". ` +
+            `Cambiá la base del PR a "${expectedBase}" (o corregí base_branch en el RFC) y volvé a llamar submit_review_outcome.`,
+        };
+      }
+
+      // La clave del ticket en el título no bloquea: queda como observación.
+      const ticketKey = storyTicketKey(flow, story);
+      const observations: string[] =
+        ticketKey && !(prDetails.title ?? '').includes(ticketKey)
+          ? [`El título del PR no lleva la clave ${ticketKey}; con "${ticketKey} | " el panel Development de Jira lo vincula.`]
+          : [];
+
       // Firma propia: la marca (etiqueta + comentario de detalle) va en el issue y
       // en el PR **antes** de firmar. Si no se puede dejar, la firma no existe: no
       // se postea el review ni se mueve la story ni se emite el evento. El issue va
@@ -703,12 +724,18 @@ export function makeSubmitReviewOutcomeTool(
           review: { standards: input.review.standards, spec: input.review.spec },
           // El autor firmó su propio review (permitido por el workspace).
           self_signed: selfSigned,
+          ...(observations.length > 0 ? { observations } : {}),
         },
       });
 
       return {
         ok: true,
-        data: { story: updatedStory, flow: updatedFlow, stories_pending: storiesPending },
+        data: {
+          story: updatedStory,
+          flow: updatedFlow,
+          stories_pending: storiesPending,
+          ...(observations.length > 0 ? { observations } : {}),
+        },
         next_actions: nextActions,
       };
     },

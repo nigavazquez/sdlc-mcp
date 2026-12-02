@@ -76,6 +76,8 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       title: string;
       state: string;
       user: { login: string };
+      base?: { ref?: string };
+      head?: { ref?: string };
     };
     return {
       pr_id: String(data.number),
@@ -83,6 +85,8 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       title: data.title,
       status: data.state,
       created_by: data.user.login,
+      ...(data.base?.ref ? { base_ref: data.base.ref } : {}),
+      ...(data.head?.ref ? { head_ref: data.head.ref } : {}),
     };
   }
 

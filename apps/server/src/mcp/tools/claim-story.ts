@@ -4,7 +4,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { Catalog } from '@sdlc/catalog';
 import type { FlowStore } from '../../state/index.js';
-import { scenarioForStory, storyTargetFields } from './story-component.js';
+import { resolveStoryComponent, scenarioForStory, storyBranchFields, storyTargetFields } from './story-component.js';
 import { resolveStoryForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
@@ -86,6 +86,12 @@ export function makeClaimStoryTool(
         };
       }
 
+      // Rama, prefijo del PR y rama base del componente (sólo los campos que aplican).
+      const branchFields = (s: typeof story) => {
+        const c = resolveStoryComponent(flow, s);
+        return storyBranchFields(flow, s, c.ok ? c.component : undefined);
+      };
+
       const buildBundle = async (s: typeof story) => {
         const promptBundle = await catalog.getRolePrompt(
           'developer',
@@ -99,6 +105,7 @@ export function makeClaimStoryTool(
           architecture_mode: flow.architecture_mode ?? null,
           codebase_status: flow.codebase_status ?? null,
           ...storyTargetFields(flow, s),
+          ...branchFields(s),
           skills: promptBundle.skills,
         };
       };
