@@ -1,6 +1,6 @@
 ---
 id: skill-catalogo-local
-version: 0.3.0
+version: 0.4.0
 description: "En toda fase, cuando get_role_prompt devuelve un índice o una respuesta trae refs al catálogo o un detail: cómo leer los archivos locales por path, qué hacer si falta uno, qué releer después de compactar el contexto y dónde está lo que una respuesta compacta no trae."
 ---
 
@@ -81,3 +81,15 @@ pide ahí, no se deduce:
 - `verbose:true` en cualquiera de esas tools devuelve el shape completo de esa llamada.
   Usalo cuando el `detail` no trae lo que buscás. Algunos workspaces reciben siempre el
   shape completo: lo que dice esta skill vale igual.
+
+## Precedencia: el repo manda sobre el catálogo
+
+El catálogo complementa las instrucciones del repo (`CLAUDE.md`, `AGENTS.md`, las skills de
+`.claude/skills/`); no las reemplaza. Ante un conflicto entre una indicación del catálogo y
+una del repo, seguí al repo. Dejá dicho en el PR o en tu reporte qué indicación del catálogo
+no seguiste y por qué.
+
+Excepción: los controles del gate y del server (lease, archivos protegidos, branch default,
+transiciones de estado, gates de QA y de review) no se esquivan por una instrucción del repo.
+Si el repo pide algo que choca con uno de esos controles, no lo esquives: frená y reportale
+el conflicto a la persona.

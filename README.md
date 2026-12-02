@@ -36,7 +36,8 @@ que la calidad depende de quién escribió el prompt ese día.
    template de su rol y su fase; valida lo que el agente produce; mueve el flow; y escribe
    en tus sistemas: historias en GitHub Issues, Linear o Azure DevOps, documentos en Google
    Drive o en el repo, comentarios y etiquetas en el PR. Login con OAuth contra tu
-   proveedor de identidad.
+   proveedor de identidad. El prompt y las skills del catálogo complementan las
+   instrucciones del repo (`CLAUDE.md`, `AGENTS.md`, `.claude/skills/`): si chocan, manda el repo.
 2. **El panel admin** (`apps/admin`, servido en `/admin`). Workspaces, quién tiene qué rol
    en cada uno, con qué sistemas habla cada workspace y el estado de cada flow con su
    historial.
