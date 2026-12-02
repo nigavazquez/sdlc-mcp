@@ -150,6 +150,7 @@ async function main() {
       // Sin esto la ruta de publicación de documentos no se deriva del modelo.
       adminStore: adminStoreHandle.store,
       signoffLogger: app.log,
+      capabilityLogger: app.log.child({ component: 'task-system' }),
       gate: { store: gateStoreHandle.store, enabled: config.gateApiEnabled },
       approvals: approvalPolicyFrom(config.approvalsRequired, {
         publicUrl: config.publicUrl,
