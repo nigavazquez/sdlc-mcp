@@ -309,6 +309,13 @@ describe('planInstall', () => {
     expect(planInstall({ ...base, current })).toEqual([]);
   });
 
+  it('el bloque de CLAUDE.md trae la precedencia y nombra AGENTS.md entre las exclusiones', () => {
+    const out = planInstall({ ...base, current: {} }).find((c) => c.path === 'CLAUDE.md')!.after;
+    expect(out).toContain('mandan sobre las del catálogo');
+    expect(out).toContain('los controles del gate se cumplen igual');
+    expect(out).toMatch(/No requieren historia: .*`AGENTS\.md`/);
+  });
+
   it('reemplaza el bloque marcado de CLAUDE.md sin tocar lo de afuera', () => {
     const md = `antes\n${BLOCK_BEGIN}\nviejo\n${BLOCK_END}\ndespués\n`;
     const out = planInstall({ ...base, current: { 'CLAUDE.md': md } }).find(

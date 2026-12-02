@@ -51,7 +51,7 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
    Tampoco puede correr `sdlc bypass`.
 2. **Bash que no es commit ni push**: pasa.
 3. **Fuera del repo**: pasa; no es asunto de este gate.
-4. **Exclusiones**: `CLAUDE.md`, `docs/**/*.md`, `.claude/skills/**`, `.claude/commands/**`,
+4. **Exclusiones**: `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md`, `.claude/skills/**`, `.claude/commands/**`,
    `.claude/agents/**` y las que agregues en `init` pasan sin historia.
 5. **Dónde trabaja la sesión**: en el checkout principal, nunca sobre la branch por defecto
    ni con HEAD detached; los worktrees, sólo dentro de `.claude/worktrees/`.
