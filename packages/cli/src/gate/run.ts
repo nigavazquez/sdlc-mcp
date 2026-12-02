@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs';
 import { readConfig } from './config.js';
 import { decidePre, type PreToolUseEvent } from './decide.js';
 import { gitTree } from './git.js';
+import { branchKeyWarning } from './branch-key.js';
 import { resolveLease } from './lease.js';
-import { denyOutput } from './output.js';
-import { handlePost, type PostToolUseEvent } from './post.js';
+import { readLease } from './session-files.js';
+import { denyOutput, warnOutput } from './output.js';
+import { handlePost, postWarning, type PostToolUseEvent } from './post.js';
 import { repoId } from './remote.js';
 import { httpGateServer } from './server.js';
 import { SDLC_VERSION } from '../version.js';
@@ -38,8 +40,9 @@ async function main(): Promise<string> {
   if (!projectDir) throw new Error('falta CLAUDE_PROJECT_DIR');
 
   if (mode === 'post') {
-    handlePost(event as PostToolUseEvent, projectDir);
-    return '';
+    const root = handlePost(event as PostToolUseEvent, projectDir);
+    const warning = root ? postWarning(root) : undefined;
+    return warning ? warnOutput('PostToolUse', warning) : '';
   }
 
   const config = readConfig(projectDir);
@@ -54,7 +57,11 @@ async function main(): Promise<string> {
     config,
     repo: repoId(project.mainRoot),
   });
-  return outcome.allow ? '' : denyOutput(outcome.reason, outcome.next);
+  if (!outcome.allow) return denyOutput(outcome.reason, outcome.next);
+  // Un commit con lease de Jira en una rama sin la clave del ticket: avisa, no niega.
+  if (decision.action !== 'commit') return '';
+  const warning = branchKeyWarning(decision.branch, readLease(decision.root)?.branch_name);
+  return warning ? warnOutput('PreToolUse', warning) : '';
 }
 
 async function sessionStart(): Promise<string> {

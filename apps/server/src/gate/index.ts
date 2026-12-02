@@ -6,3 +6,4 @@ export * from './factory.js';
 export * from './check.js';
 export * from './routes.js';
 export * from './bypass.js';
+export * from './repo-config.js';

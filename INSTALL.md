@@ -517,6 +517,13 @@ hooks en `.claude/settings.json` y el server en `.mcp.json`, y suma un bloque en
 y entradas en `.gitignore`. Commiteá esos archivos: el gate corre para todo el que abra el
 repo con Claude Code.
 
+`init` también le pide al server las ramas protegidas del repo (`GET /gate/repo-config`: la default
+más cada `base_branch` del `component_map` de Jira que apunta a él) y las escribe en
+`protected_branches` de `config.json`: el gate niega trabajar sobre ellas en el checkout principal,
+igual que con la default. Un server sin ese endpoint, o un config sin la clave, queda como antes
+(sólo la default) y `sdlc doctor` lo avisa junto con el origen y el modo de creación del workspace.
+Si el claim trae `branch_name` (tickets de Jira) y la rama no empieza con la clave, el gate avisa sin negar.
+
 Desde ahí, el agente no edita código ni commitea sin una historia reclamada con
 `claim_story` (salvo `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md` y las skills, commands y agents de
 `.claude/`). Si el server está caído, `sdlc bypass --reason "…"` da un permiso temporal

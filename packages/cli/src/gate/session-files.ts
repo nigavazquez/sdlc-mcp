@@ -11,6 +11,8 @@ export interface LeaseFile {
   lease_id: string;
   kind: 'story' | 'bypass';
   story_id?: string;
+  /** Rama sugerida por `claim_story` (historias de Jira): lleva la clave del ticket. */
+  branch_name?: string;
   expires_at: string;
   /** Árbol de trabajo (checkout o worktree) donde se guardó el lease (historia #157). */
   tree?: string;

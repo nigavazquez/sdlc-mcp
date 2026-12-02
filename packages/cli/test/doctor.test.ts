@@ -296,3 +296,70 @@ describe('dry-run del gate', () => {
     ]);
   });
 });
+
+describe('sdlc doctor: ramas protegidas (RFC jira-y-flujo-configurable)', () => {
+  const NAME = 'ramas protegidas';
+  const withOrigin = () =>
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/backoffice.git'], { cwd: repo });
+  const repoConfigFetch =
+    (answer: () => Response): typeof fetch =>
+    async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/catalog/current') return catalogCurrent();
+      expect(u.pathname).toBe('/gate/repo-config');
+      expect(u.searchParams.get('repo')).toBe('github.com/acme/backoffice');
+      expect(u.searchParams.get('workspace')).toBe('demo');
+      return answer();
+    };
+  const line = async (f: typeof fetch) => {
+    const out = await runDoctor(deps({ fetch: f }));
+    return { out, check: out.checks.find((c) => c.name === NAME) };
+  };
+
+  it('sin remote origin no consulta y no falla', async () => {
+    const { out, check } = await line(async (u) => {
+      expect(String(u)).toBe(`${serverUrl}/catalog/current`);
+      return catalogCurrent();
+    });
+    expect(check).toMatchObject({ ok: true, advisory: true });
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('informa origen, modo de creación y si el repo figura en un component_map', async () => {
+    withOrigin();
+    const { out, check } = await line(
+      repoConfigFetch(() =>
+        Response.json({
+          ok: true,
+          data: { protected_branches: ['main'], in_component_map: true, origin: 'ticket', creation: 'external' },
+        }),
+      ),
+    );
+    expect(check).toMatchObject({ ok: true, advisory: true });
+    expect(check?.detail).toMatch(/origen ticket, creación external, el repo figura en un component_map/);
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('si el server protege ramas que el config no tiene, avisa que corra sdlc init', async () => {
+    withOrigin();
+    const { out, check } = await line(
+      repoConfigFetch(() =>
+        Response.json({
+          ok: true,
+          data: { protected_branches: ['main', 'release'], in_component_map: false, origin: 'standard', creation: 'managed' },
+        }),
+      ),
+    );
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/no tiene release.*sdlc init.*no figura en ningún component_map/);
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('un 404 del endpoint se toma como sin ramas extra: avisa y no falla', async () => {
+    withOrigin();
+    const { out, check } = await line(repoConfigFetch(() => new Response('nope', { status: 404 })));
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/no tiene \/gate\/repo-config.*sin ramas extra.*desconocidos/);
+    expect(out.exitCode).toBe(0);
+  });
+});

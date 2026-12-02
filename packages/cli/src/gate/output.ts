@@ -11,3 +11,11 @@ export function denyOutput(reason: string, nextStep: string): string {
     },
   });
 }
+
+/** Aviso que no bloquea: el agente lo ve como contexto y la persona como mensaje. */
+export function warnOutput(event: 'PreToolUse' | 'PostToolUse', message: string): string {
+  return JSON.stringify({
+    systemMessage: message,
+    hookSpecificOutput: { hookEventName: event, additionalContext: message },
+  });
+}

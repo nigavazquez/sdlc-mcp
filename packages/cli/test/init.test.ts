@@ -426,3 +426,59 @@ describe('planInstall', () => {
     expect(planInstall({ ...base, installedFrom: 'otro', current })).toEqual([]);
   });
 });
+
+describe('sdlc init: ramas protegidas (RFC jira-y-flujo-configurable)', () => {
+  const flags = { server: SERVER, workspace: 'sdlc-mcp', exclude: [], yes: true };
+  const CFG = '.claude/sdlc/config.json';
+  const run = async (repoConfig: InitDeps['repoConfig']) => {
+    loggedIn();
+    if (!git('remote').includes('origin')) git('remote', 'add', 'origin', 'git@github.com:acme/backoffice.git');
+    const d = deps(scripted([]).prompter, { flags, repoConfig });
+    await runInit(d);
+    return d;
+  };
+  const ok = (branches: string[]) => async () =>
+    ({
+      kind: 'ok',
+      data: { protected_branches: branches, in_component_map: true, origin: 'ticket', creation: 'external' },
+    }) as const;
+
+  it('escribe protected_branches del server en el config, con el repo normalizado', async () => {
+    let asked: unknown;
+    await run(async (q) => {
+      asked = q;
+      return ok(['main', 'release'])();
+    });
+    expect(readJson(CFG).protected_branches).toEqual(['main', 'release']);
+    expect(asked).toMatchObject({ workspace: 'sdlc-mcp', repo: 'github.com/acme/backoffice' });
+  });
+
+  it('un 404 del endpoint no escribe la clave y lo avisa', async () => {
+    const d = await run(async () => ({ kind: 'not_found' }));
+    expect(readJson(CFG)).not.toHaveProperty('protected_branches');
+    expect(d.lines.join('\n')).toMatch(/sin ramas protegidas extra/);
+  });
+
+  it('un error del server conserva las ramas que el config ya tenía', async () => {
+    await run(ok(['main', 'release']));
+    const d = await run(async () => ({ kind: 'error', detail: 'sin respuesta' }));
+    expect(readJson(CFG).protected_branches).toEqual(['main', 'release']);
+    expect(d.lines.join('\n')).toMatch(/no se pudieron pedir las ramas protegidas/);
+  });
+
+  it('sin remote origin no consulta al server', async () => {
+    loggedIn();
+    let called = false;
+    await runInit(
+      deps(scripted([]).prompter, {
+        flags,
+        repoConfig: async () => {
+          called = true;
+          return { kind: 'not_found' };
+        },
+      }),
+    );
+    expect(called).toBe(false);
+    expect(readJson(CFG)).not.toHaveProperty('protected_branches');
+  });
+});
