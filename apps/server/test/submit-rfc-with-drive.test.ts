@@ -3,7 +3,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { makeSubmitPrdTool } from '../src/mcp/tools/submit-prd.js';
 import { makeSubmitRfcTool } from '../src/mcp/tools/submit-rfc.js';
-import { NoOpDocStoreAdapter } from '../src/adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, singleDocStore } from '../src/adapters/doc-store-provider.js';
 import type { DocStoreProvider } from '../src/adapters/doc-store-provider.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -70,7 +70,7 @@ ddd
 describe('submit_rfc with DocStoreProvider', () => {
   it('stores Drive url in rfc_ref when docStore.publish returns a real DocRef (published:true)', async () => {
     const store = new InMemoryFlowStore();
-    const noopProvider: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+    const noopProvider: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
     const flow = await store.createFlow({
       tenant_id: 't1', project: 'p1', slug: 'rfc-drive-test', title: 'RFC Drive',
     });
@@ -85,7 +85,7 @@ describe('submit_rfc with DocStoreProvider', () => {
       gdoc_id: 'rfc-gdoc-id',
     };
     const fakeAdapter = { kind: 'google-drive' as const, publish: vi.fn().mockResolvedValue(fakeRef), fetch: vi.fn() };
-    const rfcProvider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(fakeAdapter) };
+    const rfcProvider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(singleDocStore(fakeAdapter)) };
 
     const result = await makeSubmitRfcTool(store, rfcProvider).handler(
       { flow_id: flow.flow_id, rfc_markdown: RFC, repo_path: '/docs/rfc/test.md' },
@@ -106,7 +106,7 @@ describe('submit_rfc with DocStoreProvider', () => {
 
   it('NoOp doc store → published:false, sha256+repo_path ref, status still advanced', async () => {
     const store = new InMemoryFlowStore();
-    const noopProvider: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+    const noopProvider: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
     const flow = await store.createFlow({
       tenant_id: 't1', project: 'p1', slug: 'rfc-noop', title: 'RFC NoOp',
     });
@@ -130,7 +130,7 @@ describe('submit_rfc with DocStoreProvider', () => {
 
   it('publish failure → published:false, sha256-only ref (no Drive fields), publish_error present, status still advanced', async () => {
     const store = new InMemoryFlowStore();
-    const noopProvider: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+    const noopProvider: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
     const flow = await store.createFlow({
       tenant_id: 't1', project: 'p1', slug: 'rfc-fail', title: 'RFC Fail',
     });
@@ -143,7 +143,7 @@ describe('submit_rfc with DocStoreProvider', () => {
       publish: vi.fn().mockRejectedValue(new Error('Drive quota exceeded')),
       fetch: vi.fn(),
     };
-    const failProvider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(failingAdapter) };
+    const failProvider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(singleDocStore(failingAdapter)) };
 
     const result = await makeSubmitRfcTool(store, failProvider).handler(
       { flow_id: flow.flow_id, rfc_markdown: RFC, repo_path: '/docs/rfc/fail.md' },

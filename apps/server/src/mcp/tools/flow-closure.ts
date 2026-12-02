@@ -20,6 +20,31 @@ export function countPending(stories: ReadonlyArray<{ status: string }>): number
 }
 
 /**
+ * Claves que el último QA funcional fallido mandó reabrir y que todavía no se volvieron a
+ * registrar (con `create_stories` y `reopen_of`). Mientras queda alguna, el flow no cierra
+ * y esa clave no se puede registrar dos veces por el mismo QA.
+ *
+ * Sale del log y no de `created_at` de las historias: el orden de `seq` no depende de que el
+ * reloj del server y el de la base coincidan.
+ */
+export async function reopenPending(store: FlowStore, flow: Pick<Flow, 'flow_id' | 'functional_qa'>): Promise<string[]> {
+  const fq = flow.functional_qa;
+  if (!fq || fq.verdict !== 'failed' || !fq.reopen || fq.reopen.length === 0) return [];
+  const events = await store.listEvents(flow.flow_id);
+  let lastQa = -1;
+  events.forEach((e, i) => {
+    if (e.type === 'flow.qa.submitted') lastQa = i;
+  });
+  const done = new Set<string>();
+  for (const e of events.slice(lastQa + 1)) {
+    if (e.type !== 'stories.created') continue;
+    const reopened = e.payload.reopened;
+    if (Array.isArray(reopened)) for (const k of reopened) done.add(String(k));
+  }
+  return fq.reopen.filter((key) => !done.has(key));
+}
+
+/**
  * Re-evalúa el cierre del flow y lo cierra si ya no queda trabajo vivo.
  *
  * Vive acá y no dentro de `submit_review_outcome` porque el conteo de pendientes
@@ -50,6 +75,11 @@ export function countPending(stories: ReadonlyArray<{ status: string }>): number
  *     server produce ese estado y abandonar un epic es una decisión de producto,
  *     no un efecto lateral de descartar la última story.
  *
+ *  3. **QA funcional.** Si el flow lo exige (`functional_qa.required`), el último QA
+ *     funcional tiene que ser `passed`. Y si el último falló, los tickets que mandó
+ *     reabrir tienen que haberse vuelto a registrar (aunque el QA funcional sea opcional).
+ *     El QA por ticket no cambia: sigue frenando el merge de su PR.
+ *
  * Un flow ya cerrado no se vuelve a escribir (idempotente), y uno `aborted` no se
  * resucita.
  */
@@ -58,9 +88,14 @@ export async function closeFlowIfSettled(store: FlowStore, flow: Flow): Promise<
   const pending = countPending(stories);
   const merged = stories.filter((s) => s.status === 'merged').length;
 
+  const qaFuncionalOk =
+    (!flow.functional_qa?.required || flow.functional_qa.verdict === 'passed') &&
+    (await reopenPending(store, flow)).length === 0;
+
   const cierra =
     pending === 0 &&
     merged > 0 &&
+    qaFuncionalOk &&
     flow.status !== 'aborted' &&
     !(flow.status === 'merged' && flow.current_phase === 'done');
 

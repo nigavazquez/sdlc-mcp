@@ -25,6 +25,10 @@ tenantId: default
 labels:
   workspace: { singular: workspace, plural: workspaces }
   group: { singular: group, plural: groups }
+  # flow y story: lo que se muestra en el panel, la página de aprobación y los
+  # documentos publicados. Los nombres de tools, ids y estados no cambian.
+  flow: { singular: flow, plural: flows }
+  story: { singular: story, plural: stories }
 
 # Emails con acceso al panel admin. También se puede setear por env (ADMIN_EMAILS).
 adminEmails:

@@ -5,7 +5,7 @@ import type { Catalog } from '@sdlc/catalog';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
-import { NoOpDocStoreAdapter } from '../../adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, singleDocStore } from '../../adapters/doc-store-provider.js';
 import type { PullRequestProvider } from '../../adapters/pull-request-provider.js';
 import { NoOpPullRequestAdapter } from '../../adapters/pull-request-provider.js';
 import type { FlowStore } from '../../state/index.js';
@@ -31,6 +31,7 @@ import { makeReportProgressTool } from './report-progress.js';
 import { makeGetImplementationContextTool } from './get-implementation-context.js';
 import { makeGenerateQaPlanTool } from './generate-qa-plan.js';
 import { makeSubmitQaResultsTool } from './submit-qa-results.js';
+import { makeSubmitFlowQaResultsTool } from './submit-flow-qa-results.js';
 import { makeBlockStoryTool } from './block-story.js';
 import { makeDiscardStoryTool } from './discard-story.js';
 import { makeSubmitAdrTool } from './submit-adr.js';
@@ -38,6 +39,7 @@ import { makeVerifyArtifactTool } from './verify-artifact.js';
 import { makeRequestCodeReviewTool } from './request-code-review.js';
 import { makeSubmitReviewOutcomeTool } from './submit-review-outcome.js';
 import { makeAbortFlowTool } from './abort-flow.js';
+import type { Labels } from '../../config/labels.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { SignoffLogger } from './self-signoff.js';
@@ -80,12 +82,14 @@ export interface BuildRegistryDeps {
   gate?: ClaimStoryGate;
   /** Qué workspaces exigen aprobación de fases. Default: ninguno (comportamiento de antes). */
   approvals?: ApprovalPolicy;
+  /** Nombres visibles de flow/story en los documentos publicados. Default: flow/story. */
+  labels?: Labels;
   /** Config de integración por workspace (los tres ejes). Sin esto `start_flow` rechaza los overrides. */
   integrationConfig?: IntegrationConfigStore;
 }
 
 const _noopDocStoreProvider: DocStoreProvider = {
-  resolve: async () => new NoOpDocStoreAdapter(),
+  resolve: async () => singleDocStore(new NoOpDocStoreAdapter()),
 };
 
 const _noopPullRequestProvider: PullRequestProvider = {
@@ -104,6 +108,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     capabilityLogger,
     gate,
     approvals = APPROVALS_OFF,
+    labels,
   } = deps;
   // Dependencias de la política de firma propia, compartidas por las tools que firman.
   const signoff = {
@@ -124,7 +129,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeSubmitRfcTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,
     makeValidateRfcTool(store) as unknown as ToolDef,
     makeProposeBreakdownTool(store, catalog) as unknown as ToolDef,
-    makeSubmitBacklogDraftTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,
+    makeSubmitBacklogDraftTool(store, docStoreProvider, adminStore, approvals, labels) as unknown as ToolDef,
     makeCreateEpicTool(store, taskSystemProvider, approvals) as unknown as ToolDef,
     makeCreateStoriesTool(store, taskSystemProvider, approvals) as unknown as ToolDef,
     makeLinkSubtasksTool(store, taskSystemProvider) as unknown as ToolDef,
@@ -138,6 +143,10 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
       ...(deps.pullRequestProvider ? { pullRequestProvider: deps.pullRequestProvider } : {}),
       ...(deps.signoffLogger ? { logger: deps.signoffLogger } : {}),
       ...(capabilityLogger ? { capabilityLogger } : {}),
+    }) as unknown as ToolDef,
+    makeSubmitFlowQaResultsTool(store, {
+      ...(adminStore ? { adminStore } : {}),
+      ...(deps.signoffLogger ? { logger: deps.signoffLogger } : {}),
     }) as unknown as ToolDef,
     makeBlockStoryTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
     makeDiscardStoryTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,

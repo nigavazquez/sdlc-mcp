@@ -48,7 +48,7 @@ export function App() {
                 <Routes>
                   <Route path="/" element={<Workspaces labels={labels} />} />
                   <Route path="/workspaces/:id" element={<WorkspaceDetail labels={labels} />} />
-                  <Route path="/flows/:flowId" element={<FlowDetail />} />
+                  <Route path="/flows/:flowId" element={<FlowDetail labels={labels} />} />
                 </Routes>
               </div>
             </>

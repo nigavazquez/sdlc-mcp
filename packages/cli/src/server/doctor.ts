@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ServerState } from './files.js';
 import { CONFIG_FILE, CONFIG_FILE_MODE, diagramsEnabled, inspectConfigYaml, localPort } from './files.js';
+import { checkWorkspaces, readWorkspaces, type CheckResult, type CheckStatus } from './doctor-workspaces.js';
 import type { DockerOps } from './types.js';
 
 /**
@@ -20,12 +21,7 @@ export const CHECK_TIMEOUT_MS = 10_000;
 export const MIGRATE_TIMEOUT_MS = 30_000;
 const BACKUP_MAX_AGE_DAYS = 30;
 
-export type CheckStatus = 'ok' | 'warn' | 'fail';
-export interface CheckResult {
-  name: string;
-  status: CheckStatus;
-  detail: string;
-}
+export type { CheckResult, CheckStatus };
 
 export interface DoctorDeps {
   home: string;
@@ -258,6 +254,9 @@ export async function runServerDoctor(deps: DoctorDeps): Promise<{ exitCode: num
     checkPermissions(dir),
     checkBackups(state, now()),
     checkConfig(dir),
+    ...(await settle('workspaces', async () =>
+      checkWorkspaces(await withTimeout(readWorkspaces(docker, dir), checkMs, 'workspaces'), { env, fetch: deps.fetch, withTimeout, checkMs }),
+    )),
   ];
 
   const icon: Record<CheckStatus, string> = { ok: '✓', warn: '!', fail: '✗' };

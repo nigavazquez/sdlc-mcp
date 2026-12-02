@@ -6,13 +6,27 @@ import type {
 } from '@sdlc/adapters-contracts';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow } from '@sdlc/core';
-import type { IntegrationConfigStore } from '../integrations/types.js';
+import type { IntegrationConfigStore, IntegrationRef } from '../integrations/types.js';
 import { GoogleDriveDocStoreAdapter } from './google-drive-docstore.js';
 import { defaultDiagramRenderer } from '../docs/mermaid.js';
 import { GitHubRepoDocStoreAdapter } from './github-repo-docstore.js';
 
+/**
+ * Destinos de documentos de un flow: el principal (sincrónico, el que manda) y los
+ * secundarios (copias en segundo plano). Con un solo destino `secondaries` es vacío.
+ */
+export interface ResolvedDocStores {
+  primary: DocStoreAdapter;
+  secondaries: DocStoreAdapter[];
+}
+
 export interface DocStoreProvider {
-  resolve(ctx: TenantCtx, flow: Flow): Promise<DocStoreAdapter>;
+  resolve(ctx: TenantCtx, flow: Flow): Promise<ResolvedDocStores>;
+}
+
+/** Envuelve un adapter para los tests y los fallbacks: un solo destino, sin secundarios. */
+export function singleDocStore(adapter: DocStoreAdapter): ResolvedDocStores {
+  return { primary: adapter, secondaries: [] };
 }
 
 export interface ConfigBackedDocStoreProviderDeps {
@@ -22,8 +36,31 @@ export interface ConfigBackedDocStoreProviderDeps {
 export class ConfigBackedDocStoreProvider implements DocStoreProvider {
   constructor(private readonly deps: ConfigBackedDocStoreProviderDeps) {}
 
-  async resolve(ctx: TenantCtx, flow: Flow): Promise<DocStoreAdapter> {
-    const cfg = await this.deps.configStore.getDocStoreConfig(ctx.tenantId, flow.project);
+  async resolve(ctx: TenantCtx, flow: Flow): Promise<ResolvedDocStores> {
+    let configs = await this.deps.configStore.getDocStoreConfigs(ctx.tenantId, flow.project);
+    // El flow fija un subconjunto de los destinos al abrirse (`doc_stores`); el orden de
+    // la config manda, así que el principal sigue siendo el primero que quedó.
+    if (flow.doc_stores !== undefined) {
+      const permitidos = new Set(flow.doc_stores);
+      configs = configs.filter((c) => permitidos.has(c.kind));
+    }
+    const [primaryCfg, ...secondaryCfgs] = configs;
+    // El principal falla fuerte (la tool falla); un secundario que no se puede armar
+    // (credencial faltante, config incompleta) falla como copia: queda en el reintento.
+    const primary = await this.build(ctx, primaryCfg);
+    const secondaries: DocStoreAdapter[] = [];
+    for (const cfg of secondaryCfgs) {
+      try {
+        const adapter = await this.build(ctx, cfg);
+        if (!isNoOpDocStoreAdapter(adapter)) secondaries.push(adapter);
+      } catch (err) {
+        secondaries.push(new BrokenDocStoreAdapter(cfg.kind as DocStoreKind, err as Error));
+      }
+    }
+    return { primary, secondaries };
+  }
+
+  private async build(ctx: TenantCtx, cfg: IntegrationRef | undefined): Promise<DocStoreAdapter> {
     if (!cfg || cfg.kind === 'repo') {
       return new NoOpDocStoreAdapter();
     }
@@ -111,5 +148,21 @@ export class NoOpDocStoreAdapter implements DocStoreAdapter {
 
   async fetch(_id: string, _ctx: TenantCtx): Promise<{ markdown: string; version: string }> {
     return { markdown: '', version: 'noop' };
+  }
+}
+
+/** Secundario que no se pudo armar: cada operación falla con el motivo original. */
+export class BrokenDocStoreAdapter implements DocStoreAdapter {
+  constructor(
+    readonly kind: DocStoreKind,
+    private readonly cause: Error,
+  ) {}
+
+  async publish(_input: DocPublishInput, _ctx: TenantCtx): Promise<DocRef> {
+    throw this.cause;
+  }
+
+  async fetch(_id: string, _ctx: TenantCtx): Promise<{ markdown: string; version: string }> {
+    throw this.cause;
   }
 }

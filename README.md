@@ -63,7 +63,7 @@ después llama a las tools de esa fase:
 | Tech Lead | RFC con la arquitectura y el repo de cada componente; ADRs | `generate_rfc_skeleton` · `validate_rfc` · `submit_rfc` · `submit_adr` |
 | PMO / TL | Épica, historias con criterios de aceptación y subtareas en el backlog | `propose_breakdown` · `create_epic` · `create_stories` · `sync_backlog` |
 | Developer | Reclama una historia, implementa en su branch y abre el PR | `claim_story` · `get_implementation_context` · `report_progress` |
-| QA | Plan desde los criterios y resultados con evidencia ejecutable | `generate_qa_plan` · `submit_qa_results` |
+| QA | Plan desde los criterios y resultados con evidencia ejecutable; QA funcional de la historia de usuario (`process.functional_qa`) | `generate_qa_plan` · `submit_qa_results` · `submit_flow_qa_results` |
 | Reviewer | Review en dos ejes: estándares y spec | `request_code_review` · `submit_review_outcome` |
 
 - **Track completo** (`feature`, `refactor`): la tabla entera.

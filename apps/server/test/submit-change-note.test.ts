@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { singleDocStore } from '../src/adapters/doc-store-provider.js';
 import { describe, expect, it } from 'vitest';
 import { Catalog } from '@sdlc/catalog';
 import type { DocStoreAdapter, TaskSystemAdapter } from '@sdlc/adapters-contracts';
@@ -52,7 +53,7 @@ function docStorePorPath() {
       return { markdown: docs.get(id)!, version: '1' };
     },
   };
-  const provider: DocStoreProvider = { resolve: async () => adapter };
+  const provider: DocStoreProvider = { resolve: async () => singleDocStore(adapter) };
   return { provider, docs };
 }
 
