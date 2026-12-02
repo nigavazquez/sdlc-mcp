@@ -8,6 +8,10 @@ import {
   type IntegrationConfigStore,
   type IntegrationRef,
   type IntegrationRow,
+  type DocStoreConfig,
+  type ProcessConfig,
+  docStoreList,
+  primaryDocStore,
 } from './types.js';
 
 export interface PostgresIntegrationConfigStoreOptions {
@@ -50,7 +54,17 @@ export class PostgresIntegrationConfigStore implements IntegrationConfigStore, I
 
   async getDocStoreConfig(tenantId: string, project: string): Promise<IntegrationRef | undefined> {
     const r = await this.row(tenantId, project);
-    return (r?.doc_store as IntegrationRef | null) ?? undefined;
+    return primaryDocStore(r?.doc_store as DocStoreConfig | null);
+  }
+
+  async getDocStoreConfigs(tenantId: string, project: string): Promise<IntegrationRef[]> {
+    const r = await this.row(tenantId, project);
+    return docStoreList(r?.doc_store as DocStoreConfig | null);
+  }
+
+  async getProcessConfig(tenantId: string, project: string): Promise<ProcessConfig | undefined> {
+    const r = await this.row(tenantId, project);
+    return (r?.process as ProcessConfig | null) ?? undefined;
   }
 
   async getPrProviderConfig(tenantId: string, project: string): Promise<IntegrationRef | undefined> {
@@ -68,8 +82,9 @@ export class PostgresIntegrationConfigStore implements IntegrationConfigStore, I
       project: r.project,
       config: {
         ...(r.task_system ? { task_system: r.task_system as IntegrationRef } : {}),
-        ...(r.doc_store ? { doc_store: r.doc_store as IntegrationRef } : {}),
+        ...(r.doc_store ? { doc_store: r.doc_store as DocStoreConfig } : {}),
         ...(r.pr_provider ? { pr_provider: r.pr_provider as IntegrationRef } : {}),
+        ...(r.process ? { process: r.process as ProcessConfig } : {}),
       },
     }));
   }
@@ -81,6 +96,7 @@ export class PostgresIntegrationConfigStore implements IntegrationConfigStore, I
       task_system: row.config.task_system ?? null,
       doc_store: row.config.doc_store ?? null,
       pr_provider: row.config.pr_provider ?? null,
+      process: row.config.process ?? null,
       updated_at: new Date(),
     };
     await this.db

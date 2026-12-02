@@ -10,8 +10,10 @@ import type {
   CurrentPhase,
   Flow,
   FlowComponent,
+  FlowCreation,
   FlowEvent,
   FlowEventType,
+  FlowOrigin,
   FlowStatus,
   InitiativeType,
   QaVerdict,
@@ -30,6 +32,10 @@ export interface CreateFlowInput {
   slug: string;
   title: string;
   initiative_type?: InitiativeType;
+  /** Origen, creación y destinos de documentos: se fijan al abrir el flow y no cambian. */
+  origin?: FlowOrigin;
+  creation?: FlowCreation;
+  doc_stores?: string[];
 }
 
 /**
@@ -68,6 +74,9 @@ export interface UpdateFlowInput {
   doc_folder_path?: string[];
   /** Borrador de backlog (submit_backlog_draft). Reenviarlo lo reemplaza entero. */
   backlog_draft?: BacklogDraft;
+  spec_ref?: Flow['spec_ref'];
+  spec_context?: Flow['spec_context'];
+  functional_qa?: Flow['functional_qa'];
 }
 
 /**
@@ -220,6 +229,8 @@ export interface CreateStoryInput {
   component_kind?: ComponentKind;
   /** La confirmación de los criterios por el PM, si la historia se creó con una. */
   criteria_confirmation?: { by: string; at: string; self_signed: boolean };
+  /** Claves externas de las que depende la historia. */
+  blocked_by?: string[];
 }
 
 export interface UpdateStoryInput {

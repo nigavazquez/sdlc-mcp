@@ -38,6 +38,7 @@ import { makeVerifyArtifactTool } from './verify-artifact.js';
 import { makeRequestCodeReviewTool } from './request-code-review.js';
 import { makeSubmitReviewOutcomeTool } from './submit-review-outcome.js';
 import { makeAbortFlowTool } from './abort-flow.js';
+import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { SignoffLogger } from './self-signoff.js';
 import { splitCommonInput, withCommonInput } from '../shape/common-input.js';
@@ -76,6 +77,8 @@ export interface BuildRegistryDeps {
   gate?: ClaimStoryGate;
   /** Qué workspaces exigen aprobación de fases. Default: ninguno (comportamiento de antes). */
   approvals?: ApprovalPolicy;
+  /** Config de integración por workspace (los tres ejes). Sin esto `start_flow` rechaza los overrides. */
+  integrationConfig?: IntegrationConfigStore;
 }
 
 const _noopDocStoreProvider: DocStoreProvider = {
@@ -107,7 +110,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeWhoamiTool(catalog, adminStore) as unknown as ToolDef,
     makeListRolesTool(catalog) as unknown as ToolDef,
     makeGetRolePromptTool(catalog, store) as unknown as ToolDef,
-    makeStartFlowTool(store) as unknown as ToolDef,
+    makeStartFlowTool(store, deps.integrationConfig) as unknown as ToolDef,
     makeGetFlowStateTool(store, adminStore, approvals) as unknown as ToolDef,
     makeRequestApprovalTool(store, approvals) as unknown as ToolDef,
     makeSubmitPrdTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,

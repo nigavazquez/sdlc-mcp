@@ -4,7 +4,9 @@ import { RoleId } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
 import type { AdminStore } from './store.js';
 import type { IntegrationConfigAdmin, IntegrationConfigStore, IntegrationRef } from '../integrations/types.js';
-import { IntegrationRefSchema } from '../integrations/seed.js';
+import { DocStoreSchema, IntegrationRefSchema } from '../integrations/seed.js';
+import { ProcessConfig, type DocStoreConfig, type IntegrationConfig } from '../integrations/types.js';
+import { validateIntegrationConfig } from '../integrations/validate.js';
 import type { DirectoryStore } from '../oauth/directory-store.js';
 import { SESSION_COOKIE, clearSessionCookie, parseCookies, readSession } from './auth.js';
 import type { Labels } from '../config/labels.js';
@@ -30,8 +32,9 @@ const SettingsBody = z.object({ self_signoff: z.boolean() }).strict();
 const IntegrationBody = z
   .object({
     task_system: IntegrationRefSchema.optional(),
-    doc_store: IntegrationRefSchema.optional(),
+    doc_store: DocStoreSchema.optional(),
     pr_provider: IntegrationRefSchema.optional(),
+    process: ProcessConfig.optional(),
   })
   .refine((c) => c.task_system ?? c.doc_store ?? c.pr_provider, {
     message: 'at least one of task_system, doc_store, pr_provider is required',
@@ -180,9 +183,12 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     // Mismo cast que seedIntegrations: el schema zod valida la forma exacta de IntegrationRef.
     const config = {
       ...(parsed.data.task_system ? { task_system: parsed.data.task_system as IntegrationRef } : {}),
-      ...(parsed.data.doc_store ? { doc_store: parsed.data.doc_store as IntegrationRef } : {}),
+      ...(parsed.data.doc_store ? { doc_store: parsed.data.doc_store as DocStoreConfig } : {}),
       ...(parsed.data.pr_provider ? { pr_provider: parsed.data.pr_provider as IntegrationRef } : {}),
+      ...(parsed.data.process ? { process: parsed.data.process } : {}),
     };
+    const errors = validateIntegrationConfig(config);
+    if (errors.length > 0) return reply.code(400).send({ error: 'invalid integration config', issues: errors });
     await deps.integrations.upsertIntegration({ tenant_id: tenantId, project: id, config });
     return { ok: true };
   });

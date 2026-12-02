@@ -146,6 +146,7 @@ async function main() {
       taskSystemProvider,
       docStoreProvider,
       pullRequestProvider,
+      integrationConfig: integrationConfig.store,
       // Sin esto la ruta de publicación de documentos no se deriva del modelo.
       adminStore: adminStoreHandle.store,
       signoffLogger: app.log,
