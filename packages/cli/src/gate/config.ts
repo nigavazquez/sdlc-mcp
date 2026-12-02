@@ -8,6 +8,11 @@ export interface GateConfig {
   workspace: string;
   /** En el checkout principal sobre esta branch el agente no trabaja. */
   default_branch: string;
+  /**
+   * Ramas extra donde tampoco se trabaja en el checkout principal (la default más las
+   * `base_branch` de los componentes del repo). Opcional: sin ella, sólo `default_branch`.
+   */
+  protected_branches?: string[];
   /** Se suma a DEFAULT_EXCLUDE. */
   exclude: string[];
   /** Con qué versión del CLI y desde dónde (npm o monorepo) se instaló el gate. */
@@ -47,6 +52,13 @@ export function readConfig(projectDir: string): GateConfig {
   const exclude = raw.exclude ?? [];
   if (!Array.isArray(exclude) || exclude.some((e) => typeof e !== 'string')) {
     throw new Error(`${CONFIG_PATH}: exclude tiene que ser una lista de globs`);
+  }
+  const protectedBranches = raw.protected_branches;
+  if (
+    protectedBranches !== undefined &&
+    (!Array.isArray(protectedBranches) || protectedBranches.some((b) => typeof b !== 'string'))
+  ) {
+    throw new Error(`${CONFIG_PATH}: protected_branches tiene que ser una lista de ramas`);
   }
   return { ...(raw as GateConfig), exclude };
 }

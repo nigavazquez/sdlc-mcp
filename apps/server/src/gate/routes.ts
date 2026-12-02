@@ -8,9 +8,10 @@ import {
   recordEvents,
   type GateCheckDeps,
 } from './check.js';
+import { RepoConfigQuery, repoConfig, type RepoConfigDeps } from './repo-config.js';
 import { BypassRequest, SummaryQuery, createBypass, workspaceSummary } from './bypass.js';
 
-export interface GateRoutesDeps extends GateCheckDeps {
+export interface GateRoutesDeps extends GateCheckDeps, RepoConfigDeps {
   authenticate: (req: AuthRequestLike) => Promise<TenantCtx>;
   logger?: FastifyBaseLogger;
 }
@@ -94,6 +95,22 @@ export function registerGateRoutes(app: FastifyInstance, deps: GateRoutesDeps): 
     );
     return { ok: true, data: out };
   });
+
+  // `/gate/repo-config` es la ruta del RFC; `/gate/v1/repo-config` la alinea con el resto.
+  for (const url of ['/gate/repo-config', '/gate/v1/repo-config']) {
+    app.get(url, async (req, reply) => {
+      const ctx = await authenticateOrReply(deps, req, reply);
+      if (!ctx) return reply;
+      const parsed = RepoConfigQuery.safeParse(req.query ?? {});
+      if (!parsed.success)
+        return reply
+          .code(400)
+          .send({ ok: false, error: 'Invalid input', issues: parsed.error.issues });
+      const out = await repoConfig(deps, ctx, parsed.data);
+      if ('error' in out) return reply.code(403).send({ ok: false, error: out.error });
+      return { ok: true, data: out.config };
+    });
+  }
 
   app.get('/gate/v1/workspaces/:workspace/summary', async (req, reply) => {
     const ctx = await authenticateOrReply(deps, req, reply);

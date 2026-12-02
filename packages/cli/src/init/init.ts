@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import type { Env } from '../credentials.js';
 import { DEFAULT_EXCLUDE, readConfig, type GateConfig } from '../gate/config.js';
 import { gitTree } from '../gate/git.js';
+import { repoId } from '../gate/remote.js';
+import { fetchRepoConfig, type RepoConfigResult } from '../gate/repo-config-client.js';
 import { getAccessToken, LoginRequiredError } from '../token.js';
 import { homedir } from 'node:os';
 import { agentPath, planAgents, readCatalogAgents } from './agents.js';
@@ -45,6 +47,14 @@ export interface InitDeps {
   installedWith?: { version: string; origin: 'npm' | 'monorepo' };
   /** HOME del catálogo local (para los tests). */
   home?: string;
+  /** `GET /gate/repo-config` (para los tests); por defecto le pregunta al server. */
+  repoConfig?: (q: {
+    server: string;
+    token: string;
+    workspace: string;
+    repo: string;
+    defaultBranch: string;
+  }) => Promise<RepoConfigResult>;
 }
 
 export interface InitResult {
@@ -127,11 +137,21 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
 
   const { agents, current: agentFiles } = agentInputs();
   for (const w of planAgents(agents, agentFiles, flags.force).warnings) deps.log(`Atención: ${w}`);
+  const defaultBranch = detectDefaultBranch(root, tree.branch);
+  const protectedBranches = await resolveProtectedBranches(deps, {
+    root,
+    server,
+    token,
+    workspace,
+    defaultBranch,
+    previous,
+  });
   const changes = planInstall({
     serverUrl: server,
     workspace,
     exclude,
-    defaultBranch: detectDefaultBranch(root, tree.branch),
+    defaultBranch,
+    ...(protectedBranches ? { protectedBranches } : {}),
     installedFrom: headCommit(root),
     gateSource: deps.gateSource,
     ...(deps.installedWith ? { installedWith: deps.installedWith } : {}),
@@ -164,6 +184,50 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     'Siguiente: reiniciá la sesión de Claude Code (los hooks se leen al arrancar). Ahora corre `sdlc doctor`.',
   );
   return { root, written: changes.map((c) => c.path), applied: true };
+}
+
+/**
+ * Las ramas protegidas del repo según el server (RFC jira-y-flujo-configurable). Un 404, un
+ * error o un repo sin remote `origin` no escriben nada nuevo: se conserva lo que había
+ * (sin red no se pierde una protección) y se avisa.
+ */
+async function resolveProtectedBranches(
+  deps: InitDeps,
+  q: {
+    root: string;
+    server: string;
+    token: string;
+    workspace: string;
+    defaultBranch: string;
+    previous: GateConfig | undefined;
+  },
+): Promise<string[] | undefined> {
+  const kept =
+    q.previous && q.previous.workspace === q.workspace ? q.previous.protected_branches : undefined;
+  const repo = repoId(q.root);
+  if (repo.startsWith('local:')) return kept;
+  const ask =
+    deps.repoConfig ??
+    ((a) =>
+      fetchRepoConfig(a.server, a.token, {
+        workspace: a.workspace,
+        repo: a.repo,
+        defaultBranch: a.defaultBranch,
+      }));
+  const res = await ask({
+    server: q.server,
+    token: q.token,
+    workspace: q.workspace,
+    repo,
+    defaultBranch: q.defaultBranch,
+  });
+  if (res.kind === 'ok') return res.data.protected_branches;
+  deps.log(
+    res.kind === 'not_found'
+      ? 'Atención: el server no tiene /gate/repo-config (es más viejo que este CLI): sin ramas protegidas extra.'
+      : `Atención: no se pudieron pedir las ramas protegidas (${res.detail}): sin ramas extra.`,
+  );
+  return kept;
 }
 
 /** `--only agents`: muestra, confirma y escribe sólo los subagentes. */

@@ -137,9 +137,17 @@ function location(
   });
 
   if (tree.top === tree.mainRoot) {
-    if (tree.branch === config.default_branch || tree.branch === 'HEAD') {
+    const isDefault = tree.branch === config.default_branch;
+    const isProtected = !isDefault && (config.protected_branches ?? []).includes(tree.branch);
+    if (isDefault || isProtected || tree.branch === 'HEAD') {
+      const what =
+        tree.branch === 'HEAD'
+          ? 'un HEAD detached'
+          : isProtected
+            ? `la branch protegida (${tree.branch})`
+            : `la branch default (${config.default_branch})`;
       return deny(
-        `no se trabaja sobre ${tree.branch === 'HEAD' ? 'un HEAD detached' : `la branch default (${config.default_branch})`} del checkout principal`,
+        `no se trabaja sobre ${what} del checkout principal`,
         'creá una branch (`git switch -c feat/…`) o un worktree en .claude/worktrees/',
       );
     }

@@ -1,6 +1,7 @@
-import { extractGateLease } from './claim-response.js';
+import { branchKeyWarning } from './branch-key.js';
+import { extractBranchName, extractGateLease } from './claim-response.js';
 import { gitTree, nearestExistingDir } from './git.js';
-import { clearSession, writeLease } from './session-files.js';
+import { clearSession, readLease, writeLease } from './session-files.js';
 
 export interface PostToolUseEvent {
   tool_name?: unknown;
@@ -30,11 +31,13 @@ export function handlePost(event: PostToolUseEvent, projectDir: string): string 
     );
   }
   const input = (event.tool_input ?? {}) as Record<string, unknown>;
+  const branchName = extractBranchName(event.tool_response);
   clearSession(tree.top);
   writeLease(tree.top, {
     lease_id: lease.lease_id,
     kind: 'story',
     ...(typeof input.story_id === 'string' ? { story_id: input.story_id } : {}),
+    ...(branchName ? { branch_name: branchName } : {}),
     expires_at: lease.expires_at,
     tree: tree.top,
     ...(typeof event.session_id === 'string' && event.session_id
@@ -42,4 +45,14 @@ export function handlePost(event: PostToolUseEvent, projectDir: string): string 
       : {}),
   });
   return tree.top;
+}
+
+/**
+ * Aviso (no deniega) tras un `claim_story`: si el lease trae `branch_name` y la rama de la
+ * sesión no empieza con la clave del ticket. `undefined` si no hay nada que avisar.
+ */
+export function postWarning(root: string): string | undefined {
+  const tree = gitTree(root);
+  const lease = readLease(root);
+  return tree && lease ? branchKeyWarning(tree.branch, lease.branch_name) : undefined;
 }

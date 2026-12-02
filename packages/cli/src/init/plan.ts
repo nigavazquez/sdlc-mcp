@@ -14,6 +14,8 @@ export interface InstallInput {
   workspace: string;
   exclude: string[];
   defaultBranch: string;
+  /** Ramas protegidas que informó el server; sin ellas el config no lleva la clave. */
+  protectedBranches?: string[];
   /** Commit desde el que se instaló: el Rollback del RFC lo usa para volver atrás. */
   installedFrom: string;
   /** Contenido de `sdlc-gate.mjs` (el bundle). */
@@ -144,6 +146,7 @@ function configJson(input: InstallInput, before: string | undefined): string {
     server_url: input.serverUrl.replace(/\/+$/, ''),
     workspace: input.workspace,
     default_branch: input.defaultBranch,
+    ...(input.protectedBranches ? { protected_branches: input.protectedBranches } : {}),
     exclude: input.exclude,
     installed_from: installedFrom,
     ...(input.installedWith ? { installed_with: input.installedWith } : {}),
