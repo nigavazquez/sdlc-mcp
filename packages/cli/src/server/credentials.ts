@@ -7,11 +7,11 @@ import type { Docker, ServerPrompter } from './types.js';
 /**
  * Pasos guiados de las credenciales externas (RFC cli-sdlc-server, historia C4): el
  * login con Google, Drive y GitHub. Los usa `init` (cada uno se puede saltear) y
- * `sdlc server credentials google|drive|github`, que lo re-ejecuta sobre una instancia.
+ * `sdlc server credentials google|drive|github|jira`, que lo re-ejecuta sobre una instancia.
  */
 
-export type CredentialKind = 'google' | 'drive' | 'github';
-export const CREDENTIAL_KINDS: readonly CredentialKind[] = ['google', 'drive', 'github'];
+export type CredentialKind = 'google' | 'drive' | 'github' | 'jira';
+export const CREDENTIAL_KINDS: readonly CredentialKind[] = ['google', 'drive', 'github', 'jira'];
 
 /** Puerto fijo del redirect de Drive: el navegador corre en el host y el script en el contenedor. */
 export const DRIVE_AUTH_PORT = 8765;
@@ -23,7 +23,12 @@ export interface StepContext {
   docker: Docker;
   fetch: typeof fetch;
   log: (line: string) => void;
+  /** Respuestas de Jira por flag (modo sin preguntas). */
+  jira?: JiraFlags;
 }
+
+/** Un paso que no puede seguir: el comando sale con error y no escribe nada. */
+export class StepFailed extends Error {}
 
 /** Lo que el paso deja en el `.env`, o `null` si la persona lo salteó. */
 export type StepResult = Record<string, string> | null;
@@ -129,10 +134,109 @@ export async function githubStep(ctx: StepContext): Promise<StepResult> {
   return { SECRET_GITHUB_TOKEN: token };
 }
 
+export interface JiraFlags {
+  site?: string;
+  project?: string;
+  email?: string;
+  workspace?: string;
+  /** El API token, leído de stdin con `--token-stdin`. */
+  token?: string;
+}
+
+/** `acme`, `acme.atlassian.net` o `https://acme.atlassian.net/` → `acme.atlassian.net`. */
+export function normalizeJiraSite(site: string): string {
+  const host = site.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+  return host.includes('.') ? host : `${host}.atlassian.net`;
+}
+
+/** Nombre de la variable del `.env` de un workspace: `prj` → `SECRET_JIRA_PRJ`. */
+export function jiraSecretKey(workspace: string): string {
+  return `SECRET_JIRA_${workspace.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+}
+
+/** El `secret_ref` que va en el panel: `prj` → `aws-sm://jira-prj`. */
+export function jiraSecretRef(workspace: string): string {
+  return `aws-sm://jira-${workspace.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+}
+
+const JIRA_WRITE_PERMISSIONS = ['ADD_COMMENTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'TRANSITION_ISSUES'] as const;
+
+/**
+ * Jira Cloud (sólo lectura): valida el token con `myself`, `project` y `mypermissions`
+ * antes de guardar nada. El secreto es `email:api_token` (Basic). El token no se imprime.
+ */
+export async function jiraStep(ctx: StepContext): Promise<StepResult> {
+  const { log, prompter } = ctx;
+  const flags = ctx.jira ?? {};
+  log('');
+  log('Jira Cloud (tickets como origen de los flows, sólo lectura):');
+  log('  1. Un usuario de servicio con permiso "Browse projects" en el proyecto (no uno personal con permisos de escritura).');
+  log('  2. https://id.atlassian.com/manage-profile/security/api-tokens → Crear token de API.');
+  const siteRaw = flags.site ?? (await prompter.ask('Sitio de Jira (ej. acme.atlassian.net)', '')).trim();
+  if (!siteRaw) throw new StepFailed('Falta el sitio de Jira (--site).');
+  const site = normalizeJiraSite(siteRaw);
+  const project = (flags.project ?? (await prompter.ask('Clave del proyecto (ej. PRJ)', ''))).trim().toUpperCase();
+  if (!project) throw new StepFailed('Falta la clave del proyecto (--project).');
+  const email = (flags.email ?? (await prompter.ask('Email del usuario de servicio', ''))).trim();
+  if (!email) throw new StepFailed('Falta el email del usuario (--email).');
+  const workspace = (flags.workspace ?? (await prompter.ask('Workspace de sdlc-mcp', project.toLowerCase()))).trim();
+  if (!workspace) throw new StepFailed('Falta el workspace (--workspace).');
+  const token = (flags.token ?? (await prompter.secret('API token de Jira'))).trim();
+  if (!token) throw new StepFailed('Falta el API token (por --token-stdin o en el prompt).');
+
+  const base = `https://${site}/rest/api/3`;
+  const headers = {
+    authorization: `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`,
+    accept: 'application/json',
+    'user-agent': 'sdlc-cli',
+  };
+  const get = async (path: string): Promise<Response> => {
+    try {
+      return await ctx.fetch(`${base}${path}`, { headers });
+    } catch {
+      throw new StepFailed(`No pude conectar con ${site}. Revisá el sitio (--site) y la red.`);
+    }
+  };
+
+  const me = await get('/myself');
+  if (me.status === 401 || me.status === 403) {
+    throw new StepFailed(`Jira rechazó las credenciales (${me.status}). Revisá el email y generá un API token nuevo.`);
+  }
+  if (!me.ok) throw new StepFailed(`Jira respondió ${me.status} en /myself. Revisá el sitio (--site).`);
+  const who = ((await me.json().catch(() => ({}))) as { displayName?: string }).displayName ?? email;
+
+  const proj = await get(`/project/${encodeURIComponent(project)}`);
+  if (proj.status === 404 || proj.status === 401 || proj.status === 403) {
+    throw new StepFailed(`El usuario ${email} no ve el proyecto ${project}. Dale "Browse projects" en ese proyecto.`);
+  }
+  if (!proj.ok) throw new StepFailed(`Jira respondió ${proj.status} en /project/${project}.`);
+
+  const perms = await get(
+    `/mypermissions?projectKey=${encodeURIComponent(project)}&permissions=BROWSE_PROJECTS,${JIRA_WRITE_PERMISSIONS.join(',')}`,
+  );
+  if (!perms.ok) throw new StepFailed(`Jira respondió ${perms.status} en /mypermissions.`);
+  const granted = ((await perms.json().catch(() => ({}))) as {
+    permissions?: Record<string, { havePermission?: boolean }>;
+  }).permissions ?? {};
+  if (!granted.BROWSE_PROJECTS?.havePermission) {
+    throw new StepFailed(`El usuario ${email} no tiene "Browse projects" en ${project}. Sin eso el server no puede leer tickets.`);
+  }
+  log(`  ✓ Token de ${who} (${maskSecret(token)}), proyecto ${project} visible.`);
+  const writes = JIRA_WRITE_PERMISSIONS.filter((p) => granted[p]?.havePermission);
+  if (writes.length > 0) {
+    log(`  ! Este usuario también puede escribir (${writes.join(', ')}). La integración sólo lee`);
+    log('    (comentar es opcional): conviene un usuario de servicio con sólo "Browse projects".');
+  }
+  log(`  En el panel, el backlog jira de "${workspace}" va con secret_ref ${jiraSecretRef(workspace)}`);
+  log(`  y settings.site=${site}, settings.project_key=${project}.`);
+  return { [jiraSecretKey(workspace)]: `${email}:${token}` };
+}
+
 export const STEPS: Record<CredentialKind, (ctx: StepContext) => Promise<StepResult>> = {
   google: googleStep,
   drive: driveStep,
   github: githubStep,
+  jira: jiraStep,
 };
 
 function envLine(key: string, value: string): string {
@@ -160,11 +264,11 @@ export interface CredentialsDeps extends Omit<StepContext, 'dir' | 'publicUrl'> 
   waitHealthy: (dir: string) => Promise<boolean>;
 }
 
-/** `sdlc server credentials google|drive|github --name N`. */
+/** `sdlc server credentials google|drive|github|jira --name N`. */
 export async function runServerCredentials(deps: CredentialsDeps): Promise<number> {
   const { log } = deps;
   if (!(CREDENTIAL_KINDS as readonly string[]).includes(deps.kind)) {
-    log(`✗ Credencial desconocida "${deps.kind}": google, drive o github.`);
+    log(`✗ Credencial desconocida "${deps.kind}": google, drive, github o jira.`);
     return 1;
   }
   const dir = join(deps.root ?? join(deps.home, '.sdlc', 'servers'), deps.name);
@@ -175,7 +279,15 @@ export async function runServerCredentials(deps: CredentialsDeps): Promise<numbe
   }
   const env = readFileSync(envPath, 'utf8');
   const publicUrl = /^PUBLIC_URL=(.*)$/m.exec(env)?.[1]?.replace(/^'(.*)'$/, '$1') ?? '';
-  const updates = await STEPS[deps.kind as CredentialKind]({ ...deps, dir, publicUrl });
+  let updates: StepResult;
+  try {
+    updates = await STEPS[deps.kind as CredentialKind]({ ...deps, dir, publicUrl });
+  } catch (e) {
+    if (!(e instanceof StepFailed)) throw e;
+    log(`✗ ${e.message}`);
+    log('No se escribió nada.');
+    return 1;
+  }
   if (!updates) {
     log('Sin cambios.');
     return 0;

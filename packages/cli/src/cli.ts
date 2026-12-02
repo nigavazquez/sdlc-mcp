@@ -13,7 +13,7 @@ import { listWorkspaces } from './init/whoami.js';
 import { login } from './login.js';
 import { homedir } from 'node:os';
 import { runServerInit, waitHealthy } from './server/init.js';
-import { runServerCredentials } from './server/credentials.js';
+import { runServerCredentials, type JiraFlags } from './server/credentials.js';
 import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { runServerDoctor } from './server/doctor.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
@@ -37,8 +37,9 @@ Comandos:
          [--name N] [--public-url http://localhost:PUERTO | https://DOMINIO]
          [--admin a@x.com,...] [--version X.Y.Z] [--tls-email E] [--port P] [--insecure]
          [--root DIR] [--config sdlc.config.yaml] [--diagrams] [--yes]
-  server credentials google|drive|github --name N [--root DIR]
+  server credentials google|drive|github|jira --name N [--root DIR]
                          Re-ejecuta el paso guiado de esa credencial y reinicia el server
+         jira sin preguntas: [--site S] [--project KEY] [--email E] [--workspace W] [--token-stdin] [--yes]
   server upgrade [X.Y.Z] --name N [--yes]
                          Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)
   server doctor --name N [--timeout S]
@@ -63,6 +64,12 @@ async function openBrowser(url: string): Promise<void> {
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
   return i === -1 ? undefined : args[i + 1];
+}
+
+async function readStdin(): Promise<string> {
+  let data = '';
+  for await (const chunk of process.stdin) data += String(chunk);
+  return data.trim();
 }
 
 const log = (line: string) => process.stdout.write(`${line}\n`);
@@ -217,10 +224,22 @@ export async function main(argv: string[]): Promise<number> {
   if (command === 'server' && args[0] === 'credentials') {
     const rest = args.slice(1);
     const name = flag(rest, '--name') ?? 'sdlc';
+    const kind = rest[0] ?? '';
+    const jira: JiraFlags = {
+      ...(flag(rest, '--site') ? { site: flag(rest, '--site')! } : {}),
+      ...(flag(rest, '--project') ? { project: flag(rest, '--project')! } : {}),
+      ...(flag(rest, '--email') ? { email: flag(rest, '--email')! } : {}),
+      ...(flag(rest, '--workspace') ? { workspace: flag(rest, '--workspace')! } : {}),
+      ...(kind === 'jira' && rest.includes('--token-stdin') ? { token: await readStdin() } : {}),
+    };
+    // Con todo por flag no hay nada que preguntar: tampoco la confirmación final.
+    const unattended = kind === 'jira' && !!(jira.site && jira.project && jira.email && jira.workspace && jira.token);
     return runServerCredentials({
       home: homedir(),
-      kind: rest[0] ?? '',
+      kind,
       name,
+      ...(kind === 'jira' ? { jira } : {}),
+      ...(rest.includes('--yes') || unattended ? { yes: true } : {}),
       ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
       prompter: serverTerminalPrompter(),
       docker: systemDocker,
