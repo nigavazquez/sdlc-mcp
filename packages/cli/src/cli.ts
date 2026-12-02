@@ -16,6 +16,7 @@ import { runServerInit, waitHealthy } from './server/init.js';
 import { runServerCredentials, type JiraFlags } from './server/credentials.js';
 import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { runServerDoctor } from './server/doctor.js';
+import { parseIntegrationsArgs, runServerIntegrations } from './server/integrations.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
 const USAGE = `Uso: sdlc <comando>
@@ -40,6 +41,9 @@ Comandos:
   server credentials google|drive|github|jira --name N [--root DIR]
                          Re-ejecuta el paso guiado de esa credencial y reinicia el server
          jira sin preguntas: [--site S] [--project KEY] [--email E] [--workspace W] [--token-stdin] [--yes]
+  server integrations validate FILE | apply FILE [--yes] | export [WORKSPACE] [--out FILE] | check WORKSPACE
+         [--name N] [--root DIR] [--tenant T]
+                         Configuración de integraciones de los workspaces (corre dentro del contenedor del server)
   server upgrade [X.Y.Z] --name N [--yes]
                          Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)
   server doctor --name N [--timeout S]
@@ -257,6 +261,25 @@ export async function main(argv: string[]): Promise<number> {
         });
         return h?.ok === true;
       },
+    });
+  }
+  if (command === 'server' && args[0] === 'integrations') {
+    const rest = args.slice(1);
+    const yes = rest.includes('--yes');
+    return runServerIntegrations({
+      home: homedir(),
+      ...parseIntegrationsArgs(rest, flag),
+      docker: systemDocker,
+      prompter: process.stdin.isTTY
+        ? serverTerminalPrompter()
+        : {
+            ask: async (q: string) => {
+              throw new Error(`hace falta una terminal para: ${q}`);
+            },
+            secret: async () => '',
+            confirm: async () => yes,
+          },
+      log,
     });
   }
   if (command === 'server' && args[0] === 'doctor') {

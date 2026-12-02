@@ -108,6 +108,35 @@ describe('submit_flow_qa_results', () => {
     expect(events.find((e) => e.type === 'flow.qa.submitted')?.payload.self_signed).toBe(true);
   });
 
+  it('functional_qa en off se rechaza sin cambiar el estado ni dejar evento', async () => {
+    const { store, tool, flow, mk } = await setup({ functionalQa: 'off' });
+    await mk('PRJ-101', 'merged');
+    const antes = (await store.getFlow(flow.flow_id))!;
+    for (const input of [
+      { envelope: envelope(), results: passedResults },
+      { envelope: failedEnvelope(1), results: failedResults, reopen: ['PRJ-101'] },
+    ]) {
+      const r = await submit(tool, flow.flow_id, input);
+      expect(r.ok).toBe(false);
+      expect(r.error).toContain('functional_qa en off');
+    }
+    const despues = (await store.getFlow(flow.flow_id))!;
+    expect([despues.status, despues.current_phase, despues.functional_qa]).toEqual([antes.status, antes.current_phase, undefined]);
+    expect((await store.listEvents(flow.flow_id)).some((e) => e.type === 'flow.qa.submitted')).toBe(false);
+  });
+
+  it('un flow ya cerrado con el QA funcional aprobado rechaza otro envío y no lo reabre', async () => {
+    const { store, tool, flow, mk } = await setup();
+    await mk('PRJ-101', 'merged');
+    expect((await submit(tool, flow.flow_id, { envelope: envelope(), results: passedResults })).ok).toBe(true);
+    const r = await submit(tool, flow.flow_id, { envelope: failedEnvelope(1), results: failedResults, reopen: ['PRJ-101'] });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('ya está cerrado');
+    const after = (await store.getFlow(flow.flow_id))!;
+    expect([after.status, after.current_phase]).toEqual(['merged', 'done']);
+    expect(after.functional_qa?.verdict).toBe('passed');
+  });
+
   it('required: sin QA funcional el flow no cierra; con passed cierra', async () => {
     const { store, tool, flow, mk } = await setup({ functionalQa: 'required' });
     await mk('PRJ-101', 'merged');

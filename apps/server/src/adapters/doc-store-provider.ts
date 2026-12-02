@@ -20,6 +20,23 @@ export interface ResolvedDocStores {
   secondaries: DocStoreAdapter[];
 }
 
+/**
+ * Con destinos secundarios el principal es obligatorio: si no se puede armar (falta el secret,
+ * config incompleta) la tool falla nombrándolo y no guarda nada.
+ */
+export class PrimaryDocStoreUnavailableError extends Error {
+  constructor(
+    readonly kind: string,
+    cause: Error,
+  ) {
+    super(
+      `El destino principal (${kind}) no se pudo armar: ${cause.message}. ` +
+        'Hay destinos secundarios configurados, así que el principal es obligatorio. No se guardó nada.',
+    );
+    this.name = 'PrimaryDocStoreUnavailableError';
+  }
+}
+
 export interface DocStoreProvider {
   resolve(ctx: TenantCtx, flow: Flow): Promise<ResolvedDocStores>;
 }
@@ -47,7 +64,16 @@ export class ConfigBackedDocStoreProvider implements DocStoreProvider {
     const [primaryCfg, ...secondaryCfgs] = configs;
     // El principal falla fuerte (la tool falla); un secundario que no se puede armar
     // (credencial faltante, config incompleta) falla como copia: queda en el reintento.
-    const primary = await this.build(ctx, primaryCfg);
+    let primary: DocStoreAdapter;
+    try {
+      primary = await this.build(ctx, primaryCfg);
+    } catch (err) {
+      // Sin secundarios el error sigue siendo no fatal para las tools (el sha256 es el ancla).
+      if (secondaryCfgs.length > 0) {
+        throw new PrimaryDocStoreUnavailableError(primaryCfg?.kind ?? 'repo', err as Error);
+      }
+      throw err;
+    }
     const secondaries: DocStoreAdapter[] = [];
     for (const cfg of secondaryCfgs) {
       try {

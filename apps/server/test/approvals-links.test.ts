@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { VALID_PRD, VALID_RFC } from './helpers/submit-fixtures.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow } from '@sdlc/core';
@@ -33,10 +32,8 @@ const devCtx: TenantCtx = testCtx({
   resolveSecret: async () => { throw new Error('not used'); },
 });
 
-const gates = readFileSync(resolve(__dirname, 'submit-gates.test.ts'), 'utf8');
-const fixture = (name: string) => gates.match(new RegExp(`const ${name} = \`([\\s\\S]*?)\`;`))![1]!;
-const PRD = fixture('VALID_PRD');
-const RFC = fixture('VALID_RFC');
+const PRD = VALID_PRD;
+const RFC = VALID_RFC;
 
 const policy = approvalPolicyFrom(['p1'], { publicUrl: 'https://sdlc.example.com/' });
 const docs: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };

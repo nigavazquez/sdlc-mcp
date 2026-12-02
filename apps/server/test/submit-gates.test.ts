@@ -7,6 +7,7 @@ import { NoOpDocStoreAdapter, singleDocStore } from '../src/adapters/doc-store-p
 import type { DocStoreProvider } from '../src/adapters/doc-store-provider.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
+import { VALID_PRD, VALID_RFC } from './helpers/submit-fixtures.js';
 
 // Todos los flows de este archivo viven en el workspace "p1" (ver `seedFlow`), así que el
 // ctx tiene que declarar esa membresía: `assertFlowAccess` falla cerrado sin el claim.
@@ -33,33 +34,6 @@ const ctx: TenantCtx = testCtx({
 const noopProvider: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
 
 // PRD válido: cubre las seis secciones que exige validatePrd.
-const VALID_PRD = `# PRD: Pago en cuotas
-
-## Problem
-Los compradores premium abandonan el checkout cuando el ticket supera USD 200.
-
-## Users
-- Comprador premium recurrente: ticket > 200, abandona en checkout.
-- Comprador ocasional: ticket bajo, feedback útil.
-
-## Success Metrics
-- Conversion premium: 1.8% → 2.5% en 60 días.
-- Ticket promedio: 180 → 250 en 60 días.
-- Reclamos por cuotas por debajo del 2% en 90 días.
-
-## Scope
-- Cuotas 3, 6 y 12 sin interés.
-- Validación de tarjeta antes de cobrar la primera cuota.
-
-## Out of Scope
-- Cuotas con interés del banco.
-- Refinanciación post-compra.
-
-## Risks
-- Fraude con cuotas: mitigado con 3DS obligatorio.
-- Backoffice no preparado: mitigado con capacitación previa.
-- Performance de pagos: mitigado con circuit breaker.
-`;
 
 // Segundo PRD válido, distinto del primero (otro sha256) para distinguir refs.
 const OTHER_VALID_PRD = VALID_PRD.replace('Pago en cuotas', 'Pago en cuotas v2');
@@ -68,50 +42,6 @@ const OTHER_VALID_PRD = VALID_PRD.replace('Pago en cuotas', 'Pago en cuotas v2')
 const INVALID_PRD =
   '# PRD\n\n## Problem\nun prd sin usuarios, sin métricas, sin alcance y sin riesgos declarados\n';
 
-const VALID_RFC = `---
-architecture_mode: reuse
-codebase_status: existing
-existing_repo: https://github.com/acme/checkout
----
-
-# RFC: Test RFC
-
-## Context
-ctx
-
-## Architecture context
-### Architecture mode
-reuse
-### Existing components reused
-- checkout
-### Codebase context
-mono
-### Integration points
-- evento
-
-## Goals
-- Pagos en cuotas.
-
-## Non-goals
-- nada
-
-## Design
-ddd
-ddd
-ddd
-
-## Risks
-| r | t | p | i | m |
-| a | b | M | H | x |
-| a | b | M | H | x |
-| a | b | M | H | x |
-
-## Rollout
-- canary
-
-## Rollback
-1. flag off
-`;
 
 // RFC inválido: dos líneas. No tiene frontmatter ni ninguna de las ocho
 // secciones que exige validateRfc. El frontmatter falso de abajo es a propósito:

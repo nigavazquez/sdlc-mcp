@@ -7,7 +7,7 @@ import { assertRole } from './role-guard.js';
 import { validateRfc } from '../../validation/rfc.js';
 import { parseRfcFrontmatter } from '../../validation/rfc-frontmatter.js';
 import type { FlowStatusTransition } from '../../state/store.js';
-import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter, PrimaryDocStoreUnavailableError, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import { publishToSecondaries, recordPrimaryPublish, type MirrorRun } from '../../docs/mirrors.js';
 import { updateFlowUnlessAborted } from './abort-flow.js';
 import type { AdminStore } from '../../admin/store.js';
@@ -268,6 +268,11 @@ export function makeSubmitRfcTool(
         }
         // NoOp returns id='noop' — leave rfc_ref sha256-only and published=false
       } catch (err) {
+        if (err instanceof PrimaryDocStoreUnavailableError) {
+          recordPrimaryPublish(err.kind, false);
+          console.warn('[submit_rfc] primary doc store unavailable:', err.message);
+          return { ok: false, error: `${err.message} Reintentá submit_rfc.` };
+        }
         publish_error = (err as Error).message;
         console.warn('[submit_rfc] doc store publish failed:', publish_error);
       }

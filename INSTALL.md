@@ -135,6 +135,12 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
 - Con `https://` suma Caddy y saca el certificado solo (Let's Encrypt): el DNS del dominio
   tiene que apuntar al servidor y los puertos 80 y 443 estar abiertos al mundo.
 - Cada credencial se puede cargar después con `sdlc server credentials google|drive|github|jira`. Jira (sólo lectura) valida el token contra el sitio antes de guardar `SECRET_JIRA_{WORKSPACE}` y muestra el `secret_ref` a usar (por ejemplo `aws-sm://jira-prj`); sin preguntas: `--site`, `--project`, `--email`, `--workspace` y `--token-stdin`.
+- La configuración de integraciones de los workspaces se carga con
+  `sdlc server integrations validate|apply|export|check` (CLI 0.1.0 o mayor), que corre dentro
+  del contenedor del server y acepta el mismo archivo que `seed:integrations`
+  ([infra/integrations.example.json](infra/integrations.example.json)). `apply` muestra el
+  diff, pide confirmación y guarda un respaldo en la instancia; ver
+  [Integraciones por workspace](#integraciones-por-workspace).
 - La operación se hace con `sdlc server upgrade`, `sdlc server rollback` y
   `sdlc server doctor`.
 - Por defecto, los admins van en `ADMIN_EMAILS` (`--admin`, separados por coma) y los
@@ -374,6 +380,24 @@ En el panel, pestaña *Integración* de cada workspace (o en lote con
 `pnpm --filter @sdlc/server seed:integrations <archivo.json>`, ver
 [infra/integrations.example.json](infra/integrations.example.json)). Sin integración, el
 workspace usa un backlog en memoria y no publica documentos ni toca PRs.
+
+Con una instancia propia, el mismo archivo se carga de dos maneras que dejan la misma
+configuración (usan el mismo script): `pnpm --filter @sdlc/server seed:integrations` (camino C,
+desde el repo) y el CLI (camino B, sin clonar nada):
+
+```bash
+npx @nigav/sdlc server integrations validate integrations.json --name mi-org   # errores por ruta; no toca la base
+npx @nigav/sdlc server integrations apply integrations.json --name mi-org      # diff, confirmación (--yes en scripts) y respaldo
+npx @nigav/sdlc server integrations export prj --name mi-org                   # el JSON vigente (sin workspace: todos)
+npx @nigav/sdlc server integrations check prj --name mi-org                    # prueba cada adapter del workspace
+```
+
+`apply` guarda antes un respaldo (`integrations.{workspace}.{fecha}.json` en el directorio de
+la instancia) con el estado de los workspaces que el archivo toca; para volver atrás, `apply`
+de ese respaldo. Un workspace que el archivo crea no está en el respaldo y queda (se borra en
+el panel). `check` lee el proyecto de Jira, verifica que cada repo de `component_map` exista y
+lo vea el token del PR provider, y publica y borra un archivo de prueba en cada destino de
+documentos (en Drive, dentro de `_sdlc-check`); sale con 1 si algo falla.
 
 | Pieza | `kind` | `settings` |
 |---|---|---|

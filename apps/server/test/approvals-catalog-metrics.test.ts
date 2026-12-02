@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { VALID_PRD, VALID_RFC } from './helpers/submit-fixtures.js';
 import { resolve } from 'node:path';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
@@ -76,10 +76,8 @@ class Recorder implements ApprovalMetrics {
   }
 }
 
-const gates = readFileSync(resolve(__dirname, 'submit-gates.test.ts'), 'utf8');
-const fixture = (name: string) => gates.match(new RegExp(`const ${name} = \`([\\s\\S]*?)\`;`))![1]!;
-const PRD = fixture('VALID_PRD');
-const RFC = fixture('VALID_RFC');
+const PRD = VALID_PRD;
+const RFC = VALID_RFC;
 const SECRET = 's'.repeat(64);
 const AUTOR = 'autor@example.com';
 

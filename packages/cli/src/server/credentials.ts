@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lineDiff } from '../init/diff.js';
-import { secretEnvName } from './doctor-workspaces.js';
+import { JIRA_WRITE_PERMISSIONS, secretEnvName } from './secrets.js';
 import { maskEnv, maskSecret } from './files.js';
 import type { Docker, ServerPrompter } from './types.js';
 
@@ -163,8 +163,6 @@ export function jiraSecretRef(workspace: string): string {
 export function jiraSecretKey(workspace: string): string {
   return secretEnvName(jiraSecretRef(workspace));
 }
-
-const JIRA_WRITE_PERMISSIONS = ['ADD_COMMENTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'TRANSITION_ISSUES'] as const;
 
 /**
  * Jira Cloud (sólo lectura): valida el token con `myself`, `project` y `mypermissions`

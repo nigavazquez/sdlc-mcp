@@ -1,7 +1,7 @@
 import type { BacklogDocRef, BacklogDraft, EpicInput, Flow, StoryInput } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../state/index.js';
-import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter, PrimaryDocStoreUnavailableError, type DocStoreProvider } from '../adapters/doc-store-provider.js';
 import { publishToSecondaries, recordPrimaryPublish, type MirrorRun } from '../docs/mirrors.js';
 import type { AdminStore } from '../admin/store.js';
 import { resolveDocFolderPath } from '../docs/folder-path.js';
@@ -99,6 +99,11 @@ export async function storeBacklogDraft(
       }
     }
   } catch (err) {
+    if (err instanceof PrimaryDocStoreUnavailableError) {
+      recordPrimaryPublish(err.kind, false);
+      console.warn('[storeBacklogDraft] primary doc store unavailable:', err.message);
+      return { ok: false, error: `${err.message} No se guardó el borrador.` };
+    }
     publish_error = (err as Error).message;
   }
 

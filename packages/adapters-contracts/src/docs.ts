@@ -43,4 +43,10 @@ export interface DocStoreAdapter {
   readonly kind: DocStoreKind;
   publish(input: DocPublishInput, ctx: TenantCtx): Promise<DocRef>;
   fetch(id: string, ctx: TenantCtx): Promise<{ markdown: string; version: string }>;
+  /**
+   * Borra lo que publicó `publish` (el `DocRef` que devolvió). Opcional: sólo lo usa
+   * `sdlc server integrations check`, que publica un archivo de prueba y lo borra.
+   * Los flows reales nunca borran documentos.
+   */
+  remove?(ref: DocRef, ctx: TenantCtx): Promise<void>;
 }

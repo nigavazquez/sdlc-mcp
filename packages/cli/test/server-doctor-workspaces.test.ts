@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { runServerDoctor, type DoctorDeps } from '../src/server/doctor.js';
 import { jiraSecretKey, jiraSecretRef } from '../src/server/credentials.js';
-import { secretEnvName, type WorkspaceRow } from '../src/server/doctor-workspaces.js';
+import type { WorkspaceRow } from '../src/server/doctor-workspaces.js';
+import { secretEnvName } from '../src/server/secrets.js';
 import type { DockerOps } from '../src/server/types.js';
 import type { ServerState } from '../src/server/files.js';
 

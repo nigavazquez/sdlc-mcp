@@ -6,7 +6,7 @@ import { resolveFlowForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 import { validatePrd } from '../../validation/prd.js';
-import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter, PrimaryDocStoreUnavailableError, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import type { ArtifactMirror } from '@sdlc/core';
 import type { AdminStore } from '../../admin/store.js';
 import { resolveDocFolderPath } from '../../docs/folder-path.js';
@@ -175,6 +175,11 @@ export function makeSubmitPrdTool(
         }
         // NoOp returns id='noop' — leave prd_ref sha256-only and published=false
       } catch (err) {
+        if (err instanceof PrimaryDocStoreUnavailableError) {
+          recordPrimaryPublish(err.kind, false);
+          console.warn('[submit_prd] primary doc store unavailable:', err.message);
+          return { ok: false, error: `${err.message} Reintentá submit_prd.` };
+        }
         // Non-fatal: log and continue. The sha256 is always stored.
         publish_error = (err as Error).message;
         console.warn('[submit_prd] doc store publish failed:', publish_error);
