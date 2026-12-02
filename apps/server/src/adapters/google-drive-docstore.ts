@@ -134,6 +134,30 @@ export class GoogleDriveDocStoreAdapter implements DocStoreAdapter {
     return { markdown: res.data as unknown as string, version: id };
   }
 
+  /**
+   * Borra el .md y el Google Doc que publicó `publish` y, si la carpeta de la historia quedó
+   * vacía, esa carpeta también (así el archivo de prueba de `integrations check` no deja nada).
+   */
+  async remove(ref: DocRef, _ctx: TenantCtx): Promise<void> {
+    const meta = await this.drive.files.get({ fileId: ref.id, supportsAllDrives: true, fields: 'parents' });
+    const parent = meta.data.parents?.[0];
+    for (const id of [ref.gdoc_id, ref.id]) {
+      if (id) await this.drive.files.delete({ fileId: id, supportsAllDrives: true });
+    }
+    if (!parent) return;
+    const left = await this.drive.files.list({
+      q: `${driveQ(parent)} in parents and trashed=false`,
+      ...this.listScope,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+      fields: 'files(id)',
+      pageSize: 1,
+    });
+    if ((left.data.files ?? []).length === 0 && parent !== this.rootId) {
+      await this.drive.files.delete({ fileId: parent, supportsAllDrives: true });
+    }
+  }
+
   /** Walk folder segments from the root (shared drive or My Drive folder), creating missing folders. */
   private async ensureFolderPath(rootId: string, segments: string[]): Promise<string> {
     let parentId = rootId;

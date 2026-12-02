@@ -1,3 +1,4 @@
+import { envValue, JIRA_WRITE_PERMISSIONS, secretEnvName } from './secrets.js';
 import type { DockerOps } from './types.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
@@ -31,24 +32,8 @@ export interface WorkspaceRow {
   process?: { flow_origins?: string[] } | null;
 }
 
-export const JIRA_WRITE_PERMISSIONS = ['ADD_COMMENTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'TRANSITION_ISSUES'] as const;
-
 const SQL =
   "select coalesce(json_agg(json_build_object('tenant_id',tenant_id,'project',project,'task_system',task_system,'doc_store',doc_store,'process',process) order by tenant_id, project),'[]'::json) from tenant_integrations";
-
-/** Mismo mapeo que el resolver del server (apps/server/src/secrets/env.ts): `aws-sm://jira-prj` → `SECRET_JIRA_PRJ`. */
-export function secretEnvName(ref: string): string {
-  const noScheme = ref.includes('://') ? ref.slice(ref.indexOf('://') + 3) : ref;
-  const name = noScheme.split('#')[0]!;
-  return `SECRET_${name.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
-}
-
-/** El valor de una clave del `.env`, sin las comillas simples con las que lo escribe `credentials`. */
-export function envValue(env: string, key: string): string | undefined {
-  const raw = new RegExp(`^${key}=(.*)$`, 'm').exec(env)?.[1];
-  if (raw === undefined) return undefined;
-  return raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2 ? raw.slice(1, -1).replace(/'\\''/g, "'") : raw;
-}
 
 export async function readWorkspaces(docker: DockerOps, dir: string): Promise<WorkspaceRow[]> {
   try {

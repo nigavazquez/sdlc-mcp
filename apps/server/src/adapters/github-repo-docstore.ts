@@ -108,6 +108,22 @@ export class GitHubRepoDocStoreAdapter implements DocStoreAdapter {
     return { markdown, version: id };
   }
 
+  /** Borra el archivo publicado (`ref.id` es el path). Un archivo que ya no está no es error. */
+  async remove(ref: DocRef, _ctx: TenantCtx): Promise<void> {
+    const existing = (await this.request(this.contentsUrl(ref.id), { method: 'GET' }, { allow404: true })) as
+      | { sha?: string }
+      | undefined;
+    if (!existing?.sha) return;
+    await this.request(this.contentsUrl(ref.id, false), {
+      method: 'DELETE',
+      body: JSON.stringify({
+        message: `docs(sdlc): borrar archivo de prueba ${ref.id}`,
+        sha: existing.sha,
+        ...(this.opts.branch ? { branch: this.opts.branch } : {}),
+      }),
+    });
+  }
+
   /** `withRef`: los GET leen de la rama configurada; el PUT la lleva en el body. */
   private contentsUrl(path: string, withRef = true): string {
     const encoded = path.split('/').map(encodeURIComponent).join('/');
