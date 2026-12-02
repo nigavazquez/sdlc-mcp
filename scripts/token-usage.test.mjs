@@ -111,7 +111,7 @@ test('sesión sin subagentes: sin atribución por Agent y claim_story sigue func
   const r = analyzeTranscript(sample, { from: '2026-11-23', to: '2026-12-01' });
   assert.deepEqual(r.launchStories, {});
   assert.deepEqual(r.stories, ['S1']);
-  assert.equal(r.perStory.S1.calls, 3);
+  assert.equal(r.perStory.S1.calls, 2); // desde la llamada siguiente al claim
 });
 
 test('el reporte sólo trae cifras e ids de historia, no contenido', () => {
