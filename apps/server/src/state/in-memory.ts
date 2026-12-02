@@ -199,6 +199,16 @@ export class InMemoryFlowStore implements FlowStore {
     if (!existing) throw new Error(`Unknown story: ${storyId}`);
     const next: Story = {
       ...existing,
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.acceptance_criteria !== undefined ? { acceptance_criteria: patch.acceptance_criteria } : {}),
+      ...(patch.blocked_by !== undefined ? { blocked_by: patch.blocked_by.length > 0 ? patch.blocked_by : undefined } : {}),
+      ...(patch.criteria_confirmation !== undefined
+        ? {
+            criteria_confirmed_by: patch.criteria_confirmation?.by,
+            criteria_confirmed_at: patch.criteria_confirmation?.at,
+            criteria_self_signed: patch.criteria_confirmation?.self_signed,
+          }
+        : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
       ...(patch.pr_url !== undefined ? { pr_url: patch.pr_url } : {}),

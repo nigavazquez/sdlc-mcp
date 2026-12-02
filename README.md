@@ -80,7 +80,12 @@ después llama a las tools de esa fase:
   (`creation: external`), el product-manager registra el borrador con `create_stories` y
   `from_draft`: una sola lectura en lote a Jira, ninguna escritura, y todo o nada (proyecto,
   padre o link, Component, contenido aprobado y clave no tomada; cada rechazo deja el evento
-  `ticket.rejected`). QA y review no se relajan.
+  `ticket.rejected`). Al tomar una historia, `claim_story` relee el ancla y el ticket en una
+  sola llamada: rechaza, sin cambiar nada, si la descripción cambió desde la confirmación
+  (invalida la aprobación y deja `spec.changed`; se rearma con `sync_ticket_spec`), si el
+  ancla tiene puntos `PROPUESTO` o si la historia tiene un "is blocked by" abierto, y también
+  si Jira no responde. Devuelve la descripción del ancla y del ticket en lugar del extracto del
+  RFC; una historia ya tomada no vuelve a depender de Jira. QA y review no se relajan.
 
 Lo que el server hace cumplir en cualquier track:
 

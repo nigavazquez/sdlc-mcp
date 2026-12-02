@@ -39,6 +39,7 @@ import { makeVerifyArtifactTool } from './verify-artifact.js';
 import { makeRequestCodeReviewTool } from './request-code-review.js';
 import { makeSubmitReviewOutcomeTool } from './submit-review-outcome.js';
 import { makeAbortFlowTool } from './abort-flow.js';
+import { makeSyncTicketSpecTool } from './sync-ticket-spec.js';
 import type { Labels } from '../../config/labels.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { AdminStore } from '../../admin/store.js';
@@ -134,9 +135,9 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeCreateStoriesTool(store, taskSystemProvider, approvals, deps.integrationConfig) as unknown as ToolDef,
     makeLinkSubtasksTool(store, taskSystemProvider) as unknown as ToolDef,
     makeSyncBacklogTool(store) as unknown as ToolDef,
-    makeClaimStoryTool(store, taskSystemProvider, catalog, gate, capabilityLogger) as unknown as ToolDef,
+    makeClaimStoryTool(store, taskSystemProvider, catalog, gate, capabilityLogger, deps.integrationConfig) as unknown as ToolDef,
     makeReportProgressTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
-    makeGetImplementationContextTool(store, catalog) as unknown as ToolDef,
+    makeGetImplementationContextTool(store, catalog, { taskSystemProvider, integrations: deps.integrationConfig }) as unknown as ToolDef,
     makeGenerateQaPlanTool(store) as unknown as ToolDef,
     makeSubmitQaResultsTool(store, taskSystemProvider, {
       ...(adminStore ? { adminStore } : {}),
@@ -156,6 +157,14 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeRequestCodeReviewTool(store, pullRequestProvider, signoff) as unknown as ToolDef,
     makeSubmitReviewOutcomeTool(store, pullRequestProvider, { taskSystemProvider, signoff }) as unknown as ToolDef,
     makeAbortFlowTool(store) as unknown as ToolDef,
+    makeSyncTicketSpecTool(store, {
+      taskSystemProvider,
+      docStoreProvider,
+      adminStore,
+      approvals,
+      labels,
+      integrations: deps.integrationConfig,
+    }) as unknown as ToolDef,
   ];
   const all = tools.map(withCommonTool);
   const byName = new Map(all.map((t) => [t.name, t]));

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { metrics } from '@opentelemetry/api';
 import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
@@ -10,6 +11,13 @@ import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { SkillsHaveInput } from '../shape/skills-have.js';
 import { issueStoryLease, type GateStore } from '../../gate/index.js';
+import type { IntegrationConfigStore } from '../../integrations/types.js';
+import { checkTicketClaim, readTicketSpecBundle, restampConfirmation } from '../../shaping/ticket-claim.js';
+
+const claimDuration = metrics.getMeter('sdlc-mcp').createHistogram('claim_story_duration_ms', {
+  description: 'Latencia de claim_story, por resultado (ok | rejected)',
+  unit: 'ms',
+});
 
 /**
  * Gate de repos habilitados (RFC sdlc-repo-onboarding). Prendido, cada claim aceptado
@@ -34,11 +42,13 @@ export function makeClaimStoryTool(
   catalog: Catalog,
   gate?: ClaimStoryGate,
   logger?: CapabilityLogger,
+  /** Config de integración por workspace: sólo la leen los flows con origen ticket. */
+  integrations?: IntegrationConfigStore,
 ) {
-  return {
+  const tool = {
     name: 'claim_story',
     description:
-      'Marks a story as claimed by the given developer. Idempotent if the same developer re-claims while the story is claimed, in_progress or blocked: returns the bundle with idempotent=true and a fresh gate_lease, without changing the status or emitting story.claimed (use it to recover the lease in a new session; for blocked, the next step is report_progress in_progress). Other developers, and stories in in_review, qa_passed or merged, are rejected. Otherwise transitions the external work item to Active and emits story.claimed.',
+      'Marks a story as claimed by the given developer. Idempotent if the same developer re-claims while the story is claimed, in_progress or blocked: returns the bundle with idempotent=true and a fresh gate_lease, without changing the status or emitting story.claimed (use it to recover the lease in a new session; for blocked, the next step is report_progress in_progress). Other developers, and stories in in_review, qa_passed or merged, are rejected. Otherwise transitions the external work item to Active and emits story.claimed. In a flow with ticket origin, a story in created first re-reads the anchor and its ticket (one batch) and is rejected, changing nothing, if the description changed since the confirmation (the approval is invalidated: run sync_ticket_spec), the anchor has PROPUESTO points, the ticket has an open "is blocked by", or Jira does not answer; on success it returns ticket_spec (the anchor and ticket description in markdown, never stored).',
     inputSchema: ClaimStoryInput,
     handler: async (input: ClaimStoryInput, ctx: TenantCtx) => {
       const resolved = await resolveStoryForCtx(store, ctx, input.story_id);
@@ -127,9 +137,15 @@ export function makeClaimStoryTool(
           story.status === 'blocked') &&
         story.assignee === input.developer_id
       ) {
+        // Flow ticket: la descripción se relee a mejor esfuerzo. Una historia ya tomada nunca se
+        // rechaza por Jira (report_progress, QA y review no dependen de él).
+        const ticketSpec =
+          flow.origin === 'ticket'
+            ? await readTicketSpecBundle({ store, taskSystemProvider, integrations }, flow, story, ctx)
+            : {};
         return {
           ok: true,
-          data: { ...(await buildBundle(story)), idempotent: true, ...(await gateLease(story)) },
+          data: { ...(await buildBundle(story)), idempotent: true, ...ticketSpec, ...(await gateLease(story)) },
           next_actions:
             story.status === 'in_progress'
               ? ['report_progress({status:"in_review", pr_url})']
@@ -141,6 +157,18 @@ export function makeClaimStoryTool(
           ok: false,
           error: `Cannot claim story: already claimed by ${story.assignee ?? 'unknown'} (status=${story.status})`,
         };
+      }
+
+      // Flow ticket: relee el ancla y el ticket en lote antes de cambiar nada. Falla cerrado: si
+      // algo cambió, hay un punto pendiente, un bloqueo abierto o Jira no responde, no se toma.
+      let ticketSpec: object = {};
+      if (flow.origin === 'ticket') {
+        const checked = await checkTicketClaim({ store, taskSystemProvider, integrations }, flow, story, ctx);
+        if (!checked.ok) {
+          return { ok: false, error: checked.error, ...(checked.next_actions ? { next_actions: checked.next_actions } : {}) };
+        }
+        ticketSpec = { ticket_spec: checked.spec };
+        await restampConfirmation(store, flow, story);
       }
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
@@ -162,9 +190,24 @@ export function makeClaimStoryTool(
 
       return {
         ok: true,
-        data: { ...(await buildBundle(updated)), ...(await gateLease(updated)) },
+        data: { ...(await buildBundle(updated)), ...ticketSpec, ...(await gateLease(updated)) },
         next_actions: ['report_progress({status:"in_progress"})'],
       };
+    },
+  };
+  // La latencia entera de la tool (incluida la lectura de Jira de un flow ticket) alimenta la alerta de p95.
+  return {
+    ...tool,
+    handler: async (input: ClaimStoryInput, ctx: TenantCtx) => {
+      const started = performance.now();
+      let result = 'rejected';
+      try {
+        const res = await tool.handler(input, ctx);
+        if ((res as { ok?: boolean }).ok) result = 'ok';
+        return res;
+      } finally {
+        claimDuration.record(performance.now() - started, { result });
+      }
     },
   };
 }

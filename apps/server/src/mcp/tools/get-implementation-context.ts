@@ -6,6 +6,9 @@ import { extractSections } from '../../validation/markdown-sections.js';
 import { scenarioForStory, storyTargetFields } from './story-component.js';
 import { SkillsHaveInput } from '../shape/skills-have.js';
 import { resolveStoryForCtx } from './flow-access.js';
+import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
+import type { IntegrationConfigStore } from '../../integrations/types.js';
+import { readTicketSpecBundle } from '../../shaping/ticket-claim.js';
 
 export const GetImplementationContextInput = z.object({
   story_id: z.string().min(1),
@@ -28,7 +31,17 @@ function buildExcerpt(rfcMarkdown: string): string | null {
     .trim();
 }
 
-export function makeGetImplementationContextTool(store: FlowStore, catalog: Catalog) {
+/** Lo que hace falta para leer la descripción del ticket en un flow con origen ticket. */
+export interface ImplementationContextTicketDeps {
+  taskSystemProvider: TaskSystemProvider;
+  integrations?: IntegrationConfigStore | undefined;
+}
+
+export function makeGetImplementationContextTool(
+  store: FlowStore,
+  catalog: Catalog,
+  ticket?: ImplementationContextTicketDeps,
+) {
   return {
     name: 'get_implementation_context',
     description:
@@ -53,7 +66,13 @@ export function makeGetImplementationContextTool(store: FlowStore, catalog: Cata
         };
       }
 
-      const rfc_excerpt = input.rfc_markdown ? buildExcerpt(input.rfc_markdown) : null;
+      // Flow ticket: la descripción del ancla y del ticket reemplaza al extracto del RFC (que no hay).
+      // A mejor esfuerzo: si Jira no responde no se corta (QA y review no dependen de él).
+      const ticketSpec =
+        flow.origin === 'ticket' && ticket
+          ? await readTicketSpecBundle({ store, taskSystemProvider: ticket.taskSystemProvider, integrations: ticket.integrations }, flow, story, ctx)
+          : undefined;
+      const rfc_excerpt = ticketSpec ? null : input.rfc_markdown ? buildExcerpt(input.rfc_markdown) : null;
 
       const bundle = await catalog.getRolePrompt('qa', 'qa', scenarioForStory(flow, story));
 
@@ -67,6 +86,7 @@ export function makeGetImplementationContextTool(store: FlowStore, catalog: Cata
           ...storyTargetFields(flow, story),
           pr_url: story.pr_url ?? null,
           rfc_excerpt,
+          ...(ticketSpec ?? {}),
           skills: bundle.skills,
         },
         next_actions: ['generate_qa_plan'],

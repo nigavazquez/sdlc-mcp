@@ -494,7 +494,14 @@ nada en el sistema de tareas: reciben `external_ref` (o `from_draft` en un flow 
 las claves en una sola llamada y rechazan todo si algún ticket no es del proyecto, no cuelga de
 la épica o el ancla, no tiene un único Component que resuelva al repo, cambió respecto de lo
 aprobado o ya es de otro flow vivo (sin cambios de config; métrica
-`ticket_registration_rejected_total{reason}`). Esta
+`ticket_registration_rejected_total{reason}`). En un flow ticket, `claim_story` de una historia
+`created` relee el ancla y el ticket (una llamada a Jira, 4 s de timeout) y rechaza sin cambiar
+nada si la descripción cambió desde la confirmación, si el ancla tiene puntos pendientes
+(`settings.spec.pending_marker`, por defecto `PROPUESTO`), si hay un "is blocked by"
+(`settings.blocked_by_link`) abierto o si Jira no responde (falla cerrado: reintentar). Métricas
+`claim_rejected_total{reason}` (`pending_marker`, `blocked_by`, `spec_changed`) y
+`claim_story_duration_ms`; la alerta recomendada es p95 de `claim_story` por encima de 5 s en 1 h.
+Tool nueva `sync_ticket_spec`; no requiere configuración ni migración. Esta
 migración (`0019`) se aplica sola con el resto y no cambia nada de lo existente.
 
 ## D. Producción en AWS

@@ -257,6 +257,12 @@ export interface CreateStoryInput {
 }
 
 export interface UpdateStoryInput {
+  /** `sync_ticket_spec`: sólo historias en `created`. */
+  title?: string;
+  acceptance_criteria?: string[];
+  blocked_by?: string[];
+  /** Confirmación de los criterios; `null` la limpia (la retoma el claim de la aprobación vigente). */
+  criteria_confirmation?: { by: string; at: string; self_signed: boolean } | null;
   status?: StoryStatus;
   assignee?: string;
   pr_url?: string;
