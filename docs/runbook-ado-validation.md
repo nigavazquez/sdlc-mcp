@@ -48,7 +48,7 @@ Con un cliente MCP apuntado a `<PUBLIC_URL>/mcp`, o vía el endpoint de debug
 `POST /mcp/tools/:name` con `Authorization: Bearer <access token>`. El token se obtiene con el
 flujo OAuth; los pasos a mano están en [`runbook-deploy-prod.md` § 6.3](./runbook-deploy-prod.md).
 Las API keys y los headers `X-User-*` ya no existen:
-1. `start_flow` con `project` = uno de los 5 (ej. `tribu-1`).
+1. `start_flow` con `project` = un workspace configurado (ver [runbook-organizacion.md](./runbook-organizacion.md)).
 2. `submit_prd` → `submit_rfc` (doc store NoOp: guardan sha + avanzan estado).
 3. `create_epic` → `create_stories` → `claim_story` → `report_progress`.
 

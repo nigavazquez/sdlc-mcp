@@ -59,13 +59,21 @@ export function makeGetFlowStateTool(
       return {
         ok: true,
         data: { flow, workspace, approvals: approvalsView, pending_approval, recent_events: events },
-        next_actions: nextActionsFor(flow.current_phase),
+        next_actions: nextActionsFor(
+          flow.current_phase,
+          flow.status,
+          (await store.listStoriesByFlow(flow.flow_id)).length > 0,
+        ),
       };
     },
   };
 }
 
-function nextActionsFor(phase: string): string[] {
+function nextActionsFor(phase: string, status: string, hasStories = false): string[] {
+  // Flow desde un ticket: el borrador ya está armado, sólo falta la confirmación y registrarlo.
+  // Con las historias ya registradas el flow sigue en spec_ready hasta sync_backlog.
+  if (status === 'spec_ready' && hasStories) return ['sync_backlog']; // next_actions
+  if (status === 'spec_ready') return ['request_approval', 'create_stories({from_draft})', 'sync_ticket_spec']; // next_actions
   switch (phase) {
     case 'prd':
       return ['submit_prd', 'validate_prd'];

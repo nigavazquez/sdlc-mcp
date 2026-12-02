@@ -1,6 +1,6 @@
 ---
 id: roles.reviewer.phases.review
-version: 0.6.3
+version: 0.7.0
 role: reviewer
 phase: review
 delegate:
@@ -47,10 +47,11 @@ verifica que sean coherentes: un `approved` sobre un eje que bloquea se rechaza.
    `get_role_prompt({role:"reviewer", phase:"review", flow_id})`, que con el `flow_id` suma las
    de escenario según `architecture_mode`/`codebase_status` (ej: `skill-reuse-review-checklist`,
    `skill-codebase-consistency-review`).
+   En un flow con origen ticket (`track external-spec`) no hay RFC: el eje **spec** se mide contra `ticket_spec` (la descripción del ticket de la historia y la del ancla, que `get_implementation_context` relee de Jira) y contra los criterios de la historia. "Correctness vs RFC" del checklist pasa a ser "correctness vs el ticket".
 3. Leé el diff completo del `pr_url` antes de empezar a comentar.
 4. Aplicá el checklist (orden de importancia):
    1. **Seguridad** — auth, validación de input, secretos, PII, inyección.
-   2. **Correctness vs RFC** — el código hace lo que el RFC dice.
+   2. **Correctness vs RFC** — el código hace lo que el RFC dice (o el ticket, en un flow con origen ticket).
    3. **Tests** — happy + error paths, cobertura de los AC.
    4. **Performance** — N+1 queries, loops innecesarios, allocations.
    5. **Observabilidad** — logs estructurados, métricas, alertas si aplica.

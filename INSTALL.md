@@ -154,7 +154,7 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
   [docs/runbook-organizacion.md](docs/runbook-organizacion.md).
 
 Paso a paso, flags y operación: [docs/runbook-server-docker.md](docs/runbook-server-docker.md).
-Cómo sacar las credenciales de Google, Drive y GitHub: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
+Cómo sacar las credenciales de Google, Drive, GitHub y Jira: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
 
 ## C. Instancia propia desde el repo
 
@@ -631,4 +631,4 @@ RFC.
 | `start_flow` o `create_stories` rechaza un ticket por Component | El ticket no tiene Component, tiene más de uno o el que tiene no está en `component_map`. Corregilo en Jira (un Component, el del repo donde se implementa) o sumá el Component a `component_map`, y volvé a llamar: no se registró nada. |
 | `claim_story` bloqueado por `PROPUESTO` o por `is blocked by` | El ticket ancla todavía tiene puntos marcados `PROPUESTO` (se resuelven en Jira), o la historia está bloqueada por un ticket que no está terminado. Resolvelo en Jira y reintentá. |
 | La confirmación del borrador quedó invalidada | Cambió la descripción del ticket ancla o del ticket de la historia después de confirmar. Corré `sync_ticket_spec` y pedí la confirmación de nuevo. |
-| El evento `doc.mirror.failed` en el historial del flow | Falló la copia a un destino secundario de documentos (credencial, repo o rama). El principal ya quedó publicado; el server reintenta y el motivo está en el evento. Revisá el destino con `sdlc server integrations check {workspace}`. |
+| El evento `doc.mirror.failed` en el historial del flow | Falló la copia a un destino secundario de documentos (credencial, repo o rama). El principal ya quedó publicado; el evento sale al agotar los reintentos y no trae el motivo: el motivo de cada intento está en el log del server (`evt: doc.mirror`, campo `error`). Revisá el destino con `sdlc server integrations check {workspace}`. |

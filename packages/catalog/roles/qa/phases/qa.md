@@ -1,6 +1,6 @@
 ---
 id: roles.qa.phases.qa
-version: 0.6.2
+version: 0.7.0
 role: qa
 phase: qa
 delegate:
@@ -16,6 +16,7 @@ next_actions:
   - 'submit_qa_results'
   - 'request_code_review'
   - 'block_story'
+  - 'submit_flow_qa_results'
 ---
 
 # Fase: Quality Assurance
@@ -51,6 +52,12 @@ Si el repo tiene el subagente `sdlc-story-qa` (`.claude/agents/sdlc-story-qa.md`
 8. Si pasó, pedí el review: `request_code_review({story_id, reviewer_ids, message?})`, con los
    reviewers que van a firmar. El server los suma al PR de la historia y mueve el flow a review.
 9. Atajo: si el smoke test inicial falla y no tiene sentido seguir el plan, llamá `block_story({story_id, reason})` sin plan completo.
+
+## Flow con origen ticket (`track external-spec`)
+
+- **La especificación es el ticket, no el RFC.** En el paso 1, `get_implementation_context` trae `ticket_spec` (las descripciones del ancla y del ticket de la historia, releídas de Jira) en lugar del excerpt del RFC; los criterios del plan siguen siendo los de la historia. Una historia con `criteria_inherited` usa los criterios del ancla.
+- **El QA se publica en Jira.** Si el workspace tiene `qa_comment` activo (Jira con la capacidad `comment`), `submit_qa_results` deja el resultado como comentario en el ticket de la historia. Reenviarlo lo actualiza; si Jira falla, el QA igual queda registrado.
+- **QA funcional de la historia de usuario.** Con todas las historias mergeadas, el QA del flow entero se firma con `submit_flow_qa_results({flow_id, envelope, results, reopen?, environment?, module?})`: el mismo sobre `sdlc.qa-result/v1` que el QA de una historia, un `result` por caso y sin `verdict` (el server lo deriva: `passed` sólo con todos los casos pasados, exit 0 y cobertura completa). Si falla, `reopen` lista los tickets a reabrir (al menos uno); se registran de nuevo con `create_stories({flow_id, stories:[{reopen_of, ...}]})`. Quien implementó una historia no firma, salvo `self_signoff`.
 
 Reglas:
 
