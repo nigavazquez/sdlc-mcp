@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { EpicInput, StoryInput, type BacklogDocRef, type BacklogDraft } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
-import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter, PrimaryDocStoreUnavailableError, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import { publishToSecondaries, recordPrimaryPublish, type MirrorRun } from '../../docs/mirrors.js';
 import type { AdminStore } from '../../admin/store.js';
 import { resolveFlowForCtx } from './flow-access.js';
@@ -127,6 +127,11 @@ export function makeSubmitBacklogDraftTool(
           }
         }
       } catch (err) {
+        if (err instanceof PrimaryDocStoreUnavailableError) {
+          recordPrimaryPublish(err.kind, false);
+          console.warn('[submit_backlog_draft] primary doc store unavailable:', err.message);
+          return { ok: false, error: `${err.message} Reintentá submit_backlog_draft.` };
+        }
         publish_error = (err as Error).message;
       }
 

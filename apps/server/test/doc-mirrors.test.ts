@@ -132,6 +132,32 @@ describe('documentos en varios destinos', () => {
     expect(ev?.payload).toMatchObject({ store_kind: 'github-repo', attempts: 3 });
   });
 
+  it('GIVEN un reintento en vuelo WHEN el documento se reenvía con otro contenido THEN el reintento viejo no marca published la ref nueva', async () => {
+    const { store, flow } = await nuevoFlow();
+    const drive = fakeStore('google-drive');
+    const gh = fakeStore('github-repo', { failTimes: 1 });
+    const publicar = gh.publish.getMockImplementation()!;
+    // El segundo publish (el reintento) tarda: mientras tanto el PRD se reenvía con otro contenido.
+    gh.publish.mockImplementation(async (input: DocPublishInput) => {
+      const ref = await publicar(input);
+      if (gh.calls() === 2) {
+        await store.updateFlow(flow.flow_id, { prd_ref: { sha256: 'otro-contenido', mirrors: [] } });
+      }
+      return ref;
+    });
+    const tool = makeSubmitPrdTool(store, providerOf(drive, [gh]));
+    const r = await tool.handler({ flow_id: flow.flow_id, prd_markdown: PRD }, ctx);
+    expect(r.ok).toBe(true);
+    await flush();
+    expect(gh.calls()).toBe(2);
+    const saved = (await store.getFlow(flow.flow_id))!;
+    expect(saved.prd_ref?.sha256).toBe('otro-contenido');
+    expect(saved.prd_ref?.mirrors).toEqual([]);
+    const eventos = (await store.listEvents(flow.flow_id)).filter((e) => e.type.startsWith('doc.mirror'));
+    expect(eventos).toEqual([]);
+    expect(recorded.filter((x) => x.store_kind === 'github-repo')).toEqual([]);
+  });
+
   it('GIVEN el secundario agota los intentos THEN queda doc.mirror.failed con doc_kind, store_kind, attempts y url', async () => {
     const { store, flow } = await nuevoFlow();
     const drive = fakeStore('google-drive');

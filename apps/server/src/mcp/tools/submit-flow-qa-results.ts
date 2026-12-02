@@ -77,6 +77,24 @@ export function makeSubmitFlowQaResultsTool(store: FlowStore, deps: SubmitFlowQa
       const abortedDenied = assertFlowNotAborted(flow, 'submit_flow_qa_results');
       if (abortedDenied) return { ok: false, error: abortedDenied };
 
+      // Sin QA funcional configurado (off) o con el flow ya cerrado no hay nada que firmar:
+      // se rechaza antes de tocar el estado.
+      if (flow.functional_qa === undefined) {
+        return {
+          ok: false,
+          error: 'Este flow tiene functional_qa en off: no hay QA funcional que enviar. No se cambió el estado del flow.',
+        };
+      }
+      // Con `optional` el flow cierra al mergear la última historia y el QA funcional llega después
+      // (un failed lo reabre): eso se mantiene. Lo que no se acepta es firmar otra vez un flow cerrado
+      // con un QA funcional ya aprobado, que un failed reabriría sin motivo.
+      if (flow.status === 'merged' && flow.current_phase === 'done' && flow.functional_qa.verdict === 'passed') {
+        return {
+          ok: false,
+          error: 'El flow ya está cerrado con el QA funcional aprobado: no se acepta otro. No se cambió el estado del flow.',
+        };
+      }
+
       // Todas las historias vivas tienen que estar mergeadas: el QA funcional prueba lo integrado.
       const stories = await store.listStoriesByFlow(flow.flow_id);
       const vivas = stories.filter((s) => s.status !== 'discarded');
