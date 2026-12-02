@@ -53,7 +53,7 @@ const tokensOf = (bytes: number) => Math.ceil(bytes / BYTES_PER_TOKEN);
  * 256 B decidido en la historia #112.
  */
 const BASELINE_BYTES: Record<string, number> = {
-  claim_story: 11_418,
+  claim_story: 13_688,
   'report_progress in_progress': 1_239,
   'report_progress in_review': 1_304,
   generate_qa_plan: 4_457,
