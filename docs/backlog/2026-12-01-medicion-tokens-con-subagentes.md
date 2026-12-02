@@ -9,6 +9,14 @@ node scripts/token-usage.mjs --from 2026-12-01 --to 2026-12-01 --project nigav-s
 node scripts/token-usage.mjs --from 2026-11-23 --to 2026-11-30 --project nigav-sass --sessions   # base sin solaparse con hoy
 ```
 
+Atribución por historia en la sesión principal (#236): el script suma por historia las llamadas `Agent` y `SendMessage` que nombran un `story_id` (o `#N`), con tokens directos (input más `tool_result`, caracteres / 3,5) y el delta de contexto contra la llamada siguiente; una llamada compartida por un lote paralelo se cuenta una sola vez en el total. Para reproducir la tabla de G1 sobre las dos orquestadoras:
+
+```
+node scripts/token-usage.mjs --from 2026-12-01 --to 2026-12-01 --project nigav-sass --only 53404e27,06448fb6
+```
+
+Mirar la sección "Agent/SendMessage por historia". Con transcripts vivos las cifras de #213 a #216 coinciden con la tabla y las de #221 quedan dentro de ~10 % (directo 2,5k contra 2,7k, delta 5,2k contra 4,9k). La salida sólo tiene cifras e ids de historia.
+
 Para separar por tipo de subagente usé un script descartable (no se commitea) que importa `collect` y `merge` de `scripts/token-usage.mjs` y lee el `agentType` y la `description` de cada `agent-*.meta.json`. El modelo real de cada subagente salió de `message.model` en su transcript.
 
 **Cómo elegí el corte.** La línea de base cubre 2026-11-23 a 2026-12-01, así que se superpone con hoy. Para comparar justo:
@@ -112,4 +120,4 @@ Contados en los transcripts de los 16 subagentes por `tool_result` de hook con d
 - La línea de base de subagentes del "antes" tiene sólo 8 sesiones; su contexto medio (113k) tiene mucha varianza.
 - El peso en contexto sigue sobreestimando (no descuenta compactaciones).
 - Tokens estimados como caracteres / 3,5, igual que la línea de base.
-- Seguimientos propuestos: atribuir historia por `story_id` del `Agent`/`SendMessage` en el script, y repetir la medición cuando haya más historias y algún `sdlc-validator`.
+- Seguimientos propuestos: repetir la medición cuando haya más historias y algún `sdlc-validator`.

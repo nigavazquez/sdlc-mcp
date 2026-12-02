@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { analyzeTranscript, collect, merge, estTokens } from './token-usage.mjs';
+import { analyzeTranscript, collect, merge, estTokens, report, storyOfLaunch } from './token-usage.mjs';
 
 const usage = (i, cr, cc, o) => ({ input_tokens: i, cache_read_input_tokens: cr, cache_creation_input_tokens: cc, output_tokens: o });
 const asst = (ts, id, uid, name, input, u) => ({
@@ -69,4 +69,56 @@ test('el contexto medio combinado pondera sólo por las llamadas con usage', () 
   assert.equal(rows[1].calls, 3);
   assert.equal(rows[1].usageCalls, 1);
   assert.equal(merge(rows).meanCtx, 550); // (1000 + 100) / 2, no (1000 + 100*3) / 4
+});
+
+// Atribución por Agent/SendMessage (#236)
+const SID = (n) => `default:sdlc-mcp:flow::${n}`;
+const batch = jsonl([
+  // un lote paralelo: dos Agent en la misma llamada (mismo message.id)
+  asst('2026-12-01T10:00:00Z', 'a1', 'u1', 'Agent', { subagent_type: 'sdlc-story-dev', prompt: `story_id ${SID(10)}` }, usage(1, 1000, 0, 5)),
+  asst('2026-12-01T10:00:01Z', 'a1', 'u2', 'Agent', { subagent_type: 'sdlc-story-dev', prompt: `story_id ${SID(11)}` }, usage(1, 1000, 0, 5)),
+  res('u1', 'y'.repeat(350)),
+  res('u2', 'y'.repeat(350)),
+  asst('2026-12-01T10:01:00Z', 'a2', 'u3', 'SendMessage', { to: 'abc', summary: 'QA de #10', message: 'pasá #11 y #12' }, usage(1, 1500, 500, 5)),
+  res('u3', 'ok'),
+  asst('2026-12-01T10:02:00Z', 'a3', 'u4', 'Bash', { command: 'ls' }, usage(1, 2000, 0, 5)),
+]);
+
+test('storyOfLaunch: story_id, luego summary, luego #N; sin historia da null', () => {
+  assert.equal(storyOfLaunch({ prompt: SID(7) }), '#7');
+  assert.equal(storyOfLaunch({ summary: 'listo #3', message: '#9' }), '#3');
+  assert.equal(storyOfLaunch({ message: 'sin números' }), null);
+});
+
+test('Agent/SendMessage se atribuyen a la historia que nombran', () => {
+  const r = analyzeTranscript(batch);
+  assert.equal(r.launchStories['#10'].calls, 2); // Agent + SendMessage (summary #10)
+  assert.equal(r.launchStories['#11'].calls, 1);
+  assert.equal(r.launchStories['#12'], undefined);
+  assert.ok(r.launchStories['#10'].directTokens > 0);
+});
+
+test('lote paralelo: delta por historia completo, total con la llamada compartida una sola vez', () => {
+  const r = analyzeTranscript(batch);
+  // llamada 0 (ctx 1001) -> llamada 1 (ctx 2001): 1000; llamada 1 -> 2 (ctx 2001): 0
+  assert.equal(r.launchStories['#11'].deltaCtx, 1000);
+  assert.equal(r.launchStories['#10'].deltaCtx, 1000);
+  assert.equal(r.launchTotal.deltaCtx, 1000);
+  assert.equal(r.launchTotal.calls, 3);
+});
+
+test('sesión sin subagentes: sin atribución por Agent y claim_story sigue funcionando', () => {
+  const r = analyzeTranscript(sample, { from: '2026-11-23', to: '2026-12-01' });
+  assert.deepEqual(r.launchStories, {});
+  assert.deepEqual(r.stories, ['S1']);
+  assert.equal(r.perStory.S1.calls, 3);
+});
+
+test('el reporte sólo trae cifras e ids de historia, no contenido', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tu-'));
+  mkdirSync(join(dir, 'proj'));
+  writeFileSync(join(dir, 'proj', 'sess1.jsonl'), batch.replace('QA de #10', 'SECRETO-CONFIDENCIAL #10'));
+  const text = report(collect({ root: dir }), {});
+  assert.match(text, /#10 \| 2 \|/);
+  assert.doesNotMatch(text, /SECRETO|prompt|story_id/);
 });
