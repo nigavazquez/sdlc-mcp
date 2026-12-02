@@ -296,12 +296,62 @@ describe('flow ticket: create_stories con from_draft', () => {
     expect(await w.store.listStoriesByFlow(flow.flow_id)).toEqual([]);
   });
 
-  it('el mismo borrador no se registra dos veces', async () => {
+  it('el mismo borrador, vuelto a llamar, no duplica historias', async () => {
     await approve();
     expect(((await w.stories.handler({ flow_id: flow.flow_id, from_draft: true } as never, pm)) as any).ok).toBe(true);
     const again = (await w.stories.handler({ flow_id: flow.flow_id, from_draft: true } as never, pm)) as any;
-    expect(again.ok).toBe(false);
-    expect(again.error).toContain('[taken]');
+    expect(again.ok, JSON.stringify(again)).toBe(true);
+    expect(again.data.story_refs.map((x: { external_id: string }) => x.external_id)).toEqual(['PRJ-102', 'PRJ-103']);
+    expect(await w.store.listStoriesByFlow(flow.flow_id)).toHaveLength(2);
+  });
+
+  it('si falla la escritura de la historia N, el reintento deja todas registradas, sin duplicados ni taken', async () => {
+    await approve();
+    const real = w.store.createStory.bind(w.store);
+    let n = 0;
+    vi.spyOn(w.store, 'createStory').mockImplementation(async (input) => {
+      if (++n === 2) throw new Error('db caída');
+      return real(input);
+    });
+    await expect(w.stories.handler({ flow_id: flow.flow_id, from_draft: true } as never, pm)).rejects.toThrow('db caída');
+    expect(await w.store.listStoriesByFlow(flow.flow_id)).toHaveLength(1);
+    const retry = (await w.stories.handler({ flow_id: flow.flow_id, from_draft: true } as never, pm)) as any;
+    expect(retry.ok, JSON.stringify(retry)).toBe(true);
+    expect(retry.error).toBeUndefined();
+    expect(retry.data.story_refs.map((x: { external_id: string }) => x.external_id)).toEqual(['PRJ-102', 'PRJ-103']);
+    const stories = await w.store.listStoriesByFlow(flow.flow_id);
+    expect(stories.map((s) => s.external_id)).toEqual(['PRJ-102', 'PRJ-103']);
+    expect(await rejections(w, flow.flow_id)).toEqual([]);
+  });
+
+  it('un link ya usado cuya aprobación se invalidó no se reusa: el rechazo emite uno nuevo', async () => {
+    await approve();
+    await w.store.invalidateApprovals(flow.flow_id, ['acceptance_criteria'], 'content_changed');
+    await new Promise((r) => setTimeout(r, 5)); // el pedido nuevo queda después de la aprobación
+    const r = (await w.stories.handler({ flow_id: flow.flow_id, from_draft: true } as never, pm)) as any;
+    expect(r.ok).toBe(false);
+    expect(r.data.approval.url).toMatch(/^https:\/\/sdlc\.example\/approve\//);
+    expect(r.error).not.toContain('Ya hay un link de aprobación vigente');
+    const pedidos = (await w.store.listEvents(flow.flow_id)).filter((e) => e.type === 'approval.requested');
+    expect(pedidos).toHaveLength(2);
+    // el link nuevo sí se reusa en el reintento
+    const again = (await w.stories.handler({ flow_id: flow.flow_id, from_draft: true } as never, pm)) as any;
+    expect(again.error).toContain('Ya hay un link de aprobación vigente');
+  });
+
+  it('reopen_of mezclado con nuevas se rechaza antes de la guarda: ni link ni evento de aprobación', async () => {
+    const before = (await w.store.listEvents(flow.flow_id)).filter((e) => e.type === 'approval.requested').length;
+    const [st] = flow.backlog_draft!.stories;
+    const r = (await w.stories.handler(
+      { flow_id: flow.flow_id, stories: [st, { ...st, external_ref: 'PRJ-103', reopen_of: 'PRJ-102' }] } as never,
+      pm,
+    )) as any;
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('en una llamada aparte');
+    expect(r.data).toBeUndefined();
+    const after = (await w.store.listEvents(flow.flow_id)).filter((e) => e.type === 'approval.requested').length;
+    expect(after).toBe(before);
+    expect(await w.store.listStoriesByFlow(flow.flow_id)).toEqual([]);
   });
 
   it('from_draft y stories juntos, o from_draft fuera de un flow ticket, se rechazan', async () => {

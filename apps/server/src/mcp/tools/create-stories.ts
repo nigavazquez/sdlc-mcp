@@ -205,6 +205,11 @@ export function makeCreateStoriesTool(
       // Los re-registros por QA funcional fallido no vienen del borrador: tienen su propia puerta.
       const reabiertas = pedidas.filter((st) => st.reopen_of !== undefined);
       const nuevas = pedidas.filter((st) => st.reopen_of === undefined);
+      // Mezclar reabiertas con nuevas se rechaza antes de la guarda: no emite link ni evento de aprobación.
+      if (external && nuevas.length > 0 && reabiertas.length > 0) {
+        return { ok: false, error: 'Registrá las historias reabiertas (reopen_of) en una llamada aparte de las nuevas. No se creó ninguna story.' };
+      }
+
       const existentes = await store.listStoriesByFlow(flow.flow_id);
       const pendientes = reabiertas.length > 0 ? await reopenPending(store, flow) : [];
       const vistas = new Set<string>();
@@ -260,11 +265,24 @@ export function makeCreateStoriesTool(
       if ('error' in guard) return { ok: false, error: `No se creó ninguna story. ${guard.error}`, ...(guard.approval ? { data: { approval: guard.approval } } : {}), next_actions: ['get_flow_state'] };
 
       if (external && nuevas.length > 0) {
-        if (reabiertas.length > 0) {
-          return { ok: false, error: 'Registrá las historias reabiertas (reopen_of) en una llamada aparte de las nuevas. No se creó ninguna story.' };
+        // Reintento tras una falla a mitad de camino: las que ya quedaron registradas en este flow
+        // no se vuelven a verificar (sus claves ya son del flow, no de otro) ni se duplican.
+        const registradas = new Set(existentes.map((e) => e.external_id));
+        const previas = nuevas.filter((st) => registradas.has(st.external_ref!));
+        const porRegistrar = nuevas.filter((st) => !registradas.has(st.external_ref!));
+        const previasRefs = previas.map((st) => {
+          const e = existentes.find((x) => x.external_id === st.external_ref)!;
+          return { external_id: e.external_id, url: e.external_url };
+        });
+        if (porRegistrar.length === 0) {
+          return {
+            ok: true,
+            data: { story_refs: previasRefs, ...(guard.confirmation ? { criteria_confirmed: guard.confirmation } : {}) },
+            next_actions: ['sync_backlog'],
+          };
         }
         const draftStories = flow.backlog_draft?.stories ?? [];
-        const checks: TicketCheck[] = nuevas.map((st) => {
+        const checks: TicketCheck[] = porRegistrar.map((st) => {
           const target = st.component ? byName.get(st.component) : soleComponent;
           const base = { key: st.external_ref!, kind: 'story' as const, component: target?.name, repo: target?.repo ?? flow.existing_repo };
           if (flow.origin === 'ticket') {
@@ -279,13 +297,14 @@ export function makeCreateStoriesTool(
           store,
           flow,
           epicId,
-          nuevas.map(({ reopen_of: _r, ...story }) => ({
+          porRegistrar.map(({ reopen_of: _r, ...story }) => ({
             story,
             component: story.component ? byName.get(story.component) : soleComponent,
           })),
           verified.items,
           ctx,
           guard.confirmation,
+          previasRefs,
         );
         return {
           ok: true,
