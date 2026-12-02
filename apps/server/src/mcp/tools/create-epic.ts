@@ -6,11 +6,16 @@ import type { FlowStore } from '../../state/index.js';
 import { resolveFlowForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { crearEpic } from './backlog-core.js';
+import type { IntegrationConfigStore } from '../../integrations/types.js';
+import { readAndVerify, registrarEpicExterna } from './external-registration.js';
 import { APPROVALS_OFF, backlogGuard, missingApproval, type ApprovalPolicy } from '../../approvals/policy.js';
 
 export const CreateEpicInput = z.object({
   flow_id: z.string().min(1),
-  epic: EpicInput,
+  /** Con `creation: external` es opcional: sin él vale la épica del borrador. */
+  epic: EpicInput.optional(),
+  /** Con `creation: external`, la clave de la épica que ya existe en el sistema de tareas. */
+  external_ref: z.string().min(1).optional(),
 });
 export type CreateEpicInput = z.infer<typeof CreateEpicInput>;
 
@@ -18,11 +23,12 @@ export function makeCreateEpicTool(
   store: FlowStore,
   taskSystemProvider: TaskSystemProvider,
   approvals: ApprovalPolicy = APPROVALS_OFF,
+  integrations?: IntegrationConfigStore,
 ) {
   return {
     name: 'create_epic',
     description:
-      'Creates the epic for the flow in the external task system and persists its external id on the flow. Requires status=rfc_ready and, if the workspace requires phase approval, a current approval of the RFC. With backlog approval on, the epic must be the one in the backlog draft whose acceptance criteria the product-manager approved (submit_backlog_draft).',
+      'Creates the epic for the flow in the external task system and persists its external id on the flow. Requires status=rfc_ready and, if the workspace requires phase approval, a current approval of the RFC. With `creation: external` it does not create anything: `external_ref` is the key of the existing epic, read in one batch and verified (project, approved title, key not taken). With backlog approval on, the epic must be the one in the backlog draft whose acceptance criteria the product-manager approved (submit_backlog_draft).',
     inputSchema: CreateEpicInput,
     handler: async (input: CreateEpicInput, ctx: TenantCtx) => {
       const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
@@ -62,11 +68,41 @@ export function makeCreateEpicTool(
         if (sinRfc) return { ok: false, error: `No se creó la épica. ${sinRfc}`, next_actions: ['get_flow_state'] };
       }
 
-      const guard = await backlogGuard(store, flow, approvals, 'create_epic', { epic: input.epic }, ctx.userId);
+      const external = flow.creation === 'external';
+      if (external && !input.external_ref) {
+        return {
+          ok: false,
+          error: 'creation: external: falta external_ref (la clave de la épica que ya existe en el sistema de tareas). No se registró la épica.',
+        };
+      }
+      if (!external && input.external_ref) {
+        return { ok: false, error: 'Este flow crea las tareas con sdlc-mcp (creation: managed): no admite external_ref. No se creó la épica.' };
+      }
+      const epic = input.epic ?? (external ? flow.backlog_draft?.epic : undefined);
+      if (!epic) {
+        return { ok: false, error: 'Falta "epic" (título y descripción). No se creó la épica.' };
+      }
+
+      const guard = await backlogGuard(store, flow, approvals, 'create_epic', { epic }, ctx.userId);
       if ('error' in guard) return { ok: false, error: `No se creó la épica. ${guard.error}`, ...(guard.approval ? { data: { approval: guard.approval } } : {}), next_actions: ['get_flow_state'] };
 
+      if (external) {
+        const key = input.external_ref!;
+        const verified = await readAndVerify(
+          { store, taskSystemProvider, integrations },
+          flow,
+          ctx,
+          [{ key, kind: 'epic', title: epic.title }],
+          key,
+          'la épica',
+        );
+        if (!verified.ok) return { ok: false, error: verified.error, next_actions: ['get_flow_state'] };
+        const registered = await registrarEpicExterna(store, flow, verified.items.get(key)!, ctx);
+        return { ok: true, data: { epic_ref: registered.ref, flow: registered.flow }, next_actions: ['create_stories'] };
+      }
+
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      const { ref, flow: updated } = await crearEpic(store, taskSystem, flow, input.epic, ctx);
+      const { ref, flow: updated } = await crearEpic(store, taskSystem, flow, epic, ctx);
 
       return {
         ok: true,

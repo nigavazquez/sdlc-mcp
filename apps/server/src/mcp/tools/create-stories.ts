@@ -13,6 +13,11 @@ import { acceptanceCriteriaSinContenido } from '../../validation/acceptance-crit
 // El texto de "declará el repo en el RFC" vive junto al gate que lo exige, para
 // que las dos mitades del chequeo nombren la misma salida ejecutable.
 import { DECLARA_EL_REPO } from './submit-review-outcome.js';
+import type { IntegrationConfigStore } from '../../integrations/types.js';
+import { approvedShaOf } from '../../shaping/ticket-draft.js';
+import type { TicketCheck } from '../../shaping/ticket-verify.js';
+import { readAndVerify, registrarStoriesExternas } from './external-registration.js';
+import type { RoleId } from '@sdlc/core';
 
 /**
  * `reopen_of` es la clave de un ticket de este flow que el último QA funcional falló y mandó
@@ -28,8 +33,12 @@ const StoryInputConReapertura = StoryInput.extend({
 
 export const CreateStoriesInput = z.object({
   flow_id: z.string().min(1),
-  epic_id: z.string().min(1),
-  stories: z.array(StoryInputConReapertura).min(1),
+  /** Por defecto, la épica del flow (con `creation: external`, la que se registró o el ancla). */
+  epic_id: z.string().min(1).optional(),
+  /** Con `creation: external`, cada historia trae `external_ref`: la clave del ticket que ya existe. */
+  stories: z.array(StoryInputConReapertura).min(1).optional(),
+  /** Flow ticket: registra las historias del borrador aprobado tal cual (sin pasar `stories`). */
+  from_draft: z.boolean().optional(),
 });
 export type CreateStoriesInput = z.infer<typeof CreateStoriesInput>;
 
@@ -37,11 +46,12 @@ export function makeCreateStoriesTool(
   store: FlowStore,
   taskSystemProvider: TaskSystemProvider,
   approvals: ApprovalPolicy = APPROVALS_OFF,
+  integrations?: IntegrationConfigStore,
 ) {
   return {
     name: 'create_stories',
     description:
-      'Creates user stories under the epic in the external task system and links them to the epic. Requires create_epic to have run (flow.epic_external_id present) and, if the workspace requires phase approval, a current approval of the RFC. With backlog approval on, only the stories of the approved backlog draft can be created (compared canonically: whitespace and key order do not count), and each story records who confirmed its criteria and when.',
+      'Creates user stories under the epic in the external task system and links them to the epic. Requires create_epic to have run (flow.epic_external_id present) and, if the workspace requires phase approval, a current approval of the RFC. With `creation: external` the stories are not created: each carries `external_ref` (or the ticket flow passes `from_draft`), the tickets are read in one batch and verified all-or-nothing (project, parent or link, Component, approved content, key not taken) and nothing is written to the task system. With backlog approval on, only the stories of the approved backlog draft can be created (compared canonically: whitespace and key order do not count), and each story records who confirmed its criteria and when.',
     inputSchema: CreateStoriesInput,
     handler: async (input: CreateStoriesInput, ctx: TenantCtx) => {
       const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
@@ -57,12 +67,15 @@ export function makeCreateStoriesTool(
       // además la mitad temprana del gate de repo: acá se copia el `target_repo` de
       // cada story desde el registro de componentes del RFC, así que el rol que
       // crea stories no debería ser el mismo que después abre el PR.
-      const roleDenied = assertRole(ctx, ['pmo', 'tech-lead'], 'create_stories', flow.project);
+      // En un flow ticket también lo llama el product-manager: no escribe en Jira, sólo registra
+      // lo que confirmó.
+      const allowed: RoleId[] = flow.origin === 'ticket' ? ['pmo', 'tech-lead', 'product-manager'] : ['pmo', 'tech-lead'];
+      const roleDenied = assertRole(ctx, allowed, 'create_stories', flow.project);
       if (roleDenied) {
         return {
           ok: false,
           error:
-            `${roleDenied} Verificá tus roles con whoami y pedile a alguien con rol pmo o tech-lead en ` +
+            `${roleDenied} Verificá tus roles con whoami y pedile a alguien con rol ${allowed.join(' o ')} en ` +
             'ese workspace que ejecute create_stories. No se creó ninguna story.',
         };
       }
@@ -78,26 +91,57 @@ export function makeCreateStoriesTool(
       }
       // La épica pudo crearse antes de prender la exigencia: se vuelve a mirar acá,
       // antes del loop que escribe en el sistema de tareas.
-      if (approvals.required(flow.project)) {
+      if (approvals.required(flow.project) && flow.origin !== 'ticket') {
         const sinRfc = await missingApproval(store, flow, 'rfc', 'create_stories', approvals.metrics);
         if (sinRfc) {
           return { ok: false, error: `No se creó ninguna story. ${sinRfc}`, next_actions: ['get_flow_state'] };
         }
       }
-      if (input.epic_id !== flow.epic_external_id) {
+      if (input.epic_id !== undefined && input.epic_id !== flow.epic_external_id) {
         return {
           ok: false,
           error: `epic_id "${input.epic_id}" does not match this flow's epic "${flow.epic_external_id}".`,
         };
       }
 
+      const external = flow.creation === 'external';
+      if (input.from_draft && flow.origin !== 'ticket') {
+        return { ok: false, error: 'from_draft sólo vale en un flow con origen ticket: acá pasá "stories" con su external_ref. No se creó ninguna story.' };
+      }
+      if (input.from_draft && input.stories) {
+        return { ok: false, error: 'Pasá "from_draft" o "stories", no los dos. No se creó ninguna story.' };
+      }
+      if (input.from_draft && !flow.backlog_draft) {
+        return { ok: false, error: 'from_draft: el flow no tiene borrador de backlog. No se creó ninguna story.' };
+      }
+      const pedidas: Array<z.infer<typeof StoryInputConReapertura>> | undefined = input.from_draft ? flow.backlog_draft!.stories : input.stories;
+      if (!pedidas) {
+        return { ok: false, error: 'Pasá "stories" (o "from_draft" en un flow ticket). No se creó ninguna story.' };
+      }
+      const epicId = flow.epic_external_id;
+      if (external) {
+        const sinClave = pedidas.filter((st) => !st.external_ref);
+        if (sinClave.length > 0) {
+          return {
+            ok: false,
+            error:
+              `creation: external: falta external_ref (la clave del ticket que ya existe) en ${sinClave.map((st) => `"${st.title}"`).join(', ')}. ` +
+              'No se creó ninguna story.',
+          };
+        }
+      } else if (input.from_draft || pedidas.some((st) => st.external_ref)) {
+        return {
+          ok: false,
+          error: 'Este flow crea las tareas con sdlc-mcp (creation: managed): no admite external_ref ni from_draft. No se creó ninguna story.',
+        };
+      }
       // Resolve each story's target component from the flow's registry.
       // 1 story = 1 repo = 1 PR. When a flow has exactly one component (the
       // common single-repo case, incl. the one synthesized from existing_repo),
       // stories that omit `component` default to it.
       // Piso de los criterios de aceptación, antes de crear nada: un criterio vacío
       // entra igual en el denominador de la cobertura de QA.
-      for (const story of input.stories) {
+      for (const story of pedidas) {
         const sinContenido = acceptanceCriteriaSinContenido(story.acceptance_criteria, story.title);
         if (sinContenido) return { ok: false, error: `${sinContenido} No se creó ninguna story.` };
       }
@@ -105,7 +149,7 @@ export function makeCreateStoriesTool(
       const components = flow.components ?? [];
       const byName = new Map(components.map((c) => [c.name, c]));
       const soleComponent = components.length === 1 ? components[0] : undefined;
-      for (const story of input.stories) {
+      for (const story of pedidas) {
         if (story.component && !byName.has(story.component)) {
           return {
             ok: false,
@@ -159,8 +203,8 @@ export function makeCreateStoriesTool(
       // Sólo las historias del borrador aprobado, comparadas en forma canónica: un
       // espacio o el orden de las claves no cuentan, el contenido sí.
       // Los re-registros por QA funcional fallido no vienen del borrador: tienen su propia puerta.
-      const reabiertas = input.stories.filter((st) => st.reopen_of !== undefined);
-      const nuevas = input.stories.filter((st) => st.reopen_of === undefined);
+      const reabiertas = pedidas.filter((st) => st.reopen_of !== undefined);
+      const nuevas = pedidas.filter((st) => st.reopen_of === undefined);
       const existentes = await store.listStoriesByFlow(flow.flow_id);
       const pendientes = reabiertas.length > 0 ? await reopenPending(store, flow) : [];
       const vistas = new Set<string>();
@@ -215,13 +259,48 @@ export function makeCreateStoriesTool(
           : {};
       if ('error' in guard) return { ok: false, error: `No se creó ninguna story. ${guard.error}`, ...(guard.approval ? { data: { approval: guard.approval } } : {}), next_actions: ['get_flow_state'] };
 
+      if (external && nuevas.length > 0) {
+        if (reabiertas.length > 0) {
+          return { ok: false, error: 'Registrá las historias reabiertas (reopen_of) en una llamada aparte de las nuevas. No se creó ninguna story.' };
+        }
+        const draftStories = flow.backlog_draft?.stories ?? [];
+        const checks: TicketCheck[] = nuevas.map((st) => {
+          const target = st.component ? byName.get(st.component) : soleComponent;
+          const base = { key: st.external_ref!, kind: 'story' as const, component: target?.name, repo: target?.repo ?? flow.existing_repo };
+          if (flow.origin === 'ticket') {
+            const sha = approvedShaOf(draftStories.find((d) => d.external_ref === st.external_ref) ?? { description: '' });
+            return { ...base, approvedSha: sha, notInDraft: sha === undefined };
+          }
+          return { ...base, title: st.title, criteria: st.acceptance_criteria };
+        });
+        const verified = await readAndVerify({ store, taskSystemProvider, integrations }, flow, ctx, checks, epicId, 'ninguna story');
+        if (!verified.ok) return { ok: false, error: verified.error, next_actions: ['get_flow_state'] };
+        const refs = await registrarStoriesExternas(
+          store,
+          flow,
+          epicId,
+          nuevas.map(({ reopen_of: _r, ...story }) => ({
+            story,
+            component: story.component ? byName.get(story.component) : soleComponent,
+          })),
+          verified.items,
+          ctx,
+          guard.confirmation,
+        );
+        return {
+          ok: true,
+          data: { story_refs: refs, ...(guard.confirmation ? { criteria_confirmed: guard.confirmation } : {}) },
+          next_actions: ['sync_backlog'],
+        };
+      }
+
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
       const refs = await crearStories(
         store,
         taskSystem,
         flow,
-        input.epic_id,
-        input.stories.map(({ reopen_of, ...story }) => {
+        epicId,
+        pedidas.map(({ reopen_of, ...story }) => {
           const vieja = reopen_of === undefined ? undefined : existentes.find((e) => e.external_id === reopen_of);
           const heredada =
             exigeAprobacion && !conBorrador && vieja?.criteria_confirmed_by && vieja.criteria_confirmed_at

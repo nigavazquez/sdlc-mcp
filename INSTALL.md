@@ -489,7 +489,12 @@ exige `task_system.kind = "jira"` con `component_map` no vacío, `default_origin
 estar en `flow_origins`, y con Jira `creation.default` tiene que ser `external`. Con `ticket`
 en `flow_origins`, `start_flow` acepta `external_ref` (la clave del ticket ancla, por ejemplo
 `PRJ-101`): rechaza el flow, sin crear nada, si un ticket de trabajo no tiene Component o
-tiene uno que no está en `component_map`, y también con `creation: "managed"`. Esta
+tiene uno que no está en `component_map`, y también con `creation: "managed"`. Con `creation: "external"` (siempre en un flow ticket), `create_epic` y `create_stories` no crean
+nada en el sistema de tareas: reciben `external_ref` (o `from_draft` en un flow ticket), leen
+las claves en una sola llamada y rechazan todo si algún ticket no es del proyecto, no cuelga de
+la épica o el ancla, no tiene un único Component que resuelva al repo, cambió respecto de lo
+aprobado o ya es de otro flow vivo (sin cambios de config; métrica
+`ticket_registration_rejected_total{reason}`). Esta
 migración (`0019`) se aplica sola con el resto y no cambia nada de lo existente.
 
 ## D. Producción en AWS

@@ -180,6 +180,19 @@ export interface CriteriaConfirmation {
   self_signed: boolean;
 }
 
+const REUSO_DEL_LINK_MS = 60 * 60 * 1000;
+
+/** Vencimiento del último link emitido para esa versión, si se pidió hace menos de una hora y sigue vigente. */
+async function pedidoReciente(store: FlowStore, flowId: string, sha256: string): Promise<string | undefined> {
+  const ahora = Date.now();
+  const ultimo = (await store.listEvents(flowId))
+    .filter((e) => e.type === 'approval.requested' && e.payload.artifact === 'acceptance_criteria' && e.payload.sha256 === sha256)
+    .at(-1);
+  if (!ultimo) return undefined;
+  const vence = String(ultimo.payload.expires_at ?? '');
+  return ahora - Date.parse(ultimo.ts) < REUSO_DEL_LINK_MS && Date.parse(vence) > ahora ? vence : undefined;
+}
+
 /**
  * Guarda de creación del backlog (historia B3): si el workspace del flow está en
  * `backlogRequired`, create_epic y
@@ -213,23 +226,36 @@ export async function backlogGuard(
     (policy.metrics ?? otelApprovalMetrics).rejectedMissingApproval({ tool, artifact: 'acceptance_criteria', workspace: flow.project });
     const owners = ownerRolesFor(flow, 'acceptance_criteria').join(' o ');
     // En un flow ticket el rechazo trae el link para confirmar el borrador (RFC: confirmación).
-    const approval =
-      flow.origin === 'ticket'
-        ? await issueApprovalLink({
+    // Un reintento no emite otro link de 7 días: si el borrador ya tiene un pedido vigente y reciente,
+    // el rechazo remite a ese (el token no se guarda, sólo su hash), y si emitir el link falla el
+    // error guiado sale igual, sin link.
+    let approval: ApprovalLink | undefined;
+    let linkNote = '';
+    if (flow.origin === 'ticket') {
+      const reciente = await pedidoReciente(store, flow.flow_id, draft.sha256);
+      if (reciente) {
+        linkNote = `Ya hay un link de aprobación vigente para esta versión (vence ${reciente}): es el que devolvió start_flow o el rechazo anterior. `;
+      } else {
+        try {
+          approval = await issueApprovalLink({
             store,
             flow,
             artifact: 'acceptance_criteria',
             requestedBy: requestedBy ?? 'system',
             publicUrl: policy.publicUrl,
-          })
-        : undefined;
+          });
+        } catch {
+          linkNote = 'No se pudo emitir el link de aprobación ahora: pedilo con request_approval (artifact acceptance_criteria). ';
+        }
+      }
+    }
     return {
       error:
         `Los criterios del borrador de backlog (versión ${draft.sha256.slice(0, 12)}) no tienen una aprobación vigente. ` +
         `Los aprueba una persona con rol ${owners} en el workspace "${flow.project}" desde el link de aprobación ` +
         (approval
           ? `${approval.url} (vence ${approval.expires_at}); vos no abras el link. `
-          : '(request_approval con artifact acceptance_criteria genera uno nuevo); ') +
+          : `(request_approval con artifact acceptance_criteria genera uno nuevo). ${linkNote}`) +
         'quien envió el borrador puede aprobarlo sólo si el workspace permite la firma propia.',
       ...(approval ? { approval } : {}),
     };
@@ -238,8 +264,12 @@ export async function backlogGuard(
     return { error: 'Esta épica no es la del borrador aprobado: reenviá el borrador con submit_backlog_draft y pedí la aprobación de nuevo.' };
   }
   if (input.stories) {
-    const aprobadas = new Set(draft.stories.map(canonicalStory));
-    const distintas = input.stories.filter((s) => !aprobadas.has(canonicalStory(s)));
+    // Con creation external las claves de Jira se conocen después de aprobar el borrador: el
+    // contenido se compara sin external_ref (las claves las verifica el registro contra Jira).
+    const sinClave = flow.creation === 'external' && flow.origin !== 'ticket';
+    const canon = (s: StoryInput) => canonicalStory(sinClave ? { ...s, external_ref: undefined } : s);
+    const aprobadas = new Set(draft.stories.map(canon));
+    const distintas = input.stories.filter((s) => !aprobadas.has(canon(s)));
     if (distintas.length > 0) {
       return {
         error:
