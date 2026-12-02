@@ -451,7 +451,7 @@ Desde ahí, el agente no edita código ni commitea sin una historia reclamada co
 `claim_story` (salvo `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md` y las skills, commands y agents de
 `.claude/`). Si el server está caído, `sdlc bypass --reason "…"` da un permiso temporal
 que queda registrado. `sdlc uninstall` saca todo. Detalle: [packages/cli/README.md](packages/cli/README.md).
-Las instrucciones propias del repo (`CLAUDE.md`, `AGENTS.md`, las skills de `.claude/skills/`) mandan sobre el catálogo; los controles del gate se cumplen igual.
+Las instrucciones propias del repo (`CLAUDE.md`, `AGENTS.md`, las skills de `.claude/skills/`) mandan sobre el catálogo; los controles del gate se cumplen igual y, si chocan con una instrucción del repo, se lo reportás a la persona.
 
 ## Conectar los clientes MCP
 
