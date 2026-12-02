@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { FlowStore } from '../../state/index.js';
@@ -12,7 +13,7 @@ export const BlockStoryInput = z.object({
 });
 export type BlockStoryInput = z.infer<typeof BlockStoryInput>;
 
-export function makeBlockStoryTool(store: FlowStore, taskSystemProvider: TaskSystemProvider) {
+export function makeBlockStoryTool(store: FlowStore, taskSystemProvider: TaskSystemProvider, logger?: CapabilityLogger) {
   return {
     name: 'block_story',
     description:
@@ -78,7 +79,7 @@ export function makeBlockStoryTool(store: FlowStore, taskSystemProvider: TaskSys
       }
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      await taskSystem.transition(story.external_id, 'Active', ctx);
+      await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'block_story', flow, logger);
       const updated = await store.updateStory(story.story_id, {
         status: 'blocked',
         qa_verdict: 'blocked',

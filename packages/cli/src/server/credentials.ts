@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lineDiff } from '../init/diff.js';
+import { secretEnvName } from './doctor-workspaces.js';
 import { maskEnv, maskSecret } from './files.js';
 import type { Docker, ServerPrompter } from './types.js';
 
@@ -149,14 +150,18 @@ export function normalizeJiraSite(site: string): string {
   return host.includes('.') ? host : `${host}.atlassian.net`;
 }
 
-/** Nombre de la variable del `.env` de un workspace: `prj` → `SECRET_JIRA_PRJ`. */
-export function jiraSecretKey(workspace: string): string {
-  return `SECRET_JIRA_${workspace.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
-}
-
 /** El `secret_ref` que va en el panel: `prj` → `aws-sm://jira-prj`. */
 export function jiraSecretRef(workspace: string): string {
   return `aws-sm://jira-${workspace.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+}
+
+/**
+ * Nombre de la variable del `.env` de un workspace: `prj` → `SECRET_JIRA_PRJ`. Se deriva del
+ * `secret_ref` con la regla del resolver del server (apps/server/src/secrets/env.ts), así
+ * ambos nunca divergen.
+ */
+export function jiraSecretKey(workspace: string): string {
+  return secretEnvName(jiraSecretRef(workspace));
 }
 
 const JIRA_WRITE_PERMISSIONS = ['ADD_COMMENTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'TRANSITION_ISSUES'] as const;

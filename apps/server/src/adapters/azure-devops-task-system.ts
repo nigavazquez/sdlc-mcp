@@ -10,7 +10,10 @@ import type {
   TaskSystemKind,
   TenantCtx,
 } from '@sdlc/adapters-contracts';
+import { ALL_TASK_SYSTEM_CAPABILITIES } from '@sdlc/adapters-contracts';
+import type { TaskSystemCapability } from '@sdlc/adapters-contracts';
 import { findAnnotationMarker } from '@sdlc/adapters-contracts';
+import { getItemsOneByOne } from './capabilities.js';
 
 // ---------------------------------------------------------------------------
 // Security helpers
@@ -101,6 +104,7 @@ const MAX_COMMENT_PAGES = 50;
 
 export class AzureDevOpsTaskSystemAdapter implements TaskSystemAdapter {
   readonly kind: TaskSystemKind = 'azure-devops';
+  readonly capabilities: ReadonlySet<TaskSystemCapability> = ALL_TASK_SYSTEM_CAPABILITIES;
 
   private readonly org: string;
   private readonly project: string;
@@ -197,6 +201,10 @@ export class AzureDevOpsTaskSystemAdapter implements TaskSystemAdapter {
       },
     ];
     await this.request<unknown>(url, { method: 'PATCH', body });
+  }
+
+  getItems(ids: string[], ctx: TenantCtx): Promise<TaskItem[]> {
+    return getItemsOneByOne(this, ids, ctx);
   }
 
   async getItem(id: string, _ctx: TenantCtx): Promise<TaskItem> {

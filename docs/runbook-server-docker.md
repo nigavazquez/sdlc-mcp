@@ -133,6 +133,8 @@ No cambia nada. En una instancia sana tarda unos segundos; cada chequeo espera h
 | permisos | el directorio no es 0700, o los archivos no son 0600 (el `sdlc.config.yaml` es 0644) | el `chmod` que imprime el chequeo |
 | sdlc.config.yaml | el YAML de la instancia es inválido (falla). Informa si hay uno y cuántos workspaces declara; advertencia si está sin montar en `compose.yml` | corregir el archivo y `restart server` |
 | backups | advertencia: no hay backups o el último tiene más de 30 días | `sdlc server upgrade` hace uno |
+| workspace {id}: jira | el `secret_ref` de Jira no tiene su variable en el `.env`, Jira no responde, el token no ve el proyecto o el `site` no es `*.atlassian.net`. Advertencia si el token puede escribir (ADD_COMMENTS, CREATE_ISSUES, EDIT_ISSUES, TRANSITION_ISSUES) | `sdlc server credentials jira --workspace {id}`; usuario de servicio con sólo "Browse projects" |
+| workspace {id}: component_map / doc_store[n] | `flow_origins` incluye `ticket` con `component_map` vacío, o un destino de `doc_store` no resuelve (campo faltante o variable del secreto ausente en el `.env`). Sólo se chequean los workspaces con Jira, `process` o varios destinos | corregir el campo que nombra el chequeo, en el panel |
 
 El doctor también imprime el comando para verificar la procedencia de la imagen:
 

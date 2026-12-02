@@ -129,7 +129,7 @@ export class InMemoryFlowStore implements FlowStore {
     if (!this.flows.has(input.flow_id)) {
       throw new Error(`Cannot create story for unknown flow: ${input.flow_id}`);
     }
-    const story_id = `${input.flow_id}::${input.external_id}`;
+    const story_id = `${input.flow_id}::${input.external_id}${input.rework ? `~${input.rework}` : ''}`;
     if (this.stories.has(story_id)) {
       throw new Error(`Story already exists: ${story_id}`);
     }

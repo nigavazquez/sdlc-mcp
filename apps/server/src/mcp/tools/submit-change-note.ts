@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { StoryInput, trackForInitiative } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
-import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import type { ArtifactMirror } from '@sdlc/core';
+import { publishToSecondaries, recordPrimaryPublish, type MirrorRun } from '../../docs/mirrors.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { AdminStore } from '../../admin/store.js';
 import { resolveDocFolderPath } from '../../docs/folder-path.js';
@@ -134,6 +136,7 @@ export function makeSubmitChangeNoteTool(
         sha256: string;
         external_id?: string;
         gdoc_id?: string;
+        mirrors?: ArtifactMirror[];
       } = { sha256 };
       if (input.doc_url) change_note_ref.url = input.doc_url;
       if (input.repo_path) change_note_ref.repo_path = input.repo_path;
@@ -148,18 +151,32 @@ export function makeSubmitChangeNoteTool(
       // Publish no-fatal, igual que en submit_prd: el sha256 es el ancla durable.
       let published = false;
       let publish_error: string | undefined;
+      let mirrorRun: MirrorRun | undefined;
       try {
-        const ds = await docStoreProvider.resolve(ctx, flow);
-        const docRef = await ds.publish(
-          {
-            title: `Nota de cambio: ${flow.title}`,
-            markdown: input.change_note_markdown,
-            doc_kind: 'change-note',
-            flow_folder: flow.slug,
-            folder_path: folderPath,
-          },
-          ctx,
-        );
+        const { primary: ds, secondaries } = await docStoreProvider.resolve(ctx, flow);
+        const publishInput = {
+          title: `Nota de cambio: ${flow.title}`,
+          markdown: input.change_note_markdown,
+          doc_kind: 'change-note' as const,
+          flow_folder: flow.slug,
+          folder_path: folderPath,
+        };
+        let docRef;
+        try {
+          docRef = await ds.publish(publishInput, ctx);
+        } catch (err) {
+          if (!isNoOpDocStoreAdapter(ds)) recordPrimaryPublish(ds.kind, false);
+          // Con destinos secundarios el principal es obligatorio: sin él, no se guarda nada.
+          if (secondaries.length > 0) {
+            return { ok: false, error: `El destino principal (${ds.kind}) falló: ${(err as Error).message}. No se guardó nada; reintentá submit_change_note.` };
+          }
+          throw err;
+        }
+        if (!isNoOpDocStoreAdapter(ds)) recordPrimaryPublish(ds.kind, true);
+        if (secondaries.length > 0 && docRef.id && docRef.id !== 'noop') {
+          mirrorRun = await publishToSecondaries({ store, flow, ctx, secondaries, publishInput, target: { kind: 'change-note' }, sha256 });
+          change_note_ref.mirrors = mirrorRun.mirrors;
+        }
         if (docRef.id && docRef.id !== 'noop') {
           if (docRef.url) change_note_ref.url = docRef.url;
           if (docRef.id) change_note_ref.external_id = docRef.id;
@@ -253,6 +270,7 @@ export function makeSubmitChangeNoteTool(
         'submit_change_note',
       );
       if (!written.ok) return { ok: false, error: written.error };
+      mirrorRun?.startRetries();
 
       await store.appendEvent({
         flow_id: flow.flow_id,

@@ -151,6 +151,7 @@ async function main() {
       adminStore: adminStoreHandle.store,
       signoffLogger: app.log,
       labels,
+      capabilityLogger: app.log.child({ component: 'task-system' }),
       gate: { store: gateStoreHandle.store, enabled: config.gateApiEnabled },
       approvals: approvalPolicyFrom(config.approvalsRequired, {
         publicUrl: config.publicUrl,

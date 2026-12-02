@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { singleDocStore } from '../src/adapters/doc-store-provider.js';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
@@ -50,7 +51,7 @@ function setup(policy = approvalPolicyFrom(['p1'])) {
   const store = new InMemoryFlowStore();
   const published: { doc_kind: string; title: string }[] = [];
   const docs: DocStoreProvider = {
-    resolve: async () => ({
+    resolve: async () => singleDocStore({
       publish: async (doc: { doc_kind: string; title: string }) => {
         published.push({ doc_kind: doc.doc_kind, title: doc.title });
         return { id: `doc-${published.length}`, url: `https://docs.example.com/${published.length}` };

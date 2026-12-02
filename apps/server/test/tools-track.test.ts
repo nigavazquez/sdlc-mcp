@@ -38,7 +38,7 @@ const AMBOS = [
   'submit_prd', 'validate_prd', 'generate_rfc_skeleton', 'submit_rfc', 'validate_rfc',
   'submit_adr', 'verify_artifact', 'propose_breakdown', 'create_epic', 'create_stories',
   'link_subtasks', 'sync_backlog', 'claim_story', 'get_implementation_context',
-  'report_progress', 'generate_qa_plan', 'submit_qa_results', 'block_story',
+  'report_progress', 'generate_qa_plan', 'submit_qa_results', 'submit_flow_qa_results', 'block_story',
   'discard_story', 'request_code_review', 'submit_review_outcome', 'abort_flow',
   'request_approval', 'submit_backlog_draft',
 ];

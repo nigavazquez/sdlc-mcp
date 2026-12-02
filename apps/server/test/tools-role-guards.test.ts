@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { singleDocStore } from '../src/adapters/doc-store-provider.js';
 import { resolve } from 'node:path';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { RoleId } from '@sdlc/core';
@@ -436,7 +437,7 @@ ddd
 
 /** Doc store real (no el no-op), que es lo que `submit_adr` exige. */
 const realDocStore: DocStoreProvider = {
-  resolve: async () => ({
+  resolve: async () => singleDocStore({
     publish: async () => ({ id: 'doc-1', url: 'https://docs.example.com/d/doc-1', gdoc_id: 'gd-1' }),
   }),
 } as never;

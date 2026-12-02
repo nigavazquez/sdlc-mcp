@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { hasCapability } from '@sdlc/adapters-contracts';
+import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TaskSystemAdapter, TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow, RoleId, Story } from '@sdlc/core';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
@@ -60,7 +62,7 @@ const QA_SIGNOFF_ROLES: readonly RoleId[] = ['qa', 'tech-lead'];
  * el que se escribe: medirlo cubre todo lo que hay adentro hoy y todo lo que se
  * le agregue mañana, incluido lo que se persiste en la story.
  */
-const MAX_QA_PAYLOAD_BYTES = 64 * 1024;
+export const MAX_QA_PAYLOAD_BYTES = 64 * 1024;
 
 // ---------------------------------------------------------------------------
 // Evidencia
@@ -209,7 +211,7 @@ function isAllowedHost(host: string, allowlist: readonly string[]): boolean {
 type EvidenceProblem = { case_id: string; reason: string };
 
 /** Devuelve el motivo por el que la URL no sirve como evidencia, o `null` si sirve. */
-function evidenceProblem(raw: string, allowlist: readonly string[]): string | null {
+export function evidenceProblem(raw: string, allowlist: readonly string[]): string | null {
   let url: URL;
   try {
     url = new URL(raw.trim());
@@ -242,6 +244,8 @@ export interface SubmitQaSignoffDeps {
   adminStore?: AdminStore;
   pullRequestProvider?: PullRequestProvider;
   logger?: SignoffLogger;
+  /** Logger de `task_system.capability_skipped`; no es el de la firma propia. */
+  capabilityLogger?: CapabilityLogger;
 }
 
 export function makeSubmitQaResultsTool(
@@ -511,7 +515,7 @@ export function makeSubmitQaResultsTool(
       }
 
       const adoStatus = input.verdict === 'passed' ? 'Closed' : 'Active';
-      await taskSystem.transition(story.external_id, adoStatus, ctx);
+      await transitionIfSupported(taskSystem, story.external_id, adoStatus, ctx, 'submit_qa_results', flow, signoff.capabilityLogger);
 
       const updated = await store.updateStory(story.story_id, {
         status: input.verdict === 'passed' ? 'qa_passed' : 'blocked',
@@ -599,7 +603,19 @@ async function annotateSelfQa(
   });
 
   try {
-    await taskSystem.annotate(story.external_id, annotation, ctx);
+    // Sin `comment` la marca queda sólo en el PR: el issue no tiene dónde llevar el comentario.
+    if (hasCapability(taskSystem, 'comment')) {
+      await taskSystem.annotate(story.external_id, annotation, ctx);
+    } else {
+      signoff.logger?.info({
+        evt: 'signoff.annotate_skipped',
+        tool: 'submit_qa_results',
+        capability: 'comment',
+        workspace_id: flow.project,
+        story_id: story.story_id,
+        external_id: story.external_id,
+      });
+    }
     await prAdapter.annotate(prAdapter.parsePrUrl(story.pr_url), annotation, ctx);
   } catch (err) {
     return {

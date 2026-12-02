@@ -6,7 +6,7 @@ import type { DocPublishInput, DocRef, DocStoreAdapter, TenantCtx } from '@sdlc/
 import type { Approval, Flow } from '@sdlc/core';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { InMemoryDirectoryStore } from '../src/oauth/directory-in-memory.js';
-import { NoOpDocStoreAdapter, type DocStoreProvider } from '../src/adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, type DocStoreProvider, singleDocStore } from '../src/adapters/doc-store-provider.js';
 import {
   DOC_STATUS_ATTEMPTS,
   DOC_STATUS_BACKOFF_MS,
@@ -141,7 +141,7 @@ describe('updateDocStatus', () => {
   beforeEach(async () => {
     store = new InMemoryFlowStore();
     drive = new FakeDriveDocStore();
-    docs = { resolve: async () => drive };
+    docs = { resolve: async () => singleDocStore(drive) };
     sleeps = [];
     flow = await store.createFlow({ tenant_id: 't1', project: 'p1', slug: 'mi-flow', title: 'Mi flow' });
   });
@@ -215,7 +215,7 @@ describe('updateDocStatus', () => {
 
   it('sin doc store configurado o para criterios de aceptación no hace nada', async () => {
     await publicar('prd', PRD);
-    const noop: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+    const noop: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
     expect(await updateDocStatus({ store, docs: noop, ctx, sleep }, flow.flow_id, await aprobar('prd'))).toBeUndefined();
     const ac = { ...(await aprobar('prd')), artifact: 'acceptance_criteria' as const };
     expect(await updateDocStatus({ store, docs, ctx, sleep }, flow.flow_id, ac)).toBeUndefined();
@@ -248,7 +248,7 @@ describe('la página de aprobación actualiza el documento', () => {
       resolve: async (c) => {
         resolved.push(c);
         await c.resolveSecret('vault://drive');
-        return drive;
+        return singleDocStore(drive);
       },
     };
     const app = Fastify();

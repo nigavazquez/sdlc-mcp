@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow } from '@sdlc/core';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
-import { NoOpDocStoreAdapter, type DocStoreProvider } from '../src/adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, type DocStoreProvider, singleDocStore } from '../src/adapters/doc-store-provider.js';
 import { makeSubmitPrdTool } from '../src/mcp/tools/submit-prd.js';
 import { makeSubmitRfcTool } from '../src/mcp/tools/submit-rfc.js';
 import { makeRequestApprovalTool } from '../src/mcp/tools/request-approval.js';
@@ -39,7 +39,7 @@ const PRD = fixture('VALID_PRD');
 const RFC = fixture('VALID_RFC');
 
 const policy = approvalPolicyFrom(['p1'], { publicUrl: 'https://sdlc.example.com/' });
-const docs: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+const docs: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
 
 type Approval = { status: string; artifact: string; url: string; owner_role: string; expires_at: string };
 type R = { ok: boolean; error?: string; data?: { flow: Flow; approval?: Approval } };

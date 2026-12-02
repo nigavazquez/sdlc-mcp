@@ -20,6 +20,11 @@ export interface StoryConComponente {
   story: StoryInput;
   /** El componente destino, si el flow declara alguno. Define el `target_repo`. */
   component?: FlowComponent | undefined;
+  /**
+   * Re-registro de un ticket que el QA funcional mandó reabrir: el ticket ya existe, así que no
+   * se crea nada en el sistema externo; la historia nueva lleva la misma clave y el sufijo `~N`.
+   */
+  reopen?: { external_id: string; external_url: string; rework: number } | undefined;
 }
 
 /**
@@ -74,8 +79,25 @@ export async function crearStories(
   confirmation?: { by: string; at: string; self_signed: boolean },
 ): Promise<ExternalRef[]> {
   const refs: ExternalRef[] = [];
+  const reopened = stories.flatMap((s) => (s.reopen ? [s.reopen.external_id] : []));
 
-  for (const { story, component } of stories) {
+  for (const { story, component, reopen } of stories) {
+    if (reopen) {
+      const ref: ExternalRef = { external_id: reopen.external_id, url: reopen.external_url };
+      await store.createStory({
+        flow_id: flow.flow_id,
+        external_id: reopen.external_id,
+        external_url: reopen.external_url,
+        title: story.title,
+        acceptance_criteria: story.acceptance_criteria,
+        rework: reopen.rework,
+        ...(component
+          ? { target_repo: component.repo, component: component.name, component_kind: component.kind }
+          : {}),
+      });
+      refs.push(ref);
+      continue;
+    }
     const ref = await taskSystem.createStory(
       {
         project_key: flow.project,
@@ -107,7 +129,11 @@ export async function crearStories(
     flow_id: flow.flow_id,
     type: 'stories.created',
     actor: ctx.userId,
-    payload: { epic_id: epicId, refs },
+    payload: {
+      epic_id: epicId,
+      refs,
+      ...(reopened.length > 0 ? { reopened } : {}),
+    },
   });
 
   return refs;

@@ -4,7 +4,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow } from '@sdlc/core';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { makeVerifyArtifactTool } from '../src/mcp/tools/verify-artifact.js';
-import { NoOpDocStoreAdapter } from '../src/adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, singleDocStore } from '../src/adapters/doc-store-provider.js';
 import type { DocStoreProvider } from '../src/adapters/doc-store-provider.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -35,7 +35,7 @@ function fakeAdapter(markdown: string | unknown, version = 'v1') {
 }
 
 function fakeProvider(adapter: unknown): DocStoreProvider {
-  return { resolve: vi.fn().mockResolvedValue(adapter) } as unknown as DocStoreProvider;
+  return { resolve: vi.fn().mockResolvedValue(singleDocStore(adapter)) } as unknown as DocStoreProvider;
 }
 
 /** Crea un flow con la referencia ya seteada, como la dejaría submit_prd/submit_rfc. */
