@@ -18,6 +18,13 @@ import { reviewOk } from './helpers/review-envelope.js';
 
 // Historia #269: rama, título del PR y rama base por componente.
 
+// Acá el flow ticket es sintético (sin ancla ni Jira): los chequeos de Jira del claim (#268) tienen su
+// propio test y no son lo que se prueba en este archivo.
+vi.mock('../src/shaping/ticket-claim.js', async (orig) => {
+  const real = await orig<typeof import('../src/shaping/ticket-claim.js')>();
+  return { ...real, checkTicketClaim: async () => ({ ok: true, spec: { anchor: {} } }) };
+});
+
 const REPO = 'https://github.com/owner/backoffice';
 const PR_URL = `${REPO}/pull/7`;
 
