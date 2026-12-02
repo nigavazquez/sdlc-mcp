@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import type { Env } from '../credentials.js';
 import { readConfig, type GateConfig } from '../gate/config.js';
 import { gitTree } from '../gate/git.js';
+import { repoId } from '../gate/remote.js';
+import { fetchRepoConfig } from '../gate/repo-config-client.js';
 import {
   hookCommand,
   isCatalogHookCommand,
@@ -139,7 +141,7 @@ export async function runDoctor(
     problems.length === 0 ? 'ninguno en usuario, proyecto, local ni managed' : problems.join('; '),
   );
 
-  if (config) await serverChecks(deps, config, add);
+  if (config) await serverChecks(deps, config, add, root);
   else catalogCheck(deps, undefined, add);
 
   if (existsSync(gatePath)) {
@@ -213,7 +215,7 @@ function claudeCodeVersion(): string | undefined {
 
 type Add = (name: string, ok: boolean, detail: string, advisory?: boolean) => void;
 
-async function serverChecks(deps: DoctorDeps, config: GateConfig, add: Add) {
+async function serverChecks(deps: DoctorDeps, config: GateConfig, add: Add, root: string) {
   try {
     const res = await fetch(`${config.server_url}/.well-known/oauth-authorization-server`, {
       signal: AbortSignal.timeout(3000),
@@ -252,6 +254,61 @@ async function serverChecks(deps: DoctorDeps, config: GateConfig, add: Add) {
   } catch (err) {
     add('membresía', false, (err as Error).message);
   }
+  await repoConfigCheck(deps, config, token, root, add);
+}
+
+/**
+ * Ramas protegidas, origen y modo de creación del workspace, y si el repo figura en algún
+ * `component_map` (RFC jira-y-flujo-configurable). Son avisos: un server viejo (404) o sin
+ * red sólo significa "sin ramas extra", como antes.
+ */
+async function repoConfigCheck(
+  deps: DoctorDeps,
+  config: GateConfig,
+  token: string,
+  root: string,
+  add: Add,
+): Promise<void> {
+  const name = 'ramas protegidas';
+  const repo = repoId(root);
+  const local = [...new Set([config.default_branch, ...(config.protected_branches ?? [])])];
+  if (repo.startsWith('local:')) {
+    add(name, true, `${local.join(', ')} (sin remote origin: no se consulta al server)`, true);
+    return;
+  }
+  const res = await fetchRepoConfig(
+    config.server_url,
+    token,
+    { workspace: config.workspace, repo, defaultBranch: config.default_branch },
+    deps.fetch ?? fetch,
+  );
+  if (res.kind === 'not_found') {
+    add(
+      name,
+      false,
+      `el server no tiene /gate/repo-config (más viejo que este CLI): se toma como sin ramas extra (${local.join(', ')}). Origen y modo de creación del workspace: desconocidos`,
+      true,
+    );
+    return;
+  }
+  if (res.kind === 'error') {
+    add(name, false, `no se pudo consultar /gate/repo-config (${res.detail}): sin ramas extra`, true);
+    return;
+  }
+  const d = res.data;
+  const want = [...new Set([config.default_branch, ...d.protected_branches])];
+  const missing = want.filter((b) => !local.includes(b));
+  const info =
+    `origen ${d.origin}, creación ${d.creation}, ` +
+    (d.in_component_map ? 'el repo figura en un component_map' : 'el repo no figura en ningún component_map');
+  add(
+    name,
+    missing.length === 0,
+    missing.length === 0
+      ? `${local.join(', ')} (${info})`
+      : `el server protege ${want.join(', ')} y el config local no tiene ${missing.join(', ')}: corré \`sdlc init\` (${info})`,
+    true,
+  );
 }
 
 /**

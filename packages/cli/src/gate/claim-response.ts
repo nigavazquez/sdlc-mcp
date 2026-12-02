@@ -43,3 +43,18 @@ export function extractGateLease(toolResponse: unknown): GateLease | null {
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
+
+/** `data.branch_name` de la respuesta de `claim_story` (historias de Jira); sólo si el claim se aceptó. */
+export function extractBranchName(toolResponse: unknown): string | undefined {
+  if (!extractGateLease(toolResponse)) return undefined;
+  const block = (toolResponse as { type?: unknown; text?: unknown }[]).find(
+    (b) => typeof b === 'object' && b !== null && b.type === 'text' && typeof b.text === 'string',
+  );
+  try {
+    const body = JSON.parse(String(block?.text)) as { data?: { branch_name?: unknown } };
+    const name = body.data?.branch_name;
+    return typeof name === 'string' && name ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}

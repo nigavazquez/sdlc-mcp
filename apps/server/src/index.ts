@@ -300,7 +300,7 @@ async function main() {
   // API del gate de repos habilitados (RFC sdlc-repo-onboarding). Con GATE_API_ENABLED=false
   // no se registran las rutas: claim_story tampoco emite leases, así que no hay nada que validar.
   if (config.gateApiEnabled) {
-    registerGateRoutes(app, { authenticate, gateStore: gateStoreHandle.store, flowStore: storeHandle.store });
+    registerGateRoutes(app, { authenticate, gateStore: gateStoreHandle.store, flowStore: storeHandle.store, integrations: integrationConfig.store });
   }
 
   // Superficie de debug: un tool call con curl (resultado crudo del handler).
