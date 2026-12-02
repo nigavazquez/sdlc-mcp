@@ -17,7 +17,13 @@ export function parseArgs(argv) {
     if (k === '--from') a.from = argv[++i];
     else if (k === '--to') a.to = argv[++i];
     else if (k === '--project') a.project = argv[++i];
-    else if (k === '--only') a.only = argv[++i].split(',');
+    else if (k === '--only') {
+      const v = argv[++i];
+      const ids = typeof v === 'string' && !v.startsWith('--') ? v.split(',').map((x) => x.trim()).filter(Boolean) : [];
+      if (!ids.length) a.error = '--only necesita un valor: ids de sesión (o prefijos) separados por coma, por ejemplo --only 53404e27,06448fb6';
+      else a.only = ids;
+      if (typeof v === 'string' && v.startsWith('--')) i--;
+    }
     else if (k === '--root') a.root = argv[++i];
     else if (k === '--json') a.json = true;
     else if (k === '--sessions') a.sessions = true;
@@ -137,16 +143,16 @@ export function analyzeTranscript(text, range = {}) {
   for (const l of launches) {
     const x = (launchStories[l.story] ||= { calls: 0, directTokens: 0, deltaCtx: 0 });
     const k = (seen[l.story] ||= new Set());
-    x.calls++;
     x.directTokens += estTokens(l.chars);
     if (!k.has(l.callIdx)) {
       k.add(l.callIdx);
+      x.calls++; // llamadas a la API únicas: varios Agent/SendMessage en una misma llamada cuentan una vez
       x.deltaCtx += delta(l.callIdx);
     }
     sharedCalls.add(l.callIdx);
   }
   const launchTotal = {
-    calls: launches.length,
+    calls: sharedCalls.size,
     directTokens: launches.reduce((a, l) => a + estTokens(l.chars), 0),
     deltaCtx: [...sharedCalls].reduce((a, i) => a + delta(i), 0),
   };
@@ -273,9 +279,9 @@ export function report(rows, args) {
   }
   const ids = Object.keys(ls).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
   if (ids.length) {
-    const lines = ['## Agent/SendMessage por historia (sesión principal)', 'historia | llamadas | directo (tok) | delta de contexto (tok)'];
+    const lines = ['## Agent/SendMessage por historia (sesión principal)', 'historia | llamadas a la API únicas | directo (tok) | delta de contexto (tok)'];
     for (const id of ids) lines.push(`${id} | ${ls[id].calls} | ${fmt(ls[id].directTokens)} | ${fmt(ls[id].deltaCtx)}`);
-    lines.push(`total (llamada compartida una vez) | ${lt.calls} | ${fmt(lt.directTokens)} | ${fmt(lt.deltaCtx)} | por historia: ${fmt(Math.round(lt.deltaCtx / ids.length))}`);
+    lines.push(`total (llamadas únicas, la compartida una vez) | ${lt.calls} | ${fmt(lt.directTokens)} | ${fmt(lt.deltaCtx)} | por historia: ${fmt(Math.round(lt.deltaCtx / ids.length))}`);
     out.push(lines.join('\n'));
   }
   return out.join('\n\n');
@@ -283,6 +289,10 @@ export function report(rows, args) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = parseArgs(process.argv.slice(2));
+  if (args.error) {
+    console.error(`Error: ${args.error}`);
+    process.exit(2);
+  }
   if (args.help) {
     console.log('node scripts/token-usage.mjs --from AAAA-MM-DD --to AAAA-MM-DD [--project texto] [--sessions] [--only id1,id2] [--json] [--root dir]');
     process.exit(0);

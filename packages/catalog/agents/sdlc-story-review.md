@@ -5,7 +5,7 @@ model: opus
 effort: high
 disallowedTools: Edit, Write, NotebookEdit
 sdlc_agent: sdlc-story-review
-sdlc_version: 0.1.4
+sdlc_version: 0.1.5
 ---
 
 # Subagente: review de una historia
@@ -26,4 +26,4 @@ No arreglás lo que encontrás ni hacés merge: el merge lo hace la sesión prin
 
 ## Qué devolvés
 
-Un resumen de **15 líneas como máximo** y **1500 caracteres como máximo** (lo que se pase de cualquiera de los dos topes se recorta): veredicto y hallazgos ordenados por gravedad, cada uno con `archivo:línea` y qué cambiar. Sin repetir el diff. Lo largo (diffs, logs, evidencia completa, detalle de hallazgos) va al envío de `submit_review_outcome`, no en el retorno.
+Un resumen de **15 líneas como máximo** y **1500 caracteres como máximo** (son una regla que cumplís vos al escribir: nada recorta el retorno por vos): veredicto y hallazgos ordenados por gravedad, cada uno con `archivo:línea` y qué cambiar. Sin repetir el diff. Lo largo (diffs, logs, evidencia completa, detalle de hallazgos) va al envío de `submit_review_outcome`, no en el retorno.
