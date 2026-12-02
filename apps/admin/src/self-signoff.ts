@@ -31,3 +31,8 @@ export async function toggleSelfSignoff(
 export function selfSignoffOf(ws: { self_signoff?: boolean }): boolean {
   return ws.self_signoff !== false;
 }
+
+/** Texto del toggle de QA y review propios, con el nombre configurado de la historia. */
+export function selfSignoffCopy(storyLabel: string): { checkbox: string } {
+  return { checkbox: `Quien implementa (${storyLabel}) puede firmar su propio QA y review` };
+}

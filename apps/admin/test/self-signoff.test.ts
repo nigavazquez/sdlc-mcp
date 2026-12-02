@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { selfSignoffOf, toggleSelfSignoff } from '../src/self-signoff';
+import { selfSignoffCopy, selfSignoffOf, toggleSelfSignoff } from '../src/self-signoff';
+
+describe('selfSignoffCopy', () => {
+  it('usa el nombre configurado de la historia, sin texto fijo', () => {
+    const t = selfSignoffCopy('tarea').checkbox;
+    expect(t).toContain('tarea');
+    expect(t).not.toMatch(/historia|story/i);
+  });
+});
 
 // Historia #22 (épica #20). Seam: `toggleSelfSignoff`, lo que hace el panel al cambiar el
 // toggle "QA y review propios": mostrar, guardar y, si falla, volver atrás.

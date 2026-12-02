@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cap, DEFAULT_LABELS, label, type Labels } from '../config/labels.js';
 import type { EpicInput, Flow, StoryInput } from '@sdlc/core';
 
 /**
@@ -57,16 +58,24 @@ export function canonicalStory(story: StoryInput): string {
  * El documento "Backlog" para el PM: épica, historias y sus criterios. Lleva la fila
  * `| Estado | Draft |`, que A5 reescribe a "Aprobado por X el Y" al aprobar.
  */
-export function renderBacklogMarkdown(flow: Pick<Flow, 'title' | 'slug'>, epic: EpicInput, stories: StoryInput[], sha256: string): string {
+export function renderBacklogMarkdown(
+  flow: Pick<Flow, 'title' | 'slug'>,
+  epic: EpicInput,
+  stories: StoryInput[],
+  sha256: string,
+  labels: Labels = DEFAULT_LABELS,
+): string {
+  const flowName = cap(label(labels, 'flow'));
+  const storiesName = cap(label(labels, 'story', 2));
   const lines: string[] = [
     `# Backlog: ${flow.title}`,
     '',
     '| Campo | Valor |',
     '|---|---|',
     '| Estado | Draft |',
-    `| Flow | ${flow.slug} |`,
+    `| ${flowName} | ${flow.slug} |`,
     `| Versión | ${sha256.slice(0, 12)} |`,
-    `| Historias | ${stories.length} |`,
+    `| ${storiesName} | ${stories.length} |`,
     '',
     '> Borrador de criterios de aceptación. Lo aprueba una persona con rol product-manager desde el link de aprobación; si hay que cambiar algo, el PMO reenvía el borrador y el link anterior deja de valer.',
     '',
@@ -74,7 +83,7 @@ export function renderBacklogMarkdown(flow: Pick<Flow, 'title' | 'slug'>, epic: 
     '',
     epic.description.trim() || '_Sin descripción._',
     '',
-    '## Historias',
+    `## ${storiesName}`,
   ];
   stories.forEach((s, i) => {
     lines.push('', `### ${i + 1}. ${s.title}`, '');

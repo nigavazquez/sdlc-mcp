@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { api, ApiError, type FlowDetail as FlowDetailData } from '../api';
+import { api, ApiError, cap, type FlowDetail as FlowDetailData, type Labels } from '../api';
 
 /** pr_url es input de tenants (report_progress); solo se linkea si es http(s). */
 function safeHttpUrl(url: string | null): string | null {
@@ -13,7 +13,7 @@ function safeHttpUrl(url: string | null): string | null {
   }
 }
 
-export function FlowDetail() {
+export function FlowDetail({ labels }: { labels: Labels }) {
   const { flowId } = useParams<{ flowId: string }>();
   const [data, setData] = useState<FlowDetailData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +42,7 @@ export function FlowDetail() {
       </div>
 
       <div className="card">
-        <h2>Stories</h2>
+        <h2>{cap(labels.story.plural)}</h2>
         <table className="table">
           <thead>
             <tr>
@@ -74,7 +74,7 @@ export function FlowDetail() {
             {stories.length === 0 && (
               <tr>
                 <td colSpan={4} className="muted">
-                  Sin stories.
+                  Sin {labels.story.plural}.
                 </td>
               </tr>
             )}

@@ -39,6 +39,7 @@ import { makeVerifyArtifactTool } from './verify-artifact.js';
 import { makeRequestCodeReviewTool } from './request-code-review.js';
 import { makeSubmitReviewOutcomeTool } from './submit-review-outcome.js';
 import { makeAbortFlowTool } from './abort-flow.js';
+import type { Labels } from '../../config/labels.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { SignoffLogger } from './self-signoff.js';
@@ -81,6 +82,8 @@ export interface BuildRegistryDeps {
   gate?: ClaimStoryGate;
   /** Qué workspaces exigen aprobación de fases. Default: ninguno (comportamiento de antes). */
   approvals?: ApprovalPolicy;
+  /** Nombres visibles de flow/story en los documentos publicados. Default: flow/story. */
+  labels?: Labels;
   /** Config de integración por workspace (los tres ejes). Sin esto `start_flow` rechaza los overrides. */
   integrationConfig?: IntegrationConfigStore;
 }
@@ -105,6 +108,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     capabilityLogger,
     gate,
     approvals = APPROVALS_OFF,
+    labels,
   } = deps;
   // Dependencias de la política de firma propia, compartidas por las tools que firman.
   const signoff = {
@@ -125,7 +129,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeSubmitRfcTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,
     makeValidateRfcTool(store) as unknown as ToolDef,
     makeProposeBreakdownTool(store, catalog) as unknown as ToolDef,
-    makeSubmitBacklogDraftTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,
+    makeSubmitBacklogDraftTool(store, docStoreProvider, adminStore, approvals, labels) as unknown as ToolDef,
     makeCreateEpicTool(store, taskSystemProvider, approvals) as unknown as ToolDef,
     makeCreateStoriesTool(store, taskSystemProvider, approvals) as unknown as ToolDef,
     makeLinkSubtasksTool(store, taskSystemProvider) as unknown as ToolDef,

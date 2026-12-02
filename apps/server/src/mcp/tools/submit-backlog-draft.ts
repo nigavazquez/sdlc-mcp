@@ -10,6 +10,7 @@ import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { resolveDocFolderPath } from '../../docs/folder-path.js';
 import { validateBreakdown } from '../../validation/breakdown.js';
+import type { Labels } from '../../config/labels.js';
 import { backlogSha256, renderBacklogMarkdown } from '../../shaping/backlog-draft.js';
 import { APPROVALS_OFF, invalidateApprovalsWithEvents, type ApprovalPolicy } from '../../approvals/policy.js';
 import { issueApprovalLink } from '../../approvals/links.js';
@@ -35,6 +36,7 @@ export function makeSubmitBacklogDraftTool(
   docStoreProvider: DocStoreProvider,
   adminStore?: AdminStore,
   approvals: ApprovalPolicy = APPROVALS_OFF,
+  labels?: Labels,
 ) {
   return {
     name: 'submit_backlog_draft',
@@ -96,7 +98,7 @@ export function makeSubmitBacklogDraftTool(
         const { primary: ds, secondaries } = await docStoreProvider.resolve(ctx, flow);
         const publishInput = {
           title: `Backlog: ${flow.title}`,
-          markdown: renderBacklogMarkdown(flow, input.epic, input.stories, sha256),
+          markdown: renderBacklogMarkdown(flow, input.epic, input.stories, sha256, labels),
           doc_kind: 'backlog' as const,
           flow_folder: flow.slug,
           folder_path: folderPath,
