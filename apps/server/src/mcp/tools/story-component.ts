@@ -47,3 +47,45 @@ export function storyTargetFields(flow: Flow, story: Story): {
     component_kind: story.component_kind ?? null,
   };
 }
+
+/** Clave de un ticket de Jira (`PRJ-102`). */
+const TICKET_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+const BRANCH_NAME_MAX = 60;
+
+/** `Apagar la luz!` -> `apagar-la-luz`: minúsculas, sin tildes, sólo [a-z0-9-]. */
+export function slugify(title: string): string {
+  return title
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/** La clave del ticket de la historia si viene de Jira (flow con origen ticket); si no, `undefined`. */
+export function storyTicketKey(flow: Flow, story: Story): string | undefined {
+  return flow.origin === 'ticket' && TICKET_KEY.test(story.external_id) ? story.external_id : undefined;
+}
+
+/**
+ * Rama, prefijo del título del PR y rama base que `claim_story` sugiere (RFC
+ * jira-y-flujo-configurable, "Rama, PR y rama base por componente"). Sólo trae los campos
+ * que aplican: una historia que no viene de Jira y sin `base_branch` devuelve `{}`, o sea la
+ * respuesta de siempre.
+ */
+export function storyBranchFields(
+  flow: Flow,
+  story: Story,
+  component: FlowComponent | undefined,
+): { branch_name?: string; pr_title_prefix?: string; base_branch?: string } {
+  const out: { branch_name?: string; pr_title_prefix?: string; base_branch?: string } = {};
+  const key = storyTicketKey(flow, story);
+  if (key) {
+    const slug = slugify(story.title);
+    const name = slug ? `${key}-${slug}` : key;
+    out.branch_name = name.slice(0, BRANCH_NAME_MAX).replace(/-+$/, '');
+    out.pr_title_prefix = `${key} | `;
+  }
+  if (component?.base_branch) out.base_branch = component.base_branch;
+  return out;
+}

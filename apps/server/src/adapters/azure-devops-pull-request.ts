@@ -85,13 +85,20 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       title: string;
       status: string;
       createdBy: { uniqueName: string };
+      targetRefName?: string;
+      sourceRefName?: string;
     };
+    const branch = (r?: string) => (r ? r.replace(/^refs\/heads\//, '') : undefined);
+    const base_ref = branch(data.targetRefName);
+    const head_ref = branch(data.sourceRefName);
     return {
       pr_id: String(data.pullRequestId),
       url: ref.url,
       title: data.title,
       status: data.status,
       created_by: data.createdBy.uniqueName,
+      ...(base_ref ? { base_ref } : {}),
+      ...(head_ref ? { head_ref } : {}),
     };
   }
 
