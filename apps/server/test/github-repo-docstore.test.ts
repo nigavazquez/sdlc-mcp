@@ -164,3 +164,20 @@ describe('GitHubRepoDocStoreAdapter', () => {
     });
   });
 });
+
+describe('GitHubRepoDocStoreAdapter.remove (archivo de prueba de integrations check)', () => {
+  it('borra el archivo con su sha', async () => {
+    mockFetch.mockResolvedValueOnce(resp({ sha: 'abc123' })).mockResolvedValueOnce(resp({}));
+    await adapter.remove({ id: 'docs/sdlc/_sdlc-check/x/change-note.md', url: 'u' }, ctx);
+    const [url, init] = mockFetch.mock.calls[1]!;
+    expect(url).toBe(`${BASE}/docs/sdlc/_sdlc-check/x/change-note.md`);
+    expect(init.method).toBe('DELETE');
+    expect(JSON.parse(init.body).sha).toBe('abc123');
+  });
+
+  it('un archivo que ya no existe no es error', async () => {
+    mockFetch.mockResolvedValueOnce(resp({ message: 'Not Found' }, 404));
+    await expect(adapter.remove({ id: 'docs/x.md', url: 'u' }, ctx)).resolves.toBeUndefined();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});

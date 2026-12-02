@@ -142,6 +142,21 @@ El doctor también imprime el comando para verificar la procedencia de la imagen
 gh attestation verify oci://ghcr.io/nigavazquez/sdlc-mcp:{versión} --owner nigavazquez
 ```
 
+## Integraciones
+
+La configuración de los workspaces (Jira, destinos de documentos, PR provider y `process`) se carga con un archivo JSON, el mismo de `infra/integrations.example.json` y de `seed:integrations`. El server tiene que estar corriendo.
+
+```
+npx @nigav/sdlc server integrations validate integrations.json --name nigav   # errores por ruta; no toca la base
+npx @nigav/sdlc server integrations apply integrations.json --name nigav      # diff, confirmación y respaldo
+npx @nigav/sdlc server integrations export prj --name nigav                   # el JSON vigente (sin workspace: todos)
+npx @nigav/sdlc server integrations check prj --name nigav                    # prueba los adapters
+```
+
+- `apply` muestra el diff por workspace, pide confirmación (`--yes` en scripts) y antes de escribir guarda `integrations.{workspace}.{fecha}.json` (0600) en el directorio de la instancia con lo que había en los workspaces que el archivo toca.
+- `check` publica y borra un archivo de prueba en cada destino de documentos. En Drive deja la carpeta `_sdlc-check` (vacía). Si el borrado falla, el chequeo dice cuál archivo quedó para borrarlo a mano.
+- **Volver atrás**: `export` antes de cambiar (o el respaldo que dejó `apply`) y `apply` de ese archivo después. Los workspaces que el cambio creó no están en el respaldo: se borran en el panel.
+
 ## Actualizar
 
 ```
