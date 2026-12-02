@@ -62,8 +62,8 @@ export function makeCreateEpicTool(
         if (sinRfc) return { ok: false, error: `No se creó la épica. ${sinRfc}`, next_actions: ['get_flow_state'] };
       }
 
-      const guard = await backlogGuard(store, flow, approvals, 'create_epic', { epic: input.epic });
-      if ('error' in guard) return { ok: false, error: `No se creó la épica. ${guard.error}`, next_actions: ['get_flow_state'] };
+      const guard = await backlogGuard(store, flow, approvals, 'create_epic', { epic: input.epic }, ctx.userId);
+      if ('error' in guard) return { ok: false, error: `No se creó la épica. ${guard.error}`, ...(guard.approval ? { data: { approval: guard.approval } } : {}), next_actions: ['get_flow_state'] };
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
       const { ref, flow: updated } = await crearEpic(store, taskSystem, flow, input.epic, ctx);

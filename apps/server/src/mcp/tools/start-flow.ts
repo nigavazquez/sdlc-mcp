@@ -212,10 +212,22 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
       }
       // El QA funcional también queda fijo al abrir el flow: `off` no deja nada (como hoy).
       const functionalQa = process?.functional_qa;
-      const fixed =
-        functionalQa !== undefined && functionalQa !== 'off'
-          ? await store.updateFlow(flow.flow_id, { functional_qa: { required: functionalQa === 'required' } })
-          : flow;
+      let fixed = flow;
+      if (functionalQa !== undefined && functionalQa !== 'off') {
+        try {
+          fixed = await store.updateFlow(flow.flow_id, { functional_qa: { required: functionalQa === 'required' } });
+        } catch (err) {
+          // Como el borrador: si no se puede fijar, el flow no queda a medias ni el ancla tomada.
+          if (!isTicket) throw err;
+          await abortFlowAsCompensation(store, flow, ctx.userId, `start_flow no pudo fijar el QA funcional: ${(err as Error).message}`);
+          return {
+            ok: false,
+            error:
+              `No se pudo fijar el QA funcional del flow (${(err as Error).message}). Se abortó el flow "${flow.flow_id}" y el ancla ${input.external_ref} quedó libre: ` +
+              `volvé a llamar start_flow con otro "slug" (el de "${input.title}" quedó usado por el flow abortado).`,
+          };
+        }
+      }
       await store.appendEvent({
         flow_id: flow.flow_id,
         type: 'flow.started',
@@ -226,8 +238,13 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
           ...(isTicket ? { origin: 'ticket', external_ref: input.external_ref } : {}),
         },
       });
-      flowsStarted.add(1, { origin: isTicket ? 'ticket' : 'standard' });
-      if (ticketSpec) return ticketFlowResponse(fixed, ticketSpec, ctx, store, ticket, input.title);
+      if (ticketSpec) {
+        const res = await ticketFlowResponse(fixed, ticketSpec, ctx, store, ticket, input.title);
+        // Un flow compensado (abortado) no cuenta como iniciado.
+        if (res.ok) flowsStarted.add(1, { origin: 'ticket' });
+        return res;
+      }
+      flowsStarted.add(1, { origin: 'standard' });
       return {
         ok: true,
         data: fixed,
