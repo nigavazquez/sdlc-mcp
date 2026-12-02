@@ -178,3 +178,13 @@ describe('get_role_prompt devuelve la secuencia que la fase declara', () => {
     }
   });
 });
+
+describe('get_role_prompt de pmo/shaping lleva la skill del flow desde un ticket', () => {
+  it('incluye skill-flow-from-ticket, la que usa el track external-spec', async () => {
+    const tool = (await makeRegistry()).get('get_role_prompt')!;
+    const res = (await tool.handler({ role: 'pmo', phase: 'shaping' }, testCtx())) as {
+      data: { skills: { id: string }[] };
+    };
+    expect(res.data.skills.map((s) => s.id)).toContain('skill-flow-from-ticket');
+  });
+});

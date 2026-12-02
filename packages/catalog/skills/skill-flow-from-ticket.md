@@ -1,6 +1,6 @@
 ---
 id: skill-flow-from-ticket
-version: 0.1.0
+version: 0.1.1
 description: "Cuando la persona pide abrir un flow desde un ticket de Jira que ya existe (workspace con origen ticket): cómo arrancarlo con start_flow y external_ref, revisar el borrador, conseguir la confirmación, registrar las historias con from_draft y qué hacer si el ticket cambia."
 ---
 
@@ -34,7 +34,8 @@ Jira y no escribe nada allá.
    el ancla) y no se crea nada en Jira. El server verifica todo antes de escribir (proyecto,
    que cuelguen del ancla, Component, que la descripción sea la que se aprobó) y es todo o
    nada: si algo falla, el error lista ticket por ticket qué no coincide. Cerrá con
-   `sync_backlog({flow_id})`: el flow pasa a `backlog_ready`.
+   `sync_backlog({flow_id})`: el flow pasa a `backlog_ready`. Sólo `pmo` o `tech-lead` pueden
+   llamarlo: si abriste el flow como product-manager, pedile ese último paso a uno de ellos.
 6. **Si el ticket cambia después de aprobar** (`claim_story` rechaza porque la descripción
    cambió, o editaste Jira durante la revisión), llamá `sync_ticket_spec({flow_id})`: relee
    el ancla, rearma el borrador y devuelve un link nuevo. Mostralo, esperá la aprobación y

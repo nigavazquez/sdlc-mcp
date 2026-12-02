@@ -11,7 +11,7 @@ import { seedFlowStatus } from './helpers/flow-status.js';
  */
 const ctx = testCtx({ tenantId: 't1', userId: 'lee', roles: ['pmo'], workspaces: ['demo'] });
 
-async function nextActionsAt(status: 'spec_ready' | 'rfc_ready'): Promise<string[]> {
+async function nextActionsAt(status: 'spec_ready' | 'rfc_ready', withStory = false): Promise<string[]> {
   const store = new InMemoryFlowStore();
   const flow = await store.createFlow({
     tenant_id: 't1',
@@ -21,6 +21,15 @@ async function nextActionsAt(status: 'spec_ready' | 'rfc_ready'): Promise<string
     initiative_type: 'feature',
   });
   await seedFlowStatus(store, flow.flow_id, { status, current_phase: 'shaping' });
+  if (withStory) {
+    await store.createStory({
+      flow_id: flow.flow_id,
+      external_id: 'PROJ-2',
+      external_url: 'http://x/2',
+      title: 's',
+      acceptance_criteria: ['a', 'b'],
+    });
+  }
   const res = (await makeGetFlowStateTool(store).handler({ flow_id: flow.flow_id }, ctx)) as { next_actions: string[] };
   return res.next_actions;
 }
@@ -28,6 +37,10 @@ async function nextActionsAt(status: 'spec_ready' | 'rfc_ready'): Promise<string
 describe('get_flow_state: next_actions', () => {
   it('en spec_ready propone la confirmación, el registro del borrador y sync_ticket_spec', async () => {
     expect(await nextActionsAt('spec_ready')).toEqual(['request_approval', 'create_stories({from_draft})', 'sync_ticket_spec']);
+  });
+
+  it('en spec_ready con historias ya registradas propone sync_backlog', async () => {
+    expect(await nextActionsAt('spec_ready', true)).toEqual(['sync_backlog']);
   });
 
   it('en shaping estándar sigue proponiendo el desglose', async () => {

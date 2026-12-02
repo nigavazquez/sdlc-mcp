@@ -1,6 +1,6 @@
 ---
 id: roles.pmo.phases.shaping
-version: 0.6.0
+version: 0.6.1
 role: pmo
 phase: shaping
 model_hint: sonnet
@@ -46,7 +46,7 @@ Si el flow es estándar con `creation: external` (otra herramienta crea los tick
 
 Si los tickets ya existen en el sistema de tareas (`creation: external`), los pasos de creación del 7 pasan a **registrar**: nada se crea allá. `create_epic({flow_id, external_ref})` registra la épica por su clave y `create_stories({flow_id, stories})` registra cada historia con su `external_ref`. El server lee los tickets en una sola llamada y verifica todo antes de escribir, todo o nada: que existan y sean del proyecto del workspace, que cuelguen de la épica, que su Component resuelva al repo del componente, que título y criterios coincidan con lo aprobado y que ninguna clave esté tomada por otro flow. Si falla, el error dice ticket por ticket qué corregir.
 
-Si el server tiene la confirmación apagada (`BACKLOG_APPROVAL_REQUIRED=false`) o el workspace no está en su lista, los pasos 6 y 7 se reducen a crear (o registrar) directamente con `create_epic` y `create_stories`. Sin confirmación no hay aprobación que exportar: `export_backlog` rechaza siempre. Si no sabés cuál es el caso, enviá el borrador igual: no hace daño, y `create_epic` te dice si hace falta la aprobación.
+Si el server tiene la confirmación apagada (`BACKLOG_APPROVAL_REQUIRED=false`) o el workspace no está en su lista, los pasos 6 y 7 se reducen a crear (o registrar) directamente con `create_epic` y `create_stories`. `export_backlog` no mira esa variable: exporta el borrador aprobado, y sin borrador aprobado no hay nada que exportar. Si hace falta exportar, enviá el borrador y pedí la aprobación igual (`submit_backlog_draft` o `request_approval(acceptance_criteria)` emiten el link). Si no sabés cuál es el caso, enviá el borrador igual: no hace daño, y `create_epic` te dice si hace falta la aprobación.
 
 Si el flow se abrió desde un ticket (`origin=ticket`, `status=spec_ready`) no hay RFC ni este procedimiento: el borrador ya lo armó `start_flow`. Seguí `skill-flow-from-ticket`.
 
