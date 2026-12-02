@@ -431,8 +431,9 @@ para que un workspace mal configurado falle en vez de publicar en el de otro.
 
 **Proceso del workspace (opcional).** Además de las integraciones, cada workspace puede
 elegir tres cosas con el campo `process` y con `doc_store` como lista. Sin nada de esto el
-workspace se comporta como siempre. Hoy se carga con `seed:integrations` o con
-`PUT /admin/api/workspaces/<id>/integration`; la sección del panel llega en otra entrega.
+workspace se comporta como siempre. Se carga desde el panel (pestaña *Integración*, sección
+*Proceso*, con los destinos de documentos y la marca de cuál es el principal), con
+`seed:integrations` o con `PUT /admin/api/workspaces/<id>/integration`.
 
 ```json
 {
