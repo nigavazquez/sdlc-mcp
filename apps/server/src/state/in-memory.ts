@@ -41,8 +41,16 @@ export class InMemoryFlowStore implements FlowStore {
       project: input.project,
       slug: input.slug,
       title: input.title,
-      status: 'draft',
-      current_phase: 'prd',
+      status: input.spec ? 'spec_ready' : 'draft',
+      current_phase: input.spec ? 'shaping' : 'prd',
+      ...(input.spec
+        ? {
+            spec_ref: input.spec.spec_ref,
+            spec_context: input.spec.spec_context,
+            components: input.spec.components,
+            epic_external_id: input.spec.epic_external_id,
+          }
+        : {}),
       ...(input.initiative_type !== undefined ? { initiative_type: input.initiative_type } : {}),
       ...(input.origin !== undefined ? { origin: input.origin } : {}),
       ...(input.creation !== undefined ? { creation: input.creation } : {}),

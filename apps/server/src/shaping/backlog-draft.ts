@@ -88,7 +88,10 @@ export function renderBacklogMarkdown(
   stories.forEach((s, i) => {
     lines.push('', `### ${i + 1}. ${s.title}`, '');
     if (s.component) lines.push(`Componente: \`${s.component}\``, '');
+    if (s.external_ref) lines.push(`Ticket: \`${s.external_ref}\``, '');
+    if (s.blocked_by?.length) lines.push(`Bloqueada por: ${s.blocked_by.map((k) => `\`${k}\``).join(', ')}`, '');
     lines.push(s.description.trim() || '_Sin descripción._', '', '**Criterios de aceptación**', '');
+    if (s.criteria_inherited) lines.push('_Criterios heredados del ancla: el ticket no tiene los suyos._', '');
     for (const c of s.acceptance_criteria) lines.push(`- [ ] ${c}`);
   });
   lines.push('');

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { StoryInput, trackForInitiative } from '@sdlc/core';
+import { StoryInput, trackForFlow } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
 import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
@@ -89,7 +89,7 @@ export function makeSubmitChangeNoteTool(
 
       // El track sale del `initiative_type` y no de un campo aparte, así que no hay
       // forma de declarar una cosa y correr por la otra.
-      if (trackForInitiative(flow.initiative_type) !== 'lite') {
+      if (trackForFlow(flow) !== 'lite') {
         return {
           ok: false,
           error:

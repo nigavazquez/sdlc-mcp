@@ -119,7 +119,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeWhoamiTool(catalog, adminStore) as unknown as ToolDef,
     makeListRolesTool(catalog) as unknown as ToolDef,
     makeGetRolePromptTool(catalog, store) as unknown as ToolDef,
-    makeStartFlowTool(store, deps.integrationConfig) as unknown as ToolDef,
+    makeStartFlowTool(store, deps.integrationConfig, { taskSystemProvider, docStoreProvider, adminStore, approvals, labels }) as unknown as ToolDef,
     makeGetFlowStateTool(store, adminStore, approvals) as unknown as ToolDef,
     makeRequestApprovalTool(store, approvals) as unknown as ToolDef,
     makeSubmitPrdTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,

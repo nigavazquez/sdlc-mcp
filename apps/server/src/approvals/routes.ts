@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   OWNER_ROLE,
+  ownerRolesFor,
   type FlowStatus,
   approvalRefsOf,
   type ApprovalArtifact,
@@ -169,8 +170,9 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
 
     const memberships = await deps.directory.listMemberships(email);
     const roles = memberships.find((m) => m.workspace_id === flow.project)?.roles ?? [];
-    const owner = OWNER_ROLE[ar.artifact];
-    if (!roles.includes(owner)) {
+    const owners = ownerRolesFor(flow, ar.artifact);
+    const owner = owners.join(' o ');
+    if (!owners.some((o) => roles.includes(o))) {
       send(
         reply,
         403,
@@ -209,7 +211,7 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
       `${doc}
 <p>${esc(flowNameCap)} <b>${esc(c.flow.slug)}</b> en el workspace <b>${esc(c.flow.project)}</b>.<br>
 Versión <code>${esc(c.req.sha256.slice(0, 12))}</code>, pedida por ${esc(c.req.requested_by)}.<br>
-Aprobás como <b>${esc(c.email)}</b> (rol ${esc(OWNER_ROLE[c.req.artifact])})${c.selfSigned ? ', con <b>firma propia</b>' : ''}.</p>
+Aprobás como <b>${esc(c.email)}</b> (rol ${esc(ownerRolesFor(c.flow, c.req.artifact).find((o) => c.roles.includes(o)) ?? OWNER_ROLE[c.req.artifact])})${c.selfSigned ? ', con <b>firma propia</b>' : ''}.</p>
 <form method="post" action="/approve/${esc(token)}">
 <input type="hidden" name="csrf" value="${esc(csrf)}">
 <label>Para confirmar, escribí el slug (<code>${esc(c.flow.slug)}</code>):<br>

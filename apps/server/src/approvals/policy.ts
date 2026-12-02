@@ -1,5 +1,6 @@
 import {
   OWNER_ROLE,
+  ownerRolesFor,
   approvalRefsOf,
   currentApprovals,
   type ApprovalArtifact,
@@ -96,7 +97,7 @@ export async function missingApproval(
   metrics.rejectedMissingApproval({ tool, artifact, workspace: flow.project });
   return (
     `${NOMBRE[artifact][0]!.toUpperCase()}${NOMBRE[artifact].slice(1)} de este flow no tiene una aprobación vigente. ` +
-    `Lo aprueba una persona con rol ${OWNER_ROLE[artifact]} en el workspace "${flow.project}", ` +
+    `Lo aprueba una persona con rol ${ownerRolesFor(flow, artifact).join(' o ')} en el workspace "${flow.project}", ` +
     'desde el link de aprobación (no desde una tool MCP). Si cambió el contenido, la aprobación anterior ya no vale.'
   );
 }
@@ -188,7 +189,8 @@ export async function backlogGuard(
   tool: 'create_epic' | 'create_stories',
   input: { epic?: EpicInput; stories?: StoryInput[] },
 ): Promise<{ error: string } | { confirmation?: CriteriaConfirmation }> {
-  if (!policy.backlogRequired?.(flow.project)) return {};
+  // En un flow con origen ticket la aprobación de los criterios es obligatoria en todo workspace.
+  if (flow.origin !== 'ticket' && !policy.backlogRequired?.(flow.project)) return {};
   const draft = flow.backlog_draft;
   if (!draft) {
     return {

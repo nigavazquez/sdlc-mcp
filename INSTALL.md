@@ -461,7 +461,10 @@ workspace se comporta como siempre. Hoy se carga con `seed:integrations` o con
 
 Al guardar se valida todo junto y cada error nombra el campo y el valor permitido: `ticket`
 exige `task_system.kind = "jira"` con `component_map` no vacío, `default_origin` tiene que
-estar en `flow_origins`, y con Jira `creation.default` tiene que ser `external`. Esta
+estar en `flow_origins`, y con Jira `creation.default` tiene que ser `external`. Con `ticket`
+en `flow_origins`, `start_flow` acepta `external_ref` (la clave del ticket ancla, por ejemplo
+`PRJ-101`): rechaza el flow, sin crear nada, si un ticket de trabajo no tiene Component o
+tiene uno que no está en `component_map`, y también con `creation: "managed"`. Esta
 migración (`0019`) se aplica sola con el resto y no cambia nada de lo existente.
 
 ## D. Producción en AWS

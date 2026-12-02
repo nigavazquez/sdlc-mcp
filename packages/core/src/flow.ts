@@ -13,6 +13,8 @@ export const FlowStatus = z.enum([
   'rfc_in_review',
   'rfc_ready',
   'backlog_ready',
+  /** Flow con origen ticket: se leyó el ancla y el borrador espera confirmación. */
+  'spec_ready',
   'impl_in_review',
   'merged',
   'aborted',
@@ -55,12 +57,13 @@ export type InitiativeType = z.infer<typeof InitiativeType>;
  *
  *  - `full`: PRD → RFC → shaping, que es el camino de siempre.
  *  - `lite`: una nota de cambio y las stories, en una sola llamada.
+ *  - `external-spec`: la especificación es un ticket externo (origen `ticket`), sin PRD ni RFC.
  *
  * Sólo cambia el descubrimiento. Las gates de entrega —plan de QA, el sobre con
  * `test_exit_code` y cobertura, y la separación entre quien implementa y quien
  * firma— son idénticas en los dos tracks.
  */
-export const FlowTrack = z.enum(['full', 'lite']);
+export const FlowTrack = z.enum(['full', 'lite', 'external-spec']);
 export type FlowTrack = z.infer<typeof FlowTrack>;
 
 /**
@@ -91,6 +94,14 @@ export function trackForInitiative(t?: InitiativeType): FlowTrack {
   return TRACK_POR_INICIATIVA[t];
 }
 
+/**
+ * El track de un flow: `external-spec` si arrancó desde un ticket, y si no el del tipo de
+ * iniciativa. Reemplaza a `trackForInitiative` donde se tiene el flow.
+ */
+export function trackForFlow(flow: { origin?: FlowOrigin | undefined; initiative_type?: InitiativeType | undefined }): FlowTrack {
+  return flow.origin === 'ticket' ? 'external-spec' : trackForInitiative(flow.initiative_type);
+}
+
 /** Desde dónde arrancó el flow. Sin valor es `standard` (RFC jira-y-flujo-configurable). */
 export const FlowOrigin = z.enum(['standard', 'ticket']);
 export type FlowOrigin = z.infer<typeof FlowOrigin>;
@@ -113,6 +124,8 @@ export const FlowComponent = z.object({
   kind: ComponentKind, // "app" code vs "infra" (Terraform/IaC)
   repo: z.string().min(1), // repo URL or identifier
   repo_project: z.string().optional(), // integration project key for PR provider; defaults to flow.project
+  /** Rama base de los PR del componente (de `component_map` en flows desde un ticket). */
+  base_branch: z.string().min(1).optional(),
 });
 export type FlowComponent = z.infer<typeof FlowComponent>;
 
@@ -249,6 +262,14 @@ export const FlowEventType = z.enum([
   'doc.mirror.published',
   /** Un destino secundario agotó los reintentos: { doc_kind, store_kind, attempts, url }. */
   'doc.mirror.failed',
+  /** Flow desde un ticket: se leyó el ancla y se armó el borrador: { external_id, sha256, pending_count, work, context }. */
+  'spec.registered',
+  /** El ancla o un ticket cambió desde la confirmación: { external_id, sha256 }. */
+  'spec.changed',
+  /** Se registró una historia contra su ticket: { external_id }. */
+  'ticket.registered',
+  /** Se rechazó registrar un ticket: { external_id, reason }. */
+  'ticket.rejected',
   /** Se envió (o reenvió) el borrador de backlog: { sha256, story_count, criteria_count }. */
   'backlog.draft.submitted',
   /** El PM aprobó los criterios del borrador: { sha256, approved_by, self_signed }. */

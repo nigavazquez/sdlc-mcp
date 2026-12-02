@@ -73,8 +73,16 @@ export class PostgresFlowStore implements FlowStore {
         project: input.project,
         slug: input.slug,
         title: input.title,
-        status: 'draft',
-        current_phase: 'prd',
+        status: input.spec ? 'spec_ready' : 'draft',
+        current_phase: input.spec ? 'shaping' : 'prd',
+        ...(input.spec
+          ? {
+              spec_ref: input.spec.spec_ref,
+              spec_context: input.spec.spec_context,
+              components: input.spec.components,
+              epic_external_id: input.spec.epic_external_id,
+            }
+          : {}),
         initiative_type: input.initiative_type ?? null,
         origin: input.origin ?? null,
         creation: input.creation ?? null,

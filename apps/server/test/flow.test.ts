@@ -342,7 +342,7 @@ describe('start_flow ya no acepta ruta de carpetas', () => {
     // Se pasan a propósito, como lo haría un cliente MCP viejo: el schema los ignora
     // y no vuelven en la respuesta. El punto es que no se persistan en ninguna forma.
     const result = await tool.handler(
-      { project: 'p1', title: 'Flow legacy', tribu: 'Tribu-X', squad: 'Squad-Y' } as never,
+      { project: 'p1', title: 'Flow legacy', initiative_type: 'feature', tribu: 'Tribu-X', squad: 'Squad-Y' } as never,
       ctx,
     );
 
