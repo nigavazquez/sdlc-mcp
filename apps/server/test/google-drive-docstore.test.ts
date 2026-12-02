@@ -384,4 +384,24 @@ describe('GoogleDriveDocStoreAdapter', () => {
       expect(params.driveId).toBeUndefined();
     }
   });
+
+  it('remove manda a la papelera (trashed: true) y no borra de forma permanente', async () => {
+    const driveApi = google.drive({ version: 'v3', auth: {} as any });
+    (driveApi.files as any).delete = vi.fn();
+    (driveApi.files.get as any).mockResolvedValue({ data: { parents: ['folder-1'] } });
+    (driveApi.files.list as any).mockResolvedValue({ data: { files: [] } });
+    (driveApi.files.update as any).mockResolvedValue({ data: {} });
+    const adapter = makeAdapter();
+    (adapter as any).drive = driveApi;
+
+    await adapter.remove({ id: 'md-1', gdoc_id: 'gdoc-1', url: 'u' } as any, ctx);
+
+    const updates = (driveApi.files.update as any).mock.calls.map(([p]: any[]) => [p.fileId, p.requestBody]);
+    expect(updates).toEqual([
+      ['gdoc-1', { trashed: true }],
+      ['md-1', { trashed: true }],
+      ['folder-1', { trashed: true }],
+    ]);
+    expect((driveApi.files as any).delete).not.toHaveBeenCalled();
+  });
 });

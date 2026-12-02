@@ -41,7 +41,7 @@ function setup(over: {
       calls.inputs.push({ args, input: input.toString('utf8') });
       const sub = args[5];
       if (sub === 'validate') return over.validate ?? { code: 0, output: 'OK: 1 workspace(s) válidos.\n' };
-      if (sub === 'diff') return over.diff ?? { code: 0, output: 'default/prj (cambia)\n  ~ task_system.kind: "x" → "jira"\n' };
+      if (sub === 'diff') return over.diff ?? { code: 3, output: 'default/prj (cambia)\n  ~ task_system.kind: "x" → "jira"\n' };
       return over.apply ?? { code: 0, output: '~ updated default/prj\ndone — 0 created, 1 updated.\n' };
     },
     composeCapture: async (_d: string, args: string[]) => {
@@ -111,6 +111,22 @@ describe('sdlc server integrations', () => {
     expect(calls.inputs.map((i) => i.args[5])).toEqual(['validate', 'diff']);
     expect(calls.captures).toEqual([]);
     expect(calls.written).toEqual({});
+  });
+
+  it('apply decide por el código de salida del diff, no por el texto: 0 = nada que aplicar', async () => {
+    const same = setup({ diff: { code: 0, output: 'default/prj (cambia)\n' } }); // texto engañoso, código 0
+    expect(await runServerIntegrations(same.deps({ sub: 'apply', target: 'a.json', yes: true }))).toBe(0);
+    expect(same.calls.inputs.map((i) => i.args[5])).toEqual(['validate', 'diff']);
+    expect(same.calls.inputs[1]!.args).toContain('--exit-code');
+    const err = setup({ diff: { code: 1, output: 'boom\n' } });
+    expect(await runServerIntegrations(err.deps({ sub: 'apply', target: 'a.json', yes: true }))).toBe(1);
+    expect(err.calls.inputs.map((i) => i.args[5])).toEqual(['validate', 'diff']);
+  });
+
+  it('apply pasa --no-diff para no repetir el diff que ya mostró', async () => {
+    const t = setup({});
+    await runServerIntegrations(t.deps({ sub: 'apply', target: 'a.json', yes: true }));
+    expect(t.calls.inputs[2]!.args).toContain('--no-diff');
   });
 
   it('apply --yes no pregunta; un archivo inválido corta antes del diff', async () => {

@@ -175,9 +175,22 @@ describe('GitHubRepoDocStoreAdapter.remove (archivo de prueba de integrations ch
     expect(JSON.parse(init.body).sha).toBe('abc123');
   });
 
+  it.each([
+    'README.md',
+    'src/index.ts',
+    'docs/sdlc',
+    'docs/other/x.md',
+    'docs/sdlc/../../.github/workflows/ci.yml',
+    'docs/sdlc//x.md',
+    'docs/sdlc/./x.md',
+  ])('rechaza "%s": fuera de la carpeta base, sin tocar la API', async (id) => {
+    await expect(adapter.remove({ id, url: 'u' }, ctx)).rejects.toThrow(/fuera de la carpeta base/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('un archivo que ya no existe no es error', async () => {
     mockFetch.mockResolvedValueOnce(resp({ message: 'Not Found' }, 404));
-    await expect(adapter.remove({ id: 'docs/x.md', url: 'u' }, ctx)).resolves.toBeUndefined();
+    await expect(adapter.remove({ id: 'docs/sdlc/x/prd.md', url: 'u' }, ctx)).resolves.toBeUndefined();
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });
