@@ -25,10 +25,11 @@ tenantId: default
 labels:
   workspace: { singular: workspace, plural: workspaces }
   group: { singular: group, plural: groups }
-  # flow y story: lo que se muestra en el panel, la página de aprobación y los
-  # documentos publicados. Los nombres de tools, ids y estados no cambian.
-  flow: { singular: flow, plural: flows }
-  story: { singular: story, plural: stories }
+  # flow y story (opcionales): lo que se muestra en el panel, la página de aprobación y
+  # los documentos publicados. Los nombres de tools, ids y estados no cambian. Ej.: con
+  # un backlog en Jira, una historia de usuario es un flow y sus subtareas son stories.
+  # flow: { singular: historia, plural: historias }
+  # story: { singular: subtarea, plural: subtareas }
 
 # Emails con acceso al panel admin. También se puede setear por env (ADMIN_EMAILS).
 adminEmails:
@@ -60,8 +61,10 @@ groups:
 # Los workspaces son el eje del modelo: la membresía (email, workspace) → roles
 # es lo que autoriza el login MCP y las tools de escritura.
 #
-# Regla: UN workspace por backlog (el task_system de cada workspace apunta a un
-# solo repo/board). Ejemplo de empresa con 4 equipos: backend, frontend y app son
+# Regla: UN workspace por backlog, no por repo (el task_system de cada workspace
+# apunta a un solo backlog: un proyecto de Jira, un board o el repo de issues; los
+# repos se declaran como componentes de cada flow). Ejemplo de empresa con 4
+# equipos: backend, frontend y app tienen cada uno su backlog, así que son
 # workspaces; el equipo de QA manual NO es un workspace: es el rol `qa` que se
 # da a sus personas en cada uno de los tres.
 # Guía completa: docs/runbook-organizacion.md.

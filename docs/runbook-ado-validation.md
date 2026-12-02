@@ -20,7 +20,10 @@ aws secretsmanager create-secret --name sdlc/ado-pat \
 ## 2. Configurar los proyectos
 ```bash
 cp infra/integrations.example.json infra/integrations.json
-# editar: tenant_id, los 5 `project` (clave interna) y `settings.project` (nombre del board en ADO) + `settings.org`
+# editar: dejar un `project` por board (clave interna) con
+#   "task_system": { "kind": "azure-devops", "secret_ref": "aws-sm://sdlc/ado-pat#token",
+#                    "settings": { "org": "tu-org", "project": "nombre del board en ADO" } }
+# y borrar los ejemplos de GitHub y Jira que no uses
 ```
 
 ## 3. Postgres + migraciones + seed

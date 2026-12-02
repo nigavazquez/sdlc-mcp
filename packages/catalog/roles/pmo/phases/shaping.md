@@ -1,6 +1,6 @@
 ---
 id: roles.pmo.phases.shaping
-version: 0.5.0
+version: 0.5.1
 role: pmo
 phase: shaping
 model_hint: sonnet
@@ -41,6 +41,8 @@ Procedimiento:
    - `create_stories({flow_id, epic_id, stories})` — las mismas historias del borrador, cada una con su `component` cuando hay más de uno. El server rechaza historias distintas de las aprobadas (un espacio o el orden de las claves no cuentan; un criterio cambiado, sí) y un `component` que no esté declarado en el flow.
    - `link_subtasks({flow_id, story_id, subtasks})` para cada historia que tenga sub-tareas
 8. Después de crear todo, llamá `sync_backlog({flow_id})` para que el server cachee las referencias externas.
+
+Si el flow es estándar con `creation: external` (otra herramienta crea los tickets, no sdlc-mcp), con `approvals.acceptance_criteria` presente llamá `export_backlog({flow_id, format:"markdown"})` (o `"json"`) y entregá el backlog aprobado a quien crea los tickets; sin la aprobación vigente la tool rechaza.
 
 Si el server tiene la confirmación apagada (`BACKLOG_APPROVAL_REQUIRED=false`) o el workspace no está en su lista, los pasos 6 y 7 se reducen a crear directamente con `create_epic` y `create_stories`. Si no sabés cuál es el caso, enviá el borrador igual: no hace daño, y `create_epic` te dice si hace falta la aprobación.
 

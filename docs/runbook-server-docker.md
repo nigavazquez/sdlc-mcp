@@ -182,6 +182,8 @@ npx @nigav/sdlc server rollback --name nigav
 - Vuelve a la versión `previous` de `state.json` cambiando solo el tag de la imagen, sin build, en unos 3 a 6 s.
 - La base queda como está, con el esquema de la versión nueva. Mientras las migraciones sean aditivas, la versión anterior funciona igual.
 
+Si lo que cambió fue la configuración de los workspaces, no hace falta volver de versión: `integrations export` antes de cambiar y `integrations apply` del respaldo para volver (ver [Integraciones](#integraciones)).
+
 Si la versión nueva traía una migración destructiva, o si hay que deshacer datos:
 
 ```

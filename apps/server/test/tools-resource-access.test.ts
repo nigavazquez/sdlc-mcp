@@ -23,7 +23,7 @@ const CATALOG_ROOT = resolve(__dirname, '../../../packages/catalog');
  * a ser un id interno, esta tabla no tendría forma de declarar la segunda entrada.
  */
 const POR_FLOW_ID = [
-  'abort_flow', 'create_epic', 'create_stories', 'generate_rfc_skeleton',
+  'abort_flow', 'create_epic', 'create_stories', 'export_backlog', 'generate_rfc_skeleton',
   'get_flow_state', 'get_role_prompt', 'link_subtasks', 'propose_breakdown',
   'request_approval', 'submit_adr', 'submit_flow_qa_results', 'submit_backlog_draft', 'submit_change_note', 'submit_prd', 'submit_rfc', 'sync_backlog',
   'validate_prd', 'validate_rfc', 'verify_artifact',

@@ -1,8 +1,8 @@
-# Runbook: credenciales externas de una instancia (Google, Drive, GitHub)
+# Runbook: credenciales externas de una instancia (Google, Drive, GitHub, Jira)
 
-Las tres credenciales que una instancia necesita de afuera, para los dos caminos de [INSTALL.md](../INSTALL.md):
+Las credenciales que una instancia necesita de afuera, para los dos caminos de [INSTALL.md](../INSTALL.md):
 
-- **Con el CLI** (camino B): `sdlc server init` las guía y cada una se puede saltear y completar después con `npx @nigav/sdlc server credentials google|drive|github --name {instancia}`.
+- **Con el CLI** (camino B): `sdlc server init` las guía y cada una se puede saltear y completar después con `npx @nigav/sdlc server credentials google|drive|github|jira --name {instancia}`.
 - **Desde el repo** (camino C): se cargan a mano en `infra/.env.local` y se recrea el server.
 
 Cada credencial tiene abajo un bloque por camino. Lo que se hace en la consola de Google o en GitHub es igual en los dos.
@@ -30,6 +30,7 @@ Los nombres coinciden en todos los documentos: las integraciones guardan un `sec
 | Backlog | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
 | Pull requests | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
 | Documentos | `google-drive` | `aws-sm://gdrive-user` | `SECRET_GDRIVE_USER` |
+| Backlog (Jira) | `jira` | `aws-sm://jira-prj` | `SECRET_JIRA_PRJ` |
 
 ## 1. Login de las personas (Google OIDC)
 
@@ -137,9 +138,42 @@ Es para que el backlog se cree como issues y para firmar QA y reviews en los PR.
 
 **Desde el repo.** `SECRET_GITHUB_TOKEN=...` en `infra/.env.local` y recrear el server. Para renovar, reemplazar el valor y recrear.
 
+## 4. Jira (sólo lectura)
+
+Es para que un workspace lea tickets existentes de Jira Cloud (el ancla de una historia de usuario, sus subtareas o links y sus Components). **La integración sólo lee**: no mueve estados ni crea tickets. Comentar en el ticket (`qa_comment`) es opcional.
+
+1. Crear en Jira un **usuario de servicio** (por ejemplo `sdlc-bot@empresa.com`), que no dependa de una persona. Una instancia por cliente, un usuario por cliente.
+2. Darle acceso al proyecto con lo mínimo: el permiso **Browse projects**. Sólo si vas a usar `qa_comment`, sumar **Add comments**. No hace falta ningún permiso de escritura más (crear, editar o transicionar tickets).
+3. Con ese usuario, entrar a [id.atlassian.com/manage-profile/security/api-tokens](https://id.atlassian.com/manage-profile/security/api-tokens) y crear un **API token** (con vencimiento). Copiarlo: Atlassian lo muestra una sola vez.
+4. Anotar el vencimiento en un calendario: cuando vence, la lectura de tickets deja de andar. Renovarlo antes, con un token nuevo del mismo usuario.
+5. En el panel, crear la integración del workspace: `task_system` de tipo `jira` con `secret_ref: aws-sm://jira-prj` y los `settings` de la tabla de abajo (el ejemplo completo está en [infra/integrations.example.json](../infra/integrations.example.json)).
+
+**Con el CLI** (camino B):
+
+```
+npx @nigav/sdlc server credentials jira --name {instancia}
+```
+
+Pide el sitio, la clave del proyecto, el email, el workspace y el API token (sin eco). Antes de guardar valida el token (`GET /rest/api/3/myself`), que el proyecto se vea y los permisos del usuario. Si tiene permisos de escritura que la integración no usa, avisa (no bloquea) y recomienda un usuario con sólo *Browse projects*. Si Jira responde 401, no guarda nada. Escribe `SECRET_JIRA_{WORKSPACE}` con `email:token` y muestra el `secret_ref` a usar. Sin preguntas: `--site`, `--project`, `--email`, `--workspace` y el token por `--token-stdin`.
+
+**Desde el repo** (camino C): `SECRET_JIRA_PRJ='sdlc-bot@empresa.com:ATATT…'` en `infra/.env.local` (una línea, entre comillas simples) y recrear el server. Para renovar, reemplazar el token y recrear.
+
+### Settings de Jira
+
+| Campo | Qué es | Default |
+|---|---|---|
+| `site` | El host de Jira Cloud, sin esquema ni path (`empresa.atlassian.net`) | obligatorio |
+| `project_key` | La clave del proyecto, en mayúsculas (`PRJ`) | obligatorio |
+| `component_map` | Cada Component de Jira → `{ repo, base_branch }` (y opcional `kind`). Obligatorio con origen `ticket` | — |
+| `capabilities` | `["read"]` o `["read", "comment"]` | `["read"]` |
+| `children` | `subtasks` (leer subtareas) y `link_types` (tipos de link que cuentan como trabajo) | `true`, `["Relates", "Blocks"]` |
+| `blocked_by_link` | Tipo y etiqueta del link de bloqueo | `Blocks`, `is blocked by` |
+| `spec` | Encabezados que delimitan el alcance (`scope_headings`) y los criterios (`criteria_headings`), y el marcador de puntos abiertos (`pending_marker`) | encabezados y marcador por defecto |
+| `qa_comment` | Deja el resultado del QA como comentario del ticket; exige `comment` en `capabilities` | `false` |
+
 ## Cómo se resuelven los `secret_ref`
 
-Con `SECRETS_BACKEND=env`, el que usan los dos caminos, el server lee `aws-sm://{nombre}` de la variable `SECRET_{NOMBRE}` del `.env`: mayúsculas, y cualquier otro carácter se convierte en `_`. Por ejemplo, `aws-sm://gdrive-user` se lee de `SECRET_GDRIVE_USER` y `aws-sm://github-token` de `SECRET_GITHUB_TOKEN`. Los valores nunca pasan por la base de datos.
+Con `SECRETS_BACKEND=env`, el que usan los dos caminos, el server lee `aws-sm://{nombre}` de la variable `SECRET_{NOMBRE}` del `.env`: mayúsculas, y cualquier otro carácter se convierte en `_`. Por ejemplo, `aws-sm://gdrive-user` se lee de `SECRET_GDRIVE_USER` y `aws-sm://github-token` de `SECRET_GITHUB_TOKEN` y `aws-sm://jira-prj` de `SECRET_JIRA_PRJ`. Los valores nunca pasan por la base de datos.
 
 Si una integración falla con `Env var SECRET_… not set`, falta la variable en el `.env` o no se recreó el server después de agregarla.
 
@@ -152,6 +186,7 @@ Con `SECRETS_BACKEND=aws` (el deploy en AWS) los `secret_ref` se leen de Secrets
 | Google (login) | nuevo secret en la consola y después `sdlc server credentials google` (CLI) o editar `GOOGLE_CLIENT_SECRET` y recrear (repo) | borrar el client en la consola |
 | Drive | `sdlc server credentials drive` (genera un refresh token nuevo) o repetir el script y reemplazar `SECRET_GDRIVE_USER` | [myaccount.google.com/permissions](https://myaccount.google.com/permissions) → quitar el acceso de la app |
 | GitHub | token nuevo y después `sdlc server credentials github` o reemplazar `SECRET_GITHUB_TOKEN` | borrar el token en GitHub |
+| Jira | API token nuevo del usuario de servicio y después `sdlc server credentials jira` o reemplazar `SECRET_JIRA_{WORKSPACE}` | revocar el token en [id.atlassian.com](https://id.atlassian.com/manage-profile/security/api-tokens) o quitarle el acceso al proyecto al usuario |
 | `OAUTH_SIGNING_SECRET` / `ADMIN_SESSION_SECRET` | editar el `.env` y recrear el server | — |
 
 Rotar `OAUTH_SIGNING_SECRET` o `ADMIN_SESSION_SECRET` invalida todos los tokens MCP y todas las sesiones: las personas tienen que volver a hacer `sdlc login`.
@@ -168,5 +203,7 @@ En el chequeo `configuración`:
 
 - **Sin login:** es una falla.
 - **Sin doc store o sin PRs:** son advertencias, porque se configuran en el panel por workspace.
+
+Con Jira configurado, `sdlc server doctor` revisa por workspace que el `secret_ref` tenga su variable en el `.env`, que Jira responda y el token vea el proyecto, y avisa si el token tiene permisos de escritura de más. `sdlc server integrations check {workspace}` prueba cada adapter (Jira lee el proyecto, cada repo de `component_map` existe y cada destino de documentos publica y borra un archivo de prueba).
 
 Desde el repo no hay `doctor` de servidor: mirar `curl -s {PUBLIC_URL}/health`, el log `effective config resolved` (`dc logs server`) y entrar al panel con un email de `ADMIN_EMAILS`.
