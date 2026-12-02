@@ -134,7 +134,7 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
 
 - Con `https://` suma Caddy y saca el certificado solo (Let's Encrypt): el DNS del dominio
   tiene que apuntar al servidor y los puertos 80 y 443 estar abiertos al mundo.
-- Cada credencial se puede cargar después con `sdlc server credentials google|drive|github`.
+- Cada credencial se puede cargar después con `sdlc server credentials google|drive|github|jira`. Jira (sólo lectura) valida el token contra el sitio antes de guardar `SECRET_JIRA_{WORKSPACE}` y muestra el `secret_ref` a usar (por ejemplo `aws-sm://jira-prj`); sin preguntas: `--site`, `--project`, `--email`, `--workspace` y `--token-stdin`.
 - La operación se hace con `sdlc server upgrade`, `sdlc server rollback` y
   `sdlc server doctor`.
 - Por defecto, los admins van en `ADMIN_EMAILS` (`--admin`, separados por coma) y los

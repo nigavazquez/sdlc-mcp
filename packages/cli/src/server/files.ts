@@ -135,13 +135,18 @@ export function maskSecret(value: string): string {
   return `…${value.slice(-4)}`;
 }
 
+/** Las fijas de `SECRET_KEYS` y las `SECRET_JIRA_{WORKSPACE}`, una por workspace. */
+export function isSecretKey(key: string): boolean {
+  return (SECRET_KEYS as readonly string[]).includes(key) || /^SECRET_JIRA_[A-Z0-9_]+$/.test(key);
+}
+
 /** El `.env` con los secretos tapados: es lo único del `.env` que se muestra en pantalla. */
 export function maskEnv(env: string): string {
   return env
     .split('\n')
     .map((line) => {
       const m = /^([A-Z0-9_]+)=(.*)$/.exec(line);
-      if (!m || !(SECRET_KEYS as readonly string[]).includes(m[1]!)) return line;
+      if (!m || !(isSecretKey(m[1]!))) return line;
       const raw = m[2]!.replace(/^'(.*)'$/, '$1');
       return `${m[1]}=${maskSecret(raw)}`;
     })
