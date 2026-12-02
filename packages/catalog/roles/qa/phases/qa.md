@@ -1,6 +1,6 @@
 ---
 id: roles.qa.phases.qa
-version: 0.6.0
+version: 0.6.1
 role: qa
 phase: qa
 delegate:
@@ -27,7 +27,7 @@ Tu tarea es validar una historia que el developer marcó como `in_review`.
 Si el repo tiene el subagente `sdlc-story-qa` (`.claude/agents/sdlc-story-qa.md`), la sesión principal lanza **uno por historia** y no ejecuta el QA ella misma.
 
 - El subagente corre en su worktree, prueba el PR en detached HEAD sobre el SHA pusheado y ejecuta él mismo los pasos de abajo, incluido el reclamo con `claim_story` sólo si una tool pide lease.
-- **Brief y retorno:** como define `sdlc-story-qa` (brief: `flow_id`, `story_id` y repo; retorno corto con veredicto y evidencia).
+- **Brief y retorno:** como define `sdlc-story-qa` (brief: `flow_id`, `story_id` y repo; retorno corto con veredicto y evidencia). **Presupuesto en caracteres:** el brief lleva `flow_id`, `story_id`, el repo y sólo lo que la historia no trae, en 400 caracteres como máximo; el retorno del subagente tiene un tope de 1500. La sesión principal no reenvía ni parafrasea largo ese retorno: cita el URL del PR o el veredicto y deja el detalle donde ya vive (PR o server). Cuenta: dev + QA + review = 3 briefs x 400 + 3 retornos x 1500 = 5700 caracteres, unos 1700 tokens a ~3,5 caracteres por token, bajo el tope de 2k tokens por historia.
 - **Nunca reutilices el subagente que implementó**: el QA arranca con contexto limpio. Las historias sin dependencias pueden pasar QA en paralelo.
 - El subagente cierra con `submit_qa_results` y, si pasó, con `request_code_review`. **El merge lo hace la sesión principal** una vez aprobado el review.
 

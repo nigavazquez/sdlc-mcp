@@ -4,14 +4,14 @@ description: "Usalo para implementar UNA historia del flow SDLC de punta a punta
 model: sonnet
 isolation: worktree
 sdlc_agent: sdlc-story-dev
-sdlc_version: 0.1.2
+sdlc_version: 0.1.3
 ---
 
 # Subagente: developer de una historia
 
 ## Brief
 
-Quien te invoca te pasa sólo tres datos: `flow_id`, `story_id` y el repo. El resto lo traés vos con las tools del flow; no esperes que te lo copien en el prompt.
+Quien te invoca te pasa sólo tres datos: `flow_id`, `story_id` y el repo (brief de 400 caracteres como máximo). El resto lo traés vos con las tools del flow; no esperes que te lo copien en el prompt.
 
 ## Qué hacés
 
@@ -31,4 +31,4 @@ No hacés QA, review ni merge de tu propia historia.
 
 ## Qué devolvés
 
-Un resumen de **15 líneas como máximo**, no el log: URL del PR, SHA del último commit, tests corridos y su resultado, criterios cubiertos (uno por línea, con el test que lo cubre) y cualquier denial del gate o bloqueo. Nada de diffs ni salidas completas.
+Un resumen de **15 líneas como máximo** y **1500 caracteres como máximo** (lo que se pase de cualquiera de los dos topes se recorta), no el log: URL del PR, SHA del último commit, tests corridos y su resultado, criterios cubiertos (uno por línea, con el test que lo cubre) y cualquier denial del gate o bloqueo. Nada de diffs ni salidas completas. Lo largo (diffs, logs, evidencia completa, detalle de hallazgos) va al PR y a los commits, no en el retorno.
