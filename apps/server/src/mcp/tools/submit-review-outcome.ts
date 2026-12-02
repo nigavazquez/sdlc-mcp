@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasCapability } from '@sdlc/adapters-contracts';
 import type { PrDetails, PullRequestRef, TenantCtx } from '@sdlc/adapters-contracts';
 import type { PrProviderKind } from '@sdlc/adapters-contracts';
 import type { Flow, Story } from '@sdlc/core';
@@ -574,7 +575,19 @@ export function makeSubmitReviewOutcomeTool(
         }
         try {
           const taskSystem = await deps.taskSystemProvider.resolve(ctx, flow);
-          await taskSystem.annotate(story.external_id, annotation, ctx);
+          // Sin `comment` la marca queda sólo en el PR.
+          if (hasCapability(taskSystem, 'comment')) {
+            await taskSystem.annotate(story.external_id, annotation, ctx);
+          } else {
+            signoff.logger?.info({
+              evt: 'signoff.annotate_skipped',
+              tool: 'submit_review_outcome',
+              capability: 'comment',
+              workspace_id: flow.project,
+              story_id: story.story_id,
+              external_id: story.external_id,
+            });
+          }
         } catch (err) {
           return annotateFailed('issue', err);
         }

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { StoryStatus } from '@sdlc/core';
@@ -16,7 +17,7 @@ export const ReportProgressInput = z.object({
 });
 export type ReportProgressInput = z.infer<typeof ReportProgressInput>;
 
-export function makeReportProgressTool(store: FlowStore, taskSystemProvider: TaskSystemProvider) {
+export function makeReportProgressTool(store: FlowStore, taskSystemProvider: TaskSystemProvider, logger?: CapabilityLogger) {
   return {
     name: 'report_progress',
     description:
@@ -69,7 +70,7 @@ export function makeReportProgressTool(store: FlowStore, taskSystemProvider: Tas
 
       const adoStatus = target === 'in_review' ? 'Resolved' : 'Active';
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      await taskSystem.transition(story.external_id, adoStatus, ctx);
+      await transitionIfSupported(taskSystem, story.external_id, adoStatus, ctx, 'report_progress', flow, logger);
 
       const updated = await store.updateStory(story.story_id, {
         status: target,

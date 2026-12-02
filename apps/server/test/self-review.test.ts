@@ -4,6 +4,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { Catalog } from '@sdlc/catalog';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { InMemoryTaskSystemAdapter } from '../src/adapters/in-memory-task-system.js';
+import { restrictCapabilities } from '../src/adapters/capabilities.js';
 import { ConfigBackedTaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
 import {
@@ -93,13 +94,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-async function makeRegistry(opts: { selfSignoff?: boolean; noOp?: boolean } = {}) {
+async function makeRegistry(
+  opts: { selfSignoff?: boolean; noOp?: boolean; withoutComment?: boolean } = {},
+) {
   const catalog = await Catalog.load(resolve(__dirname, '../../../packages/catalog'));
   const store = new InMemoryFlowStore();
   const taskSystem = new InMemoryTaskSystemAdapter();
   const taskSystemProvider = new ConfigBackedTaskSystemProvider({
     configStore: new InMemoryIntegrationConfigStore(),
-    inMemory: taskSystem,
+    inMemory: opts.withoutComment
+      ? restrictCapabilities(taskSystem, ['read', 'create', 'transition'])
+      : taskSystem,
   });
   const configStore = new InMemoryIntegrationConfigStore();
   if (!opts.noOp) {
@@ -438,6 +443,32 @@ describe('submit_review_outcome — review propio', () => {
         evt: 'signoff.annotate_failed',
         tool: 'submit_review_outcome',
         target: 'pr',
+      }),
+    );
+  });
+
+  it('adapter sin capacidad comment: la marca queda en el PR, no en el issue, y se registra signoff.annotate_skipped', async () => {
+    const { store, taskSystem, registry, logs } = await makeRegistry({ withoutComment: true });
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+
+    const out = (await registry
+      .get('submit_review_outcome')!
+      .handler({ story_id: story.story_id, outcome: 'approved', review: reviewOk() }, alice())) as Out;
+
+    expect(out.ok).toBe(true);
+    expect(out.data?.story.status).toBe('merged');
+    expect(
+      calls().find((c) => c.method === 'POST' && c.url.endsWith('/issues/99/labels'))?.body,
+    ).toEqual({ labels: [LABEL] });
+    const issue = taskSystem.annotationsOf(story.external_id);
+    expect(issue.labels).toEqual([]);
+    expect(issue.comments).toEqual([]);
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        evt: 'signoff.annotate_skipped',
+        tool: 'submit_review_outcome',
+        capability: 'comment',
+        external_id: story.external_id,
       }),
     );
   });

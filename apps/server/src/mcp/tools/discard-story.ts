@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { FlowStore } from '../../state/index.js';
@@ -33,7 +34,7 @@ export type DiscardStoryInput = z.infer<typeof DiscardStoryInput>;
  * No toca el PR ni firma nada: mueve el work item externo a Removed y deja el
  * `story.discarded` con el motivo en el log, que es lo que después se audita.
  */
-export function makeDiscardStoryTool(store: FlowStore, taskSystemProvider: TaskSystemProvider) {
+export function makeDiscardStoryTool(store: FlowStore, taskSystemProvider: TaskSystemProvider, logger?: CapabilityLogger) {
   return {
     name: 'discard_story',
     description:
@@ -97,7 +98,7 @@ export function makeDiscardStoryTool(store: FlowStore, taskSystemProvider: TaskS
       }
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      await taskSystem.transition(story.external_id, 'Removed', ctx);
+      await transitionIfSupported(taskSystem, story.external_id, 'Removed', ctx, 'discard_story', flow, logger);
 
       const updated = await store.updateStory(story.story_id, { status: 'discarded' });
       await store.appendEvent({
