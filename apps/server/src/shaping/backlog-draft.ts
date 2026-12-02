@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { DEFAULT_LABELS, label, type Labels } from '../config/labels.js';
+import { cap, DEFAULT_LABELS, label, type Labels } from '../config/labels.js';
 import type { EpicInput, Flow, StoryInput } from '@sdlc/core';
 
 /**
@@ -65,7 +65,6 @@ export function renderBacklogMarkdown(
   sha256: string,
   labels: Labels = DEFAULT_LABELS,
 ): string {
-  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   const flowName = cap(label(labels, 'flow'));
   const storiesName = cap(label(labels, 'story', 2));
   const lines: string[] = [

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { api, ApiError, type FlowDetail as FlowDetailData, type Labels } from '../api';
+import { api, ApiError, cap, type FlowDetail as FlowDetailData, type Labels } from '../api';
 
 /** pr_url es input de tenants (report_progress); solo se linkea si es http(s). */
 function safeHttpUrl(url: string | null): string | null {
@@ -42,7 +42,7 @@ export function FlowDetail({ labels }: { labels: Labels }) {
       </div>
 
       <div className="card">
-        <h2>{labels.story.plural.charAt(0).toUpperCase() + labels.story.plural.slice(1)}</h2>
+        <h2>{cap(labels.story.plural)}</h2>
         <table className="table">
           <thead>
             <tr>

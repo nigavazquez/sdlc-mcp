@@ -93,13 +93,14 @@ describe('página de aprobación', () => {
   it('usa el nombre configurado del flow', async () => {
     const body = await page(CUSTOM);
     expect(body).toContain('Historia <b>mi-flow</b>');
-    expect(body).toContain('slug del historia');
+    expect(body).toContain('escribí el slug (<code>');
+    expect(body).not.toContain('slug del');
   });
 
   it('sin config dice Flow', async () => {
     const body = await page();
     expect(body).toContain('Flow <b>mi-flow</b>');
-    expect(body).toContain('slug del flow');
+    expect(body).toContain('escribí el slug (<code>');
   });
 });
 

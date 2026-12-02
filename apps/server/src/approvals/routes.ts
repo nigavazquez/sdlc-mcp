@@ -17,7 +17,7 @@ import { advanceFlowIfStatus } from '../mcp/tools/abort-flow.js';
 import type { RoleId } from '@sdlc/core';
 import type { DocStoreProvider } from '../adapters/doc-store-provider.js';
 import { updateDocStatus } from './doc-status.js';
-import { DEFAULT_LABELS, label, type Labels } from '../config/labels.js';
+import { cap, DEFAULT_LABELS, label, type Labels } from '../config/labels.js';
 import { otelApprovalMetrics, type ApprovalMetrics } from './metrics.js';
 
 /**
@@ -112,7 +112,7 @@ interface Checked {
 export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoutesDeps): void {
   const now = deps.now ?? (() => new Date());
   const flowName = label(deps.labels ?? DEFAULT_LABELS, 'flow');
-  const flowNameCap = flowName.charAt(0).toUpperCase() + flowName.slice(1);
+  const flowNameCap = cap(flowName);
 
   if (!app.hasContentTypeParser('application/x-www-form-urlencoded')) {
     app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => {
@@ -153,7 +153,7 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
 
     const flow = await deps.flowStore.getFlow(ar.flow_id);
     if (!flow || flow.tenant_id !== ar.tenant_id || flow.status === 'aborted') {
-      send(reply, 410, `El ${esc(flowName)} ya no está activo`, `<p>El ${esc(flowName)} de este link no existe o fue abandonado.</p>`);
+      send(reply, 410, 'Link no disponible', '<p>Este link ya no sirve: lo que aprobaba no existe o fue abandonado. Pedí uno nuevo.</p>');
       return null;
     }
     const current = approvalRefsOf(flow)[ar.artifact];
@@ -212,7 +212,7 @@ Versión <code>${esc(c.req.sha256.slice(0, 12))}</code>, pedida por ${esc(c.req.
 Aprobás como <b>${esc(c.email)}</b> (rol ${esc(OWNER_ROLE[c.req.artifact])})${c.selfSigned ? ', con <b>firma propia</b>' : ''}.</p>
 <form method="post" action="/approve/${esc(token)}">
 <input type="hidden" name="csrf" value="${esc(csrf)}">
-<label>Para confirmar, escribí el slug del ${esc(flowName)} (<code>${esc(c.flow.slug)}</code>):<br>
+<label>Para confirmar, escribí el slug (<code>${esc(c.flow.slug)}</code>):<br>
 <input name="slug" autocomplete="off" required style="width:100%;padding:6px;margin:8px 0"></label>
 <button type="submit" style="padding:8px 16px">Aprobar</button>
 </form>`,

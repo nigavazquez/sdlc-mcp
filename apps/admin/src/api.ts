@@ -74,6 +74,11 @@ export interface Labels {
   story: LabelPair;
 }
 
+/** Primera letra en mayúscula (para títulos y encabezados). */
+export function cap(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 export const DEFAULT_LABELS: Labels = {
   workspace: { singular: 'workspace', plural: 'workspaces' },
   group: { singular: 'group', plural: 'groups' },

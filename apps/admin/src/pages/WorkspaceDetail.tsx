@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api, ApiError, ROLE_IDS, type FlowSummary, type IntegrationRow, type MemberRecord, type Labels } from '../api';
-import { selfSignoffOf, toggleSelfSignoff } from '../self-signoff';
+import { api, ApiError, cap, ROLE_IDS, type FlowSummary, type IntegrationRow, type MemberRecord, type Labels } from '../api';
+import { selfSignoffOf, selfSignoffCopy, toggleSelfSignoff } from '../self-signoff';
 
 type Tab = 'integration' | 'members' | 'flows';
-
-function cap(s: string) {
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
 
 export function WorkspaceDetail({ labels }: { labels: Labels }) {
   const { id } = useParams<{ id: string }>();
@@ -18,7 +14,7 @@ export function WorkspaceDetail({ labels }: { labels: Labels }) {
       <h1>
         {cap(labels.workspace.singular)} <code>{id}</code>
       </h1>
-      <SelfSignoffCard workspaceId={id} wsLabel={labels.workspace.singular} wsPlural={labels.workspace.plural} />
+      <SelfSignoffCard workspaceId={id} wsLabel={labels.workspace.singular} wsPlural={labels.workspace.plural} storyLabel={labels.story.singular} />
       <div className="tabs">
         <button className={tab === 'integration' ? 'active' : ''} onClick={() => setTab('integration')}>
           Integración
@@ -41,10 +37,12 @@ function SelfSignoffCard({
   workspaceId,
   wsLabel,
   wsPlural,
+  storyLabel,
 }: {
   workspaceId: string;
   wsLabel: string;
   wsPlural: string;
+  storyLabel: string;
 }) {
   const [value, setValue] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
@@ -80,7 +78,7 @@ function SelfSignoffCard({
           disabled={value === null || saving}
           onChange={(e) => change(e.target.checked)}
         />{' '}
-        Quien implementa una historia puede firmar su propio QA y review
+        {selfSignoffCopy(storyLabel).checkbox}
       </label>
       <p className="muted">
         Apagalo en los {wsPlural} con equipo: ahí el QA y el review los tiene que firmar otra persona.

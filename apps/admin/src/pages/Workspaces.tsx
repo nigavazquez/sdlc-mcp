@@ -1,11 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { api, ApiError, type WorkspaceSummary, type Labels } from '../api';
+import { api, ApiError, cap, type WorkspaceSummary, type Labels } from '../api';
 import { selfSignoffOf } from '../self-signoff';
-
-function cap(s: string) {
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
 
 export function Workspaces({ labels }: { labels: Labels }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
