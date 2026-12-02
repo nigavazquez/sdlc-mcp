@@ -4,27 +4,74 @@
       "tenant_id": "default",
       "projects": [
         {
-          "project": "workspace-1",
+          "project": "platform",
           "task_system": {
-            "kind": "azure-devops",
-            "secret_ref": "aws-sm://sdlc/ado-pat#token",
-            "settings": { "org": "your-org", "project": "Workspace 1 Board" }
-          }
+            "kind": "github",
+            "secret_ref": "aws-sm://github-token",
+            "settings": { "owner": "org", "repo": "platform" }
+          },
+          "doc_store": {
+            "kind": "google-drive",
+            "secret_ref": "aws-sm://gdrive-user",
+            "settings": { "rootFolderId": "root" }
+          },
+          "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-token", "settings": {} }
         },
         {
-          "project": "workspace-2",
+          "project": "platform-docs",
           "task_system": {
-            "kind": "azure-devops",
-            "secret_ref": "aws-sm://sdlc/ado-pat#token",
-            "settings": { "org": "your-org", "project": "Workspace 2 Board" }
-          }
+            "kind": "github",
+            "secret_ref": "aws-sm://github-token",
+            "settings": { "owner": "org", "repo": "platform" }
+          },
+          "doc_store": [
+            {
+              "kind": "google-drive",
+              "secret_ref": "aws-sm://gdrive-user",
+              "settings": { "rootFolderId": "root" }
+            },
+            {
+              "kind": "github-repo",
+              "secret_ref": "aws-sm://github-token",
+              "settings": { "owner": "org", "repo": "platform", "basePath": "docs/sdlc" }
+            }
+          ],
+          "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-token", "settings": {} },
+          "process": { "functional_qa": "optional" }
         },
         {
-          "project": "workspace-3",
+          "project": "prj",
           "task_system": {
-            "kind": "azure-devops",
-            "secret_ref": "aws-sm://sdlc/ado-pat#token",
-            "settings": { "org": "your-org", "project": "Workspace 3 Board" }
+            "kind": "jira",
+            "secret_ref": "aws-sm://jira-prj",
+            "settings": {
+              "site": "empresa.atlassian.net",
+              "project_key": "PRJ",
+              "capabilities": ["read"],
+              "children": { "subtasks": true, "link_types": ["Relates", "Blocks"] },
+              "component_map": {
+                "Backoffice": { "repo": "https://github.com/org/backoffice", "base_branch": "release" },
+                "App": { "repo": "https://github.com/org/app", "base_branch": "master" }
+              },
+              "spec": {
+                "scope_headings": ["En 30 segundos", "Alcance"],
+                "criteria_headings": ["Criterios de aceptación"],
+                "pending_marker": "PROPUESTO"
+              },
+              "qa_comment": false
+            }
+          },
+          "doc_store": {
+            "kind": "google-drive",
+            "secret_ref": "aws-sm://gdrive-prj",
+            "settings": { "sharedDriveId": "0AAbc" }
+          },
+          "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-prj", "settings": {} },
+          "process": {
+            "flow_origins": ["ticket", "standard"],
+            "default_origin": "ticket",
+            "creation": { "default": "external", "allow_override": false },
+            "functional_qa": "required"
           }
         }
       ]
