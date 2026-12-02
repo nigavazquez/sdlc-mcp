@@ -10,6 +10,8 @@ import type {
   TaskSystemKind,
   TenantCtx,
 } from '@sdlc/adapters-contracts';
+import { ALL_TASK_SYSTEM_CAPABILITIES } from '@sdlc/adapters-contracts';
+import type { TaskSystemCapability } from '@sdlc/adapters-contracts';
 import { annotateGitHubIssue } from './github-annotation.js';
 
 // ---------------------------------------------------------------------------
@@ -132,6 +134,7 @@ interface GitHubIssueResponse {
 
 export class GitHubIssuesTaskSystemAdapter implements TaskSystemAdapter {
   readonly kind: TaskSystemKind = 'github';
+  readonly capabilities: readonly TaskSystemCapability[] = ALL_TASK_SYSTEM_CAPABILITIES;
 
   private readonly token: string;
   private readonly owner: string;
@@ -208,6 +211,10 @@ export class GitHubIssuesTaskSystemAdapter implements TaskSystemAdapter {
       method: 'POST',
       body: { sub_issue_id: child.id },
     });
+  }
+
+  async getItems(ids: string[], ctx: TenantCtx): Promise<TaskItem[]> {
+    return Promise.all(ids.map((id) => this.getItem(id, ctx)));
   }
 
   async getItem(id: string, _ctx: TenantCtx): Promise<TaskItem> {

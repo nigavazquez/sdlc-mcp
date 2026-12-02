@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { hasCapability } from '@sdlc/adapters-contracts';
+import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TaskSystemAdapter, TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow, RoleId, Story } from '@sdlc/core';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
@@ -511,7 +513,7 @@ export function makeSubmitQaResultsTool(
       }
 
       const adoStatus = input.verdict === 'passed' ? 'Closed' : 'Active';
-      await taskSystem.transition(story.external_id, adoStatus, ctx);
+      await transitionIfSupported(taskSystem, story.external_id, adoStatus, ctx, 'submit_qa_results', signoff.logger);
 
       const updated = await store.updateStory(story.story_id, {
         status: input.verdict === 'passed' ? 'qa_passed' : 'blocked',
@@ -599,7 +601,19 @@ async function annotateSelfQa(
   });
 
   try {
-    await taskSystem.annotate(story.external_id, annotation, ctx);
+    // Sin `comment` la marca queda sólo en el PR: el issue no tiene dónde llevar el comentario.
+    if (hasCapability(taskSystem, 'comment')) {
+      await taskSystem.annotate(story.external_id, annotation, ctx);
+    } else {
+      signoff.logger?.info({
+        evt: 'signoff.annotate_skipped',
+        tool: 'submit_qa_results',
+        capability: 'comment',
+        workspace_id: flow.project,
+        story_id: story.story_id,
+        external_id: story.external_id,
+      });
+    }
     await prAdapter.annotate(prAdapter.parsePrUrl(story.pr_url), annotation, ctx);
   } catch (err) {
     return {

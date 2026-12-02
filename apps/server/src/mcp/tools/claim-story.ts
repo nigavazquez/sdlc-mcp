@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { Catalog } from '@sdlc/catalog';
@@ -32,6 +33,7 @@ export function makeClaimStoryTool(
   taskSystemProvider: TaskSystemProvider,
   catalog: Catalog,
   gate?: ClaimStoryGate,
+  logger?: CapabilityLogger,
 ) {
   return {
     name: 'claim_story',
@@ -142,7 +144,7 @@ export function makeClaimStoryTool(
       }
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      await taskSystem.transition(story.external_id, 'Active', ctx);
+      await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'claim_story', logger);
       const updated = await store.updateStory(story.story_id, {
         status: 'claimed',
         assignee: input.developer_id,

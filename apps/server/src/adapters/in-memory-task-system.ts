@@ -10,6 +10,8 @@ import type {
   TaskSystemKind,
   TenantCtx,
 } from '@sdlc/adapters-contracts';
+import { ALL_TASK_SYSTEM_CAPABILITIES } from '@sdlc/adapters-contracts';
+import type { TaskSystemCapability } from '@sdlc/adapters-contracts';
 import { InMemoryAnnotationLog, type RecordedAnnotations } from './in-memory-annotations.js';
 
 const ORG = 'sdlc-demo';
@@ -21,6 +23,7 @@ const ORG = 'sdlc-demo';
  */
 export class InMemoryTaskSystemAdapter implements TaskSystemAdapter {
   readonly kind: TaskSystemKind = 'azure-devops';
+  readonly capabilities: readonly TaskSystemCapability[] = ALL_TASK_SYSTEM_CAPABILITIES;
   private readonly items = new Map<string, TaskItem>();
   private counter = 0;
   private readonly annotations = new InMemoryAnnotationLog();
@@ -80,6 +83,10 @@ export class InMemoryTaskSystemAdapter implements TaskSystemAdapter {
     const child = this.items.get(childId);
     if (!child) throw new Error(`Unknown work item: ${childId}`);
     child.parent_id = parentId;
+  }
+
+  async getItems(ids: string[], ctx: TenantCtx): Promise<TaskItem[]> {
+    return Promise.all(ids.map((id) => this.getItem(id, ctx)));
   }
 
   async getItem(id: string, _ctx: TenantCtx): Promise<TaskItem> {
