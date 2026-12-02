@@ -1,7 +1,11 @@
+import type { ProcessValue } from './process';
+
 export class ApiError extends Error {
   constructor(
     message: string,
     public readonly status: number,
+    /** Errores por campo (`issues` del server), sin normalizar. */
+    public readonly issues?: unknown,
   ) {
     super(message);
   }
@@ -35,7 +39,13 @@ export interface IntegrationRef {
 export interface IntegrationRow {
   tenant_id: string;
   project: string;
-  config: { task_system?: IntegrationRef; doc_store?: IntegrationRef; pr_provider?: IntegrationRef };
+  config: {
+    task_system?: IntegrationRef;
+    /** Un destino (objeto) o varios (lista, el principal primero). */
+    doc_store?: IntegrationRef | IntegrationRef[];
+    pr_provider?: IntegrationRef;
+    process?: Partial<ProcessValue>;
+  };
 }
 
 export interface FlowSummary {
@@ -96,8 +106,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     window.location.hash = '#/login';
     throw new ApiError('not authenticated', 401);
   }
-  const body = (await res.json().catch(() => ({}))) as { error?: string };
-  if (!res.ok) throw new ApiError(body.error ?? res.statusText, res.status);
+  const body = (await res.json().catch(() => ({}))) as { error?: string; issues?: unknown };
+  if (!res.ok) throw new ApiError(body.error ?? res.statusText, res.status, body.issues);
   return body as T;
 }
 

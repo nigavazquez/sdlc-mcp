@@ -1,0 +1,227 @@
+/**
+ * Sección "Proceso" y destinos de documentos de la pestaña Integración (RFC
+ * jira-y-flujo-configurable, historia #263). Son las funciones que arman lo que el panel
+ * muestra y lo que guarda. La validación de las reglas NO está acá: la hace el server con
+ * `validateIntegrationConfig` al guardar y el panel sólo muestra sus errores junto al campo.
+ */
+
+export type FlowOrigin = 'standard' | 'ticket';
+export type FunctionalQa = 'off' | 'optional' | 'required';
+export type CreationDefault = 'managed' | 'external';
+
+export const FLOW_ORIGINS: readonly FlowOrigin[] = ['standard', 'ticket'];
+export const FUNCTIONAL_QA_VALUES: readonly FunctionalQa[] = ['off', 'optional', 'required'];
+export const CREATION_VALUES: readonly CreationDefault[] = ['managed', 'external'];
+
+/** Lo que guarda la API en `process` (mismo contrato que `ProcessConfig` del server). */
+export interface ProcessValue {
+  flow_origins: FlowOrigin[];
+  default_origin: FlowOrigin;
+  creation: { default: CreationDefault; allow_override: boolean };
+  docs: { allow_override: boolean };
+  functional_qa: FunctionalQa;
+}
+
+/** Los defaults de hoy: sin `process` el workspace se comporta como siempre. */
+export function defaultProcess(): ProcessValue {
+  return {
+    flow_origins: ['standard'],
+    default_origin: 'standard',
+    creation: { default: 'managed', allow_override: false },
+    docs: { allow_override: false },
+    functional_qa: 'off',
+  };
+}
+
+/** El formulario arranca de lo guardado; lo que falte vale el default. */
+export function processFormFrom(saved: Partial<ProcessValue> | undefined | null): ProcessValue {
+  const d = defaultProcess();
+  return {
+    flow_origins: saved?.flow_origins?.length ? [...saved.flow_origins] : d.flow_origins,
+    default_origin: saved?.default_origin ?? d.default_origin,
+    creation: { ...d.creation, ...saved?.creation },
+    docs: { ...d.docs, ...saved?.docs },
+    functional_qa: saved?.functional_qa ?? d.functional_qa,
+  };
+}
+
+/** Marca o desmarca un origen. No corrige el default: si queda fuera, el server lo reporta. */
+export function toggleOrigin(form: ProcessValue, origin: FlowOrigin, on: boolean): ProcessValue {
+  const has = form.flow_origins.includes(origin);
+  if (on === has) return form;
+  const next = on
+    ? FLOW_ORIGINS.filter((o) => o === origin || form.flow_origins.includes(o))
+    : form.flow_origins.filter((o) => o !== origin);
+  return { ...form, flow_origins: next };
+}
+
+// --- destinos de documentos ---
+
+export interface DocDraft {
+  kind: string;
+  secret_ref: string;
+  /** JSON de `settings` tal como lo edita la persona. */
+  settings: string;
+}
+
+export interface DocRef {
+  kind: string;
+  secret_ref?: string;
+  settings: Record<string, unknown>;
+}
+
+export interface DocFormState {
+  drafts: DocDraft[];
+  /** Índice del destino principal dentro de `drafts`. */
+  primary: number;
+}
+
+function draftOf(ref: DocRef): DocDraft {
+  return { kind: ref.kind, secret_ref: ref.secret_ref ?? '', settings: JSON.stringify(ref.settings ?? {}, null, 2) };
+}
+
+/** `doc_store` guardado (objeto o lista, el principal primero) al estado del formulario. */
+export function docFormFrom(saved: DocRef | DocRef[] | undefined | null): DocFormState {
+  if (!saved) return { drafts: [], primary: 0 };
+  const list = Array.isArray(saved) ? saved : [saved];
+  return { drafts: list.map(draftOf), primary: 0 };
+}
+
+export function addDocDraft(state: DocFormState): DocFormState {
+  return { ...state, drafts: [...state.drafts, { kind: '', secret_ref: '', settings: '{}' }] };
+}
+
+export function removeDocDraft(state: DocFormState, index: number): DocFormState {
+  const drafts = state.drafts.filter((_, i) => i !== index);
+  let primary = state.primary;
+  if (index < primary) primary -= 1;
+  else if (index === primary) primary = 0;
+  return { drafts, primary: Math.min(primary, Math.max(drafts.length - 1, 0)) };
+}
+
+export function setPrimaryDoc(state: DocFormState, index: number): DocFormState {
+  return { ...state, primary: index };
+}
+
+export type DocBuild = { ok: true; value: DocRef | DocRef[] | undefined } | { ok: false; errors: Record<string, string> };
+
+/**
+ * Arma el `doc_store` a guardar: sin destinos, nada; con uno, el objeto de siempre; con
+ * varios, la lista con el principal primero (el resto conserva su orden). Sólo revisa lo que
+ * el server no puede ver: que `settings` sea JSON de objeto y que cada destino tenga kind.
+ * Las claves de `errors` son rutas como las del server (`doc_store[1].settings`).
+ */
+export function buildDocStore(state: DocFormState): DocBuild {
+  const errors: Record<string, string> = {};
+  const refs: DocRef[] = state.drafts.map((d, i) => {
+    const kind = d.kind.trim();
+    if (!kind) errors[`doc_store[${i}].kind`] = 'Falta el kind del destino';
+    let settings: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = d.settings.trim() ? JSON.parse(d.settings) : {};
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('no es un objeto');
+      settings = parsed as Record<string, unknown>;
+    } catch {
+      errors[`doc_store[${i}].settings`] = 'settings tiene que ser un objeto JSON válido';
+    }
+    const secret = d.secret_ref.trim();
+    return { kind, ...(secret ? { secret_ref: secret } : {}), settings };
+  });
+  if (Object.keys(errors).length > 0) return { ok: false, errors };
+  if (refs.length === 0) return { ok: true, value: undefined };
+  const primaryIdx = Math.min(state.primary, refs.length - 1);
+  const primary = refs[primaryIdx]!;
+  if (refs.length === 1) return { ok: true, value: primary };
+  return { ok: true, value: [primary, ...refs.filter((_, i) => i !== primaryIdx)] };
+}
+
+/**
+ * El server numera `doc_store[i]` según la lista guardada (principal primero); el formulario
+ * conserva el orden de carga. Reescribe las rutas del server al índice del formulario.
+ */
+export function remapDocIssues(issues: ServerIssue[], state: DocFormState): ServerIssue[] {
+  const n = state.drafts.length;
+  const primary = Math.min(state.primary, n - 1);
+  const order = n > 1 ? [primary, ...state.drafts.map((_, i) => i).filter((i) => i !== primary)] : [0];
+  const fix = (t: string) =>
+    t.replace(/^doc_store\[(\d+)\]/, (m, d: string) => (order[Number(d)] === undefined ? m : `doc_store[${order[Number(d)]}]`));
+  return issues.map((i) => ({ path: fix(i.path), message: fix(i.message) }));
+}
+
+/** La config completa a enviar: reemplaza `process` y `doc_store`, conserva lo demás. */
+export function buildIntegrationConfig(
+  current: Record<string, unknown> | undefined,
+  process: ProcessValue,
+  docStore: DocRef | DocRef[] | undefined,
+): Record<string, unknown> {
+  const { doc_store: _prev, process: _prevProcess, ...rest } = current ?? {};
+  return { ...rest, ...(docStore ? { doc_store: docStore } : {}), process };
+}
+
+// --- errores del server ---
+
+export interface ServerIssue {
+  path: string;
+  message: string;
+}
+
+/**
+ * Normaliza los `issues` del server: los de `validateIntegrationConfig` traen `path` como
+ * cadena; los de zod (cuerpo inválido) lo traen como arreglo.
+ */
+export function normalizeIssues(raw: unknown): ServerIssue[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ServerIssue[] = [];
+  for (const i of raw) {
+    if (typeof i !== 'object' || i === null) continue;
+    const { path, message } = i as { path?: unknown; message?: unknown };
+    if (typeof message !== 'string') continue;
+    const p = Array.isArray(path)
+      ? path.reduce<string>((acc, seg) => (typeof seg === 'number' ? `${acc}[${seg}]` : acc ? `${acc}.${seg}` : String(seg)), '')
+      : typeof path === 'string'
+        ? path
+        : '';
+    out.push({ path: p, message });
+  }
+  return out;
+}
+
+function under(path: string, field: string): boolean {
+  return path === field || path.startsWith(`${field}.`) || path.startsWith(`${field}[`);
+}
+
+/** Mensajes de un campo: los issues cuya ruta es la del campo o cuelga de ella. */
+export function issuesAt(issues: ServerIssue[], path: string): string[] {
+  return issues.filter((i) => under(i.path, path)).map((i) => i.message);
+}
+
+/** Issues que no caen en ningún campo mostrado: se muestran juntos, con su ruta. */
+export function unplacedIssues(issues: ServerIssue[], knownPaths: string[]): ServerIssue[] {
+  return issues.filter((i) => !knownPaths.some((p) => under(i.path, p)));
+}
+
+// --- lectura de lo guardado ---
+
+export interface DocStoreBadge {
+  kind: string;
+  secret_ref?: string;
+  primary: boolean;
+}
+
+/** Los destinos de documentos para mostrar, con el principal marcado. Objeto o lista. */
+export function docStoreBadges(saved: DocRef | DocRef[] | undefined | null): DocStoreBadge[] {
+  if (!saved) return [];
+  const list = Array.isArray(saved) ? saved : [saved];
+  return list.map((r, i) => ({ kind: r.kind, ...(r.secret_ref ? { secret_ref: r.secret_ref } : {}), primary: i === 0 }));
+}
+
+/** Textos de la sección con el nombre configurado de `flow` (no hay "flow" fijo). */
+export function processCopy(flowSingular: string, flowPlural: string) {
+  return {
+    origins: `Desde dónde arranca un ${flowSingular}`,
+    defaultOrigin: `Origen por defecto de un ${flowSingular} nuevo`,
+    creationOverride: `Permitir elegir quién crea las tareas al abrir un ${flowSingular}`,
+    docsOverride: `Permitir elegir los destinos de documentos al abrir un ${flowSingular}`,
+    hint: `Esto se aplica a los ${flowPlural} nuevos; los abiertos no cambian.`,
+  };
+}

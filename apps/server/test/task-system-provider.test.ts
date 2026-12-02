@@ -4,6 +4,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { InMemoryTaskSystemAdapter } from '../src/adapters/in-memory-task-system.js';
 import { ConfigBackedTaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { AzureDevOpsTaskSystemAdapter } from '../src/adapters/azure-devops-task-system.js';
+import { JiraTaskSystemAdapter } from '../src/adapters/jira-task-system.js';
 import { LinearTaskSystemAdapter } from '../src/adapters/linear-task-system.js';
 import { GitHubIssuesTaskSystemAdapter } from '../src/adapters/github-issues-task-system.js';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
@@ -41,12 +42,28 @@ describe('ConfigBackedTaskSystemProvider', () => {
 
   it('throws on an unknown kind', async () => {
     const configStore = new InMemoryIntegrationConfigStore();
-    configStore.seed('t1', 'proj-a', { task_system: { kind: 'jira', settings: {} } });
+    configStore.seed('t1', 'proj-a', { task_system: { kind: 'trello', settings: {} } });
     const provider = new ConfigBackedTaskSystemProvider({
       configStore,
       inMemory: new InMemoryTaskSystemAdapter(),
     });
-    await expect(provider.resolve(ctx(async () => 'x'), FLOW)).rejects.toThrow(/unknown task_system kind: jira/);
+    await expect(provider.resolve(ctx(async () => 'x'), FLOW)).rejects.toThrow(/unknown task_system kind: trello/);
+  });
+
+  it('builds the read-only Jira adapter resolving the secret on the ctx', async () => {
+    const configStore = new InMemoryIntegrationConfigStore();
+    configStore.seed('t1', 'proj-a', {
+      task_system: {
+        kind: 'jira',
+        secret_ref: 'aws-sm://jira-prj',
+        settings: { site: 'empresa.atlassian.net', project_key: 'PRJ' },
+      },
+    });
+    const provider = new ConfigBackedTaskSystemProvider({ configStore, inMemory: new InMemoryTaskSystemAdapter() });
+    const resolveSecret = async (ref: string) => (ref === 'aws-sm://jira-prj' ? 'a@b.c:tok' : '');
+    const adapter = await provider.resolve(ctx(resolveSecret), FLOW);
+    expect(adapter).toBeInstanceOf(JiraTaskSystemAdapter);
+    expect([...adapter.capabilities]).toEqual(['read']);
   });
 });
 

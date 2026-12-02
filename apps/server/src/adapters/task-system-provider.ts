@@ -4,6 +4,7 @@ import type { IntegrationConfigStore } from '../integrations/types.js';
 import type { InMemoryTaskSystemAdapter } from './in-memory-task-system.js';
 import { AzureDevOpsTaskSystemAdapter } from './azure-devops-task-system.js';
 import { LinearTaskSystemAdapter } from './linear-task-system.js';
+import { JiraSettings, JiraTaskSystemAdapter } from './jira-task-system.js';
 import {
   GitHubIssuesTaskSystemAdapter,
   type GitHubIssueState,
@@ -26,6 +27,8 @@ export interface ConfigBackedTaskSystemProviderDeps {
   configStore: IntegrationConfigStore;
   /** Shared fake used for the default `in-memory` kind (tests/dev). */
   inMemory: InMemoryTaskSystemAdapter;
+  /** Logger estilo pino para los adapters que loguean (Jira). Sin él no escriben nada. */
+  logger?: { info(obj: Record<string, unknown>, msg?: string): void };
 }
 
 export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
@@ -83,6 +86,19 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
           ...(s.statusLabelPrefix   !== undefined ? { statusLabelPrefix:   s.statusLabelPrefix   as string } : {}),
           ...(s.estimateLabelPrefix !== undefined ? { estimateLabelPrefix: s.estimateLabelPrefix as string } : {}),
           ...(s.stateMap            !== undefined ? { stateMap:            s.stateMap            as Record<string, GitHubIssueState> } : {}),
+        });
+      }
+      case 'jira': {
+        if (!cfg.secret_ref) {
+          throw new Error('jira adapter: secret_ref is required in task_system config');
+        }
+        const settings = JiraSettings.parse(cfg.settings);
+        const credential = await ctx.resolveSecret(cfg.secret_ref);
+        return new JiraTaskSystemAdapter({
+          credential,
+          settings,
+          ...(this.deps.logger ? { logger: this.deps.logger } : {}),
+          logContext: { tenant_id: ctx.tenantId, workspace_id: flow.project, flow_id: flow.flow_id },
         });
       }
       default:
