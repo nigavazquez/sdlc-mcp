@@ -19,6 +19,7 @@ export const CONFIG_PATH = '.claude/sdlc/config.json';
 /** No requieren lease (siguen sujetas a protección). RFC § Exclusiones por defecto. */
 export const DEFAULT_EXCLUDE: readonly string[] = [
   'CLAUDE.md',
+  'AGENTS.md',
   'docs/**/*.md',
   '.claude/skills/**',
   '.claude/commands/**',

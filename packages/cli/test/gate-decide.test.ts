@@ -93,6 +93,7 @@ describe('lo que pasa sin lease', () => {
   it('rutas excluidas por default y por config', () => {
     for (const p of [
       'CLAUDE.md',
+      'AGENTS.md',
       'docs/a.md',
       'docs/rfc/b.md',
       '.claude/skills/x/SKILL.md',
