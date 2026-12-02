@@ -15,6 +15,7 @@ import { selfSignoffPolicy, type SignoffLogger } from './self-signoff.js';
 import { resolveStoryComponent } from './story-component.js';
 import { selfSignoffAnnotation } from '../../signoff/self-signoff-comment.js';
 import { assertFlowNotAborted } from './abort-flow.js';
+import { publishQaComment, qaCommentEnabled, renderQaComment } from '../../signoff/qa-comment.js';
 import {
   isPlaceholderText,
   QA_ENVELOPE_TEMPLATE,
@@ -33,6 +34,10 @@ export const SubmitQaResultsInput = z.object({
   envelope: QaRunEnvelopeInput.optional(),
   verdict: QaVerdict,
   block_reason: z.string().optional(),
+  /** Ambiente donde corrió la prueba (staging, qa…). Va al comentario del ticket y al evento. */
+  environment: z.string().trim().min(1).max(200).optional(),
+  /** Módulo probado. Va al comentario del ticket y al evento. */
+  module: z.string().trim().min(1).max(200).optional(),
 });
 export type SubmitQaResultsInput = z.infer<typeof SubmitQaResultsInput>;
 
@@ -478,6 +483,8 @@ export function makeSubmitQaResultsTool(
         envelope,
         ...(input.verdict === 'blocked' ? { block_reason: input.block_reason ?? null } : {}),
         ...(selfSigned ? { self_signed: true } : {}),
+        ...(input.environment ? { environment: input.environment } : {}),
+        ...(input.module ? { module: input.module } : {}),
       };
 
       // Techo del payload que se persiste y se emite. Se rechaza, no se recorta:
@@ -533,9 +540,40 @@ export function makeSubmitQaResultsTool(
         payload: eventPayload,
       });
 
+      // Comentario en el ticket (Jira con `comment` y `qa_comment`). El QA ya quedó registrado:
+      // un fallo acá no lo deshace, deja `qa.comment.failed` y se reintenta con backoff.
+      let qaComment: 'posted' | 'retrying' | 'skipped' = 'skipped';
+      if (qaCommentEnabled(taskSystem)) {
+        const criterionOf = new Map((story.qa_plan?.cases ?? []).map((c) => [c.case_id, c.description]));
+        const annotation = renderQaComment({
+          scope: 'story',
+          key: story.story_id,
+          title: `${story.external_id} ${story.title}`,
+          verdict: input.verdict,
+          environment: input.environment,
+          module: input.module,
+          envelope,
+          signer: ctx.userId,
+          at: new Date().toISOString(),
+          block_reason: input.verdict === 'blocked' ? input.block_reason : undefined,
+          results: input.results.map((r) => ({
+            case_id: r.case_id,
+            ...(criterionOf.get(r.case_id) ? { criterion: criterionOf.get(r.case_id)! } : {}),
+            status: r.status,
+            ...(r.evidence_url ? { evidence_url: r.evidence_url } : {}),
+            ...(r.notes ? { notes: r.notes } : {}),
+          })),
+        });
+        qaComment = await publishQaComment(
+          { store, flowId: flow.flow_id, ctx, log: signoff.logger },
+          async () => taskSystem,
+          { scope: 'story', external_id: story.external_id, annotation },
+        );
+      }
+
       return {
         ok: true,
-        data: { story: updated, verdict: input.verdict, envelope },
+        data: { story: updated, verdict: input.verdict, envelope, qa_comment: qaComment },
         next_actions:
           input.verdict === 'passed'
             ? ['request_code_review']

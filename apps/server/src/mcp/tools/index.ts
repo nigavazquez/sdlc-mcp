@@ -145,6 +145,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
       ...(capabilityLogger ? { capabilityLogger } : {}),
     }) as unknown as ToolDef,
     makeSubmitFlowQaResultsTool(store, {
+      taskSystemProvider,
       ...(adminStore ? { adminStore } : {}),
       ...(deps.signoffLogger ? { logger: deps.signoffLogger } : {}),
     }) as unknown as ToolDef,
