@@ -22,6 +22,8 @@ El `agentType` y las historias salen del meta, no de la fecha, así que el corte
 
 ## Resultados
 
+En el período medido no corrió ninguna validación (`sdlc-validator`), así que no hay hallazgos de validación que comparar.
+
 ### Sesión principal (contexto medio por llamada)
 
 | Grupo | Sesiones | Llamadas | Contexto medio | Cache read |
@@ -78,7 +80,7 @@ Verificado en los transcripts: los 5 `sdlc-story-dev` y los 6 `sdlc-story-qa` co
 
 ### G1 del RFC: la sesión principal crece 2k tokens o menos por historia
 
-**Veredicto: no cumple en sentido estricto, por poco; sí cumple en lo directo.** Con subagentes del catálogo la sesión principal crece unos 3,8k a 4,9k tokens por historia (contra ~100k o más sin subagentes, según el RFC). Lo que entra por lanzar y encadenar al subagente, sin contar lo demás que pasa en la sesión, es 1,2k a 2,7k.
+**Veredicto: G1 no se cumple.** Con subagentes del catálogo la sesión principal crece unos 3,8k a 4,9k tokens por historia, de 1,9 a 2,5 veces la meta de 2k (contra ~100k o más sin subagentes, según el RFC). En lo directo, lo que entra por lanzar y encadenar al subagente (1,2k a 2,7k), cumplen 3 de las 5 historias (#213, #214 y #215); #216 (2,1k) y #221 (2,7k) quedan por encima.
 
 Método (`53404e27`: #213 a #216; `06448fb6`: #221). Para cada `Agent` o `SendMessage` cuyo `description`, prompt o destinatario corresponde a una historia, se miden dos cosas:
 
