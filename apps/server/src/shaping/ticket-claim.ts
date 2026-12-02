@@ -97,6 +97,20 @@ export async function checkTicketClaim(
   }
   const { anchor, ticket, settings } = read;
 
+  // 0. ¿La historia sigue en el ticket? El ancla lista sus hijos (o sus links, si no tiene hijos).
+  if (ticket.external_id !== anchor.external_id) {
+    const listed = (anchor.children?.length ?? 0) > 0 ? anchor.children! : (anchor.links ?? []).map((l) => l.target);
+    if (!listed.includes(story.external_id)) {
+      return {
+        ok: false,
+        error:
+          `No se tomó la historia ${story.external_id}: ya no está en el ticket ${anchor.external_id}. ` +
+          `Si no se va a hacer, descartala con discard_story({story_id:"${story.story_id}"}); si se movió, corré sync_ticket_spec({flow_id}). No se cambió nada.`,
+        next_actions: [`discard_story({story_id:"${story.story_id}"})`],
+      };
+    }
+  }
+
   // 1. ¿Cambió la descripción del ancla o del ticket desde la confirmación?
   const changed: Array<{ item: TaskItem; was: string }> = [];
   const anchorWas = flow.spec_ref?.sha256 ?? '';
@@ -110,15 +124,25 @@ export async function checkTicketClaim(
     await invalidateApprovalsWithEvents(deps.store, flow.flow_id, ctx.userId, [
       { artifacts: ['acceptance_criteria'], reason: 'content_changed' },
     ]);
+    // Un reintento sin sync sobre el mismo cambio no vuelve a contar: una vez por (ticket, sha anterior, sha nuevo).
+    const seen = new Set(
+      (await deps.store.listEvents(flow.flow_id))
+        .filter((e) => e.type === 'spec.changed')
+        .map((e) => `${e.payload['external_id']}|${e.payload['previous_sha256']}|${e.payload['sha256']}`),
+    );
+    let fresh = false;
     for (const { item, was } of changed) {
+      const sha = item.description_sha256 ?? '';
+      if (seen.has(`${item.external_id}|${was}|${sha}`)) continue;
+      fresh = true;
       await deps.store.appendEvent({
         flow_id: flow.flow_id,
         type: 'spec.changed',
         actor: ctx.userId,
-        payload: { external_id: item.external_id, sha256: item.description_sha256 ?? '', previous_sha256: was, story_id: story.story_id },
+        payload: { external_id: item.external_id, sha256: sha, previous_sha256: was, story_id: story.story_id },
       });
     }
-    countClaimRejection('spec_changed');
+    if (fresh) countClaimRejection('spec_changed');
     return {
       ok: false,
       error:

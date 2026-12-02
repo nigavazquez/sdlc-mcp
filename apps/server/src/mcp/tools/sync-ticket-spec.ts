@@ -7,7 +7,7 @@ import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { Labels } from '../../config/labels.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
-import { APPROVALS_OFF, type ApprovalPolicy } from '../../approvals/policy.js';
+import { APPROVALS_OFF, invalidateApprovalsWithEvents, type ApprovalPolicy } from '../../approvals/policy.js';
 import type { FlowStore } from '../../state/index.js';
 import { backlogSha256 } from '../../shaping/backlog-draft.js';
 import { storeBacklogDraft } from '../../shaping/store-draft.js';
@@ -148,7 +148,17 @@ export function makeSyncTicketSpecTool(store: FlowStore, deps: SyncTicketSpecDep
         },
         { flow: current, ctx, epic: draft.epic, stories: draft.stories as StoryInput[], strictPrimary: false },
       );
-      if (!stored.ok) return { ok: false, error: `No se pudo guardar el borrador (${stored.error}). Reintentá sync_ticket_spec.` };
+      if (!stored.ok) {
+        // El ancla nueva ya quedó en spec_ref: sin esto, la aprobación del contenido viejo seguiría vigente
+        // y el próximo claim pasaría con una descripción que nadie confirmó.
+        await invalidateApprovalsWithEvents(store, flow.flow_id, ctx.userId, [
+          { artifacts: ['acceptance_criteria'], reason: 'content_changed' },
+        ]);
+        return {
+          ok: false,
+          error: `No se pudo guardar el borrador (${stored.error}). Se invalidó la aprobación de los criterios. Reintentá sync_ticket_spec.`,
+        };
+      }
 
       // Sólo las historias en created. Su confirmación vieja ya no vale: la retoma claim_story de la aprobación nueva.
       const updated: string[] = [];
