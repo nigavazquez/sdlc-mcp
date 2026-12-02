@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
 import type { IntegrationConfigStore } from '../integrations/types.js';
+import { normalizeRemote } from '../repos/remote.js';
 import { adoRepoIdentity, githubRepoIdentity } from '../repos/identity.js';
 
 /**
@@ -41,15 +42,8 @@ export function sameRepo(a: string, b: string): boolean {
   const ia = [githubRepoIdentity(a), adoRepoIdentity(a)];
   const ib = [githubRepoIdentity(b), adoRepoIdentity(b)];
   if (ia.some((x, i) => x !== null && x === ib[i])) return true;
-  const plain = (s: string) =>
-    s
-      .trim()
-      .toLowerCase()
-      .replace(/^[a-z+]+:\/\//, '')
-      .replace(/^[^@/]+@/, '')
-      .replace(/\.git\/?$/, '')
-      .replace(/\/+$/, '');
-  return plain(a) === plain(b);
+  // Otros hosts (GitLab, Gitea, ssh con puerto, forma scp): misma normalización que el CLI.
+  return normalizeRemote(a).toLowerCase() === normalizeRemote(b).toLowerCase();
 }
 
 export async function repoConfig(

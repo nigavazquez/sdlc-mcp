@@ -110,6 +110,7 @@ export class GitHubRepoDocStoreAdapter implements DocStoreAdapter {
 
   /** Borra el archivo publicado (`ref.id` es el path). Un archivo que ya no está no es error. */
   async remove(ref: DocRef, _ctx: TenantCtx): Promise<void> {
+    this.assertInsideBase(ref.id);
     const existing = (await this.request(this.contentsUrl(ref.id), { method: 'GET' }, { allow404: true })) as
       | { sha?: string }
       | undefined;
@@ -122,6 +123,17 @@ export class GitHubRepoDocStoreAdapter implements DocStoreAdapter {
         ...(this.opts.branch ? { branch: this.opts.branch } : {}),
       }),
     });
+  }
+
+  /** `remove` sólo toca archivos bajo `basePath`: un id ajeno o con `..` se rechaza antes de la API. */
+  private assertInsideBase(path: string): void {
+    const segments = path.split('/');
+    const clean = segments.every((s) => s !== '' && s !== '.' && s !== '..' && !s.includes('\\'));
+    const inside =
+      segments.length > this.basePath.length && this.basePath.every((seg, i) => segments[i] === seg);
+    if (!clean || !inside) {
+      throw new Error(`github-repo doc store: "${path}" está fuera de la carpeta base (${this.basePath.join('/')})`);
+    }
   }
 
   /** `withRef`: los GET leen de la rama configurada; el PUT la lleva en el body. */

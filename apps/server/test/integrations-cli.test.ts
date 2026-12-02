@@ -140,6 +140,50 @@ describe('export y diff', () => {
   });
 });
 
+describe('diff --exit-code y apply', () => {
+  const parsed = validateConfigInput(VALID).config!.tenants[0]!.projects[0]!;
+  const same = row('prj', { task_system: parsed.task_system, pr_provider: parsed.pr_provider, process: parsed.process });
+  const conn = (rows: Array<Record<string, unknown>>) => () => ({ db: fakeDb(rows), databaseUrl: 'postgres://x', close: async () => {} });
+
+  it('diff --exit-code sale 3 con cambios y 0 sin ellos; sin la flag siempre 0', async () => {
+    const { io } = makeIo({ readStdin: async () => JSON.stringify(VALID) });
+    expect(await runIntegrations(['diff', '-', '--exit-code'], io, conn([]))).toBe(3);
+    expect(await runIntegrations(['diff', '-', '--exit-code'], io, conn([same]))).toBe(0);
+    expect(await runIntegrations(['diff', '-'], io, conn([]))).toBe(0);
+  });
+
+  it('apply: imprime el diff una vez, no marca ~ updated los que no cambian y emite integrations.applied', async () => {
+    const two = JSON.parse(JSON.stringify(VALID));
+    two.tenants[0].projects.push({ project: 'nuevo', doc_store: { kind: 'github-repo', settings: {} } });
+    const events: Array<Record<string, unknown>> = [];
+    const { io, out } = makeIo({ readStdin: async () => JSON.stringify(two), log: (e) => events.push(e) });
+    // db con inserts: el workspace `prj` ya está igual, `nuevo` es nuevo
+    const written: unknown[] = [];
+    const db = {
+      ...(fakeDb([same]) as object),
+      insert: () => ({ values: (v: unknown) => ({ onConflictDoUpdate: async () => void written.push(v) }) }),
+      select: () => ({ from: () => ({ orderBy: async () => [same], where: () => ({ limit: async () => [] }) }) }),
+    } as unknown as PostgresJsDatabase;
+    const code = await runIntegrations(['apply', '-', '--yes'], io, () => ({ db, databaseUrl: 'x', close: async () => {} }));
+    expect(code).toBe(0);
+    const text = out.join('\n');
+    expect(text.match(/default\/nuevo \(nuevo\)/g)).toHaveLength(1);
+    expect(text).not.toContain('~ updated default/prj');
+    expect(events).toEqual([expect.objectContaining({ evt: 'integrations.applied', workspaces: ['default/nuevo'] })]);
+  });
+
+  it('apply --no-diff no imprime el diff', async () => {
+    const { io, out } = makeIo({ readStdin: async () => JSON.stringify(VALID) });
+    const db = {
+      ...(fakeDb([]) as object),
+      insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+      select: () => ({ from: () => ({ orderBy: async () => [], where: () => ({ limit: async () => [] }) }) }),
+    } as unknown as PostgresJsDatabase;
+    await runIntegrations(['apply', '-', '--yes', '--no-diff'], io, () => ({ db, databaseUrl: 'x', close: async () => {} }));
+    expect(out.join('\n')).not.toContain('(nuevo)');
+  });
+});
+
 describe('check', () => {
   const ctxDeps = (store: InMemoryIntegrationConfigStore) => ({ configStore: store, resolveSecret: async () => 'secreto' });
 

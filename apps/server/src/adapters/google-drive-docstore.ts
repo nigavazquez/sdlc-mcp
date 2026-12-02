@@ -135,14 +135,15 @@ export class GoogleDriveDocStoreAdapter implements DocStoreAdapter {
   }
 
   /**
-   * Borra el .md y el Google Doc que publicó `publish` y, si la carpeta de la historia quedó
-   * vacía, esa carpeta también (así el archivo de prueba de `integrations check` no deja nada).
+   * Manda a la papelera el .md y el Google Doc que publicó `publish` y, si la carpeta de la
+   * historia quedó vacía, esa carpeta también (así el archivo de prueba de `integrations check`
+   * no deja nada). Es papelera y no borrado permanente: un `ref` equivocado se recupera.
    */
   async remove(ref: DocRef, _ctx: TenantCtx): Promise<void> {
     const meta = await this.drive.files.get({ fileId: ref.id, supportsAllDrives: true, fields: 'parents' });
     const parent = meta.data.parents?.[0];
     for (const id of [ref.gdoc_id, ref.id]) {
-      if (id) await this.drive.files.delete({ fileId: id, supportsAllDrives: true });
+      if (id) await this.drive.files.update({ fileId: id, supportsAllDrives: true, requestBody: { trashed: true } });
     }
     if (!parent) return;
     const left = await this.drive.files.list({
@@ -154,7 +155,7 @@ export class GoogleDriveDocStoreAdapter implements DocStoreAdapter {
       pageSize: 1,
     });
     if ((left.data.files ?? []).length === 0 && parent !== this.rootId) {
-      await this.drive.files.delete({ fileId: parent, supportsAllDrives: true });
+      await this.drive.files.update({ fileId: parent, supportsAllDrives: true, requestBody: { trashed: true } });
     }
   }
 
