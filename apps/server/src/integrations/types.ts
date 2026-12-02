@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 /** A single integration's config: which adapter kind, which secret, and adapter-specific settings. */
 export interface IntegrationRef {
   kind: string;
@@ -5,11 +7,47 @@ export interface IntegrationRef {
   settings: Record<string, unknown>;
 }
 
+/**
+ * Los tres ejes del proceso de un workspace (RFC jira-y-flujo-configurable). Nula/ausente es el
+ * comportamiento de siempre: origen estándar, `managed` y el doc_store de hoy.
+ */
+export const ProcessConfig = z.object({
+  flow_origins: z.array(z.enum(['standard', 'ticket'])).min(1).default(['standard']),
+  default_origin: z.enum(['standard', 'ticket']).default('standard'),
+  creation: z
+    .object({
+      default: z.enum(['managed', 'external']).default('managed'),
+      allow_override: z.boolean().default(false),
+    })
+    .default({}),
+  docs: z.object({ allow_override: z.boolean().default(false) }).default({}),
+  functional_qa: z.enum(['off', 'optional', 'required']).default('off'),
+});
+export type ProcessConfig = z.infer<typeof ProcessConfig>;
+
+export type DocStoreConfig = IntegrationRef | IntegrationRef[];
+
 /** Full per-(tenant, project) integration config. Each field is optional; unset → default. */
 export interface IntegrationConfig {
   task_system?: IntegrationRef;
-  doc_store?: IntegrationRef;
+  /** Uno o varios destinos; el primero es el principal. */
+  doc_store?: DocStoreConfig;
   pr_provider?: IntegrationRef;
+  process?: ProcessConfig;
+}
+
+/** El destino principal de documentos: el objeto, o el primero de la lista. */
+export function primaryDocStore(
+  docStore: DocStoreConfig | null | undefined,
+): IntegrationRef | undefined {
+  if (!docStore) return undefined;
+  return Array.isArray(docStore) ? docStore[0] : docStore;
+}
+
+/** Todos los destinos de documentos, el principal primero. */
+export function docStoreList(docStore: DocStoreConfig | null | undefined): IntegrationRef[] {
+  if (!docStore) return [];
+  return Array.isArray(docStore) ? docStore : [docStore];
 }
 
 export const DEFAULT_TASK_SYSTEM: IntegrationRef = { kind: 'in-memory', settings: {} };
@@ -20,7 +58,12 @@ export const DEFAULT_TASK_SYSTEM: IntegrationRef = { kind: 'in-memory', settings
  */
 export interface IntegrationConfigStore {
   getTaskSystemConfig(tenantId: string, project: string): Promise<IntegrationRef>;
+  /** El destino principal de documentos (el primero si hay varios). */
   getDocStoreConfig(tenantId: string, project: string): Promise<IntegrationRef | undefined>;
+  /** Todos los destinos de documentos, el principal primero. Vacío si no hay ninguno. */
+  getDocStoreConfigs(tenantId: string, project: string): Promise<IntegrationRef[]>;
+  /** Los tres ejes del workspace; `undefined` si no configuró `process` (comportamiento de hoy). */
+  getProcessConfig(tenantId: string, project: string): Promise<ProcessConfig | undefined>;
   getPrProviderConfig(tenantId: string, project: string): Promise<IntegrationRef | undefined>;
 }
 

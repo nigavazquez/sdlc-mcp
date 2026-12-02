@@ -1,9 +1,10 @@
 import { z } from 'zod';
-import { InitiativeType, trackForInitiative, type RoleId } from '@sdlc/core';
+import { FlowCreation, InitiativeType, trackForInitiative, type RoleId } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { slugify, type FlowStore } from '../../state/index.js';
 import { assertWorkspaceAccess } from './workspace-access.js';
 import { assertRole } from './role-guard.js';
+import type { IntegrationConfigStore } from '../../integrations/types.js';
 
 export const StartFlowInput = z.object({
   project: z.string().min(1),
@@ -12,10 +13,20 @@ export const StartFlowInput = z.object({
   initiative_type: InitiativeType,
   description: z.string().optional(),
   slug: z.string().optional(),
+  /**
+   * Quién crea las tareas de este flow. Sólo vale si el workspace tiene
+   * `process.creation.allow_override`; queda fijo en el flow.
+   */
+  creation: FlowCreation.optional(),
+  /**
+   * Destinos de documentos de este flow: un subconjunto de los `kind` configurados en el
+   * workspace. Sólo vale con `process.docs.allow_override`; queda fijo en el flow.
+   */
+  doc_stores: z.array(z.string().min(1)).min(1).optional(),
 });
 export type StartFlowInput = z.infer<typeof StartFlowInput>;
 
-export function makeStartFlowTool(store: FlowStore) {
+export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationConfigStore) {
   return {
     name: 'start_flow',
     description:
@@ -73,12 +84,48 @@ export function makeStartFlowTool(store: FlowStore) {
           data: { flow_id: existing.flow_id },
         };
       }
+
+      // Config de los tres ejes del workspace. Lo que se elige acá queda fijo en el flow: cambiar
+      // después la config del workspace no cambia los flows abiertos.
+      const process = await integrations?.getProcessConfig(ctx.tenantId, input.project);
+      if (input.creation !== undefined && !process?.creation.allow_override) {
+        return {
+          ok: false,
+          error:
+            `creation: este workspace no permite elegir quién crea las tareas por flow ` +
+            `(process.creation.allow_override = false). Quitá "creation" o pedile a un admin que lo habilite.`,
+        };
+      }
+      if (input.doc_stores !== undefined) {
+        if (!process?.docs.allow_override) {
+          return {
+            ok: false,
+            error:
+              `doc_stores: este workspace no permite elegir los destinos de documentos por flow ` +
+              `(process.docs.allow_override = false). Quitá "doc_stores" o pedile a un admin que lo habilite.`,
+          };
+        }
+        const configured = (await integrations?.getDocStoreConfigs(ctx.tenantId, input.project))?.map((d) => d.kind) ?? [];
+        const unknown = input.doc_stores.filter((k) => !configured.includes(k));
+        if (unknown.length > 0) {
+          return {
+            ok: false,
+            error:
+              `doc_stores: ${unknown.map((k) => `"${k}"`).join(', ')} no está configurado en el workspace. ` +
+              `Valores permitidos: ${configured.join(', ') || '(ninguno configurado)'}.`,
+          };
+        }
+      }
+      const creation = input.creation ?? process?.creation.default;
+
       const flow = await store.createFlow({
         tenant_id: ctx.tenantId,
         project: input.project,
         slug,
         title: input.title,
         initiative_type: input.initiative_type,
+        ...(creation !== undefined ? { creation } : {}),
+        ...(input.doc_stores !== undefined ? { doc_stores: [...new Set(input.doc_stores)] } : {}),
       });
       await store.appendEvent({
         flow_id: flow.flow_id,

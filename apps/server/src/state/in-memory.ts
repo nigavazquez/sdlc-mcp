@@ -44,6 +44,9 @@ export class InMemoryFlowStore implements FlowStore {
       status: 'draft',
       current_phase: 'prd',
       ...(input.initiative_type !== undefined ? { initiative_type: input.initiative_type } : {}),
+      ...(input.origin !== undefined ? { origin: input.origin } : {}),
+      ...(input.creation !== undefined ? { creation: input.creation } : {}),
+      ...(input.doc_stores !== undefined ? { doc_stores: input.doc_stores } : {}),
       adr_count: 0,
       created_at: now,
       updated_at: now,
@@ -149,6 +152,7 @@ export class InMemoryFlowStore implements FlowStore {
             criteria_self_signed: input.criteria_confirmation.self_signed,
           }
         : {}),
+      ...(input.blocked_by !== undefined && input.blocked_by.length > 0 ? { blocked_by: input.blocked_by } : {}),
       created_at: now,
       updated_at: now,
     };

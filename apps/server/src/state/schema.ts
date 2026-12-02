@@ -31,6 +31,13 @@ export const flows = pgTable('flows', {
   initiative_type: text('initiative_type'),
   /** Borrador de backlog con criterios en revisión del PM (0017). */
   backlog_draft: jsonb('backlog_draft'),
+  /** Origen, creación y destinos de documentos del flow, fijos al abrirlo (0019). */
+  origin: text('origin'),
+  creation: text('creation'),
+  doc_stores: text('doc_stores').array(),
+  spec_ref: jsonb('spec_ref'),
+  spec_context: jsonb('spec_context'),
+  functional_qa: jsonb('functional_qa'),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -114,6 +121,8 @@ export const stories = pgTable(
     criteria_confirmed_by: text('criteria_confirmed_by'),
     criteria_confirmed_at: timestamp('criteria_confirmed_at', { withTimezone: true }),
     criteria_self_signed: boolean('criteria_self_signed'),
+    /** Claves externas de las que depende la historia (0019). */
+    blocked_by: jsonb('blocked_by').notNull().default([]),
     created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -127,6 +136,8 @@ export const tenant_integrations = pgTable(
     task_system: jsonb('task_system'),
     doc_store: jsonb('doc_store'),
     pr_provider: jsonb('pr_provider'),
+    /** ProcessConfig de los tres ejes (0019). Nula = comportamiento de siempre. */
+    process: jsonb('process'),
     created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

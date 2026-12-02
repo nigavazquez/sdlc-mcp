@@ -290,6 +290,8 @@ export const Story = z.object({
   criteria_confirmed_by: z.string().optional(),
   criteria_confirmed_at: z.string().optional(),
   criteria_self_signed: z.boolean().optional(),
+  /** Claves externas de las que depende la historia (flows con origen ticket). */
+  blocked_by: z.array(z.string().min(1)).optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });

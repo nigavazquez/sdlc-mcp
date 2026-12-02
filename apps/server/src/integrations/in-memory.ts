@@ -5,6 +5,9 @@ import {
   type IntegrationConfigStore,
   type IntegrationRef,
   type IntegrationRow,
+  type ProcessConfig,
+  docStoreList,
+  primaryDocStore,
 } from './types.js';
 
 /** In-memory config store for dev/tests. Empty by default → everything resolves to defaults. */
@@ -29,7 +32,15 @@ export class InMemoryIntegrationConfigStore implements IntegrationConfigStore, I
   }
 
   async getDocStoreConfig(tenantId: string, project: string): Promise<IntegrationRef | undefined> {
-    return this.lookup(tenantId, project)?.doc_store;
+    return primaryDocStore(this.lookup(tenantId, project)?.doc_store);
+  }
+
+  async getDocStoreConfigs(tenantId: string, project: string): Promise<IntegrationRef[]> {
+    return docStoreList(this.lookup(tenantId, project)?.doc_store);
+  }
+
+  async getProcessConfig(tenantId: string, project: string): Promise<ProcessConfig | undefined> {
+    return this.lookup(tenantId, project)?.process;
   }
 
   async getPrProviderConfig(tenantId: string, project: string): Promise<IntegrationRef | undefined> {

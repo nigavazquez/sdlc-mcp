@@ -153,7 +153,7 @@ async function main() {
   // donde pasan las dos superficies. Apagado por default (ver src/telemetry/tracing.ts).
   const telemetry = await startTelemetry(resolveTelemetryConfig(process.env));
   const registry = instrumentRegistry(
-    buildToolRegistry({ catalog, store: storeHandle.store, taskSystemProvider, docStoreProvider, pullRequestProvider }),
+    buildToolRegistry({ catalog, store: storeHandle.store, taskSystemProvider, docStoreProvider, pullRequestProvider, integrationConfig: integrationConfig.store }),
     { enabled: telemetry.enabled },
   );
 

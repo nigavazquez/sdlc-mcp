@@ -59,16 +59,16 @@ export function resolveLabels(fileCfg: FileConfig | null): Labels {
   };
 }
 
-/**
- * El nombre visible de un concepto: singular con `n === 1`, plural con cualquier
- * otro valor (sin `n`, singular). Sólo cambia texto que se muestra: los nombres de
- * tools, ids y estados no pasan por acá.
- */
 /** Primera letra en mayúscula (para títulos y encabezados). */
 export function cap(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+/**
+ * El nombre visible de un concepto: singular con `n === 1`, plural con cualquier
+ * otro valor (sin `n`, singular). Sólo cambia texto que se muestra: los nombres de
+ * tools, ids y estados no pasan por acá.
+ */
 export function label(labels: Labels, kind: LabelKind, n = 1): string {
   return n === 1 ? labels[kind].singular : labels[kind].plural;
 }

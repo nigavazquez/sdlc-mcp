@@ -89,6 +89,14 @@ export function trackForInitiative(t?: InitiativeType): FlowTrack {
   return TRACK_POR_INICIATIVA[t];
 }
 
+/** Desde dónde arrancó el flow. Sin valor es `standard` (RFC jira-y-flujo-configurable). */
+export const FlowOrigin = z.enum(['standard', 'ticket']);
+export type FlowOrigin = z.infer<typeof FlowOrigin>;
+
+/** Quién crea las tareas del flow: sdlc-mcp (`managed`) u otra herramienta (`external`). */
+export const FlowCreation = z.enum(['managed', 'external']);
+export type FlowCreation = z.infer<typeof FlowCreation>;
+
 export const ComponentKind = z.enum(['app', 'infra']);
 export type ComponentKind = z.infer<typeof ComponentKind>;
 
@@ -130,6 +138,26 @@ export const Flow = z.object({
   adr_count: z.number().int().nonnegative().optional(),
   /** Borrador de backlog con criterios en revisión del PM (submit_backlog_draft). */
   backlog_draft: BacklogDraft.optional(),
+  /** Origen del flow; sin valor es `standard`. Queda fijo al abrirlo. */
+  origin: FlowOrigin.optional(),
+  /** Quién crea las tareas; fijo al abrir el flow aunque cambie la config del workspace. */
+  creation: FlowCreation.optional(),
+  /** `kind` de los destinos de documentos del flow (subconjunto de los del workspace). */
+  doc_stores: z.array(z.string().min(1)).optional(),
+  /** Ticket ancla de un flow con origen ticket. */
+  spec_ref: z
+    .object({
+      external_id: z.string().min(1),
+      url: z.string(),
+      sha256: z.string(),
+      pending_count: z.number().int().nonnegative(),
+    })
+    .optional(),
+  spec_context: z
+    .array(z.object({ external_id: z.string().min(1), url: z.string(), title: z.string() }))
+    .optional(),
+  /** QA funcional del flow; la forma la define la historia del QA funcional. */
+  functional_qa: z.record(z.unknown()).optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
