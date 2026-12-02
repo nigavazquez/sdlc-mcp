@@ -27,6 +27,7 @@ var init_config = __esm({
     CONFIG_PATH = ".claude/sdlc/config.json";
     DEFAULT_EXCLUDE = [
       "CLAUDE.md",
+      "AGENTS.md",
       "docs/**/*.md",
       ".claude/skills/**",
       ".claude/commands/**",
