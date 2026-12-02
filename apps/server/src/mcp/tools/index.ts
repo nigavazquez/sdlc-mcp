@@ -25,6 +25,7 @@ import { makeProposeBreakdownTool } from './propose-breakdown.js';
 import { makeCreateEpicTool } from './create-epic.js';
 import { makeCreateStoriesTool } from './create-stories.js';
 import { makeLinkSubtasksTool } from './link-subtasks.js';
+import { makeExportBacklogTool } from './export-backlog.js';
 import { makeSyncBacklogTool } from './sync-backlog.js';
 import { makeClaimStoryTool, type ClaimStoryGate } from './claim-story.js';
 import { makeReportProgressTool } from './report-progress.js';
@@ -131,6 +132,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeValidateRfcTool(store) as unknown as ToolDef,
     makeProposeBreakdownTool(store, catalog) as unknown as ToolDef,
     makeSubmitBacklogDraftTool(store, docStoreProvider, adminStore, approvals, labels) as unknown as ToolDef,
+    makeExportBacklogTool(store) as unknown as ToolDef,
     makeCreateEpicTool(store, taskSystemProvider, approvals, deps.integrationConfig) as unknown as ToolDef,
     makeCreateStoriesTool(store, taskSystemProvider, approvals, deps.integrationConfig) as unknown as ToolDef,
     makeLinkSubtasksTool(store, taskSystemProvider) as unknown as ToolDef,

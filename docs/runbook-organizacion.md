@@ -6,9 +6,11 @@ de dar de alta a las personas.
 
 ## Las reglas
 
-1. **Un workspace por backlog.** La integración de backlog (`task_system`) de un workspace
-   apunta a un solo repo, board o proyecto. Si dos equipos trabajan en repos distintos, son
-   dos workspaces.
+1. **Un workspace por backlog, no por repo.** La integración de backlog (`task_system`) de un
+   workspace apunta a un solo backlog: un proyecto de Jira, un board de Linear o Azure, o el
+   repo de issues de GitHub. Si dos equipos trabajan sobre backlogs distintos, son dos
+   workspaces. Los repos **no** definen workspaces: un workspace con un backlog puede tocar
+   varios repos, que se declaran como componentes de cada flow.
 2. **El group sólo agrupa.** Es metadato para ordenar la lista: no da permisos ni comparte
    miembros ni comparte backlog.
 3. **Los roles valen por workspace.** La membresía es `(email, workspace) → roles`. Una
@@ -125,11 +127,49 @@ Un operador puede además forzar el apagado en toda la instancia con
 
 ## Features que cruzan equipos
 
-Una historia pertenece a un workspace, y un flow a un workspace. Una feature que toca
-backend y app se parte en **una historia por workspace**, cada una con su PR en su repo y
-su propio circuito de QA y review. Hoy no hay épicas compartidas entre workspaces: la
-coordinación (qué historia va primero, qué contrato acuerdan) se escribe en la descripción
-de cada historia y se enlaza a mano entre ellas.
+Una **historia de usuario es un flow**, y un flow pertenece a un workspace (un backlog). Si la
+historia toca más de un repo, cada repo es un **componente** del flow: cada historia del
+flow se asigna a un componente y tiene su PR en su repo (y su rama base), con su propio
+circuito de QA y review. Una feature que toca el backoffice y la app es **un flow con dos
+componentes**, no dos flows ni dos workspaces.
+
+Lo que sí es de otro workspace es una feature que cruza **backlogs** distintos. Ahí hay un
+flow por workspace, y la coordinación (qué va primero, qué contrato acuerdan) se escribe en
+la descripción de cada historia y se enlaza a mano.
+
+### Ejemplo: un backlog en Jira y dos repos
+
+Una empresa escribe las historias de usuario en un proyecto de Jira (`PRJ`) y las implementa
+en dos repos, `backoffice` y `app`.
+
+- Un workspace, `prj`, con `task_system` de tipo `jira`. Los repos se declaran en el
+  `component_map` del backlog: el Component `Backoffice` resuelve a `org/backoffice` (rama base
+  `release`) y `App` a `org/app` (rama base `master`).
+- La historia de usuario es el ticket ancla (`PRJ-101`) y se parte en un ticket por repo
+  (subtareas o tickets enlazados), cada uno con un solo Component.
+- Alguien con rol `product-manager`, `tech-lead` o `pmo` abre el flow desde el ticket
+  (`start_flow` con `external_ref: "PRJ-101"`); el flow trae un componente por repo.
+
+```yaml
+# sdlc.config.yaml
+workspaces:
+  - id: prj
+    name: Proyecto PRJ
+```
+
+La configuración completa del workspace (Jira, documentos, `process`) es la del ejemplo `prj`
+de [infra/integrations.example.json](../infra/integrations.example.json); el token de Jira,
+el de [docs/runbook-credenciales.md](runbook-credenciales.md#4-jira-sólo-lectura).
+
+### Equivalencias
+
+| En la empresa | En sdlc-mcp |
+|---|---|
+| Historia de usuario | flow |
+| Subtarea o ticket hermano de la historia | historia (story) del flow, con su componente |
+| Repo donde se implementa | componente del flow |
+| Épica de área | contexto: no es un flow ni un workspace |
+| Proyecto de Jira, board o repo de issues | workspace |
 
 ## El circuito de QA manual
 

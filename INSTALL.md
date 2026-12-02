@@ -220,6 +220,11 @@ dc up -d
 curl -s localhost:3000/health          # → "store":"postgres"
 ```
 
+Las integraciones de los workspaces se cargan con `pnpm --filter @sdlc/server seed:integrations
+<archivo.json>` o con `sdlc server integrations apply <archivo.json>`: aceptan el mismo archivo
+([infra/integrations.example.json](infra/integrations.example.json)) y dejan la misma
+configuración, porque `seed:integrations` corre el mismo script que el CLI.
+
 ### En un servidor con dominio: https
 
 Hace falta un dominio cuyo DNS (registro A o AAAA) apunte al servidor y los puertos 80 y
@@ -343,8 +348,9 @@ workspaces:
   - { id: growth, name: Growth, group: product }
 ```
 
-- Un **workspace** es la unidad de trabajo y de permisos (un proyecto, un equipo). Un
-  **group** sólo agrupa workspaces y no da permisos.
+- Un **workspace** es la unidad de trabajo y de permisos: un backlog (un proyecto de Jira, un
+  board de Linear o Azure, o el repo de issues de GitHub). Los repos no definen workspaces: se
+  declaran como componentes de cada flow. Un **group** sólo agrupa workspaces y no da permisos.
 - Al arrancar con Postgres, el server **crea** los groups y workspaces que falten. Nunca
   borra: lo que está en la base y no en el archivo se loguea como *drift*.
 - **El archivo gana sobre las variables de entorno**, campo por campo; env completa lo que
@@ -404,8 +410,10 @@ documentos (en Drive, dentro de `_sdlc-check`); sale con 1 si algo falla.
 | Backlog | `github` | `owner`, `repo` |
 | | `linear` | `teamId` (y opcional `projectId`) |
 | | `azure-devops` | `org`, `project` |
+| | `jira` | `site`, `project_key`, `component_map` (y opcionales `capabilities`, `children`, `spec`, `qa_comment`); [tabla de settings](docs/runbook-credenciales.md#settings-de-jira) |
 | Documentos | `google-drive` | `rootFolderId` (Mi unidad, cuenta personal) **o** `sharedDriveId` (unidad compartida, service account) |
 | | `github-repo` | `owner`, `repo` (y opcional `branch`): commitea los documentos en `docs/sdlc/…` |
+| | varios destinos | `doc_store` como lista: el primero es el principal y los demás son copias |
 | Pull requests | `github` · `azure-devops-repos` | — |
 
 **Credenciales.** La integración guarda una referencia (`secret_ref`), nunca el valor. Con
@@ -418,11 +426,20 @@ Los nombres que usa la guía:
 | Backlog | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
 | Pull requests | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
 | Documentos | `google-drive` | `aws-sm://gdrive-user` | `SECRET_GDRIVE_USER` |
+| Backlog (Jira) | `jira` | `aws-sm://jira-prj` | `SECRET_JIRA_PRJ` |
 
 Con `SECRETS_BACKEND=aws` (producción, camino D) se lee de AWS Secrets Manager con el rol
 de la instancia; `#clave` toma un campo del JSON.
 
 Cómo sacar cada credencial, con el CLI y desde el repo: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
+
+**Jira (sólo lectura).** El usuario de servicio necesita el permiso mínimo *Browse projects* en
+el proyecto (*Add comments* sólo si activás `qa_comment`). El server lee el ticket ancla, sus
+subtareas o links y los Components; **no mueve estados ni crea tickets**, y comentar en el
+ticket es opcional (`capabilities: ["read", "comment"]` y `qa_comment: true`). El secreto es
+`email:token` en `SECRET_JIRA_{WORKSPACE}` (`sdlc server credentials jira` lo carga y lo valida);
+el runbook de credenciales trae el paso a paso:
+[docs/runbook-credenciales.md](docs/runbook-credenciales.md#4-jira-sólo-lectura).
 
 **GitHub:** un token fine-grained de la organización, sobre los repos del workspace, con
 **Issues** y **Pull requests** en *Read and write*. Las firmas propias etiquetan y comentan
@@ -453,11 +470,27 @@ Si trabajás para varios clientes, usá un workspace por proyecto y nunca compar
 ni carpeta de Drive entre clientes: el doc store no tiene destino por defecto justamente
 para que un workspace mal configurado falle en vez de publicar en el de otro.
 
-**Proceso del workspace (opcional).** Además de las integraciones, cada workspace puede
-elegir tres cosas con el campo `process` y con `doc_store` como lista. Sin nada de esto el
-workspace se comporta como siempre. Se carga desde el panel (pestaña *Integración*, sección
-*Proceso*, con los destinos de documentos y la marca de cuál es el principal), con
-`seed:integrations` o con `PUT /admin/api/workspaces/<id>/integration`.
+## Proceso del workspace: origen, documentos y tareas
+
+Además de las integraciones, cada workspace puede elegir tres cosas, con el campo `process`
+y con `doc_store` como lista: **desde dónde arranca un flow** (el flujo estándar o un ticket
+de Jira), **dónde quedan los documentos** (Drive, el repo o los dos) y **quién crea las
+tareas** (sdlc-mcp u otra herramienta). Sin nada de esto el workspace se comporta como
+siempre. Se carga desde el panel (pestaña *Integración*, sección *Proceso*, con los destinos
+de documentos y la marca de cuál es el principal), con `seed:integrations`, con
+`sdlc server integrations apply` o con `PUT /admin/api/workspaces/<id>/integration`.
+
+Las tres combinaciones típicas están completas en
+[infra/integrations.example.json](infra/integrations.example.json) (el archivo pasa
+`sdlc server integrations validate`):
+
+| Combinación | Workspace del ejemplo | Qué la define |
+|---|---|---|
+| Estándar, sin cambios | `platform` | sin `process`, `doc_store` como objeto |
+| Estándar con documentos en Drive y en el repo | `platform-docs` | `doc_store` como lista de dos destinos |
+| Jira con tickets existentes | `prj` | `task_system` `jira`, `flow_origins` con `ticket`, `creation: external` |
+
+Ejemplo de la segunda (documentos en dos destinos):
 
 ```json
 {
@@ -483,6 +516,14 @@ workspace se comporta como siempre. Se carga desde el panel (pestaña *Integraci
 | `process.creation.default` | Quién crea las tareas: `managed` (sdlc-mcp) o `external` | `managed` |
 | `process.creation.allow_override`, `process.docs.allow_override` | Dejan que `start_flow` reciba `creation` y `doc_stores`; lo elegido queda fijo en el flow | `false` |
 | `process.functional_qa` | `off`, `optional` o `required` | `off` |
+
+**Override por flow.** Lo que el workspace decide se puede cambiar flow por flow sólo si el
+workspace lo permite: `process.creation.allow_override` deja que `start_flow` reciba
+`creation` y `process.docs.allow_override` deja que reciba `doc_stores` (un subconjunto de los
+destinos del workspace). Con `false` (el default) `start_flow` rechaza el campo, y lo que se
+elige queda fijo en el flow aunque después cambie la configuración del workspace. En un flow
+estándar con `creation: external` y el borrador aprobado, `export_backlog` entrega el backlog
+(JSON `sdlc.backlog-export/v1` o markdown) para crear los tickets en la otra herramienta.
 
 Al guardar se valida todo junto y cada error nombra el campo y el valor permitido: `ticket`
 exige `task_system.kind = "jira"` con `component_map` no vacío, `default_origin` tiene que
@@ -555,6 +596,16 @@ sigue con las preguntas de discovery. `get_flow_state` dice en qué punto está 
 cualquier momento, y el panel muestra su historial. Para un arreglo chico usá tipo `fix` o
 `improvement`: va por la nota de cambio en vez de PRD y RFC.
 
+En un workspace con Jira y origen `ticket` (ver
+[Proceso del workspace](#proceso-del-workspace-origen-documentos-y-tareas)), el pedido parte
+del ticket:
+
+> Abrí un flow en el workspace `prj` desde el ticket PRJ-101.
+
+El agente llama `start_flow` con `external_ref: "PRJ-101"`: lee el ticket, arma el borrador de
+backlog y devuelve el link para que un product-manager confirme los criterios; no hay PRD ni
+RFC.
+
 ## Si algo falla
 
 | Síntoma | Causa y salida |
@@ -566,3 +617,8 @@ cualquier momento, y el panel muestra su historial. Para un arreglo chico usá t
 | `submit_qa_results` o `submit_review_outcome` rechazan "no-op" | El workspace no tiene `pr_provider`: sin un PR real no hay nada que firmar. Configurá la integración. |
 | El gate bloquea todo con el server caído | Es a propósito: falla cerrado. `sdlc bypass --reason "…"` mientras tanto. |
 | Una integración falla con `Env var SECRET_… not set` | Falta la variable del secreto en el contenedor. Agregala a `infra/.env.local` y recreá el server (`up -d server`). |
+| Jira responde 401 o 403 (`Jira no disponible (status 401)`) | 401: el email o el API token no valen; generá un token nuevo y corré `sdlc server credentials jira`. 403: el usuario no tiene *Browse projects* en el proyecto, o el `project_key` o el `site` están mal. `sdlc server integrations check {workspace}` lo reproduce. |
+| `start_flow` o `create_stories` rechaza un ticket por Component | El ticket no tiene Component, tiene más de uno o el que tiene no está en `component_map`. Corregilo en Jira (un Component, el del repo donde se implementa) o sumá el Component a `component_map`, y volvé a llamar: no se registró nada. |
+| `claim_story` bloqueado por `PROPUESTO` o por `is blocked by` | El ticket ancla todavía tiene puntos marcados `PROPUESTO` (se resuelven en Jira), o la historia está bloqueada por un ticket que no está terminado. Resolvelo en Jira y reintentá. |
+| La confirmación del borrador quedó invalidada | Cambió la descripción del ticket ancla o del ticket de la historia después de confirmar. Corré `sync_ticket_spec` y pedí la confirmación de nuevo. |
+| El evento `doc.mirror.failed` en el historial del flow | Falló la copia a un destino secundario de documentos (credencial, repo o rama). El principal ya quedó publicado; el server reintenta y el motivo está en el evento. Revisá el destino con `sdlc server integrations check {workspace}`. |

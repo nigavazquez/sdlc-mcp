@@ -1,0 +1,110 @@
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { validateConfigInput } from '../src/integrations/config-io.js';
+import { parseFileConfig } from '../src/config/file-config.js';
+
+/**
+ * Historia #278: los ejemplos de la documentación son válidos y sus links no están rotos.
+ * Los ejemplos con forma de `integrations.json` se validan con el mismo código que usa
+ * `sdlc server integrations validate`.
+ */
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const read = (p: string) => readFileSync(join(REPO, p), 'utf8');
+
+describe('configuraciones de ejemplo', () => {
+  it('infra/integrations.example.json pasa sdlc server integrations validate sin errores', () => {
+    const { problems, config } = validateConfigInput(JSON.parse(read('infra/integrations.example.json')));
+    expect(problems).toEqual([]);
+    const projects = config!.tenants.flatMap((t) => t.projects);
+    // Estándar sin cambios, estándar con dos destinos de documentos y Jira con tickets existentes.
+    expect(projects.map((p) => p.project)).toEqual(['platform', 'platform-docs', 'prj']);
+    expect(projects.find((p) => p.project === 'platform')?.process).toBeUndefined();
+    expect(Array.isArray(projects.find((p) => p.project === 'platform-docs')?.doc_store)).toBe(true);
+    expect(projects.find((p) => p.project === 'prj')?.process?.creation.default).toBe('external');
+  });
+
+  it('cada bloque json de INSTALL.md y de los runbooks que describe un workspace es válido', () => {
+    const files = ['INSTALL.md', ...docsDir().map((f) => `docs/${f}`)];
+    let checked = 0;
+    for (const file of files) {
+      for (const block of jsonBlocks(read(file))) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(block);
+        } catch {
+          continue; // fragmentos ilustrativos (con "…") no son configuración completa
+        }
+        const project = parsed as { project?: unknown; task_system?: unknown; doc_store?: unknown };
+        if (typeof project.project !== 'string') continue;
+        const { problems } = validateConfigInput({ tenants: [{ tenant_id: 'default', projects: [parsed] }] });
+        expect({ file, block: block.slice(0, 60), problems }).toEqual({ file, block: block.slice(0, 60), problems: [] });
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  it('sdlc.config.example.yaml es una config de organización válida', () => {
+    const cfg = parseFileConfig(read('sdlc.config.example.yaml'));
+    expect(cfg.workspaces?.map((w) => w.id)).toEqual(['backend', 'frontend', 'app']);
+  });
+});
+
+describe('links de la documentación', () => {
+  const files = ['README.md', 'INSTALL.md', ...docsDir().map((f) => `docs/${f}`)];
+
+  it.each(files)('%s: los links relativos y sus anclas existen', (file) => {
+    const text = read(file);
+    const broken: string[] = [];
+    for (const target of linkTargets(text)) {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('//')) continue;
+      const [path, anchor] = target.split('#');
+      const abs = path ? resolve(REPO, dirname(file), path) : join(REPO, file);
+      if (!existsSync(abs)) {
+        broken.push(`${target} (no existe ${path})`);
+        continue;
+      }
+      if (anchor && abs.endsWith('.md') && !anchors(readFileSync(abs, 'utf8')).has(decodeURIComponent(anchor))) {
+        broken.push(`${target} (sin ancla #${anchor})`);
+      }
+    }
+    expect(broken).toEqual([]);
+  });
+});
+
+function docsDir(): string[] {
+  return readdirSync(join(REPO, 'docs')).filter((f) => /^runbook-.*\.md$/.test(f) || f === 'CONNECTING_CLIENTS.md');
+}
+
+function jsonBlocks(md: string): string[] {
+  return [...md.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]!);
+}
+
+/** Los destinos de `[texto](destino)`, fuera de los bloques de código. */
+function linkTargets(md: string): string[] {
+  const sinCodigo = md.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+  return [...sinCodigo.matchAll(/\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)].map((m) => m[1]!);
+}
+
+/** Anclas de GitHub de los encabezados de un markdown. */
+function anchors(md: string): Set<string> {
+  const out = new Set<string>();
+  const seen = new Map<string, number>();
+  for (const line of md.replace(/```[\s\S]*?```/g, '').split('\n')) {
+    const m = /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    if (!m) continue;
+    const slug = m[1]!
+      .replace(/`/g, '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+      .trim()
+      .replace(/\s/g, '-');
+    const n = seen.get(slug) ?? 0;
+    seen.set(slug, n + 1);
+    out.add(n === 0 ? slug : `${slug}-${n}`);
+  }
+  return out;
+}
