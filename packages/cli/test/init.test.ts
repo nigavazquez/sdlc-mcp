@@ -311,8 +311,13 @@ describe('planInstall', () => {
 
   it('el bloque de CLAUDE.md trae la precedencia y nombra AGENTS.md entre las exclusiones', () => {
     const out = planInstall({ ...base, current: {} }).find((c) => c.path === 'CLAUDE.md')!.after;
-    expect(out).toContain('mandan sobre las del catálogo');
-    expect(out).toContain('los controles del gate se cumplen igual');
+    const line = out.split('\n').find((l) => l.startsWith('Precedencia:'))!;
+    expect(line).toContain('`CLAUDE.md`');
+    expect(line).toContain('`AGENTS.md`');
+    expect(line).toContain('`.claude/skills/`');
+    expect(line).toContain('mandan sobre el catálogo');
+    expect(line).toContain('los controles del gate se cumplen igual');
+    expect(line).toContain('se lo reportás a la persona');
     expect(out).toMatch(/No requieren historia: .*`AGENTS\.md`/);
   });
 
