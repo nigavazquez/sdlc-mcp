@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.22.3
+catalog_version: 0.22.4
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.22.3
-  digest: sha256:ab5d15c7ab2884b617fe5188e8bced07630da716f5f2b897a8bc1205ea52131c
+  sealed_version: 0.22.4
+  digest: sha256:242800e86b09048ce94cb4cace25af1fdb3dbafefe61899b5aed907231487c9d
 
 roles:
   product-manager:
@@ -71,9 +71,10 @@ roles:
     phases:
       shaping:
         path: roles/pmo/phases/shaping.md
-        version: 0.5.1
+        version: 0.6.0
         skills:
           - skill-story-shaping
+          - skill-flow-from-ticket
           - skill-approval-link
           - skill-catalogo-local
         templates:
@@ -91,7 +92,7 @@ roles:
           - change-note-template
       implement:
         path: roles/developer/phases/implement.md
-        version: 0.5.2
+        version: 0.6.0
         skills:
           - skill-implementation-checklist
           - skill-catalogo-local
@@ -103,7 +104,7 @@ roles:
     phases:
       qa:
         path: roles/qa/phases/qa.md
-        version: 0.6.2
+        version: 0.7.0
         skills:
           - skill-qa-plan
           - skill-catalogo-local
@@ -116,7 +117,7 @@ roles:
     phases:
       review:
         path: roles/reviewer/phases/review.md
-        version: 0.6.3
+        version: 0.7.0
         skills:
           - skill-review-dos-ejes
           - skill-code-review-checklist
@@ -132,6 +133,9 @@ skills:
     version: 0.1.2
   skill-approval-link:
     path: skills/skill-approval-link.md
+    version: 0.1.0
+  skill-flow-from-ticket:
+    path: skills/skill-flow-from-ticket.md
     version: 0.1.0
   skill-grilling:
     path: skills/skill-grilling.md

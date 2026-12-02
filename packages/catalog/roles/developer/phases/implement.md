@@ -1,6 +1,6 @@
 ---
 id: roles.developer.phases.implement
-version: 0.5.2
+version: 0.6.0
 role: developer
 phase: implement
 delegate:
@@ -42,6 +42,7 @@ Si el repo tiene el subagente `sdlc-story-dev` (`.claude/agents/sdlc-story-dev.m
    - `skills`: `skill-implementation-checklist` + skills extra resueltas por scenario (ej: `skill-reuse-implementation`, `skill-existing-codebase-conventions`, y `skill-terraform-implementation` cuando `component_kind=infra`), como refs a tu catálogo local o con su `markdown`. Leelas todas antes de empezar; cómo leer una ref está en `skill-catalogo-local`.
    - `detail`: dónde está el resto. La historia completa no viaja en `claim_story`.
 2. Llamá `get_implementation_context({story_id})` (es el `detail` de `claim_story`). Trae la historia con su título y sus criterios de aceptación, `rfc_ref`, `architecture_mode`, `codebase_status` y `component`. Terminaste este paso cuando tenés los criterios de aceptación a la vista: son lo que vas a implementar y lo que QA va a medir. Las `skills` que trae son las de QA y su `next_actions` es el de QA: las tuyas son las de `claim_story`.
+   - **Flow con origen ticket** (`track external-spec`): no hay RFC. La especificación es el ticket de la historia y el ancla: `claim_story` y `get_implementation_context` los releen de Jira y traen `ticket_spec` (sus descripciones en markdown, que el server no guarda). Implementá contra eso, no contra un `rfc_ref`. `claim_story` rechaza, sin cambiar nada, si la descripción cambió desde la confirmación (pedile a un product-manager, tech-lead o pmo `sync_ticket_spec({flow_id})` y una aprobación nueva), si el ancla tiene puntos PROPUESTO, si el ticket tiene un "is blocked by" abierto o si Jira no responde. Es un bloqueo del flow, no un fallo tuyo: reportalo y esperá.
 3. Leé y planeá. Antes de codear, listá:
    - Qué archivos vas a tocar.
    - Qué tests vas a agregar.

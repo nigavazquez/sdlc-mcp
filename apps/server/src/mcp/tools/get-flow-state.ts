@@ -59,13 +59,15 @@ export function makeGetFlowStateTool(
       return {
         ok: true,
         data: { flow, workspace, approvals: approvalsView, pending_approval, recent_events: events },
-        next_actions: nextActionsFor(flow.current_phase),
+        next_actions: nextActionsFor(flow.current_phase, flow.status),
       };
     },
   };
 }
 
-function nextActionsFor(phase: string): string[] {
+function nextActionsFor(phase: string, status: string): string[] {
+  // Flow desde un ticket: el borrador ya está armado, sólo falta la confirmación y registrarlo.
+  if (status === 'spec_ready') return ['request_approval', 'create_stories({from_draft})', 'sync_ticket_spec'];
   switch (phase) {
     case 'prd':
       return ['submit_prd', 'validate_prd'];
