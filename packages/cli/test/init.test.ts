@@ -318,7 +318,7 @@ describe('planInstall', () => {
     expect(line).toContain('mandan sobre el catálogo');
     expect(line).toContain('los controles del gate y del server se cumplen igual');
     expect(line).toContain('frenás y se lo reportás a la persona');
-    expect(line.includes('\n')).toBe(false);
+    expect(line.endsWith('se lo reportás a la persona.')).toBe(true);
     expect(out).toMatch(/No requieren historia: .*`AGENTS\.md`/);
   });
 
