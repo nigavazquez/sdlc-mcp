@@ -150,6 +150,62 @@ describe('guarda de creación con criterios confirmados', () => {
     expect(body).toContain(`Criterios de aceptación confirmados por pm@example.com el ${aprob!.approved_at.slice(0, 10)} (firma propia).`);
   });
 
+  describe('historias con reopen_of', () => {
+    async function conPrimeraVuelta() {
+      await approve(await submitDraft(), 'pm@example.com');
+      const e = (await epicTool().handler({ flow_id: flow.flow_id, epic: EPIC }, pmo)) as R;
+      const epicId = e.data!.epic_ref!.external_id;
+      const r = (await storiesTool().handler({ flow_id: flow.flow_id, epic_id: epicId, stories: STORIES }, pmo)) as R;
+      expect(r.ok, r.error).toBe(true);
+      const [vieja] = await store.listStoriesByFlow(flow.flow_id);
+      await store.updateStory(vieja!.story_id, { status: 'merged' });
+      await store.updateFlow(flow.flow_id, {
+        functional_qa: { required: false, verdict: 'failed', reopen: [vieja!.external_id] },
+      });
+      return { epicId, vieja: vieja! };
+    }
+    const reabre = (vieja: { external_id: string }, criterios: string[]) => ({
+      title: 'Corrección', description: 'd', acceptance_criteria: criterios, reopen_of: vieja.external_id,
+    });
+
+    it('con los mismos criterios hereda la confirmación de la que reabre', async () => {
+      const { epicId, vieja } = await conPrimeraVuelta();
+      const r = (await storiesTool().handler(
+        { flow_id: flow.flow_id, epic_id: epicId, stories: [reabre(vieja, vieja.acceptance_criteria.map((c) => ` ${c} `))] },
+        pmo,
+      )) as R;
+      expect(r.ok, r.error).toBe(true);
+      expect(r.data!.criteria_confirmed).toMatchObject({ by: 'pm@example.com' });
+      const nueva = (await store.listStoriesByFlow(flow.flow_id)).find((s) => s.story_id.endsWith('~2'));
+      expect(nueva).toMatchObject({ criteria_confirmed_by: 'pm@example.com' });
+    });
+
+    it('con criterios distintos se rechaza y no crea nada', async () => {
+      const { epicId, vieja } = await conPrimeraVuelta();
+      const createStory = vi.spyOn(tasks, 'createStory');
+      const r = (await storiesTool().handler(
+        { flow_id: flow.flow_id, epic_id: epicId, stories: [reabre(vieja, ['Un criterio que nadie confirmó'])] },
+        pmo,
+      )) as R;
+      expect(r.ok).toBe(false);
+      expect(r.error).toContain('difieren de los confirmados');
+      expect(createStory).not.toHaveBeenCalled();
+    });
+
+    it('sin aprobación vigente se rechaza aunque traiga sólo reopen_of', async () => {
+      const { epicId, vieja } = await conPrimeraVuelta();
+      const f = (await store.getFlow(flow.flow_id))!;
+      // Borrador reenviado con otro contenido: la aprobación anterior ya no vale.
+      await store.updateFlow(flow.flow_id, { backlog_draft: { ...f.backlog_draft!, sha256: 'f'.repeat(64) } });
+      const r = (await storiesTool().handler(
+        { flow_id: flow.flow_id, epic_id: epicId, stories: [reabre(vieja, vieja.acceptance_criteria)] },
+        pmo,
+      )) as R;
+      expect(r.ok).toBe(false);
+      expect(r.error).toMatch(/no tienen una aprobación vigente/);
+    });
+  });
+
   it('sin la exigencia (backlogRequired apagado) todo sigue como antes y no se marca confirmación', async () => {
     const off = approvalPolicyFrom([]);
     const e = (await makeCreateEpicTool(store, provider(), off).handler({ flow_id: flow.flow_id, epic: EPIC }, pmo)) as R;

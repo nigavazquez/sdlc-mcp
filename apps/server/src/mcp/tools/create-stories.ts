@@ -186,8 +186,27 @@ export function makeCreateStoriesTool(
         vistas.add(key);
       }
 
+      // Con la aprobación del backlog prendida, la historia que reabre no puede traer otros criterios:
+      // hereda los confirmados de la original (el borrador aprobado no la incluye como nueva).
+      const exigeAprobacion = approvals.backlogRequired?.(flow.project) === true;
+      if (exigeAprobacion) {
+        const criterios = (l: string[]) => JSON.stringify(l.map((c) => c.trim()));
+        for (const st of reabiertas) {
+          const vieja = existentes.filter((e) => e.external_id === st.reopen_of).at(-1);
+          if (vieja && criterios(vieja.acceptance_criteria) !== criterios(st.acceptance_criteria)) {
+            return {
+              ok: false,
+              error:
+                `reopen_of "${st.reopen_of}": los criterios de aceptación difieren de los confirmados de la historia que reabre. ` +
+                'La nueva hereda los mismos criterios; si cambian, reenviá el borrador con submit_backlog_draft y pedí la aprobación de nuevo. ' +
+                'No se creó ninguna story.',
+            };
+          }
+        }
+      }
+
       const guard =
-        nuevas.length > 0
+        nuevas.length > 0 || (exigeAprobacion && reabiertas.length > 0)
           ? await backlogGuard(store, flow, approvals, 'create_stories', { stories: nuevas })
           : {};
       if ('error' in guard) return { ok: false, error: `No se creó ninguna story. ${guard.error}`, next_actions: ['get_flow_state'] };

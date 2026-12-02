@@ -110,6 +110,8 @@ async function retry(input: PublishSecondariesInput, ds: DocStoreAdapter, docKin
     if (!(await sigueVigente(input))) return;
     try {
       const ref = await ds.publish(input.publishInput, input.ctx);
+      // El publish tardó: si el documento se reenvió mientras tanto, este resultado es viejo.
+      if (!(await sigueVigente(input))) return;
       await patchMirror(input, toMirror(ds.kind, ref, 'published'));
       await settle(input, docKind, ds.kind, 'published', attempt, ref.url);
       return;

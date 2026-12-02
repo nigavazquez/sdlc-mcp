@@ -91,6 +91,8 @@ export async function crearStories(
         title: story.title,
         acceptance_criteria: story.acceptance_criteria,
         rework: reopen.rework,
+        // Hereda la confirmación de la historia que reabre (mismos criterios, ver create_stories).
+        ...(confirmation ? { criteria_confirmation: confirmation } : {}),
         ...(component
           ? { target_repo: component.repo, component: component.name, component_kind: component.kind }
           : {}),

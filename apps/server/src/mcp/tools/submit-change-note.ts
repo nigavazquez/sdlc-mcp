@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { StoryInput, trackForInitiative } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
-import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter, PrimaryDocStoreUnavailableError, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import type { ArtifactMirror } from '@sdlc/core';
 import { publishToSecondaries, recordPrimaryPublish, type MirrorRun } from '../../docs/mirrors.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
@@ -184,6 +184,7 @@ export function makeSubmitChangeNoteTool(
           published = true;
         }
       } catch (err) {
+        if (err instanceof PrimaryDocStoreUnavailableError) return { ok: false, error: `${err.message} Reintentá submit_change_note.` };
         publish_error = (err as Error).message;
         console.warn('[submit_change_note] doc store publish failed:', publish_error);
       }
