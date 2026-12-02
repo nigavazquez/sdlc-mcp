@@ -53,7 +53,8 @@ const tokensOf = (bytes: number) => Math.ceil(bytes / BYTES_PER_TOKEN);
  * calcularan (10%) al subir el baseline el tope subiría solo y un crecimiento de la respuesta
  * pasaría sin que nadie lo decida. Subir un tope es una decisión explícita: se edita
  * `CAP_BYTES` a propósito, en el PR que hace crecer la respuesta. El baseline sólo se
- * contrasta con el shape vivo (±15%).
+ * contrasta con el shape vivo (±15%): si deriva, el test falla y obliga a volver a medir y
+ * actualizar este baseline; los topes `CAP_BYTES` no se mueven con él.
  */
 const BASELINE_BYTES: Record<string, number> = {
   claim_story: 13_688,
@@ -523,8 +524,8 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
   });
 
   it('el baseline de los topes sigue describiendo el shape crudo de hoy (±15%)', () => {
-    // Si el handler crece o se achica mucho, el tope fijo deja de ser "10% del baseline":
-    // hay que volver a medir y actualizar BASELINE_BYTES a propósito (el tope no se mueve).
+    // La deriva del shape vivo obliga a volver a medir y actualizar BASELINE_BYTES a propósito;
+    // los topes CAP_BYTES no se mueven con el baseline.
     for (const c of report.caps) {
       expect(c.baseline_live, c.key).toBeGreaterThan(BASELINE_BYTES[c.key]! * 0.85);
       expect(c.baseline_live, c.key).toBeLessThan(BASELINE_BYTES[c.key]! * 1.15);
