@@ -123,6 +123,7 @@ async function main() {
   const taskSystemProvider = new ConfigBackedTaskSystemProvider({
     configStore: integrationConfig.store,
     inMemory: new InMemoryTaskSystemAdapter(),
+    logger: app.log.child({ component: 'task-system' }),
   });
   const docStoreProvider = new ConfigBackedDocStoreProvider({
     configStore: integrationConfig.store,
