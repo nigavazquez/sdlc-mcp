@@ -72,7 +72,7 @@ Para la sesión principal, el "antes" era `claim_story` 35 / 7.351 / 10.314, `re
 
 Verificado en los transcripts: los 5 `sdlc-story-dev` y los 6 `sdlc-story-qa` corrieron en `claude-sonnet-5-5` y los 5 `sdlc-story-review` en `claude-opus-5-5`, tal como piden los hints de `.claude/agents/*.md`. (El campo `pickedEffortModel` del meta dice `claude-opus-5-5` en todos: no es el modelo que respondió.)
 
-- **Sonnet en dev y QA (`sonnet`): se mantiene.** El hint se cumple en los 11 subagentes y no hay señal de que falle: los 5 dev terminaron en PR y hubo una sola segunda vuelta de QA (#216, de 6 sesiones de QA). Sin línea de base de rebote del "antes" no se puede afirmar que sea mejor, pero tampoco hay motivo para subirlo, y es el modelo más barato que alcanza.
+- **Sonnet en dev y QA (`sonnet`): se mantiene.** El hint se cumple en los 11 subagentes y no hay señal de que falle: hubo una sola segunda vuelta de QA (#216, de 6 sesiones de QA); no medí el resultado de cada dev. Sin línea de base de rebote del "antes" no se puede afirmar que sea mejor, pero tampoco hay motivo para subirlo, y es el modelo más barato que alcanza.
 - **Opus en review (`opus`): se mantiene.** 5 de 5 sesiones, 0,53 M de lectura media por sesión, igual que QA. Es la última barrera antes del merge, así que no se baja sin evidencia. **Pendiente:** comparar el costo de Opus con esfuerzo alto en review contra el ahorro de contexto que da el review en subagente; esta medición no lo cubre porque no hay una corrida de review con otro modelo.
 - **`sdlc-validator` (`opus`) y `sdlc-explorer` (`haiku`): se mantienen sin datos.** No corrió ninguno hoy, así que no hay evidencia ni a favor ni en contra; se revisa cuando haya validaciones medidas.
 
