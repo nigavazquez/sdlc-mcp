@@ -1,6 +1,28 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api, ApiError, cap, ROLE_IDS, type FlowSummary, type IntegrationRow, type MemberRecord, type Labels } from '../api';
+import { api, ApiError, cap, ROLE_IDS, type FlowSummary, type IntegrationRef, type IntegrationRow, type MemberRecord, type Labels } from '../api';
+import {
+  addDocDraft,
+  buildDocStore,
+  buildIntegrationConfig,
+  CREATION_VALUES,
+  docFormFrom,
+  docStoreBadges,
+  FLOW_ORIGINS,
+  FUNCTIONAL_QA_VALUES,
+  issuesAt,
+  normalizeIssues,
+  processCopy,
+  processFormFrom,
+  remapDocIssues,
+  removeDocDraft,
+  setPrimaryDoc,
+  toggleOrigin,
+  unplacedIssues,
+  type DocFormState,
+  type ProcessValue,
+  type ServerIssue,
+} from '../process';
 import { selfSignoffOf, selfSignoffCopy, toggleSelfSignoff } from '../self-signoff';
 
 type Tab = 'integration' | 'members' | 'flows';
@@ -26,7 +48,7 @@ export function WorkspaceDetail({ labels }: { labels: Labels }) {
           {cap(labels.flow.plural)}
         </button>
       </div>
-      {tab === 'integration' && <IntegrationTab workspaceId={id} wsLabel={labels.workspace.singular} />}
+      {tab === 'integration' && <IntegrationTab workspaceId={id} wsLabel={labels.workspace.singular} flowLabel={labels.flow} />}
       {tab === 'members' && <MembersTab workspaceId={id} wsLabel={labels.workspace.singular} />}
       {tab === 'flows' && <FlowsTab workspaceId={id} wsLabel={labels.workspace.singular} flowPlural={labels.flow.plural} />}
     </>
@@ -97,7 +119,7 @@ const INTEGRATION_PLACEHOLDER = JSON.stringify(
   2,
 );
 
-function IntegrationTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: string }) {
+function IntegrationTab({ workspaceId, wsLabel, flowLabel }: { workspaceId: string; wsLabel: string; flowLabel: Labels['flow'] }) {
   const [row, setRow] = useState<IntegrationRow | null>(null);
   const [json, setJson] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -126,7 +148,7 @@ function IntegrationTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel
       setJson('');
       reload();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'error');
+      setError(errorText(err));
     }
   };
 
@@ -139,12 +161,24 @@ function IntegrationTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel
   const describe = (r: IntegrationRow) =>
     (['task_system', 'doc_store', 'pr_provider'] as const)
       .filter((k) => r.config[k])
-      .map((k) => (
-        <div key={k}>
-          <span className="badge">{k}</span> {r.config[k]!.kind}
-          {r.config[k]!.secret_ref && <span className="muted"> · {r.config[k]!.secret_ref}</span>}
-        </div>
-      ));
+      .flatMap((k) =>
+        k === 'doc_store'
+          ? docStoreBadges(r.config.doc_store).map((d, i) => (
+              <div key={`${k}-${i}`}>
+                <span className="badge">{k}</span> {d.kind}
+                {d.primary && docStoreBadges(r.config.doc_store).length > 1 && <span className="muted"> · principal</span>}
+                {d.secret_ref && <span className="muted"> · {d.secret_ref}</span>}
+              </div>
+            ))
+          : [
+              <div key={k}>
+                <span className="badge">{k}</span> {(r.config[k] as IntegrationRef).kind}
+                {(r.config[k] as IntegrationRef).secret_ref && (
+                  <span className="muted"> · {(r.config[k] as IntegrationRef).secret_ref}</span>
+                )}
+              </div>,
+            ],
+      );
 
   return (
     <>
@@ -164,6 +198,13 @@ function IntegrationTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel
           </p>
         )}
       </div>
+      <ProcessSection
+        key={row ? JSON.stringify(row.config) : 'none'}
+        workspaceId={workspaceId}
+        row={row}
+        flowLabel={flowLabel}
+        onSaved={reload}
+      />
       <div className="card">
         <h2>Upsert integración</h2>
         <p className="muted">
@@ -186,6 +227,174 @@ function IntegrationTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel
         {error && <p className="error">{error}</p>}
       </div>
     </>
+  );
+}
+
+function errorText(err: unknown): string {
+  if (!(err instanceof ApiError)) return 'error';
+  const issues = normalizeIssues(err.issues);
+  return issues.length ? issues.map((i) => i.message).join(' ') : err.message;
+}
+
+function FieldErrors({ issues, path }: { issues: ServerIssue[]; path: string }) {
+  return (
+    <>
+      {issuesAt(issues, path).map((m, i) => (
+        <p key={i} className="error">
+          {m}
+        </p>
+      ))}
+    </>
+  );
+}
+
+const PROCESS_PATHS = [
+  'process.flow_origins',
+  'process.default_origin',
+  'process.creation',
+  'process.docs',
+  'process.functional_qa',
+];
+
+function ProcessSection({
+  workspaceId,
+  row,
+  flowLabel,
+  onSaved,
+}: {
+  workspaceId: string;
+  row: IntegrationRow | null;
+  flowLabel: Labels['flow'];
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState<ProcessValue>(() => processFormFrom(row?.config.process));
+  const [docs, setDocs] = useState<DocFormState>(() => docFormFrom(row?.config.doc_store));
+  const [issues, setIssues] = useState<ServerIssue[]>([]);
+  const [saved, setSaved] = useState(false);
+  const copy = processCopy(flowLabel.singular, flowLabel.plural);
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaved(false);
+    const built = buildDocStore(docs);
+    if (!built.ok) {
+      setIssues(Object.entries(built.errors).map(([path, message]) => ({ path, message })));
+      return;
+    }
+    try {
+      await api.putIntegration(workspaceId, buildIntegrationConfig(row?.config as Record<string, unknown> | undefined, form, built.value));
+      setIssues([]);
+      setSaved(true);
+      onSaved();
+    } catch (err) {
+      const found = err instanceof ApiError ? remapDocIssues(normalizeIssues(err.issues), docs) : [];
+      setIssues(found.length ? found : [{ path: '', message: errorText(err) }]);
+    }
+  };
+
+  const setDoc = (i: number, patch: Partial<DocFormState['drafts'][number]>) =>
+    setDocs((d) => ({ ...d, drafts: d.drafts.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
+
+  return (
+    <div className="card">
+      <h2>Proceso</h2>
+      <p className="muted">{copy.hint}</p>
+      <form onSubmit={save}>
+        <p>
+          <strong>{copy.origins}</strong>
+          <br />
+          {FLOW_ORIGINS.map((o) => (
+            <label key={o} style={{ marginRight: 12 }}>
+              <input type="checkbox" checked={form.flow_origins.includes(o)} onChange={(e) => setForm((f) => toggleOrigin(f, o, e.target.checked))} /> {o}
+            </label>
+          ))}
+        </p>
+        <FieldErrors issues={issues} path="process.flow_origins" />
+        <p>
+          <label>
+            {copy.defaultOrigin}{' '}
+            <select value={form.default_origin} onChange={(e) => setForm({ ...form, default_origin: e.target.value as ProcessValue['default_origin'] })}>
+              {FLOW_ORIGINS.map((o) => (
+                <option key={o}>{o}</option>
+              ))}
+            </select>
+          </label>
+        </p>
+        <FieldErrors issues={issues} path="process.default_origin" />
+        <p>
+          <label>
+            Quién crea las tareas por defecto{' '}
+            <select
+              value={form.creation.default}
+              onChange={(e) => setForm({ ...form, creation: { ...form.creation, default: e.target.value as ProcessValue['creation']['default'] } })}
+            >
+              {CREATION_VALUES.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </label>
+        </p>
+        <p>
+          <label>
+            <input
+              type="checkbox"
+              checked={form.creation.allow_override}
+              onChange={(e) => setForm({ ...form, creation: { ...form.creation, allow_override: e.target.checked } })}
+            />{' '}
+            {copy.creationOverride}
+          </label>
+        </p>
+        <FieldErrors issues={issues} path="process.creation" />
+        <p>
+          <label>
+            <input type="checkbox" checked={form.docs.allow_override} onChange={(e) => setForm({ ...form, docs: { allow_override: e.target.checked } })} />{' '}
+            {copy.docsOverride}
+          </label>
+        </p>
+        <FieldErrors issues={issues} path="process.docs" />
+        <p>
+          <label>
+            QA funcional{' '}
+            <select value={form.functional_qa} onChange={(e) => setForm({ ...form, functional_qa: e.target.value as ProcessValue['functional_qa'] })}>
+              {FUNCTIONAL_QA_VALUES.map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+        </p>
+        <FieldErrors issues={issues} path="process.functional_qa" />
+
+        <h3>Destinos de documentos</h3>
+        {docs.drafts.length === 0 && <p className="muted">Sin destino de documentos configurado.</p>}
+        {docs.drafts.map((d, i) => (
+          <div key={i} style={{ marginBottom: 12 }}>
+            <label>
+              <input type="radio" name="doc-primary" checked={docs.primary === i} onChange={() => setDocs((s) => setPrimaryDoc(s, i))} /> principal
+            </label>{' '}
+            <input placeholder="kind (gdrive, repo…)" value={d.kind} onChange={(e) => setDoc(i, { kind: e.target.value })} />{' '}
+            <input placeholder="secret_ref" value={d.secret_ref} onChange={(e) => setDoc(i, { secret_ref: e.target.value })} />{' '}
+            <button type="button" className="btn danger" onClick={() => setDocs((s) => removeDocDraft(s, i))}>
+              Quitar
+            </button>
+            <textarea className="json" rows={3} value={d.settings} onChange={(e) => setDoc(i, { settings: e.target.value })} />
+            <FieldErrors issues={issues} path={`doc_store[${i}]`} />
+          </div>
+        ))}
+        <p>
+          <button type="button" className="btn" onClick={() => setDocs((s) => addDocDraft(s))}>
+            Agregar destino
+          </button>
+        </p>
+        {unplacedIssues(issues, PROCESS_PATHS.concat(docs.drafts.map((_, i) => `doc_store[${i}]`))).map((i, k) => (
+          <p key={k} className="error">
+            {i.message}
+          </p>
+        ))}
+        <p>
+          <button className="btn">Guardar proceso</button> {saved && <span className="muted">Guardado</span>}
+        </p>
+      </form>
+    </div>
   );
 }
 
