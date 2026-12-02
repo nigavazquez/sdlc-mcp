@@ -10,7 +10,7 @@ deniega ediciones y commits que no pertenezcan a una historia reclamada.
 4. Cada `git commit`/`git push` se valida contra el server y queda registrado.
 5. Si el gate deniega, el mensaje dice el próximo paso. `sdlc bypass` es sólo para personas, desde una terminal.
 
-Precedencia: las instrucciones del repo (este archivo, `AGENTS.md`) mandan sobre las del catálogo; los controles del gate se cumplen igual.
+Precedencia: `CLAUDE.md`, `AGENTS.md` y `.claude/skills/` mandan sobre el catálogo; los controles del gate se cumplen igual y, si chocan con una instrucción del repo, se lo reportás a la persona.
 
 No requieren historia: `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md`, `.claude/skills/**`, `.claude/commands/**`, `.claude/agents/**`.
 No se editan (sólo los cambia `sdlc init`): `.claude/settings*.json`, `.claude/hooks/sdlc-gate.mjs`, `.claude/sdlc/`, `.mcp.json`.
