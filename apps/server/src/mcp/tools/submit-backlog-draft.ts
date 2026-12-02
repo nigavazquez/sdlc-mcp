@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { EpicInput, StoryInput, type BacklogDocRef, type BacklogDraft } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
-import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { publishToSecondaries, recordPrimaryPublish, type MirrorRun } from '../../docs/mirrors.js';
 import type { AdminStore } from '../../admin/store.js';
 import { resolveFlowForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
@@ -90,24 +91,38 @@ export function makeSubmitBacklogDraftTool(
         (adminStore ? await resolveDocFolderPath({ adminStore, workspaceId: flow.project }) : [flow.project]);
       let doc_ref: BacklogDocRef | undefined = previous?.doc_ref;
       let publish_error: string | undefined;
+      let mirrorRun: MirrorRun | undefined;
       try {
-        const ds = await docStoreProvider.resolve(ctx, flow);
-        const ref = await ds.publish(
-          {
-            title: `Backlog: ${flow.title}`,
-            markdown: renderBacklogMarkdown(flow, input.epic, input.stories, sha256),
-            doc_kind: 'backlog',
-            flow_folder: flow.slug,
-            folder_path: folderPath,
-          },
-          ctx,
-        );
+        const { primary: ds, secondaries } = await docStoreProvider.resolve(ctx, flow);
+        const publishInput = {
+          title: `Backlog: ${flow.title}`,
+          markdown: renderBacklogMarkdown(flow, input.epic, input.stories, sha256),
+          doc_kind: 'backlog' as const,
+          flow_folder: flow.slug,
+          folder_path: folderPath,
+        };
+        let ref;
+        try {
+          ref = await ds.publish(publishInput, ctx);
+        } catch (err) {
+          if (!isNoOpDocStoreAdapter(ds)) recordPrimaryPublish(ds.kind, false);
+          // Con destinos secundarios el principal es obligatorio: sin él, no se guarda nada.
+          if (secondaries.length > 0) {
+            return { ok: false, error: `El destino principal (${ds.kind}) falló: ${(err as Error).message}. No se guardó el borrador; reintentá submit_backlog_draft.` };
+          }
+          throw err;
+        }
+        if (!isNoOpDocStoreAdapter(ds)) recordPrimaryPublish(ds.kind, true);
         if (ref.id && ref.id !== 'noop') {
           doc_ref = {
             ...(ref.url ? { url: ref.url } : {}),
             external_id: ref.id,
             ...(ref.gdoc_id ? { gdoc_id: ref.gdoc_id } : {}),
           };
+          if (secondaries.length > 0) {
+            mirrorRun = await publishToSecondaries({ store, flow, ctx, secondaries, publishInput, target: { kind: 'backlog' }, sha256 });
+            doc_ref.mirrors = mirrorRun.mirrors;
+          }
         }
       } catch (err) {
         publish_error = (err as Error).message;
@@ -125,6 +140,8 @@ export function makeSubmitBacklogDraftTool(
         backlog_draft: draft,
         ...(flow.doc_folder_path === undefined && doc_ref ? { doc_folder_path: folderPath } : {}),
       });
+
+      mirrorRun?.startRetries();
 
       if (changed) {
         await invalidateApprovalsWithEvents(store, flow.flow_id, ctx.userId, [

@@ -1,4 +1,5 @@
 import { readFile, readdir } from 'node:fs/promises';
+import { singleDocStore } from '../src/adapters/doc-store-provider.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import postgres from 'postgres';
@@ -39,7 +40,7 @@ const STORIES: StoryInput[] = [
 function docs() {
   const published: DocPublishInput[] = [];
   const provider: DocStoreProvider = {
-    resolve: async () => ({
+    resolve: async () => singleDocStore({
       kind: 'google-drive',
       publish: async (d: DocPublishInput) => {
         published.push(d);

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { makeSubmitAdrTool } from '../src/mcp/tools/submit-adr.js';
-import { NoOpDocStoreAdapter } from '../src/adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, singleDocStore } from '../src/adapters/doc-store-provider.js';
 import type { DocStoreProvider } from '../src/adapters/doc-store-provider.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -48,7 +48,7 @@ describe('submit_adr', () => {
       gdoc_id: 'adr-gdoc-id',
     };
     const fakeAdapter = { kind: 'google-drive' as const, publish: vi.fn().mockResolvedValue(fakeRef), fetch: vi.fn() };
-    const provider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(fakeAdapter) };
+    const provider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(singleDocStore(fakeAdapter)) };
 
     const tool = makeSubmitAdrTool(store, provider);
     const result = await tool.handler(
@@ -76,7 +76,7 @@ describe('submit_adr', () => {
 
   it('returns ok:false for unknown flow', async () => {
     const store = new InMemoryFlowStore();
-    const provider: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+    const provider: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
     const tool = makeSubmitAdrTool(store, provider);
     const result = await tool.handler({ flow_id: 'no-such-flow', title: 'T', adr_markdown: ADR }, ctx);
     expect(result.ok).toBe(false);
@@ -85,7 +85,7 @@ describe('submit_adr', () => {
   it('returns ok:false for wrong tenant', async () => {
     const store = new InMemoryFlowStore();
     const flow = await store.createFlow({ tenant_id: 'other', project: 'p', slug: 's', title: 'T' });
-    const provider: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+    const provider: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
     const tool = makeSubmitAdrTool(store, provider);
     const result = await tool.handler({ flow_id: flow.flow_id, title: 'T', adr_markdown: ADR }, ctx);
     expect(result.ok).toBe(false);
@@ -94,7 +94,7 @@ describe('submit_adr', () => {
   it('NoOp doc store → returns ok:false (no phantom ADR)', async () => {
     const store = new InMemoryFlowStore();
     const flow = await store.createFlow({ tenant_id: 't1', project: 'p1', slug: 'noop-adr', title: 'NoOp' });
-    const provider: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+    const provider: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
     const tool = makeSubmitAdrTool(store, provider);
     const result = await tool.handler({ flow_id: flow.flow_id, title: 'Noop ADR', adr_markdown: ADR }, ctx);
 
@@ -120,7 +120,7 @@ describe('submit_adr', () => {
       publish: vi.fn().mockRejectedValue(new Error('Drive quota exceeded')),
       fetch: vi.fn(),
     };
-    const provider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(failingAdapter) };
+    const provider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(singleDocStore(failingAdapter)) };
 
     const tool = makeSubmitAdrTool(store, provider);
     const result = await tool.handler({ flow_id: flow.flow_id, title: 'Fail ADR', adr_markdown: ADR }, ctx);
@@ -165,7 +165,7 @@ describe('submit_adr', () => {
         .mockResolvedValueOnce(makeRef(2)),
       fetch: vi.fn(),
     };
-    const provider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(fakeAdapter) };
+    const provider: DocStoreProvider = { resolve: vi.fn().mockResolvedValue(singleDocStore(fakeAdapter)) };
     const tool = makeSubmitAdrTool(store, provider);
 
     await tool.handler({ flow_id: flow.flow_id, title: 'First', adr_markdown: ADR }, ctx);

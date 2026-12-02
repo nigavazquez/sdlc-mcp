@@ -5,7 +5,7 @@ import type { Catalog } from '@sdlc/catalog';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
-import { NoOpDocStoreAdapter } from '../../adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, singleDocStore } from '../../adapters/doc-store-provider.js';
 import type { PullRequestProvider } from '../../adapters/pull-request-provider.js';
 import { NoOpPullRequestAdapter } from '../../adapters/pull-request-provider.js';
 import type { FlowStore } from '../../state/index.js';
@@ -85,7 +85,7 @@ export interface BuildRegistryDeps {
 }
 
 const _noopDocStoreProvider: DocStoreProvider = {
-  resolve: async () => new NoOpDocStoreAdapter(),
+  resolve: async () => singleDocStore(new NoOpDocStoreAdapter()),
 };
 
 const _noopPullRequestProvider: PullRequestProvider = {

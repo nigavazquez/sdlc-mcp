@@ -214,9 +214,10 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
       }
 
       // Guardas antes de cualquier I/O: resolver el adapter y descartar el no-op.
-      let ds: Awaited<ReturnType<typeof docStoreProvider.resolve>>;
+      let ds: Awaited<ReturnType<typeof docStoreProvider.resolve>>['primary'];
       try {
-        ds = await docStoreProvider.resolve(ctx, flow);
+        // Se verifica contra el destino principal: los secundarios son copias.
+        ds = (await docStoreProvider.resolve(ctx, flow)).primary;
       } catch (err) {
         return {
           ok: false,

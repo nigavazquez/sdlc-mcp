@@ -37,7 +37,7 @@ describe('ConfigBackedDocStoreProvider', () => {
   it('returns NoOpDocStoreAdapter when no doc_store config', async () => {
     const store = new InMemoryIntegrationConfigStore();
     const provider = new ConfigBackedDocStoreProvider({ configStore: store });
-    const adapter = await provider.resolve(ctx, FLOW);
+    const { primary: adapter } = await provider.resolve(ctx, FLOW);
     expect(adapter).toBeInstanceOf(NoOpDocStoreAdapter);
   });
 
@@ -45,7 +45,7 @@ describe('ConfigBackedDocStoreProvider', () => {
     const store = new InMemoryIntegrationConfigStore();
     store.seed('t1', 'p1', { doc_store: { kind: 'repo', settings: {} } });
     const provider = new ConfigBackedDocStoreProvider({ configStore: store });
-    const adapter = await provider.resolve(ctx, FLOW);
+    const { primary: adapter } = await provider.resolve(ctx, FLOW);
     expect(adapter).toBeInstanceOf(NoOpDocStoreAdapter);
   });
 
@@ -59,7 +59,7 @@ describe('ConfigBackedDocStoreProvider', () => {
       },
     });
     const provider = new ConfigBackedDocStoreProvider({ configStore: store });
-    const adapter = await provider.resolve(ctx, FLOW);
+    const { primary: adapter } = await provider.resolve(ctx, FLOW);
     expect(GoogleDriveDocStoreAdapter).toHaveBeenCalledWith({
       credentialsJson: SA_JSON,
       location: { sharedDriveId: '0APm8ey814gtwUk9PVA' },
@@ -116,7 +116,7 @@ describe('ConfigBackedDocStoreProvider', () => {
     });
     const ghCtx: TenantCtx = { ...ctx, resolveSecret: async () => 'ghp_x' };
     const provider = new ConfigBackedDocStoreProvider({ configStore: store });
-    const adapter = await provider.resolve(ghCtx, FLOW);
+    const { primary: adapter } = await provider.resolve(ghCtx, FLOW);
     expect(adapter).toBeInstanceOf(GitHubRepoDocStoreAdapter);
     expect(adapter.kind).toBe('github-repo');
     expect(isNoOpDocStoreAdapter(adapter)).toBe(false);

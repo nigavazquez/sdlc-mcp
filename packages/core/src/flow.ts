@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BacklogDraft } from './shaping.js';
+import { ArtifactMirror, BacklogDraft } from './shaping.js';
 
 /**
  * `prd_in_review` y `rfc_in_review`: el documento está publicado como Draft y
@@ -36,6 +36,8 @@ export const ArtifactRef = z.object({
   sha256: z.string().optional(),        // markdown hash (unchanged)
   external_id: z.string().optional(),   // = .md file Drive id when published to Drive
   gdoc_id: z.string().optional(),       // = native Google Doc Drive id (Drive doc_store only)
+  /** Destinos secundarios. `url` y el resto apuntan siempre al principal. */
+  mirrors: z.array(ArtifactMirror).optional(),
 });
 export type ArtifactRef = z.infer<typeof ArtifactRef>;
 
@@ -211,6 +213,10 @@ export const FlowEventType = z.enum([
    * `updated`, o `failed` si se agotaron los reintentos (la aprobación sigue vigente).
    */
   'doc.status.updated',
+  /** Un destino secundario recibió el documento: { doc_kind, store_kind, attempts, url }. */
+  'doc.mirror.published',
+  /** Un destino secundario agotó los reintentos: { doc_kind, store_kind, attempts, url }. */
+  'doc.mirror.failed',
   /** Se envió (o reenvió) el borrador de backlog: { sha256, story_count, criteria_count }. */
   'backlog.draft.submitted',
   /** El PM aprobó los criterios del borrador: { sha256, approved_by, self_signed }. */

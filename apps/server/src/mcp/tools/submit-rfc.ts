@@ -7,7 +7,8 @@ import { assertRole } from './role-guard.js';
 import { validateRfc } from '../../validation/rfc.js';
 import { parseRfcFrontmatter } from '../../validation/rfc-frontmatter.js';
 import type { FlowStatusTransition } from '../../state/store.js';
-import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { isNoOpDocStoreAdapter, type DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { publishToSecondaries, recordPrimaryPublish, type MirrorRun } from '../../docs/mirrors.js';
 import { updateFlowUnlessAborted } from './abort-flow.js';
 import type { AdminStore } from '../../admin/store.js';
 import { resolveDocFolderPath } from '../../docs/folder-path.js';
@@ -231,15 +232,32 @@ export function makeSubmitRfcTool(
       // Track whether the publish actually succeeded so the caller knows.
       let published = false;
       let publish_error: string | undefined;
+      let mirrorRun: MirrorRun | undefined;
       try {
-        const ds = await docStoreProvider.resolve(ctx, flow);
-        const docRef = await ds.publish({
+        const { primary: ds, secondaries } = await docStoreProvider.resolve(ctx, flow);
+        const publishInput = {
           title: `RFC: ${flow.title}`,
           markdown: input.rfc_markdown,
-          doc_kind: 'rfc',
+          doc_kind: 'rfc' as const,
           flow_folder: flow.slug,
           folder_path: folderPath,
-        }, ctx);
+        };
+        let docRef;
+        try {
+          docRef = await ds.publish(publishInput, ctx);
+        } catch (err) {
+          if (!isNoOpDocStoreAdapter(ds)) recordPrimaryPublish(ds.kind, false);
+          // Con destinos secundarios el principal es obligatorio: sin él, no se guarda nada.
+          if (secondaries.length > 0) {
+            return { ok: false, error: `El destino principal (${ds.kind}) falló: ${(err as Error).message}. No se guardó nada; reintentá submit_rfc.` };
+          }
+          throw err;
+        }
+        if (!isNoOpDocStoreAdapter(ds)) recordPrimaryPublish(ds.kind, true);
+        if (secondaries.length > 0 && docRef.id && docRef.id !== 'noop') {
+          mirrorRun = await publishToSecondaries({ store, flow, ctx, secondaries, publishInput, target: { kind: 'rfc' }, sha256 });
+          patch.rfc_ref = { ...patch.rfc_ref, mirrors: mirrorRun.mirrors };
+        }
         // Only persist Drive-derived fields when publish returned a real DocRef.
         if (docRef.id && docRef.id !== 'noop') {
           // Successful real publish — capture all Drive fields
@@ -264,6 +282,7 @@ export function makeSubmitRfcTool(
 
       const written = await updateFlowUnlessAborted(store, flow, patch, 'submit_rfc');
       if (!written.ok) return { ok: false, error: written.error };
+      mirrorRun?.startRetries();
       const updated = written.flow;
       await store.appendEvent({
         flow_id: flow.flow_id,

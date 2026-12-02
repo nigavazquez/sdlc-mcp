@@ -9,7 +9,7 @@ import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { InMemoryDirectoryStore } from '../src/oauth/directory-in-memory.js';
 import { InMemoryTaskSystemAdapter } from '../src/adapters/in-memory-task-system.js';
 import type { TaskSystemProvider } from '../src/adapters/task-system-provider.js';
-import { NoOpDocStoreAdapter, type DocStoreProvider } from '../src/adapters/doc-store-provider.js';
+import { NoOpDocStoreAdapter, type DocStoreProvider, singleDocStore } from '../src/adapters/doc-store-provider.js';
 import { makeSubmitPrdTool } from '../src/mcp/tools/submit-prd.js';
 import { makeSubmitRfcTool } from '../src/mcp/tools/submit-rfc.js';
 import { makeCreateEpicTool } from '../src/mcp/tools/create-epic.js';
@@ -95,7 +95,7 @@ describe('métricas', () => {
     const metrics = new Recorder();
     const policy = approvalPolicyFrom(['p1'], { publicUrl: 'https://sdlc.example.com', metrics });
     const store = new InMemoryFlowStore();
-    const docs: DocStoreProvider = { resolve: async () => new NoOpDocStoreAdapter() };
+    const docs: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };
     const tasks = { resolve: async () => new InMemoryTaskSystemAdapter() } as unknown as TaskSystemProvider;
     return {
       metrics,
