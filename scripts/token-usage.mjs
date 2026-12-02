@@ -11,12 +11,13 @@ export const CHARS_PER_TOKEN = 3.5;
 export const estTokens = (chars) => Math.round(chars / CHARS_PER_TOKEN);
 
 export function parseArgs(argv) {
-  const a = { from: null, to: null, project: null, json: false, sessions: false, root: join(homedir(), '.claude', 'projects') };
+  const a = { from: null, to: null, project: null, only: null, json: false, sessions: false, root: join(homedir(), '.claude', 'projects') };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--from') a.from = argv[++i];
     else if (k === '--to') a.to = argv[++i];
     else if (k === '--project') a.project = argv[++i];
+    else if (k === '--only') a.only = argv[++i].split(',');
     else if (k === '--root') a.root = argv[++i];
     else if (k === '--json') a.json = true;
     else if (k === '--sessions') a.sessions = true;
@@ -33,6 +34,20 @@ const resultSize = (c) =>
       ? c.reduce((s, b) => s + (b.type === 'text' ? size(b.text) : b.type === 'image' ? 0 : size(b)), 0)
       : size(c);
 
+// Historia nombrada por un Agent/SendMessage: el story_id (`::N`) o, si no, el primer `#N`
+// del summary/description y después del resto del input. Devuelve `#N` o null.
+export function storyOfLaunch(input) {
+  if (!input || typeof input !== 'object') return null;
+  const whole = JSON.stringify(input);
+  const sid = whole.match(/::(\d+)\b/);
+  if (sid) return `#${sid[1]}`;
+  for (const t of [input.summary, input.description, input.prompt, input.message, input.content, whole]) {
+    const m = typeof t === 'string' ? t.match(/#(\d+)\b/) : null;
+    if (m) return `#${m[1]}`;
+  }
+  return null;
+}
+
 // Analiza un transcript (texto jsonl): llamadas (una por message.id), tools y historias.
 export function analyzeTranscript(text, range = {}) {
   const byId = new Map();
@@ -40,6 +55,7 @@ export function analyzeTranscript(text, range = {}) {
   const toolUses = new Map();
   const results = [];
   const stories = [];
+  const launches = [];
   let curStory = null;
   for (const line of text.split('\n')) {
     if (!line) continue;
@@ -66,12 +82,18 @@ export function analyzeTranscript(text, range = {}) {
           curStory = b.input.story_id;
           if (!stories.includes(curStory)) stories.push(curStory);
         }
-        toolUses.set(b.id, { name: b.name, inChars: size(b.input), callIdx: call.idx });
+        const tu = { name: b.name, inChars: size(b.input), callIdx: call.idx };
+        if (b.name === 'Agent' || b.name === 'SendMessage') {
+          const story = storyOfLaunch(b.input);
+          if (story) launches.push((tu.launch = { story, callIdx: call.idx, chars: tu.inChars }));
+        }
+        toolUses.set(b.id, tu);
       }
     } else if (o.type === 'user' && Array.isArray(o.message?.content)) {
       for (const b of o.message.content) {
         if (b.type !== 'tool_result') continue;
         const tu = toolUses.get(b.tool_use_id);
+        if (tu?.launch) tu.launch.chars += resultSize(b.content);
         if (tu) results.push({ name: tu.name, inChars: tu.inChars, outChars: resultSize(b.content), callIdx: tu.callIdx });
       }
     }
@@ -106,7 +128,29 @@ export function analyzeTranscript(text, range = {}) {
     t.weight += estTokens(r.outChars + r.inChars) * Math.max(0, n - 1 - r.callIdx);
   }
   const meanCtx = withUsage.length ? Math.round(withUsage.reduce((s, c) => s + ctx(c), 0) / withUsage.length) : 0;
-  return { calls: n, usageCalls: withUsage.length, total, meanCtx, maxCtx, tools, perStory, stories };
+  // Atribución por Agent/SendMessage: llamadas, tokens directos y delta de contexto contra la llamada siguiente.
+  // La llamada compartida por un lote paralelo se cuenta una vez en el total.
+  const launchStories = {};
+  const sharedCalls = new Set();
+  const delta = (idx) => (calls[idx]?.usage && calls[idx + 1]?.usage ? ctx(calls[idx + 1]) - ctx(calls[idx]) : 0);
+  const seen = {};
+  for (const l of launches) {
+    const x = (launchStories[l.story] ||= { calls: 0, directTokens: 0, deltaCtx: 0 });
+    const k = (seen[l.story] ||= new Set());
+    x.calls++;
+    x.directTokens += estTokens(l.chars);
+    if (!k.has(l.callIdx)) {
+      k.add(l.callIdx);
+      x.deltaCtx += delta(l.callIdx);
+    }
+    sharedCalls.add(l.callIdx);
+  }
+  const launchTotal = {
+    calls: launches.length,
+    directTokens: launches.reduce((a, l) => a + estTokens(l.chars), 0),
+    deltaCtx: [...sharedCalls].reduce((a, i) => a + delta(i), 0),
+  };
+  return { calls: n, usageCalls: withUsage.length, total, meanCtx, maxCtx, tools, perStory, stories, launchStories, launchTotal };
 }
 
 function walk(root, project) {
@@ -136,6 +180,7 @@ function walk(root, project) {
 export function collect(args) {
   const rows = [];
   for (const f of walk(args.root, args.project)) {
+    if (args.only && !args.only.some((p) => f.session.startsWith(p))) continue;
     const r = analyzeTranscript(readFileSync(f.file, 'utf8'), args);
     if (r.calls) rows.push({ ...f, ...r });
   }
@@ -215,13 +260,31 @@ export function report(rows, args) {
       `## Releído por historia (sesión principal, entre claim_story)\nhistorias: ${ps.length} | media: ${fmt(Math.round(sum / ps.length))} | mediana: ${fmt(ps[Math.floor(ps.length / 2)].reread)} | máx: ${fmt(ps.at(-1).reread)}`,
     );
   }
+  const ls = {};
+  let lt = { calls: 0, directTokens: 0, deltaCtx: 0 };
+  for (const r of main) {
+    for (const [id, p] of Object.entries(r.launchStories || {})) {
+      const x = (ls[id] ||= { calls: 0, directTokens: 0, deltaCtx: 0 });
+      x.calls += p.calls;
+      x.directTokens += p.directTokens;
+      x.deltaCtx += p.deltaCtx;
+    }
+    if (r.launchTotal) for (const k of Object.keys(lt)) lt[k] += r.launchTotal[k];
+  }
+  const ids = Object.keys(ls).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+  if (ids.length) {
+    const lines = ['## Agent/SendMessage por historia (sesión principal)', 'historia | llamadas | directo (tok) | delta de contexto (tok)'];
+    for (const id of ids) lines.push(`${id} | ${ls[id].calls} | ${fmt(ls[id].directTokens)} | ${fmt(ls[id].deltaCtx)}`);
+    lines.push(`total (llamada compartida una vez) | ${lt.calls} | ${fmt(lt.directTokens)} | ${fmt(lt.deltaCtx)} | por historia: ${fmt(Math.round(lt.deltaCtx / ids.length))}`);
+    out.push(lines.join('\n'));
+  }
   return out.join('\n\n');
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log('node scripts/token-usage.mjs --from AAAA-MM-DD --to AAAA-MM-DD [--project texto] [--sessions] [--json] [--root dir]');
+    console.log('node scripts/token-usage.mjs --from AAAA-MM-DD --to AAAA-MM-DD [--project texto] [--sessions] [--only id1,id2] [--json] [--root dir]');
     process.exit(0);
   }
   const rows = collect(args);
