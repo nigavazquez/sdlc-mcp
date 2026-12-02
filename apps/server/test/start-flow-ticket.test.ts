@@ -8,6 +8,7 @@ import { makeStartFlowTool } from '../src/mcp/tools/start-flow.js';
 import { singleDocStore, type DocStoreProvider } from '../src/adapters/doc-store-provider.js';
 import type { TaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { approvalPolicyFrom } from '../src/approvals/policy.js';
+import { JiraUnavailableError } from '../src/adapters/jira-task-system.js';
 import { buildTicketDraft } from '../src/shaping/ticket-draft.js';
 import { criteriaOf, pendingOf, validateExternalSpec } from '../src/validation/external-spec.js';
 import { testCtx } from './helpers/tenant-ctx.js';
@@ -57,7 +58,7 @@ const relates = (target: string, cat: TaskLink['target_status_category'] = 'todo
 });
 
 /** Jira de mentira: sólo lectura, cuenta las llamadas y puede caerse. */
-function fakeJira(items: TaskItem[], opts: { down?: boolean } = {}) {
+function fakeJira(items: TaskItem[], opts: { down?: boolean | number } = {}) {
   const byKey = new Map(items.map((i) => [i.external_id, i]));
   const calls: string[][] = [];
   const unsupported = () => Promise.reject(new Error('no soportado'));
@@ -78,7 +79,7 @@ function fakeJira(items: TaskItem[], opts: { down?: boolean } = {}) {
     },
     getItems: async (ids) => {
       calls.push(ids);
-      if (opts.down) throw new Error('Jira respondió 503');
+      if (opts.down) throw new JiraUnavailableError(typeof opts.down === 'number' ? opts.down : 503, ids[0] ?? '?');
       return ids.flatMap((id) => (byKey.has(id) ? [byKey.get(id)!] : []));
     },
   };
@@ -99,7 +100,7 @@ const jiraCfg = {
   },
 };
 
-function setup(items: TaskItem[], over: { process?: Record<string, unknown> | null; down?: boolean; cfg?: IntegrationConfig } = {}) {
+function setup(items: TaskItem[], over: { process?: Record<string, unknown> | null; down?: boolean | number; cfg?: IntegrationConfig } = {}) {
   const store = new InMemoryFlowStore();
   const integrations = new InMemoryIntegrationConfigStore();
   integrations.seed(
@@ -110,7 +111,7 @@ function setup(items: TaskItem[], over: { process?: Record<string, unknown> | nu
       ...(over.process === null ? {} : { process: ProcessConfig.parse({ flow_origins: ['ticket', 'standard'], ...(over.process ?? {}) }) }),
     },
   );
-  const jira = fakeJira(items, over.down ? { down: true } : {});
+  const jira = fakeJira(items, over.down ? { down: over.down } : {});
   const publish = vi.fn(async () => ({ id: 'doc-1', url: 'https://docs.example/backlog' }));
   const docs: DocStoreProvider = {
     resolve: async () => singleDocStore({ kind: 'google-drive', publish, fetch: async () => ({ markdown: '', version: '1' }) } as never),
@@ -312,13 +313,97 @@ describe('start_flow con external_ref: sin subtareas', () => {
     const r = await start(tool);
     expect(r.ok).toBe(true);
     const flow = (await store.getFlow(r.data.flow_id))!;
-    expect(flow.backlog_draft!.stories.map((s) => s.external_ref)).toEqual(['PRJ-101', 'PRJ-110']);
+    expect(flow.backlog_draft!.stories.map((s) => s.external_ref)).toEqual(['PRJ-101', 'PRJ-110', 'PRJ-112']);
     expect(flow.spec_context).toEqual([
       { external_id: 'PRJ-111', url: 'https://empresa.atlassian.net/browse/PRJ-111', title: 'Título PRJ-111' },
-      { external_id: 'PRJ-112', url: 'https://empresa.atlassian.net/browse/PRJ-112', title: 'Título PRJ-112' },
     ]);
     // El ancla usa sus propios criterios (no se marcan como heredados).
     expect(flow.backlog_draft!.stories[0]!.criteria_inherited).toBeUndefined();
+  });
+});
+
+describe('start_flow con external_ref: ancla bloqueada por otros tickets', () => {
+  it('el ancla "is blocked by" 2 tickets abiertos y 1 done: 3 de trabajo y 1 de contexto', async () => {
+    const { tool, store } = setup([
+      item('PRJ-101', {
+        type: 'story',
+        components: ['App'],
+        description_markdown: ANCHOR_MD,
+        links: [blockedBy('PRJ-112'), blockedBy('PRJ-113'), blockedBy('PRJ-111', 'done')],
+      }),
+      item('PRJ-111', { components: ['Backoffice'], status_category: 'done' }),
+      item('PRJ-112', { components: ['Backoffice'] }),
+      item('PRJ-113', { components: ['App'] }),
+    ]);
+    const r = await start(tool);
+    expect(r.ok).toBe(true);
+    const flow = (await store.getFlow(r.data.flow_id))!;
+    expect(flow.backlog_draft!.stories.map((s) => s.external_ref)).toEqual(['PRJ-101', 'PRJ-112', 'PRJ-113']);
+    expect(flow.spec_context!.map((c) => c.external_id)).toEqual(['PRJ-111']);
+  });
+});
+
+describe('start_flow con external_ref: el cuerpo del ticket no se guarda', () => {
+  it('el borrador y el epic llevan referencia y sha256, no la descripción', async () => {
+    const { tool, store } = setup(anchorWithSubs());
+    const r = await start(tool);
+    const flow = (await store.getFlow(r.data.flow_id))!;
+    const draft = flow.backlog_draft!;
+    expect(draft.epic.description).toContain('PRJ-101');
+    expect(draft.epic.description).toContain('sha-PRJ-101');
+    for (const st of draft.stories) {
+      expect(st.description).toContain(st.external_ref);
+      expect(st.description).not.toContain('Sin criterios propios');
+    }
+    expect(JSON.stringify(draft)).not.toContain('Apagar la luz desde el backoffice y la app.');
+    // Los criterios extraídos sí quedan.
+    expect(draft.stories[0]!.acceptance_criteria).toEqual(['Propio del backoffice']);
+  });
+});
+
+describe('start_flow con external_ref: ancla única y atomicidad', () => {
+  it('el store aplica la unicidad del ancla y start_flow la traduce a "ya es el ancla"', async () => {
+    const { tool, store } = setup(anchorWithSubs());
+    // Simula la carrera: el chequeo previo no la ve, el insert sí.
+    const first = await start(tool, { slug: 'uno' });
+    expect(first.ok).toBe(true);
+    const spy = vi.spyOn(store, 'listFlows').mockResolvedValue([]);
+    const second = await start(tool, { slug: 'dos' });
+    spy.mockRestore();
+    expect(second.ok).toBe(false);
+    expect(second.error).toContain('ya es el ancla');
+    expect(await store.getFlow('t1:prj:dos')).toBeUndefined();
+  });
+
+  it('si el borrador no se puede guardar, el flow se aborta y el ancla queda libre', async () => {
+    const { tool, store } = setup(anchorWithSubs());
+    const orig = store.updateFlow.bind(store);
+    let fail = true;
+    vi.spyOn(store, 'updateFlow').mockImplementation(async (id, patch) => {
+      if (fail && patch.backlog_draft) throw new Error('se cayó la base');
+      return orig(id, patch);
+    });
+    const r = await start(tool, { slug: 'uno' });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('ancla PRJ-101 quedó libre');
+    expect((await store.getFlow('t1:prj:uno'))!.status).toBe('aborted');
+    fail = false;
+    const again = await start(tool, { slug: 'dos' });
+    expect(again.ok).toBe(true);
+  });
+});
+
+describe('start_flow con external_ref: errores de Jira', () => {
+  it('un 503 es reintentable; una config inválida no dice "reintentá"', async () => {
+    const down = setup(anchorWithSubs(), { down: true });
+    const r = await start(down.tool);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('No se creó nada');
+    expect(r.error).toMatch(/reintent/i);
+    const bad = setup(anchorWithSubs(), { down: 401 });
+    const r2 = await start(bad.tool);
+    expect(r2.ok).toBe(false);
+    expect(r2.error).not.toMatch(/reintent/i);
   });
 });
 

@@ -50,6 +50,13 @@ export interface TicketDraftInput {
 
 const md = (t: TaskItem): string => t.description_markdown ?? t.description ?? '';
 
+/**
+ * Lo que queda guardado de un ticket en el server: la referencia y el sha256 de su descripción,
+ * nunca el cuerpo (el cuerpo vive en Jira y se relee al tomar la historia).
+ */
+const refText = (t: TaskItem): string =>
+  `Ticket ${t.external_id}: ${t.url}${t.description_sha256 ? ` (description_sha256 ${t.description_sha256})` : ''}`;
+
 export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
   const { anchor, settings } = input;
   const problems: TicketProblem[] = [];
@@ -77,16 +84,14 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
   } else {
     work.push(anchor);
     const byKey = new Map(input.linked.map((t) => [t.external_id, t]));
-    const blockedBy = (l: NonNullable<TaskItem['links']>[number]): boolean =>
-      l.type === settings.blocked_by_link.type && l.label === settings.blocked_by_link.label;
     for (const link of anchor.links ?? []) {
       const t = byKey.get(link.target);
       if (!t) {
         fail(link.target, `no se pudo leer el ticket enlazado a ${anchor.external_id}: revisá que exista y que el token de Jira lo vea`);
         continue;
       }
-      // Lo ya terminado, y lo que bloquea al ancla, es contexto y no trabajo.
-      if (link.target_status_category === 'done' || blockedBy(link)) {
+      // Sólo lo ya terminado (categoría done) es contexto; lo que bloquea al ancla y sigue abierto es trabajo.
+      if (link.target_status_category === 'done') {
         if (!context.some((c) => c.external_id === t.external_id)) {
           context.push({ external_id: t.external_id, url: t.url, title: t.title });
         }
@@ -143,7 +148,7 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
     if (target && name) {
       stories.push({
         title: item.title,
-        description: md(item),
+        description: refText(item),
         acceptance_criteria: criteria,
         component: name,
         external_ref: id,
@@ -158,7 +163,7 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
   return {
     ok: true,
     draft: {
-      epic: { title: anchor.title, description: md(anchor) },
+      epic: { title: anchor.title, description: refText(anchor) },
       stories,
       components: [...components.values()],
       context,

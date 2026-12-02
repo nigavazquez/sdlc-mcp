@@ -2,12 +2,13 @@ import { z } from 'zod';
 import { metrics } from '@opentelemetry/api';
 import { FlowCreation, InitiativeType, trackForInitiative, type Flow, type RoleId } from '@sdlc/core';
 import type { TaskItem, TenantCtx } from '@sdlc/adapters-contracts';
-import { slugify, type FlowStore } from '../../state/index.js';
+import { AnchorTakenError, slugify, type FlowStore } from '../../state/index.js';
 import { assertWorkspaceAccess } from './workspace-access.js';
 import { assertRole } from './role-guard.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
+import { abortFlowAsCompensation } from './abort-flow.js';
 import { JIRA_KEY_RE, JiraSettings } from '../../adapters/task-system-provider.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { Labels } from '../../config/labels.js';
@@ -186,17 +187,29 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
         ticketSpec = read.spec;
       }
 
-      const flow = await store.createFlow({
-        tenant_id: ctx.tenantId,
-        project: input.project,
-        slug,
-        title: input.title,
-        ...(input.initiative_type !== undefined ? { initiative_type: input.initiative_type } : {}),
-        ...(isTicket ? { origin: 'ticket' as const } : {}),
-        ...(ticketSpec ? { spec: ticketSpec.flowSpec } : {}),
-        ...(creation !== undefined ? { creation } : {}),
-        ...(input.doc_stores !== undefined ? { doc_stores: [...new Set(input.doc_stores)] } : {}),
-      });
+      let flow: Flow;
+      try {
+        flow = await store.createFlow({
+          tenant_id: ctx.tenantId,
+          project: input.project,
+          slug,
+          title: input.title,
+          ...(input.initiative_type !== undefined ? { initiative_type: input.initiative_type } : {}),
+          ...(isTicket ? { origin: 'ticket' as const } : {}),
+          ...(ticketSpec ? { spec: ticketSpec.flowSpec } : {}),
+          ...(creation !== undefined ? { creation } : {}),
+          ...(input.doc_stores !== undefined ? { doc_stores: [...new Set(input.doc_stores)] } : {}),
+        });
+      } catch (err) {
+        // Carrera entre dos start_flow con la misma ancla: gana el que inserta primero.
+        if (err instanceof AnchorTakenError) {
+          return {
+            ok: false,
+            error: `external_ref: ${err.anchor} ya es el ancla de otro flow, que sigue abierto. Abortalo con abort_flow o elegí otro ancla.`,
+          };
+        }
+        throw err;
+      }
       // El QA funcional también queda fijo al abrir el flow: `off` no deja nada (como hoy).
       const functionalQa = process?.functional_qa;
       const fixed =
@@ -214,7 +227,7 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
         },
       });
       flowsStarted.add(1, { origin: isTicket ? 'ticket' : 'standard' });
-      if (ticketSpec) return ticketFlowResponse(fixed, ticketSpec, ctx, store, ticket);
+      if (ticketSpec) return ticketFlowResponse(fixed, ticketSpec, ctx, store, ticket, input.title);
       return {
         ok: true,
         data: fixed,
@@ -302,9 +315,19 @@ async function readTicketSpec(
       if (otherIds.length > 0) others = await adapter.getItems(otherIds, ctx);
     }
   } catch (err) {
+    // Sólo un fallo de disponibilidad (red, timeout, 5xx) es reintentable; una clave inválida o
+    // un error de config/credenciales hay que corregirlo antes de volver a llamar.
+    const status = (err as { status?: unknown }).status;
+    const retryable =
+      (err as Error).name === 'JiraUnavailableError' &&
+      (typeof status !== 'number' || status >= 500 || status === 429);
     return {
       ok: false,
-      error: `No se pudo leer Jira (${(err as Error).message}). No se creó nada: reintentá start_flow en unos minutos.`,
+      error:
+        `No se pudo leer Jira (${(err as Error).message}). No se creó nada: ` +
+        (retryable
+          ? 'reintentá start_flow en unos minutos.'
+          : 'corregí la config o la clave indicada (ticket, secret_ref o permisos de Jira) antes de volver a llamar start_flow.'),
     };
   }
   if (!anchor) {
@@ -334,7 +357,7 @@ async function readTicketSpec(
     ];
     return {
       ok: false,
-      error: `No se creó el flow: ${problems.length} problema(s) en los tickets. Corregilos en Jira y reintentá start_flow.\n${problemLines(problems)}`,
+      error: `No se creó el flow: ${problems.length} problema(s) en los tickets. Corregilos en Jira y volvé a llamar start_flow.\n${problemLines(problems)}`,
       data: { problems },
     };
   }
@@ -366,8 +389,27 @@ async function ticketFlowResponse(
   ctx: TenantCtx,
   store: FlowStore,
   deps: StartFlowTicketDeps | undefined,
+  title: string,
 ) {
   const { draft, anchor } = spec;
+  // createFlow y el borrador no son una sola transacción: si el borrador falla, se compensa
+  // abortando el flow (el índice único ignora los abortados), así el ancla no queda tomada sin borrador.
+  const compensate = async (reason: string) => {
+    await abortFlowAsCompensation(store, flow, ctx.userId, `start_flow no pudo guardar el borrador: ${reason}`);
+    return {
+      ok: false as const,
+      error:
+        `No se pudo guardar el borrador del Backlog (${reason}). Se abortó el flow "${flow.flow_id}" y el ancla ${anchor.external_id} quedó libre: ` +
+        `volvé a llamar start_flow con otro "slug" (el de "${title}" quedó usado por el flow abortado).`,
+    };
+  };
+  try {
+    return await registerAndStore();
+  } catch (err) {
+    return compensate((err as Error).message);
+  }
+
+  async function registerAndStore() {
   await store.appendEvent({
     flow_id: flow.flow_id,
     type: 'spec.registered',
@@ -390,7 +432,7 @@ async function ticketFlowResponse(
     },
     { flow, ctx, epic: draft.epic, stories: draft.stories, strictPrimary: false },
   );
-  if (!stored.ok) return { ok: false as const, error: stored.error };
+  if (!stored.ok) return compensate(stored.error);
   const current = (await store.getFlow(flow.flow_id)) ?? flow;
   const docUrl = stored.doc_ref?.url;
   return {
@@ -421,4 +463,5 @@ async function ticketFlowResponse(
       'get_flow_state',
     ],
   };
+  }
 }

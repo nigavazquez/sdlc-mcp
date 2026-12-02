@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   OWNER_ROLE,
+  ownerRolesFor,
   approvalRefsOf,
   type ApprovalArtifact,
   type Flow,
@@ -16,6 +17,8 @@ export interface ApprovalLink {
   artifact: ApprovalArtifact;
   url: string;
   owner_role: (typeof OWNER_ROLE)[ApprovalArtifact];
+  /** Sólo en flows ticket: quien aprueba en reemplazo del owner (tech-lead para los criterios). */
+  replacement_role?: string;
   expires_at: string;
 }
 
@@ -64,6 +67,13 @@ export async function issueApprovalLink(opts: {
     artifact: opts.artifact,
     url: `${base}/approve/${token}`,
     owner_role: OWNER_ROLE[opts.artifact],
+    ...replacementOf(opts.flow, opts.artifact),
     expires_at,
   };
+}
+
+/** El reemplazo del owner, si el flow lo admite (flows ticket); vacío en los flows estándar. */
+export function replacementOf(flow: Flow, artifact: ApprovalArtifact): { replacement_role?: string } {
+  const [, replacement] = ownerRolesFor(flow, artifact);
+  return replacement !== undefined ? { replacement_role: replacement } : {};
 }

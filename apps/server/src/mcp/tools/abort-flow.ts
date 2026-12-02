@@ -199,6 +199,28 @@ export async function updateFlowUnlessAborted(
  *    la verifica `test/aborted-flow-writes.test.ts` por comportamiento y la carrera
  *    `test/flow-status-race.test.ts` con dos operaciones concurrentes reales.
  */
+/**
+ * Compensación de un flow recién creado que no pudo completarse (start_flow desde un ticket cuando
+ * falla el guardado del borrador): lo deja `aborted`, que libera el ancla, y emite `flow.aborted`.
+ * No pide rol: la llama el propio start_flow, que ya validó quién abre el flow.
+ */
+export async function abortFlowAsCompensation(
+  store: FlowStore,
+  flow: Flow,
+  actor: string,
+  reason: string,
+): Promise<boolean> {
+  const written = await store.updateFlowStatus(flow.flow_id, { status: 'aborted' }, NO_ABORTABLES);
+  if (!written.applied) return false;
+  await store.appendEvent({
+    flow_id: flow.flow_id,
+    type: 'flow.aborted',
+    actor,
+    payload: { reason, previous_status: flow.status, phase_at_abort: flow.current_phase, abandoned_story_count: 0 },
+  });
+  return true;
+}
+
 export function makeAbortFlowTool(store: FlowStore) {
   return {
     name: 'abort_flow',

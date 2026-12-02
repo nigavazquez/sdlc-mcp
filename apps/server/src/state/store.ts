@@ -48,6 +48,14 @@ export interface CreateFlowInput {
   };
 }
 
+/** El ticket ancla ya es el ancla de otro flow vivo del workspace (índice único parcial). */
+export class AnchorTakenError extends Error {
+  constructor(public readonly anchor: string) {
+    super(`El ticket ${anchor} ya es el ancla de otro flow vivo.`);
+    this.name = 'AnchorTakenError';
+  }
+}
+
 /**
  * Patch de flow **sin** `status`.
  *

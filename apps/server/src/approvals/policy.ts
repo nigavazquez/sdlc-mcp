@@ -10,6 +10,7 @@ import {
   type StoryInput,
 } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
+import { replacementOf } from './links.js';
 import { otelApprovalMetrics, type ApprovalMetrics } from './metrics.js';
 import { canonicalJson, canonicalStory } from '../shaping/backlog-draft.js';
 
@@ -141,6 +142,8 @@ export async function invalidateApprovalsWithEvents(
 export interface PendingApproval {
   artifact: ApprovalArtifact;
   owner_role: (typeof OWNER_ROLE)[ApprovalArtifact];
+  /** Sólo en flows ticket. */
+  replacement_role?: string;
 }
 
 /**
@@ -154,7 +157,11 @@ export function pendingApprovalOf(
   vigentes: Partial<Record<ApprovalArtifact, unknown>>,
   policy: ApprovalPolicy,
 ): PendingApproval | null {
-  const of = (artifact: ApprovalArtifact): PendingApproval => ({ artifact, owner_role: OWNER_ROLE[artifact] });
+  const of = (artifact: ApprovalArtifact): PendingApproval => ({
+    artifact,
+    owner_role: OWNER_ROLE[artifact],
+    ...replacementOf(flow, artifact),
+  });
   if (flow.status === 'prd_in_review') return of('prd');
   if (flow.status === 'rfc_in_review') return of('rfc');
   if (!policy.required(flow.project)) {

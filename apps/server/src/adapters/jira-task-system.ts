@@ -62,7 +62,9 @@ export class JiraUnavailableError extends Error {
   ) {
     super(
       `Jira no disponible (status ${status}) leyendo ${key}${detail ? `: ${detail}` : ''}. ` +
-        'Reintentá en unos minutos; si sigue, revisá el site, el secret_ref y el permiso "Browse projects".',
+        (typeof status === 'number' && status < 500 && status !== 429
+          ? 'Revisá el site, el secret_ref y el permiso "Browse projects" (el error no es transitorio).'
+          : 'Reintentá en unos minutos; si sigue, revisá el site, el secret_ref y el permiso "Browse projects".'),
     );
     this.name = 'JiraUnavailableError';
   }

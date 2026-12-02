@@ -20,7 +20,7 @@ import type {
   UpdateFlowInput,
   UpdateStoryInput,
 } from './store.js';
-import { rejectStatusInFlowPatch } from './store.js';
+import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
 
 export class InMemoryFlowStore implements FlowStore {
   private readonly flows = new Map<string, Flow>();
@@ -33,6 +33,21 @@ export class InMemoryFlowStore implements FlowStore {
     const flow_id = `${input.tenant_id}:${input.project}:${input.slug}`;
     if (this.flows.has(flow_id)) {
       throw new Error(`Flow already exists: ${flow_id}`);
+    }
+    // Misma unicidad que el índice parcial de Postgres: un ancla, un solo flow ticket vivo.
+    const anchor = input.origin === 'ticket' ? input.spec?.spec_ref.external_id : undefined;
+    if (
+      anchor !== undefined &&
+      [...this.flows.values()].some(
+        (f) =>
+          f.tenant_id === input.tenant_id &&
+          f.project === input.project &&
+          f.origin === 'ticket' &&
+          f.status !== 'aborted' &&
+          f.spec_ref?.external_id === anchor,
+      )
+    ) {
+      throw new AnchorTakenError(anchor);
     }
     const now = new Date().toISOString();
     const flow: Flow = {
