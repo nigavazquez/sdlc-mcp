@@ -127,7 +127,11 @@ export function makeSubmitBacklogDraftTool(
           }
         }
       } catch (err) {
-        if (err instanceof PrimaryDocStoreUnavailableError) return { ok: false, error: `${err.message} Reintentá submit_backlog_draft.` };
+        if (err instanceof PrimaryDocStoreUnavailableError) {
+          recordPrimaryPublish(err.kind, false);
+          console.warn('[submit_backlog_draft] primary doc store unavailable:', err.message);
+          return { ok: false, error: `${err.message} Reintentá submit_backlog_draft.` };
+        }
         publish_error = (err as Error).message;
       }
 

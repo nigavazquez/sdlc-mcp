@@ -268,7 +268,11 @@ export function makeSubmitRfcTool(
         }
         // NoOp returns id='noop' — leave rfc_ref sha256-only and published=false
       } catch (err) {
-        if (err instanceof PrimaryDocStoreUnavailableError) return { ok: false, error: `${err.message} Reintentá submit_rfc.` };
+        if (err instanceof PrimaryDocStoreUnavailableError) {
+          recordPrimaryPublish(err.kind, false);
+          console.warn('[submit_rfc] primary doc store unavailable:', err.message);
+          return { ok: false, error: `${err.message} Reintentá submit_rfc.` };
+        }
         publish_error = (err as Error).message;
         console.warn('[submit_rfc] doc store publish failed:', publish_error);
       }

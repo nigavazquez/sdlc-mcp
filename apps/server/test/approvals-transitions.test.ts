@@ -1,6 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { VALID_PRD, VALID_RFC } from './helpers/submit-fixtures.js';
 import { singleDocStore } from '../src/adapters/doc-store-provider.js';
-import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow } from '@sdlc/core';
@@ -35,16 +34,9 @@ const ctx: TenantCtx = testCtx({
   },
 });
 
-// Fixtures válidos, los mismos que usa submit-gates.test.ts.
-const gates = readFileSync(resolve(__dirname, 'submit-gates.test.ts'), 'utf8');
-const fixture = (name: string): string => {
-  const m = gates.match(new RegExp(`const ${name} = \`([\\s\\S]*?)\`;`));
-  if (!m) throw new Error(`fixture ${name} no encontrado`);
-  return m[1]!;
-};
-const PRD = fixture('VALID_PRD');
+const PRD = VALID_PRD;
 const PRD_V2 = PRD.replace('Pago en cuotas', 'Pago en cuotas v2');
-const RFC = fixture('VALID_RFC');
+const RFC = VALID_RFC;
 const RFC_V2 = RFC.replace('# RFC: Test RFC', '# RFC: Test RFC v2');
 
 function setup(policy = approvalPolicyFrom(['p1'])) {

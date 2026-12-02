@@ -24,7 +24,7 @@ export interface StoryConComponente {
    * Re-registro de un ticket que el QA funcional mandó reabrir: el ticket ya existe, así que no
    * se crea nada en el sistema externo; la historia nueva lleva la misma clave y el sufijo `~N`.
    */
-  reopen?: { external_id: string; external_url: string; rework: number } | undefined;
+  reopen?: { external_id: string; external_url: string; rework: number; confirmation?: { by: string; at: string; self_signed: boolean } } | undefined;
 }
 
 /**
@@ -91,8 +91,9 @@ export async function crearStories(
         title: story.title,
         acceptance_criteria: story.acceptance_criteria,
         rework: reopen.rework,
-        // Hereda la confirmación de la historia que reabre (mismos criterios, ver create_stories).
-        ...(confirmation ? { criteria_confirmation: confirmation } : {}),
+        // Hereda la confirmación de la historia que reabre (mismos criterios, ver create_stories):
+        // la del borrador vigente o, sin borrador, la que ya tenía la historia vieja.
+        ...((reopen.confirmation ?? confirmation) ? { criteria_confirmation: (reopen.confirmation ?? confirmation)! } : {}),
         ...(component
           ? { target_repo: component.repo, component: component.name, component_kind: component.kind }
           : {}),

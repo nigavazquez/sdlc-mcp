@@ -184,7 +184,11 @@ export function makeSubmitChangeNoteTool(
           published = true;
         }
       } catch (err) {
-        if (err instanceof PrimaryDocStoreUnavailableError) return { ok: false, error: `${err.message} Reintentá submit_change_note.` };
+        if (err instanceof PrimaryDocStoreUnavailableError) {
+          recordPrimaryPublish(err.kind, false);
+          console.warn('[submit_change_note] primary doc store unavailable:', err.message);
+          return { ok: false, error: `${err.message} Reintentá submit_change_note.` };
+        }
         publish_error = (err as Error).message;
         console.warn('[submit_change_note] doc store publish failed:', publish_error);
       }

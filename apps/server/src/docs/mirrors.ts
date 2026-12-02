@@ -111,8 +111,8 @@ async function retry(input: PublishSecondariesInput, ds: DocStoreAdapter, docKin
     try {
       const ref = await ds.publish(input.publishInput, input.ctx);
       // El publish tardó: si el documento se reenvió mientras tanto, este resultado es viejo.
-      if (!(await sigueVigente(input))) return;
-      await patchMirror(input, toMirror(ds.kind, ref, 'published'));
+      // La comparación del sha vive adentro de patchMirror, en la misma lectura que el update.
+      if (!(await patchMirror(input, toMirror(ds.kind, ref, 'published')))) return;
       await settle(input, docKind, ds.kind, 'published', attempt, ref.url);
       return;
     } catch (err) {
@@ -177,35 +177,39 @@ function upsert(list: ArtifactMirror[] | undefined, m: ArtifactMirror): Artifact
   return [...rest, m];
 }
 
-async function patchMirror(input: PublishSecondariesInput, m: ArtifactMirror): Promise<void> {
+/** Guarda el espejo sólo si el documento sigue siendo el publicado; devuelve si lo guardó. */
+async function patchMirror(input: PublishSecondariesInput, m: ArtifactMirror): Promise<boolean> {
   const flow = await input.store.getFlow(input.flow.flow_id);
-  if (!flow) return;
+  if (!flow) return false;
   const t = input.target;
+  const ref = refOf(flow, t);
+  if (!ref || (t.kind !== 'adr' && ref.sha256 !== input.sha256)) return false;
   switch (t.kind) {
     case 'prd':
       await input.store.updateFlow(flow.flow_id, { prd_ref: { ...flow.prd_ref, mirrors: upsert(flow.prd_ref?.mirrors, m) } });
-      return;
+      return true;
     case 'rfc':
       await input.store.updateFlow(flow.flow_id, { rfc_ref: { ...flow.rfc_ref, mirrors: upsert(flow.rfc_ref?.mirrors, m) } });
-      return;
+      return true;
     case 'change-note':
       await input.store.updateFlow(flow.flow_id, {
         change_note_ref: { ...flow.change_note_ref, mirrors: upsert(flow.change_note_ref?.mirrors, m) },
       });
-      return;
+      return true;
     case 'backlog': {
-      if (!flow.backlog_draft?.doc_ref) return;
+      if (!flow.backlog_draft?.doc_ref) return false;
       const doc_ref = { ...flow.backlog_draft.doc_ref, mirrors: upsert(flow.backlog_draft.doc_ref.mirrors, m) };
       await input.store.updateFlow(flow.flow_id, { backlog_draft: { ...flow.backlog_draft, doc_ref } });
-      return;
+      return true;
     }
     case 'adr': {
       const refs = [...(flow.adr_refs ?? [])];
       const cur = refs[t.index];
-      if (!cur) return;
+      if (!cur) return false;
       refs[t.index] = { ...cur, mirrors: upsert(cur.mirrors, m) };
       await input.store.updateFlow(flow.flow_id, { adr_refs: refs });
-      return;
+      return true;
     }
   }
+  return false;
 }

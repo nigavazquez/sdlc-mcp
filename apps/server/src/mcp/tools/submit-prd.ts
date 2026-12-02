@@ -175,7 +175,11 @@ export function makeSubmitPrdTool(
         }
         // NoOp returns id='noop' — leave prd_ref sha256-only and published=false
       } catch (err) {
-        if (err instanceof PrimaryDocStoreUnavailableError) return { ok: false, error: `${err.message} Reintentá submit_prd.` };
+        if (err instanceof PrimaryDocStoreUnavailableError) {
+          recordPrimaryPublish(err.kind, false);
+          console.warn('[submit_prd] primary doc store unavailable:', err.message);
+          return { ok: false, error: `${err.message} Reintentá submit_prd.` };
+        }
         // Non-fatal: log and continue. The sha256 is always stored.
         publish_error = (err as Error).message;
         console.warn('[submit_prd] doc store publish failed:', publish_error);

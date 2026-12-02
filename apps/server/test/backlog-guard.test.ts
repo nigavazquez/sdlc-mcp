@@ -206,6 +206,54 @@ describe('guarda de creación con criterios confirmados', () => {
     });
   });
 
+  describe('reopen_of sin borrador de backlog (flow lite o épica previa a la exigencia)', () => {
+    async function sinBorrador(confirmation?: { by: string; at: string; self_signed: boolean }) {
+      const e = (await makeCreateEpicTool(store, provider(), approvalPolicyFrom([])).handler({ flow_id: flow.flow_id, epic: EPIC }, pmo)) as R;
+      const epicId = e.data!.epic_ref!.external_id;
+      const vieja = await store.createStory({
+        flow_id: flow.flow_id, external_id: 'EXT-1', external_url: 'https://x/1', title: 'Plan de cuotas',
+        acceptance_criteria: STORIES[0]!.acceptance_criteria, ...(confirmation ? { criteria_confirmation: confirmation } : {}),
+      });
+      await store.updateStory(vieja.story_id, { status: 'merged' });
+      await store.updateFlow(flow.flow_id, { functional_qa: { required: false, verdict: 'failed', reopen: ['EXT-1'] } });
+      expect((await store.getFlow(flow.flow_id))!.backlog_draft).toBeUndefined();
+      return { epicId, vieja };
+    }
+    const reabre = (vieja: { external_id: string }, criterios: string[]) => ({
+      title: 'Corrección', description: 'd', acceptance_criteria: criterios, reopen_of: vieja.external_id,
+    });
+
+    it('con la aprobación prendida y sin borrador re-registra con los mismos criterios', async () => {
+      const { epicId, vieja } = await sinBorrador();
+      const r = (await storiesTool().handler(
+        { flow_id: flow.flow_id, epic_id: epicId, stories: [reabre(vieja, vieja.acceptance_criteria)] },
+        pmo,
+      )) as R;
+      expect(r.ok, r.error).toBe(true);
+      const nueva = (await store.listStoriesByFlow(flow.flow_id)).find((s) => s.story_id.endsWith('~2'));
+      expect(nueva).toBeDefined();
+      expect(nueva!.criteria_confirmed_by).toBeUndefined();
+    });
+
+    it('copia la confirmación de la historia vieja si la tiene', async () => {
+      const { epicId, vieja } = await sinBorrador({ by: 'pm@example.com', at: '2026-01-01T00:00:00.000Z', self_signed: false });
+      const r = (await storiesTool().handler(
+        { flow_id: flow.flow_id, epic_id: epicId, stories: [reabre(vieja, vieja.acceptance_criteria)] },
+        pmo,
+      )) as R;
+      expect(r.ok, r.error).toBe(true);
+      const nueva = (await store.listStoriesByFlow(flow.flow_id)).find((s) => s.story_id.endsWith('~2'));
+      expect(nueva).toMatchObject({ criteria_confirmed_by: 'pm@example.com', criteria_confirmed_at: '2026-01-01T00:00:00.000Z', criteria_self_signed: false });
+    });
+
+    it('con criterios distintos se rechaza', async () => {
+      const { epicId, vieja } = await sinBorrador();
+      const r = (await storiesTool().handler({ flow_id: flow.flow_id, epic_id: epicId, stories: [reabre(vieja, ['Otro criterio'])] }, pmo)) as R;
+      expect(r.ok).toBe(false);
+      expect(r.error).toContain('difieren de los confirmados');
+    });
+  });
+
   it('sin la exigencia (backlogRequired apagado) todo sigue como antes y no se marca confirmación', async () => {
     const off = approvalPolicyFrom([]);
     const e = (await makeCreateEpicTool(store, provider(), off).handler({ flow_id: flow.flow_id, epic: EPIC }, pmo)) as R;

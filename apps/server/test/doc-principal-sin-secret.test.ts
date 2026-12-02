@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { VALID_PRD, VALID_RFC } from './helpers/submit-fixtures.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow } from '@sdlc/core';
@@ -26,14 +25,8 @@ const ctx: TenantCtx = testCtx({
   resolveSecret: async () => 'secret',
 });
 
-const gates = readFileSync(resolve(__dirname, 'submit-gates.test.ts'), 'utf8');
-const fixture = (name: string): string => {
-  const m = gates.match(new RegExp(`const ${name} = \`([\\s\\S]*?)\`;`));
-  if (!m) throw new Error(`fixture ${name} no encontrado`);
-  return m[1]!;
-};
-const PRD = fixture('VALID_PRD');
-const RFC = fixture('VALID_RFC');
+const PRD = VALID_PRD;
+const RFC = VALID_RFC;
 
 type R = { ok: boolean; error?: string };
 
