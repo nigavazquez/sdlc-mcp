@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Estado | Draft |
+| Estado | En curso: historia 19 de la épica #259 (#278, documentación de los tres ejes) |
 | Fecha | 2026-12-02 |
 | Origen | Análisis del caso de una empresa cliente (Jira como roadmap, historias de usuario con subtareas por repo) |
 | Tipo | Docs (sin código) |

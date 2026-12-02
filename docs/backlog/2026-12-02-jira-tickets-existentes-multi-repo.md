@@ -2,20 +2,26 @@
 
 | Campo | Valor |
 |---|---|
-| Estado | Draft |
+| Estado | En curso: épica #259 (flow `jira-y-flujo-configurable`, historias #260–#278) |
 | Fecha | 2026-12-02 |
 | Origen | Caso de una empresa cliente: Jira como roadmap, historias escritas por su segunda memoria |
-| Tipo | Feature (pendiente de Discovery) |
+| Tipo | Feature |
 | Relacionado | `2026-12-02-runbook-workspace-por-backlog-no-por-repo.md` |
+
+> Esta nota es el punto de partida. El PRD y el RFC `jira-y-flujo-configurable` (aprobados el 2026-12-02) mandan donde difieren. Entre otras cosas:
+> - la primera entrega de Jira es de sólo lectura, sin `status_map`;
+> - `creation` va en `process`, no en `task_system`;
+> - los documentos secundarios van en `mirrors` y `prd_ref` no pasa a lista;
+> - el secreto es `SECRET_JIRA_{WORKSPACE}`.
 
 ## Cómo trabaja la empresa hoy (no debe cambiar)
 
-- Proyecto Jira `PRJ` con épicas de área que duran meses (por ejemplo, PRJ-236).
+- Proyecto Jira `PRJ` con épicas de área que duran meses (por ejemplo, PRJ-10).
 - La segunda memoria escribe la historia funcional completa: reglas de negocio, criterios, casos de test, contexto de código revisado y "Abierto con el cliente" con puntos PROPUESTO.
 - El trabajo técnico va en un ticket por repo:
   - `backoffice` (rama `release`);
   - `app` (rama `master`).
-- Los repos están en GitHub. El PR lleva la clave en el título (`PRJ-3083 | …`), así aparece en el panel *Development* de Jira.
+- Los repos están en GitHub. El PR lleva la clave en el título (`PRJ-92 | …`), así aparece en el panel *Development* de Jira.
 - La persona de QA comenta en el ticket: ambiente, módulo, resultado. A veces un ticket de backend se prueba a través del de App.
 - Estados propios, entre ellos ON HOLD, mientras hay puntos abiertos con el cliente.
 
@@ -60,14 +66,14 @@
    - **Subtareas:** los hijos del ancla. El ancla es la historia y no lleva PR propio.
    - **Hermanos:** el ancla más los tickets unidos por los `link_types` configurados. Sólo links directos, sin recorrer el grafo. En este caso el ancla también es un ticket de trabajo con su repo.
    - Si el ancla tiene subtareas, manda la estructura de subtareas.
-3. **Separa trabajo de contexto.** Un ticket enlazado que ya está resuelto (Done) es antecedente, no trabajo. En PRJ-3345, los tres `relates to` (PRJ-2693, PRJ-3079, PRJ-3083) ya estaban Done.
+3. **Separa trabajo de contexto.** Un ticket enlazado que ya está resuelto (Done) es antecedente, no trabajo. En PRJ-101, los tres `relates to` (PRJ-90, PRJ-91, PRJ-92) ya estaban Done.
 4. A cada ticket de trabajo le resuelve el repo por el Component. Si un ticket viene sin Component, con uno que no está en `component_map` o con dos, se rechaza: un ticket es un repo.
 5. Arma el borrador del backlog. La persona lo confirma (fase de confirmación de criterios) antes de crear las historias. El borrador muestra qué quedó como trabajo, qué como contexto y qué repo sale para cada ticket.
 6. Un link `is blocked by` hacia un ticket abierto se vuelve dependencia: `claim_story` se niega mientras siga abierto. Lo mismo con los puntos PROPUESTO sin confirmar en el ancla, que equivalen a ON HOLD.
 
 ## Durante la implementación
 
-- La rama y el título del PR llevan la clave del ticket (`PRJ-3346-apagar-luz`, `PRJ-3346 | …`). El panel *Development* de Jira sigue andando sin tocar Jira.
+- La rama y el título del PR llevan la clave del ticket (`PRJ-101-apagar-luz`, `PRJ-101 | …`). El panel *Development* de Jira sigue andando sin tocar Jira.
 - La rama base sale del componente (`release`), no del default del repo.
 - Las transiciones de estado se mapean con `status_map`. Mover estados es opcional: con permisos de sólo lectura, sdlc-mcp no mueve nada y lo dice.
 - El QA se publica como comentario en el ticket con el formato del equipo; `empresa.atlassian.net` va a `QA_EVIDENCE_HOST_ALLOWLIST`.
@@ -99,7 +105,7 @@ Combinaciones típicas:
 
 | Caso | Origen | Documentos | Tareas |
 |---|---|---|---|
-| Empresa, historia escrita por la segunda memoria (PRJ-3345) | `ticket` | — (el ticket es el documento) | `external` (ya existen) |
+| Empresa, historia escrita por la segunda memoria (PRJ-101) | `ticket` | — (el ticket es el documento) | `external` (ya existen) |
 | Empresa, feature grande que necesita diseño | `standard` (PRD + RFC) | Drive + repo | `external` (las crea su segunda memoria desde el backlog aprobado) o `managed` |
 | Workspace como los de nigav | `standard` | Drive | `managed` (GitHub Issues) |
 
@@ -131,21 +137,21 @@ La empresa no escribe PRDs ni RFCs: la segunda memoria escribe la historia de us
 - La validación lee las secciones que ya escribe la segunda memoria: "En 30 segundos" (alcance), reglas de negocio, criterios de aceptación, casos para los tests y "Abierto con el cliente". Faltan criterios → no se toma.
 - Si la descripción cambia en Jira después de confirmada (otro sha256), la confirmación se invalida y hay que confirmar de nuevo.
 
-## El flujo, con PRJ-3345 como ejemplo
+## El flujo, con PRJ-101 como ejemplo
 
-PRJ-3345 "Backend. botón Apagar luz (encendido de 1 minuto)". Está ON HOLD por cuatro puntos PROPUESTO de §9; el principal es confirmar con el proveedor de hardware que un encendido nuevo reemplaza el tiempo que quedaba.
+PRJ-101 "Backend. botón Apagar luz (encendido de 1 minuto)". Está ON HOLD por cuatro puntos PROPUESTO de §9; el principal es confirmar con el proveedor de hardware que un encendido nuevo reemplaza el tiempo que quedaba.
 
 | # | Quién | Dónde | Qué pasa |
 |---|---|---|---|
-| 0 | Segunda memoria + PO | Jira | Escribe PRJ-3345 como hoy. Le pone Component `Backoffice` y los links (`relates to` PRJ-2693, PRJ-3079, PRJ-3083). |
-| 1 | PO o tech lead | Claude Code | `start_flow` en el workspace `prj` con `external_ref: PRJ-3345`. sdlc-mcp lee el ticket, valida la especificación y arma el borrador. Trabajo: PRJ-3345 → `backoffice@release`. Contexto: PRJ-2693, PRJ-3079 y PRJ-3083 (Done). Detecta los 4 PROPUESTO y "Depende de: proveedor": el flow queda esperando confirmación; Jira sigue en ON HOLD. |
-| 2 | PO | Jira y luego Claude Code | El proveedor confirma. El PO pasa los PROPUESTO a confirmados en el ticket y confirma el borrador (los 7 criterios). La historia de sdlc queda atada a PRJ-3345: no se crea ningún ticket. |
-| 3 | Dev backend | Claude Code | `claim_story` (lease del gate). Rama `PRJ-3345-apagar-luz` desde `release`. `get_implementation_context` le da reglas R1-R7, criterios, §7 (contexto revisado) y §8 (casos de test). Implementa con esos casos como tests. PR `PRJ-3345 \| …` contra `release`: aparece en el panel *Development*. Jira pasa a In Progress e In Review (si el token puede mover estados). |
-| 4 | QA | Claude Code + ambiente de test | `generate_qa_plan` desde los 7 criterios y los casos de §8. Prueba en Backoffice/App de test. `submit_qa_results` deja el comentario en PRJ-3345 con su formato (ambiente, módulo, resultado) y la evidencia. |
+| 0 | Segunda memoria + PO | Jira | Escribe PRJ-101 como hoy. Le pone Component `Backoffice` y los links (`relates to` PRJ-90, PRJ-91, PRJ-92). |
+| 1 | PO o tech lead | Claude Code | `start_flow` en el workspace `prj` con `external_ref: PRJ-101`. sdlc-mcp lee el ticket, valida la especificación y arma el borrador. Trabajo: PRJ-101 → `backoffice@release`. Contexto: PRJ-90, PRJ-91 y PRJ-92 (Done). Detecta los 4 PROPUESTO y "Depende de: proveedor": el flow queda esperando confirmación; Jira sigue en ON HOLD. |
+| 2 | PO | Jira y luego Claude Code | El proveedor confirma. El PO pasa los PROPUESTO a confirmados en el ticket y confirma el borrador (los 7 criterios). La historia de sdlc queda atada a PRJ-101: no se crea ningún ticket. |
+| 3 | Dev backend | Claude Code | `claim_story` (lease del gate). Rama `PRJ-101-apagar-luz` desde `release`. `get_implementation_context` le da reglas R1-R7, criterios, §7 (contexto revisado) y §8 (casos de test). Implementa con esos casos como tests. PR `PRJ-101 \| …` contra `release`: aparece en el panel *Development*. Jira pasa a In Progress e In Review (si el token puede mover estados). |
+| 4 | QA | Claude Code + ambiente de test | `generate_qa_plan` desde los 7 criterios y los casos de §8. Prueba en Backoffice/App de test. `submit_qa_results` deja el comentario en PRJ-101 con su formato (ambiente, módulo, resultado) y la evidencia. |
 | 5 | Reviewer | Claude Code | Contrasta el PR con los criterios y las reglas R1-R7 del ticket (en lugar del RFC) y verifica que el PR sea de `backoffice`. `submit_review_outcome`. |
 | 6 | Quien mergea | GitHub | Merge a `release` → historia done → Jira Done. |
 
-**Si la historia tocara también la App** (por ejemplo, la mejora opcional "ocultar el selector de duración para Apagar"), sería otro ticket con Component `App`: subtarea de PRJ-3345 o hermano enlazado. Entra en el mismo flow como segunda historia de sdlc, con su PR en `app`. El QA funcional de la historia de usuario cubre las dos.
+**Si la historia tocara también la App** (por ejemplo, la mejora opcional "ocultar el selector de duración para Apagar"), sería otro ticket con Component `App`: subtarea de PRJ-101 o hermano enlazado. Entra en el mismo flow como segunda historia de sdlc, con su PR en `app`. El QA funcional de la historia de usuario cubre las dos.
 
 ## Documentación a actualizar
 
@@ -164,7 +170,7 @@ PRJ-3345 "Backend. botón Apagar luz (encendido de 1 minuto)". Está ON HOLD por
 
 ## Fuera de alcance (por ahora)
 
-- Distinguir "mergeado" de "desplegado en producción". Pasó con PRJ-3083: Done en Jira pero sólo en la rama `test`.
+- Distinguir "mergeado" de "desplegado en producción". Pasó con PRJ-92: Done en Jira pero sólo en la rama `test`.
 - Sumar el contexto de la segunda memoria a `get_implementation_context`.
 - Crear tickets en Jira desde sdlc-mcp (`creation: managed`).
 
