@@ -26,6 +26,7 @@ import { makeGenerateQaPlanTool } from '../src/mcp/tools/generate-qa-plan.js';
 import { makeBlockStoryTool } from '../src/mcp/tools/block-story.js';
 import { makeCreateEpicTool } from '../src/mcp/tools/create-epic.js';
 import { makeProposeBreakdownTool } from '../src/mcp/tools/propose-breakdown.js';
+import { makeSubmitFlowQaResultsTool } from '../src/mcp/tools/submit-flow-qa-results.js';
 import { makeSubmitQaResultsTool } from '../src/mcp/tools/submit-qa-results.js';
 import { makeRequestCodeReviewTool } from '../src/mcp/tools/request-code-review.js';
 import { makeSubmitReviewOutcomeTool } from '../src/mcp/tools/submit-review-outcome.js';
@@ -468,6 +469,16 @@ const terminalCases: TerminalCase[] = [
       const story = await seedStory(store, flow.flow_id, { status: 'in_review', assignee: 'alice' });
       return (await makeSubmitQaResultsTool(store, explodingProvider).handler(
         { story_id: story.story_id, results: [], verdict: 'passed' },
+        ctxWith(['qa'], { userId: 'quinn' }),
+      )) as Res;
+    },
+  },
+  {
+    tool: 'submit_flow_qa_results',
+    run: async (store) => {
+      const flow = await seedFlow(store, { status: 'aborted' });
+      return (await makeSubmitFlowQaResultsTool(store).handler(
+        { flow_id: flow.flow_id, results: [] } as never,
         ctxWith(['qa'], { userId: 'quinn' }),
       )) as Res;
     },

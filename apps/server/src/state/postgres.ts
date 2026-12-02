@@ -202,7 +202,7 @@ export class PostgresFlowStore implements FlowStore {
     if (existing.length === 0) {
       throw new Error(`Cannot create story for unknown flow: ${input.flow_id}`);
     }
-    const story_id = `${input.flow_id}::${input.external_id}`;
+    const story_id = `${input.flow_id}::${input.external_id}${input.rework ? `~${input.rework}` : ''}`;
     const rows = await this.db
       .insert(stories)
       .values({

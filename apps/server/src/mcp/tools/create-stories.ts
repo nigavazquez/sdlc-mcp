@@ -7,16 +7,29 @@ import { resolveFlowForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { crearStories } from './backlog-core.js';
+import { reopenPending } from './flow-closure.js';
 import { APPROVALS_OFF, backlogGuard, missingApproval, type ApprovalPolicy } from '../../approvals/policy.js';
 import { acceptanceCriteriaSinContenido } from '../../validation/acceptance-criteria.js';
 // El texto de "declará el repo en el RFC" vive junto al gate que lo exige, para
 // que las dos mitades del chequeo nombren la misma salida ejecutable.
 import { DECLARA_EL_REPO } from './submit-review-outcome.js';
 
+/**
+ * `reopen_of` es la clave de un ticket de este flow que el último QA funcional falló y mandó
+ * reabrir: la historia se vuelve a registrar con la misma clave y el sufijo `~2` (`~3`, ...).
+ */
+const StoryInputConReapertura = StoryInput.extend({
+  reopen_of: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Clave del ticket que el QA funcional fallido mandó reabrir (re-registro con sufijo ~N).'),
+});
+
 export const CreateStoriesInput = z.object({
   flow_id: z.string().min(1),
   epic_id: z.string().min(1),
-  stories: z.array(StoryInput).min(1),
+  stories: z.array(StoryInputConReapertura).min(1),
 });
 export type CreateStoriesInput = z.infer<typeof CreateStoriesInput>;
 
@@ -145,7 +158,38 @@ export function makeCreateStoriesTool(
 
       // Sólo las historias del borrador aprobado, comparadas en forma canónica: un
       // espacio o el orden de las claves no cuentan, el contenido sí.
-      const guard = await backlogGuard(store, flow, approvals, 'create_stories', { stories: input.stories });
+      // Los re-registros por QA funcional fallido no vienen del borrador: tienen su propia puerta.
+      const reabiertas = input.stories.filter((st) => st.reopen_of !== undefined);
+      const nuevas = input.stories.filter((st) => st.reopen_of === undefined);
+      const existentes = await store.listStoriesByFlow(flow.flow_id);
+      const pendientes = reabiertas.length > 0 ? await reopenPending(store, flow) : [];
+      const vistas = new Set<string>();
+      for (const st of reabiertas) {
+        const key = st.reopen_of as string;
+        if (flow.functional_qa?.verdict !== 'failed' || !(flow.functional_qa.reopen ?? []).includes(key)) {
+          return {
+            ok: false,
+            error:
+              `reopen_of "${key}": sólo se vuelve a registrar un ticket que el último QA funcional falló y nombró en reopen` +
+              (flow.functional_qa?.verdict === 'failed'
+                ? ` (nombró: ${(flow.functional_qa.reopen ?? []).join(', ') || 'ninguno'}).`
+                : ' (este flow no tiene un QA funcional fallido).') +
+              ' No se creó ninguna story.',
+          };
+        }
+        if (!pendientes.includes(key) || vistas.has(key)) {
+          return {
+            ok: false,
+            error: `reopen_of "${key}": ese ticket ya se volvió a registrar para este QA funcional. No se creó ninguna story.`,
+          };
+        }
+        vistas.add(key);
+      }
+
+      const guard =
+        nuevas.length > 0
+          ? await backlogGuard(store, flow, approvals, 'create_stories', { stories: nuevas })
+          : {};
       if ('error' in guard) return { ok: false, error: `No se creó ninguna story. ${guard.error}`, next_actions: ['get_flow_state'] };
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
@@ -154,10 +198,22 @@ export function makeCreateStoriesTool(
         taskSystem,
         flow,
         input.epic_id,
-        input.stories.map((story) => ({
-          story,
-          component: story.component ? byName.get(story.component) : soleComponent,
-        })),
+        input.stories.map(({ reopen_of, ...story }) => {
+          const vieja = reopen_of === undefined ? undefined : existentes.find((e) => e.external_id === reopen_of);
+          return {
+            story,
+            component: story.component ? byName.get(story.component) : soleComponent,
+            ...(reopen_of !== undefined
+              ? {
+                  reopen: {
+                    external_id: reopen_of,
+                    external_url: vieja?.external_url ?? '',
+                    rework: existentes.filter((e) => e.external_id === reopen_of).length + 1,
+                  },
+                }
+              : {}),
+          };
+        }),
         ctx,
         guard.confirmation,
       );

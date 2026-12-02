@@ -116,6 +116,36 @@ export const FlowComponent = z.object({
 });
 export type FlowComponent = z.infer<typeof FlowComponent>;
 
+/**
+ * QA funcional de la historia de usuario: una corrida sobre el flow entero, no sobre un
+ * ticket. Lleva el mismo sobre `sdlc.qa-result/v1` que el QA por ticket (la forma es la de
+ * `StoryQaEnvelope`, repetida acá porque `story.ts` importa de este módulo).
+ */
+export const FlowQaEnvelope = z.object({
+  schema: z.literal('sdlc.qa-result/v1'),
+  test_command: z.string().min(1),
+  test_exit_code: z.number().int().min(0).max(255),
+  test_output_hash: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  acceptance_criteria: z.object({
+    covered: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+  }),
+  submitted_at: z.string(),
+});
+export type FlowQaEnvelope = z.infer<typeof FlowQaEnvelope>;
+
+export const FlowFunctionalQa = z.object({
+  /** De `process.functional_qa` al crear el flow: `required` frena el cierre sin un `passed`. */
+  required: z.boolean(),
+  verdict: z.enum(['passed', 'failed']).optional(),
+  envelope: FlowQaEnvelope.optional(),
+  /** Claves de los tickets a reabrir si falló. */
+  reopen: z.array(z.string().min(1)).optional(),
+  submitted_by: z.string().optional(),
+  at: z.string().optional(),
+});
+export type FlowFunctionalQa = z.infer<typeof FlowFunctionalQa>;
+
 export const Flow = z.object({
   flow_id: z.string(),
   tenant_id: z.string(),
@@ -158,8 +188,8 @@ export const Flow = z.object({
   spec_context: z
     .array(z.object({ external_id: z.string().min(1), url: z.string(), title: z.string() }))
     .optional(),
-  /** QA funcional del flow; la forma la define la historia del QA funcional. */
-  functional_qa: z.record(z.unknown()).optional(),
+  /** QA funcional de la historia de usuario (RFC jira-y-flujo-configurable). */
+  functional_qa: FlowFunctionalQa.optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
@@ -190,6 +220,8 @@ export const FlowEventType = z.enum([
    * meter un ciclo de imports, porque `story.js` ya importa de este módulo.
    */
   'qa.results.submitted',
+  /** QA funcional del flow (submit_flow_qa_results): { verdict, results, envelope, reopen, self_signed }. */
+  'flow.qa.submitted',
   'story.blocked',
   'story.discarded',
   'review.requested',

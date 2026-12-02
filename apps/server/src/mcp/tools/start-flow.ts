@@ -127,6 +127,12 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
         ...(creation !== undefined ? { creation } : {}),
         ...(input.doc_stores !== undefined ? { doc_stores: [...new Set(input.doc_stores)] } : {}),
       });
+      // El QA funcional también queda fijo al abrir el flow: `off` no deja nada (como hoy).
+      const functionalQa = process?.functional_qa;
+      const fixed =
+        functionalQa !== undefined && functionalQa !== 'off'
+          ? await store.updateFlow(flow.flow_id, { functional_qa: { required: functionalQa === 'required' } })
+          : flow;
       await store.appendEvent({
         flow_id: flow.flow_id,
         type: 'flow.started',
@@ -135,7 +141,7 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
       });
       return {
         ok: true,
-        data: flow,
+        data: fixed,
         next_actions: ['get_role_prompt({role:"product-manager", phase:"prd-draft"})', 'submit_prd'],
       };
     },

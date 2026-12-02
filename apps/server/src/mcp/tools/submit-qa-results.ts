@@ -62,7 +62,7 @@ const QA_SIGNOFF_ROLES: readonly RoleId[] = ['qa', 'tech-lead'];
  * el que se escribe: medirlo cubre todo lo que hay adentro hoy y todo lo que se
  * le agregue mañana, incluido lo que se persiste en la story.
  */
-const MAX_QA_PAYLOAD_BYTES = 64 * 1024;
+export const MAX_QA_PAYLOAD_BYTES = 64 * 1024;
 
 // ---------------------------------------------------------------------------
 // Evidencia
@@ -211,7 +211,7 @@ function isAllowedHost(host: string, allowlist: readonly string[]): boolean {
 type EvidenceProblem = { case_id: string; reason: string };
 
 /** Devuelve el motivo por el que la URL no sirve como evidencia, o `null` si sirve. */
-function evidenceProblem(raw: string, allowlist: readonly string[]): string | null {
+export function evidenceProblem(raw: string, allowlist: readonly string[]): string | null {
   let url: URL;
   try {
     url = new URL(raw.trim());

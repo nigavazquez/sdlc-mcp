@@ -231,6 +231,11 @@ export interface CreateStoryInput {
   criteria_confirmation?: { by: string; at: string; self_signed: boolean };
   /** Claves externas de las que depende la historia. */
   blocked_by?: string[];
+  /**
+   * Retrabajo de un ticket que el QA funcional mandó reabrir: el story_id lleva el sufijo
+   * `~N` (N >= 2) y la historia vieja, con la misma clave, queda como estaba.
+   */
+  rework?: number;
 }
 
 export interface UpdateStoryInput {

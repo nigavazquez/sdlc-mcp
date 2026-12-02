@@ -31,6 +31,7 @@ import { makeReportProgressTool } from './report-progress.js';
 import { makeGetImplementationContextTool } from './get-implementation-context.js';
 import { makeGenerateQaPlanTool } from './generate-qa-plan.js';
 import { makeSubmitQaResultsTool } from './submit-qa-results.js';
+import { makeSubmitFlowQaResultsTool } from './submit-flow-qa-results.js';
 import { makeBlockStoryTool } from './block-story.js';
 import { makeDiscardStoryTool } from './discard-story.js';
 import { makeSubmitAdrTool } from './submit-adr.js';
@@ -138,6 +139,10 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
       ...(deps.pullRequestProvider ? { pullRequestProvider: deps.pullRequestProvider } : {}),
       ...(deps.signoffLogger ? { logger: deps.signoffLogger } : {}),
       ...(capabilityLogger ? { capabilityLogger } : {}),
+    }) as unknown as ToolDef,
+    makeSubmitFlowQaResultsTool(store, {
+      ...(adminStore ? { adminStore } : {}),
+      ...(deps.signoffLogger ? { logger: deps.signoffLogger } : {}),
     }) as unknown as ToolDef,
     makeBlockStoryTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
     makeDiscardStoryTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
