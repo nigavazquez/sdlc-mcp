@@ -211,9 +211,9 @@ export function makeCreateStoriesTool(
       const conBorrador = flow.backlog_draft !== undefined && flow.backlog_draft !== null;
       const guard =
         nuevas.length > 0 || (exigeAprobacion && conBorrador && reabiertas.length > 0)
-          ? await backlogGuard(store, flow, approvals, 'create_stories', { stories: nuevas })
+          ? await backlogGuard(store, flow, approvals, 'create_stories', { stories: nuevas }, ctx.userId)
           : {};
-      if ('error' in guard) return { ok: false, error: `No se creó ninguna story. ${guard.error}`, next_actions: ['get_flow_state'] };
+      if ('error' in guard) return { ok: false, error: `No se creó ninguna story. ${guard.error}`, ...(guard.approval ? { data: { approval: guard.approval } } : {}), next_actions: ['get_flow_state'] };
 
       const taskSystem = await taskSystemProvider.resolve(ctx, flow);
       const refs = await crearStories(

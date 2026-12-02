@@ -10,7 +10,7 @@ import {
   type StoryInput,
 } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
-import { replacementOf } from './links.js';
+import { issueApprovalLink, replacementOf, type ApprovalLink } from './links.js';
 import { otelApprovalMetrics, type ApprovalMetrics } from './metrics.js';
 import { canonicalJson, canonicalStory } from '../shaping/backlog-draft.js';
 
@@ -195,7 +195,9 @@ export async function backlogGuard(
   policy: ApprovalPolicy,
   tool: 'create_epic' | 'create_stories',
   input: { epic?: EpicInput; stories?: StoryInput[] },
-): Promise<{ error: string } | { confirmation?: CriteriaConfirmation }> {
+  /** Quién intenta registrar: en un flow ticket, a quien se le devuelve un link de aprobación nuevo. */
+  requestedBy?: string,
+): Promise<{ error: string; approval?: ApprovalLink } | { confirmation?: CriteriaConfirmation }> {
   // En un flow con origen ticket la aprobación de los criterios es obligatoria en todo workspace.
   if (flow.origin !== 'ticket' && !policy.backlogRequired?.(flow.project)) return {};
   const draft = flow.backlog_draft;
@@ -209,12 +211,27 @@ export async function backlogGuard(
   const vigente = currentApprovals(await store.listApprovals(flow.flow_id), approvalRefsOf(flow)).acceptance_criteria;
   if (!vigente) {
     (policy.metrics ?? otelApprovalMetrics).rejectedMissingApproval({ tool, artifact: 'acceptance_criteria', workspace: flow.project });
+    const owners = ownerRolesFor(flow, 'acceptance_criteria').join(' o ');
+    // En un flow ticket el rechazo trae el link para confirmar el borrador (RFC: confirmación).
+    const approval =
+      flow.origin === 'ticket'
+        ? await issueApprovalLink({
+            store,
+            flow,
+            artifact: 'acceptance_criteria',
+            requestedBy: requestedBy ?? 'system',
+            publicUrl: policy.publicUrl,
+          })
+        : undefined;
     return {
       error:
         `Los criterios del borrador de backlog (versión ${draft.sha256.slice(0, 12)}) no tienen una aprobación vigente. ` +
-        `Los aprueba una persona con rol product-manager en el workspace "${flow.project}" desde el link de aprobación ` +
-        '(request_approval con artifact acceptance_criteria genera uno nuevo); quien envió el borrador puede aprobarlo ' +
-        'sólo si el workspace permite la firma propia.',
+        `Los aprueba una persona con rol ${owners} en el workspace "${flow.project}" desde el link de aprobación ` +
+        (approval
+          ? `${approval.url} (vence ${approval.expires_at}); vos no abras el link. `
+          : '(request_approval con artifact acceptance_criteria genera uno nuevo); ') +
+        'quien envió el borrador puede aprobarlo sólo si el workspace permite la firma propia.',
+      ...(approval ? { approval } : {}),
     };
   }
   if (input.epic && canonicalJson(input.epic) !== canonicalJson(draft.epic)) {

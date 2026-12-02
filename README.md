@@ -74,7 +74,9 @@ después llama a las tools de esa fase:
   especificación es un ticket ancla de Jira, sin PRD ni RFC. `start_flow` lee el ancla y sus
   subtareas (o sus links), valida alcance y criterios, resuelve el repo de cada ticket por su
   Component y deja el flow en `spec_ready` con el Backlog publicado y su link de aprobación.
-  Lo aprueba un product-manager o, como reemplazo, un tech-lead. QA y review no se relajan.
+  Lo aprueba un product-manager o, como reemplazo, un tech-lead (en todo workspace, aunque
+  no esté en `BACKLOG_APPROVAL_REQUIRED`); registrar historias sin esa aprobación se rechaza
+  con un link nuevo. QA y review no se relajan.
 
 Lo que el server hace cumplir en cualquier track:
 

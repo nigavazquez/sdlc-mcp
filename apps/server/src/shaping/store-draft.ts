@@ -102,7 +102,7 @@ export async function storeBacklogDraft(
     if (err instanceof PrimaryDocStoreUnavailableError) {
       recordPrimaryPublish(err.kind, false);
       console.warn('[storeBacklogDraft] primary doc store unavailable:', err.message);
-      return { ok: false, error: `${err.message} No se guardó el borrador.` };
+      return { ok: false, error: `${err.message} No se guardó el borrador.${args.strictPrimary ? ' Reintentá submit_backlog_draft.' : ''}` };
     }
     publish_error = (err as Error).message;
   }
