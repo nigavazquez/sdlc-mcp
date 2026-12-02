@@ -363,8 +363,8 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
    *
    * Si Jira no devuelve `properties` en el listado (la expansión no siempre viene), el marcador
    * no se puede ver ahí y, como el cuerpo visible no lo lleva, reenviar duplicaría el comentario.
-   * Para esos comentarios se consulta la propiedad directamente, del más nuevo al más viejo y
-   * hasta `MAX_PROPERTY_LOOKUPS` (si un ticket tiene más, se prefiere duplicar a un loop largo).
+   * Para esos comentarios se consultan las propiedades, los más nuevos y
+   * hasta `MAX_PROPERTY_LOOKUPS`, en una sola llamada en lote (si un ticket tiene más, se prefiere duplicar a un loop largo).
    */
   private async findCommentByMarker(id: string, marker: string): Promise<string | undefined> {
     const pageSize = 100;
@@ -390,22 +390,16 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
       startAt += comments.length;
       if (comments.length === 0 || startAt >= (data.total ?? 0)) break;
     }
-    for (const commentId of unverified.slice(-MAX_PROPERTY_LOOKUPS).reverse()) {
-      if (!/^\d+$/.test(commentId)) continue;
-      try {
-        const res = await this.request(
-          'get_comment_property',
-          id,
-          `/rest/api/3/comment/${commentId}/properties/${MARKER_PROPERTY}`,
-        );
-        const prop = await this.readJson<{ value?: { marker?: string } }>(res, id);
-        if (prop.value?.marker === marker) return commentId;
-      } catch (err) {
-        // 404: el comentario no tiene la propiedad (no es una anotación nuestra).
-        if (err instanceof JiraUnavailableError && err.status === 404) continue;
-        throw err;
-      }
-    }
+    // Una sola llamada en lote (POST /comment/list con expand=properties) en vez de un GET por
+    // comentario: con muchos comentarios eso eran decenas de requests (y de 404 esperados).
+    const ids = unverified.slice(-MAX_PROPERTY_LOOKUPS).filter((c) => /^\d+$/.test(c));
+    if (ids.length === 0) return undefined;
+    const res = await this.request('list_comments_by_id', id, '/rest/api/3/comment/list?expand=properties', 'POST', { ids: ids.map(Number) });
+    const data = await this.readJson<{
+      values?: Array<{ id: string; properties?: Array<{ key?: string; value?: { marker?: string } }> }>;
+    }>(res, id);
+    const hit = (data.values ?? []).find((c) => c.properties?.some((p) => p.key === MARKER_PROPERTY && p.value?.marker === marker));
+    if (hit) return hit.id;
     return undefined;
   }
 

@@ -11,7 +11,7 @@ import { JiraSettings, JiraTaskSystemAdapter } from '../src/adapters/jira-task-s
 import type { TaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { makeSubmitQaResultsTool, evidenceProblem, evidenceHostAllowlist } from '../src/mcp/tools/submit-qa-results.js';
 import { makeSubmitFlowQaResultsTool } from '../src/mcp/tools/submit-flow-qa-results.js';
-import { setQaCommentTestHooks, settleQaComments } from '../src/signoff/qa-comment.js';
+import { qaCommentGenerationSize, setQaCommentTestHooks, settleQaComments } from '../src/signoff/qa-comment.js';
 import { validateIntegrationConfig } from '../src/integrations/validate.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -35,7 +35,7 @@ interface Call {
 }
 
 /** Jira falso: guarda comentarios en memoria; `properties` se puede apagar. */
-function fakeJira(opts: { listProperties?: boolean; failWrites?: number } = {}) {
+function fakeJira(opts: { listProperties?: boolean; failWrites?: number; slowPosts?: Promise<void> } = {}) {
   const calls: Call[] = [];
   const comments: Array<{ id: string; body: unknown; properties: any[] }> = [];
   let failWrites = opts.failWrites ?? 0;
@@ -55,6 +55,11 @@ function fakeJira(opts: { listProperties?: boolean; failWrites?: number } = {}) 
         const c = comments.find((x) => x.id === prop[1]);
         return c?.properties[0] ? json(c.properties[0]) : json({}, 404);
       }
+      if (method === 'POST' && url.includes('/comment/list')) {
+        const ids = (body.ids as number[]).map(String);
+        return json({ values: comments.filter((c) => ids.includes(c.id)).map((c) => ({ id: c.id, properties: c.properties })) });
+      }
+      if (method === 'POST' && opts.slowPosts) await opts.slowPosts;
       if (method === 'GET') {
         return json({
           comments: comments.map((c) => (opts.listProperties === false ? { id: c.id, body: c.body } : c)),
@@ -72,7 +77,7 @@ function fakeJira(opts: { listProperties?: boolean; failWrites?: number } = {}) 
       return json({ id: c.id });
     }),
   );
-  return { calls, comments, writes: () => calls.filter((c) => c.method !== 'GET') };
+  return { calls, comments, writes: () => calls.filter((c) => c.method !== 'GET' && !c.url.includes('/comment/list')) };
 }
 
 function jiraProvider(settings: Record<string, unknown>): TaskSystemProvider {
@@ -168,7 +173,68 @@ describe('QA por ticket comentado en Jira', () => {
     await store.updateStory(story.story_id, { status: 'in_review' });
     await submitStory(tool, story.story_id);
     expect(jira.comments).toHaveLength(1);
-    expect(jira.calls.some((c) => /\/comment\/\d+\/properties\/sdlc-annotation$/.test(c.url))).toBe(true);
+    expect(jira.calls.some((c) => c.url.includes('/comment/list'))).toBe(true);
+  });
+
+  it('las propiedades se leen en lote: una llamada, sin GET por comentario', async () => {
+    const jira = fakeJira({ listProperties: false });
+    const { tool, story, store } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    for (let i = 0; i < 30; i++) jira.comments.push({ id: String(500 + i), body: { x: i }, properties: [] });
+    await submitStory(tool, story.story_id);
+    await store.updateStory(story.story_id, { status: 'in_review' });
+    await submitStory(tool, story.story_id);
+    expect(jira.comments).toHaveLength(31);
+    expect(jira.calls.filter((c) => /\/comment\/\d+\/properties\//.test(c.url))).toHaveLength(0);
+    // 2.ª entrega: 1 lectura de la lista + 1 lote.
+    expect(jira.calls.filter((c) => c.url.includes('/comment/list'))).toHaveLength(2);
+  });
+
+  it('con Jira lento la tool responde sin esperar y el comentario se completa en segundo plano', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const jira = fakeJira({ slowPosts: gate });
+    setQaCommentTestHooks({ sleep: async () => {}, firstAttemptMs: 20 });
+    const { tool, story, store, flow } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    const r = await submitStory(tool, story.story_id);
+    expect(r.ok).toBe(true);
+    expect(r.data?.qa_comment).toBe('retrying');
+    expect(jira.comments).toHaveLength(0);
+    release();
+    await settleQaComments();
+    expect(jira.comments).toHaveLength(1);
+    // La demora no es un fallo: no queda qa.comment.failed.
+    expect((await store.listEvents(flow.flow_id)).some((e) => e.type === 'qa.comment.failed')).toBe(false);
+  });
+
+  it('un reintento pendiente se cancela si llega un QA nuevo y no pisa el comentario nuevo', async () => {
+    const jira = fakeJira({ failWrites: 1 });
+    let unblock!: () => void;
+    const gate = new Promise<void>((r) => (unblock = r));
+    setQaCommentTestHooks({ sleep: () => gate });
+    const { tool, story, store } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    const r1 = await submitStory(tool, story.story_id);
+    expect(r1.data?.qa_comment).toBe('retrying');
+    await store.updateStory(story.story_id, { status: 'in_review' });
+    const r2 = await submitStory(tool, story.story_id, { verdict: 'failed', block_reason: 'rompe', results: [{ case_id: 'AC-1', status: 'failed', evidence_url: EVIDENCE }] });
+    expect(r2.data?.qa_comment).toBe('posted');
+    const writesBefore = jira.writes().length;
+    unblock();
+    await settleQaComments();
+    expect(jira.writes()).toHaveLength(writesBefore); // el reintento viejo no escribió
+    expect(jira.comments).toHaveLength(1);
+    expect(JSON.stringify(jira.comments[0]!.body)).toContain('failed');
+  });
+
+  it('el estado de generaciones se limpia al terminar cada entrega', async () => {
+    fakeJira({ failWrites: 1 });
+    const { tool, story } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    await submitStory(tool, story.story_id);
+    await settleQaComments();
+    expect(qaCommentGenerationSize()).toBe(0);
+    fakeJira();
+    await submitStory(tool, story.story_id).catch(() => undefined);
+    await settleQaComments();
+    expect(qaCommentGenerationSize()).toBe(0);
   });
 
   it('la actualización no notifica a los watchers (notifyUsers=false)', async () => {

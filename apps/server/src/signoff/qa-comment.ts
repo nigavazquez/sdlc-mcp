@@ -1,4 +1,4 @@
-import { annotationMarker, hasCapability, type Annotation, type TaskSystemAdapter, type TenantCtx } from '@sdlc/adapters-contracts';
+import { annotationMarker, findAnnotationMarker, hasCapability, type Annotation, type TaskSystemAdapter, type TenantCtx } from '@sdlc/adapters-contracts';
 import { DOC_STATUS_ATTEMPTS, DOC_STATUS_BACKOFF_MS } from '../approvals/doc-status.js';
 import type { FlowStore } from '../state/index.js';
 import { cell, inline, safeUrl } from './self-signoff-comment.js';
@@ -81,13 +81,22 @@ export function qaCommentEnabled(adapter: TaskSystemAdapter): boolean {
 
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 let sleepImpl: (ms: number) => Promise<void> = realSleep;
+/** Cuánto espera la tool por el primer intento antes de responder y dejarlo en segundo plano. */
+export const QA_COMMENT_FIRST_ATTEMPT_MS = 5_000;
+let firstAttemptMs = QA_COMMENT_FIRST_ATTEMPT_MS;
 const inflight = new Set<Promise<void>>();
 /** Último envío por ticket+marcador: un reintento viejo no pisa el comentario de un QA más nuevo. */
 const generation = new Map<string, number>();
 
 /** Sólo para tests: reemplaza la espera del backoff. Sin argumentos restaura. */
-export function setQaCommentTestHooks(hooks: { sleep?: (ms: number) => Promise<void> } = {}): void {
+export function setQaCommentTestHooks(hooks: { sleep?: (ms: number) => Promise<void>; firstAttemptMs?: number } = {}): void {
   sleepImpl = hooks.sleep ?? realSleep;
+  firstAttemptMs = hooks.firstAttemptMs ?? QA_COMMENT_FIRST_ATTEMPT_MS;
+}
+
+/** Sólo para tests: cuántos slots de generación hay vivos. */
+export function qaCommentGenerationSize(): number {
+  return generation.size;
 }
 
 /** Sólo para tests: espera a que terminen todos los reintentos en curso. */
@@ -105,7 +114,7 @@ export interface PublishQaCommentDeps {
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
 /**
- * Deja el comentario. El primer intento se espera; si falla, el QA ya está registrado: queda
+ * Deja el comentario. El primer intento se espera hasta 5 s; si falla, el QA ya está registrado: queda
  * `qa.comment.failed` (con `retrying: true`) y los reintentos corren en segundo plano con el
  * backoff de doc-status.ts. Si se agotan, un segundo `qa.comment.failed` con `retrying: false`.
  * Nunca tira.
@@ -115,7 +124,8 @@ export async function publishQaComment(
   resolveAdapter: () => Promise<TaskSystemAdapter>,
   target: { scope: QaCommentInput['scope']; external_id: string; annotation: Annotation },
 ): Promise<'posted' | 'retrying'> {
-  const slot = `${target.external_id}|${target.annotation.body.slice(0, 200)}`;
+  // El slot es ticket+marcador (estable entre veredictos): un prefijo del cuerpo cambiaba con el veredicto.
+  const slot = `${target.external_id}|${findAnnotationMarker(target.annotation.body) ?? target.annotation.body.slice(0, 200)}`;
   const gen = (generation.get(slot) ?? 0) + 1;
   generation.set(slot, gen);
 
@@ -136,15 +146,19 @@ export async function publishQaComment(
     }
   };
 
-  try {
-    await attempt();
-    return 'posted';
-  } catch (err) {
-    deps.log?.warn?.({ evt: 'qa.comment', flow_id: deps.flowId, external_id: target.external_id, attempt: 1, error: errMsg(err) }, 'qa comment failed');
-    await emitFailed(1, true, errMsg(err));
-  }
+  let settle!: (r: 'posted' | 'retrying') => void;
+  const first = new Promise<'posted' | 'retrying'>((r) => (settle = r));
 
-  const retry = (async () => {
+  const run = (async () => {
+    try {
+      await attempt();
+      settle('posted');
+      return;
+    } catch (err) {
+      deps.log?.warn?.({ evt: 'qa.comment', flow_id: deps.flowId, external_id: target.external_id, attempt: 1, error: errMsg(err) }, 'qa comment failed');
+      settle('retrying');
+      await emitFailed(1, true, errMsg(err));
+    }
     let last = '';
     for (let n = 2; n <= DOC_STATUS_ATTEMPTS; n++) {
       await sleepImpl(DOC_STATUS_BACKOFF_MS[n - 2]!);
@@ -159,8 +173,25 @@ export async function publishQaComment(
       }
     }
     await emitFailed(DOC_STATUS_ATTEMPTS, false, last);
-  })().catch(() => undefined);
-  const tracked: Promise<void> = retry.finally(() => inflight.delete(tracked));
-  inflight.add(tracked);
-  return 'retrying';
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      settle('retrying');
+      // Sin crecer sin límite: el slot se libera al terminar, salvo que ya lo tenga un envío más nuevo.
+      if (generation.get(slot) === gen) generation.delete(slot);
+      inflight.delete(run);
+    });
+  inflight.add(run);
+
+  // Jira lento: la tool no espera más de `firstAttemptMs`; el intento sigue en segundo plano.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<'retrying'>((r) => {
+    timer = setTimeout(() => r('retrying'), firstAttemptMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([first, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
