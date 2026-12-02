@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| Estado | En curso: épica #259 (flow `jira-y-flujo-configurable`, historias #260–#278) |
+| Estado | Implementada: épica #259 (flow `jira-y-flujo-configurable`, historias #260–#278) |
 | Fecha | 2026-12-02 |
 | Origen | Caso de una empresa cliente: Jira como roadmap, historias escritas por su segunda memoria |
 | Tipo | Feature |
