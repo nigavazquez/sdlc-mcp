@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { gitTree, nearestExistingDir, type GitTree } from './git.js';
+import { gitDashCDir, sameRepo } from './command-dir.js';
 import { matchesAny } from './glob.js';
 
 /**
@@ -93,9 +94,13 @@ function decideBash(
   // 3. Bash que no es commit ni push.
   if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
 
-  const tree = gitTree(nearestExistingDir(cwd));
+  // Única excepción al cwd de la sesión: `git -C <ruta absoluta> commit|push` en su forma exacta.
+  const dashC = gitDashCDir(command);
+  const tree = gitTree(nearestExistingDir(dashC ?? cwd));
   // 4. Un commit en otro repo no es asunto de este gate.
-  if (!tree || tree.commonDir !== project.commonDir) return { decision: 'allow' };
+  const same =
+    tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
+  if (!tree || !same) return { decision: 'allow' };
   return location(tree, config, { action: 'commit' });
 }
 
