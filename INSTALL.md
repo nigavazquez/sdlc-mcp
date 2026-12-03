@@ -204,7 +204,7 @@ En `infra/.env.local`:
 > **No borres `SDLC_CONFIG_FILE`.** Sin esa línea el compose monta
 > `sdlc.config.example.yaml` y, al arrancar con Postgres, el server crea en la base los
 > workspaces de ejemplo (`backend`, `frontend`, `app`). **Nunca los borra**: quedan para siempre y
-> hay que sacarlos a mano de la base. Para detectarlo, mirá el log
+> hay que sacarlos a mano de la base ([cómo](docs/runbook-organizacion.md#sacar-un-workspace-vacío)). Para detectarlo, mirá el log
 > `dc logs server | grep "effective config resolved"` (dice de dónde salió cada valor) o
 > los workspaces en el panel.
 
@@ -403,8 +403,8 @@ npx @nigav/sdlc server integrations check prj --name mi-org                    #
 
 `apply` guarda antes un respaldo (`integrations.{workspace}.{fecha}.json` en el directorio de
 la instancia) con el estado de los workspaces que el archivo toca; para volver atrás, `apply`
-de ese respaldo. Un workspace que el archivo crea no está en el respaldo y queda (se borra en
-el panel). `check` lee el proyecto de Jira, verifica que cada repo de `component_map` exista y
+de ese respaldo. Un workspace que el archivo crea no está en el respaldo y queda: el panel no
+borra workspaces, ver [Sacar un workspace vacío](docs/runbook-organizacion.md#sacar-un-workspace-vacío). `check` lee el proyecto de Jira, verifica que cada repo de `component_map` exista y
 lo vea el token del PR provider, y publica y borra un archivo de prueba en cada destino de
 documentos (en Drive, dentro de `_sdlc-check`); sale con 1 si algo falla.
 

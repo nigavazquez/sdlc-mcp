@@ -155,7 +155,7 @@ npx @nigav/sdlc server integrations check prj --name nigav                    # 
 
 - `apply` muestra el diff por workspace, pide confirmación (`--yes` en scripts) y antes de escribir guarda `integrations.{workspace}.{fecha}.json` (0600) en el directorio de la instancia con lo que había en los workspaces que el archivo toca.
 - `check` publica y borra un archivo de prueba en cada destino de documentos. En Drive deja la carpeta `_sdlc-check` (vacía). Si el borrado falla, el chequeo dice cuál archivo quedó para borrarlo a mano.
-- **Volver atrás**: `export` antes de cambiar (o el respaldo que dejó `apply`) y `apply` de ese archivo después. Los workspaces que el cambio creó no están en el respaldo: se borran en el panel.
+- **Volver atrás**: `export` antes de cambiar (o el respaldo que dejó `apply`) y `apply` de ese archivo después. Los workspaces que el cambio creó no están en el respaldo y quedan: el panel no los borra, ver [Sacar un workspace vacío](runbook-organizacion.md#sacar-un-workspace-vacío).
 
 ## Actualizar
 

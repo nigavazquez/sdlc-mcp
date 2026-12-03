@@ -106,6 +106,41 @@ de `ADMIN_EMAILS`. Los groups no se crean desde el panel: si los necesitás, pas
 5. **QA y review propios.** En cada workspace, la tarjeta *QA y review propios* (ver la
    sección siguiente).
 
+## Sacar un workspace vacío
+
+Ni el panel ni `sdlc.config.yaml` borran workspaces: el panel no tiene esa acción y el
+archivo sólo crea los que faltan. Toda base nueva trae además el workspace `platform`, que
+crea la migración `0008_squads.sql`. Un workspace sin miembros ni integración no hace nada
+(nadie entra por MCP a él) y se puede dejar; si molesta en la lista, se saca de la base.
+
+Sólo un workspace **vacío**: sin miembros y sin flows. El SQL lo verifica y, si no está
+vacío, aborta sin tocar nada. Cambiá `platform` por el id que quieras sacar:
+
+```sql
+BEGIN;
+DO $$
+DECLARE ws text := 'platform';
+BEGIN
+  IF EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ws)
+     OR EXISTS (SELECT 1 FROM flows WHERE project = ws) THEN
+    RAISE EXCEPTION 'el workspace % tiene miembros o flows: no se borra', ws;
+  END IF;
+  DELETE FROM tenant_integrations WHERE project = ws;
+  DELETE FROM workspaces WHERE workspace_id = ws;
+END $$;
+COMMIT;
+```
+
+Dónde correrlo:
+
+- **Camino B** (instancia del CLI), en `~/.sdlc/servers/{nombre}`:
+  `docker compose --project-directory . -f compose.yml exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 < borrar-workspace.sql`
+- **Camino C** (desde el repo): `dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 < borrar-workspace.sql`,
+  con el `dc` de [INSTALL.md](../INSTALL.md).
+
+Si el workspace está en `sdlc.config.yaml`, sacalo antes del archivo: si no, el server lo
+vuelve a crear al arrancar.
+
 ## Cuándo apagar "QA y review propios"
 
 La opción (`self_signoff`) está **prendida por defecto**: quien implementó una historia
