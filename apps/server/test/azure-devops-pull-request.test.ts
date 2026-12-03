@@ -54,6 +54,31 @@ describe('AzureDevOpsPullRequestAdapter', () => {
       expect(details.created_by).toBe('alice@example.com');
     });
 
+    const ado = (extra: Record<string, unknown>) =>
+      resp({ pullRequestId: 42, title: 'T', createdBy: { uniqueName: 'a@x.com' }, ...extra });
+
+    it('completed con lastMergeCommit: merged, sha del merge y head_sha', async () => {
+      mockFetch.mockResolvedValueOnce(
+        ado({ status: 'completed', lastMergeCommit: { commitId: 'm1' }, lastMergeSourceCommit: { commitId: 'h1' } }),
+      );
+      const d = await adapter.getPullRequest(adapter.parsePrUrl(PR_URL), ctx);
+      expect(d).toMatchObject({ merged: true, merge_commit_sha: 'm1', head_sha: 'h1' });
+    });
+
+    it('completed sin lastMergeCommit: merged true y sin merge_commit_sha', async () => {
+      mockFetch.mockResolvedValueOnce(ado({ status: 'completed' }));
+      const d = await adapter.getPullRequest(adapter.parsePrUrl(PR_URL), ctx);
+      expect(d.merged).toBe(true);
+      expect(d.merge_commit_sha).toBeUndefined();
+    });
+
+    it('abandoned: merged false aunque haya lastMergeCommit', async () => {
+      mockFetch.mockResolvedValueOnce(ado({ status: 'abandoned', lastMergeCommit: { commitId: 'm1' } }));
+      const d = await adapter.getPullRequest(adapter.parsePrUrl(PR_URL), ctx);
+      expect(d.merged).toBe(false);
+      expect(d.merge_commit_sha).toBeUndefined();
+    });
+
     it('throws with PR not found message on HTTP 404', async () => {
       const prRef = adapter.parsePrUrl(PR_URL);
       mockFetch.mockResolvedValueOnce(resp({ message: 'not found' }, 404));

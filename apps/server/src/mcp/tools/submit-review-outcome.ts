@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { hasCapability } from '@sdlc/adapters-contracts';
-import type { PrDetails, PullRequestRef, TenantCtx } from '@sdlc/adapters-contracts';
+import { annotationMarker, hasCapability } from '@sdlc/adapters-contracts';
+import type { Annotation, PrDetails, PullRequestRef, TenantCtx } from '@sdlc/adapters-contracts';
 import type { PrProviderKind } from '@sdlc/adapters-contracts';
 import type { Flow, Story } from '@sdlc/core';
 import type { FlowStore } from '../../state/index.js';
@@ -236,6 +236,22 @@ const PEDI_EL_REVIEW =
  *
  * Devuelve el mensaje de error, o `null` si pasa.
  */
+/** `head_sha` que registró el último `review.requested` de la story para ese PR. */
+export function recordedHeadSha(
+  events: readonly { type: string; payload: Record<string, unknown> }[],
+  storyId: string,
+  prUrl: string,
+): string | undefined {
+  let sha: string | undefined;
+  for (const e of events) {
+    const p = e.payload as { story_id?: unknown; pr_url?: unknown; head_sha?: unknown };
+    if (e.type === 'review.requested' && p.story_id === storyId && p.pr_url === prUrl) {
+      sha = typeof p.head_sha === 'string' && p.head_sha !== '' ? p.head_sha : undefined;
+    }
+  }
+  return sha;
+}
+
 export function assertReviewRequested(
   events: readonly { type: string; payload: Record<string, unknown> }[],
   storyId: string,
@@ -513,7 +529,37 @@ export function makeSubmitReviewOutcomeTool(
 
       const rawPrState = prDetails?.status;
       const prState = normalizePrState(rawPrState);
-      if (prState !== 'open') {
+      // PR mergeado antes de firmar (#242): el provider informa el merge y su sha.
+      // Sin sha no hay nada que constatar y se trata como cualquier PR cerrado.
+      const postMerge = prState === 'closed' && prDetails.merged === true && !!prDetails.merge_commit_sha;
+      if (postMerge && input.outcome !== 'approved') {
+        return {
+          ok: false,
+          error:
+            `El PR ${story.pr_url} ya está mergeado (${prDetails.merge_commit_sha}): sólo se puede firmar ` +
+            'outcome "approved" sobre el merge. Si encontraste cambios pendientes, abrí un flow fix nuevo.',
+        };
+      }
+      if (postMerge) {
+        // Atar la firma al código que probó QA: el head del PR mergeado tiene que ser el que
+        // quedó registrado cuando se pidió el review. Sin sha registrado tampoco se firma.
+        const reviewedSha = recordedHeadSha(await store.listEvents(flow.flow_id), story.story_id, story.pr_url);
+        const mergedHead = prDetails.head_sha;
+        if (!reviewedSha || !mergedHead || reviewedSha.toLowerCase() !== mergedHead.toLowerCase()) {
+          const motivo =
+            reviewedSha && mergedHead
+              ? `el head del PR mergeado (${mergedHead}) no es el que se revisó (${reviewedSha}): hubo commits después del QA`
+              : 'no hay un sha del head registrado al pedir el review, o el provider no informó el del PR mergeado, ' +
+                'así que no se puede constatar que lo mergeado sea lo que probó QA';
+          return {
+            ok: false,
+            error:
+              `El PR ${story.pr_url} ya está mergeado, pero ${motivo}. No se firma el review. ` +
+              'Volvé a pasar QA sobre el código mergeado en un flow fix nuevo, o pedile a una persona del workspace que resuelva el caso.',
+          };
+        }
+      }
+      if (prState !== 'open' && !postMerge) {
         const detalle =
           prState !== 'unknown'
             ? `estado "${rawPrState}"`
@@ -524,8 +570,8 @@ export function makeSubmitReviewOutcomeTool(
           ok: false,
           error:
             `El PR ${story.pr_url} no está abierto (${detalle}); no se puede firmar el review sobre un PR cerrado. ` +
-            'Reabrí el PR o abrí uno nuevo, registralo con report_progress({status:"in_review", pr_url}) y volvé a ' +
-            'llamar request_code_review antes de submit_review_outcome.',
+            'Si no fue mergeado, reabrilo y volvé a llamar submit_review_outcome. Un PR cerrado sin merge no se ' +
+            'reemplaza por otro PR desde qa_passed: reabrilo o pedile a una persona del workspace que resuelva el caso.',
         };
       }
 
@@ -626,7 +672,29 @@ export function makeSubmitReviewOutcomeTool(
           .join('\n\n');
       }
 
-      try {
+      if (postMerge) {
+        // El PR ya está mergeado: no hay APPROVE que postear. La firma queda como
+        // comentario en el PR con el sha, y en el evento (`post_merge`).
+        const annotation: Annotation = {
+          labels: [],
+          // El marcador hace idempotente el reintento: annotate actualiza el comentario en vez de duplicarlo.
+          body:
+            `${annotationMarker(`post-merge-review:${story.story_id}`)}\n` +
+            `**Review aprobado después del merge** por ${ctx.userId} (story ${story.story_id}). ` +
+            `Merge: \`${prDetails.merge_commit_sha}\`.` +
+            (input.comment ? `\n\n${input.comment}` : ''),
+        };
+        try {
+          await prAdapter.annotate(prRef, annotation, ctx);
+        } catch (err) {
+          return {
+            ok: false,
+            error:
+              `No se pudo dejar la marca del review posterior al merge en el PR ${story.pr_url}: ` +
+              `${err instanceof Error ? err.message : String(err)}. La story sigue en qa_passed: volvé a llamar submit_review_outcome.`,
+          };
+        }
+      } else try {
         await prAdapter.submitOutcome(
           {
             pr_ref: prRef,
@@ -725,6 +793,7 @@ export function makeSubmitReviewOutcomeTool(
           review: { standards: input.review.standards, spec: input.review.spec },
           // El autor firmó su propio review (permitido por el workspace).
           self_signed: selfSigned,
+          ...(postMerge ? { post_merge: true, merge_commit_sha: prDetails.merge_commit_sha } : {}),
           ...(observations.length > 0 ? { observations } : {}),
         },
       });
