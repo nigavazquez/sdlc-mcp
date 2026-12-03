@@ -106,6 +106,11 @@ export const JiraSettings = z.object({
     .object({ type: z.string().min(1), label: z.string().min(1) })
     .default({ type: 'Blocks', label: 'is blocked by' }),
   component_map: z.record(ComponentTarget).optional(),
+  /** Campo que guarda el "Component": el estándar `components` o un campo custom (`customfield_10334`). */
+  component_field: z
+    .string()
+    .regex(/^(components|customfield_\d+)$/, "'components' o 'customfield_' seguido de dígitos (customfield_10334)")
+    .default('components'),
   spec: z
     .object({
       scope_headings: z.array(z.string()).optional(),
@@ -204,6 +209,7 @@ interface JiraIssue {
     description?: unknown;
     status?: { name?: string; statusCategory?: { key?: string } };
     components?: Array<{ name: string }>;
+    [custom: `customfield_${number}`]: unknown;
     issuelinks?: Array<{
       type?: { name?: string; inward?: string; outward?: string };
       inwardIssue?: JiraLinkedIssue;
@@ -277,7 +283,7 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
   async getItem(id: string, _ctx: TenantCtx): Promise<TaskItem> {
     this.require('read', 'getItem');
     assertKey(id);
-    const res = await this.request('get_issue', id, `/rest/api/3/issue/${id}?fields=${FIELDS.join(',')}`);
+    const res = await this.request('get_issue', id, `/rest/api/3/issue/${id}?fields=${this.fields().join(',')}`);
     return this.toItem(await this.readJson<JiraIssue>(res, id));
   }
 
@@ -296,7 +302,7 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
         items = [];
         for (const key of chunk) {
           try {
-            const res = await this.request('get_issue', key, `/rest/api/3/issue/${key}?fields=${FIELDS.join(',')}`);
+            const res = await this.request('get_issue', key, `/rest/api/3/issue/${key}?fields=${this.fields().join(',')}`);
             items.push(this.toItem(await this.readJson<JiraIssue>(res, key)));
           } catch (e) {
             if (e instanceof JiraUnavailableError && (e.status === 400 || e.status === 404)) continue;
@@ -441,7 +447,7 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
   private async searchJql(op: string, jql: string, max: number, keyForErrors: string): Promise<TaskItem[]> {
     const res = await this.request(op, keyForErrors, '/rest/api/3/search/jql', 'POST', {
       jql,
-      fields: FIELDS,
+      fields: this.fields(),
       maxResults: max,
     });
     const data = await this.readJson<{ issues?: JiraIssue[] }>(res, keyForErrors);
@@ -499,6 +505,11 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     this.log({ evt: 'jira.request', ...this.logContext, external_id: key, host: this.host, op, status, ms });
   }
 
+  private fields(): string[] {
+    const field = this.settings.component_field;
+    return field === 'components' ? FIELDS : [...FIELDS, field];
+  }
+
   private toItem(issue: JiraIssue): TaskItem {
     const f = issue.fields ?? {};
     const type: TaskItem['type'] = f.issuetype?.subtask
@@ -537,11 +548,32 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
       ...(f.parent?.key ? { parent_id: f.parent.key } : {}),
       labels: f.labels ?? [],
       ...(f.project?.key ? { project_key: f.project.key } : {}),
-      components: (f.components ?? []).map((c) => c.name),
+      components: componentNames(
+        this.settings.component_field === 'components' ? f.components : f[this.settings.component_field as `customfield_${number}`],
+      ),
       links,
       children: this.settings.children.subtasks ? (f.subtasks ?? []).map((s) => s.key) : [],
     };
   }
+}
+
+/**
+ * Normaliza el valor de un campo de Component a una lista de nombres: el estándar (`[{name}]`),
+ * una opción múltiple (`[{value}]`), una opción única (`{value}`), el campo Team de Atlassian
+ * (`{id, name, title}`), texto o vacío (`[]`).
+ */
+export function componentNames(raw: unknown): string[] {
+  const one = (v: unknown): string[] => {
+    if (typeof v === 'string') return v.trim() === '' ? [] : [v.trim()];
+    if (v && typeof v === 'object') {
+      const o = v as { name?: unknown; value?: unknown };
+      const n = typeof o.name === 'string' ? o.name : typeof o.value === 'string' ? o.value : '';
+      return n.trim() === '' ? [] : [n.trim()];
+    }
+    return [];
+  };
+  if (raw === null || raw === undefined) return [];
+  return Array.isArray(raw) ? raw.flatMap(one) : one(raw);
 }
 
 function textToAdf(markdown: string): unknown {

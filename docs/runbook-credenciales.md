@@ -165,6 +165,7 @@ Pide el sitio, la clave del proyecto, el email, el workspace y el API token (sin
 | `site` | El host de Jira Cloud, sin esquema ni path (`empresa.atlassian.net`) | obligatorio |
 | `project_key` | La clave del proyecto, en mayúsculas (`PRJ`) | obligatorio |
 | `component_map` | Cada Component de Jira → `{ repo, base_branch }` (y opcional `kind`). Obligatorio con origen `ticket` | — |
+| `component_field` | Campo de Jira que guarda el Component: `components` (el estándar) o un campo custom, `customfield_` y dígitos (`customfield_10334`). Lee opción única o múltiple, texto y el campo Team de Atlassian; vacío cuenta como sin Component | `components` |
 | `capabilities` | `["read"]` o `["read", "comment"]` | `["read"]` |
 | `children` | `subtasks` (leer subtareas) y `link_types` (tipos de link que cuentan como trabajo) | `true`, `["Relates", "Blocks"]` |
 | `blocked_by_link` | Tipo y etiqueta del link de bloqueo | `Blocks`, `is blocked by` |

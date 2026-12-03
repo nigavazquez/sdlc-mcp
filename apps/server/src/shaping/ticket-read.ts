@@ -70,6 +70,7 @@ export async function readAnchorDraft(args: {
     settings: {
       project_key: s.project_key,
       component_map: s.component_map,
+      component_field: s.component_field,
       blocked_by_link: s.blocked_by_link,
       spec: s.spec,
     },

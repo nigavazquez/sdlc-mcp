@@ -133,6 +133,44 @@ describe('lecturas', () => {
   });
 });
 
+describe('component_field', () => {
+  const read = async (over: Record<string, unknown>, fields: Record<string, unknown>) => {
+    const spy = stubFetch(() => json(issue('PRJ-101', { components: [{ name: 'estandar' }], ...fields })));
+    const item = await make(over).adapter.getItem('PRJ-101', ctx);
+    return { item, url: spy.mock.calls[0]![0] as string };
+  };
+  const custom = { component_field: 'customfield_10334' };
+
+  it('lee el campo custom con una opción única y lo pide en fields', async () => {
+    const { item, url } = await read(custom, { customfield_10334: { value: 'App' } });
+    expect(item.components).toEqual(['App']);
+    expect(url).toContain('customfield_10334');
+  });
+  it('normaliza opción múltiple, texto, Team de Atlassian y vacío', async () => {
+    expect((await read(custom, { customfield_10334: [{ value: 'A' }, { value: 'B' }] })).item.components).toEqual(['A', 'B']);
+    expect((await read(custom, { customfield_10334: 'App' })).item.components).toEqual(['App']);
+    expect((await read(custom, { customfield_10334: { id: 'x', name: 'Equipo', title: 'Equipo' } })).item.components).toEqual(['Equipo']);
+    expect((await read(custom, { customfield_10334: null })).item.components).toEqual([]);
+    expect((await read(custom, { customfield_10334: [] })).item.components).toEqual([]);
+    expect((await read(custom, {})).item.components).toEqual([]);
+  });
+  it('sin component_field lee el campo estándar components', async () => {
+    const { item, url } = await read({}, {});
+    expect(item.components).toEqual(['estandar']);
+    expect(url).not.toContain('customfield');
+  });
+  it('validate rechaza valores que no son components ni customfield_N', () => {
+    for (const bad of ['Component', 'customfield_', 'customfield_abc', 'customfield_10334x']) {
+      expect(validateJiraSettings({ site: 'a.atlassian.net', project_key: 'PRJ', component_field: bad }).map((e) => e.path)).toContain(
+        'task_system.settings.component_field',
+      );
+    }
+    for (const ok of ['components', 'customfield_10334']) {
+      expect(validateJiraSettings({ site: 'a.atlassian.net', project_key: 'PRJ', component_field: ok })).toEqual([]);
+    }
+  });
+});
+
 describe('validación antes del request', () => {
   it('rechaza claves inválidas sin llamar a fetch', async () => {
     const spy = stubFetch(() => json({}));

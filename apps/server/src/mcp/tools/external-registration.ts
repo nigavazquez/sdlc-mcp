@@ -79,6 +79,7 @@ export async function readAndVerify(
     parent,
     link_types: settings?.children.link_types ?? [],
     component_map: settings?.component_map,
+    component_field: settings?.component_field,
     criteria_headings: settings?.spec?.criteria_headings,
     taken: await takenKeys(deps.store, flow),
   });
