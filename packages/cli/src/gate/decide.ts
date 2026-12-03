@@ -1,8 +1,8 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { COMMIT_OR_PUSH, commandDirs } from './command-dir.js';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
-import { gitTree, nearestExistingDir, sameRepo, type GitTree } from './git.js';
+import { gitTree, nearestExistingDir, type GitTree } from './git.js';
+import { gitDashCDir, sameRepo } from './command-dir.js';
 import { matchesAny } from './glob.js';
 
 /**
@@ -40,8 +40,14 @@ const PROTECTED_IN_COMMANDS = [
   '.mcp.json',
 ];
 
+/**
+ * Conservador a propósito: cualquier `git … commit|push` cuenta, aunque la palabra sea
+ * un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
+ */
 /** `sdlc bypass` es para personas en una terminal: el agente no puede pedirlo (RFC § Security). */
 const BYPASS_COMMAND = /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b/;
+
+const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
 export function decidePre(
   event: PreToolUseEvent,
@@ -88,26 +94,14 @@ function decideBash(
   // 3. Bash que no es commit ni push.
   if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
 
-  // 4 y 6, donde corre el commit/push: el directorio del comando si es inequívoco (una
-  // cadena de `cd` y un `git -C` con rutas literales) y, ante cualquier duda, el cwd de la
-  // sesión; si el comando nombra varios destinos se evalúan todos. Un commit en otro repo
-  // no es asunto de este gate.
-  let pending: PreDecision | undefined;
-  const targets = commandDirs(command, cwd);
-  if (targets.unresolved) {
-    return deny(
-      'no se puede determinar en qué repo corre el commit: hay un `cd` o `-C` con una ruta que no es literal',
-      'usá rutas absolutas simples (sin ~, $, comillas ni globs) o corré el comando desde el directorio destino; para el mensaje del commit usá `git commit -F archivo`',
-    );
-  }
-  for (const dir of targets.dirs) {
-    const tree = gitTree(nearestExistingDir(dir));
-    if (!tree || !sameRepo(tree, project)) continue;
-    const decision = location(tree, config, { action: 'commit' });
-    if (decision.decision === 'deny') return decision; // un deny gana sobre todo lo demás
-    pending ??= decision;
-  }
-  return pending ?? { decision: 'allow' };
+  // Única excepción al cwd de la sesión: `git -C <ruta absoluta> commit|push` en su forma exacta.
+  const dashC = gitDashCDir(command);
+  const tree = gitTree(nearestExistingDir(dashC ?? cwd));
+  // 4. Un commit en otro repo no es asunto de este gate.
+  const same =
+    tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
+  if (!tree || !same) return { decision: 'allow' };
+  return location(tree, config, { action: 'commit' });
 }
 
 function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConfig): PreDecision {
@@ -124,7 +118,7 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
   }
 
   // 4. Fuera del repo: otro repo o ningún repo.
-  if (!tree || !sameRepo(tree, project)) return { decision: 'allow' };
+  if (!tree || tree.commonDir !== project.commonDir) return { decision: 'allow' };
 
   // 5. Exclusiones.
   const rel = toPosix(relative(tree.top, abs));
@@ -180,7 +174,7 @@ function deny(reason: string, next: string): PreDecision {
 /** Ruta absoluta con los symlinks resueltos (macOS: /tmp → /private/tmp), aunque no exista. */
 function canonical(abs: string): string {
   const dir = nearestExistingDir(abs);
-  return join(realpathSync.native(dir), relative(dir, abs));
+  return join(realpathSync(dir), relative(dir, abs));
 }
 
 function inside(rel: string): boolean {

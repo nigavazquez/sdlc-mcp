@@ -51,15 +51,18 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
    `.mcp.json` no se tocan nunca desde el agente, ni con edits ni nombrándolos en Bash.
    Tampoco puede correr `sdlc bypass`.
 2. **Bash que no es commit ni push**: pasa.
-3. **Fuera del repo**: pasa; no es asunto de este gate. En un commit o push, "dónde" es el
-   directorio donde corre el comando, no el de la sesión, y sólo si el comando es una cadena de
-   `cd RUTA` y un `git [-C RUTA] commit|push` final, unidos con `&&` y con rutas literales
-   simples (sin comillas, `~`, `$` ni globs; el `cd` en absoluta o `./…`, sin `..`). El comando
-   se tokeniza como el shell y las reglas miran sólo comandos y opciones de git, nunca el texto
-   del mensaje (`-m`, `-F`, heredoc). Ante cualquier otra cosa se evalúa el de la sesión, más
-   cada `cd` y `-C` absoluto simple y existente. Niega si hay `--git-dir`, `--work-tree`,
-   `-c core.worktree`, una variable `GIT_*`, `chdir`, un `$(…)` fuera de un mensaje, o un `cd`/`-C`
-   con una ruta que no se puede resolver. El mensaje con `$(cat <<'EOF' …)` pasa.
+3. **Fuera del repo**: pasa; no es asunto de este gate. "Dónde" es el cwd de la sesión, con una
+   única excepción: un comando que es exactamente `git -C <ruta absoluta> commit|push [args]`
+   (ruta `[A-Za-z0-9._/@+,=-]`, sin `.` ni `..`, existente; args como palabras simples,
+   `-m`/`--message` entre comillas sin `$`, backtick ni `\`, `-F <ruta>` o el heredoc
+   `-m "$(cat <<'EOF' … EOF)"` al final; sin `;`, `&`, `|`, redirecciones, saltos de línea,
+   `$` ni `\` fuera del mensaje) se evalúa contra el repo de `-C`: otro repo pasa; el mismo repo
+   sigue la regla de siempre en ese árbol. Cualquier otra forma (`cd X && git commit`,
+   variables, `GIT_DIR`, `--git-dir`, rutas relativas o entre comillas) se decide por el cwd
+   de la sesión. Límites conocidos, previos: desde un worktree con lease, `cd`/`--git-dir`/
+   `GIT_DIR`/un alias pueden commitear en otro árbol del mismo repo, y un archivo protegido
+   nombrado en el texto del comando se niega aunque no se toque. Recomendado: que el agente
+   trabaje con el cwd en su worktree.
 4. **Exclusiones**: `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md`, `.claude/skills/**`, `.claude/commands/**`,
    `.claude/agents/**` y las que agregues en `init` pasan sin historia.
 5. **Dónde trabaja la sesión**: en el checkout principal, nunca sobre la branch por defecto

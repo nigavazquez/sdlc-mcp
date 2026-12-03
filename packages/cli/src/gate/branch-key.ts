@@ -20,10 +20,7 @@ export function branchHasTicketKey(branch: string, branchName: string): boolean 
 }
 
 /** Aviso (no deniega) cuando la rama no lleva la clave del ticket; `undefined` si está bien. */
-export function branchKeyWarning(
-  branch: string,
-  branchName: string | undefined,
-): string | undefined {
+export function branchKeyWarning(branch: string, branchName: string | undefined): string | undefined {
   if (!branchName || branchHasTicketKey(branch, branchName)) return undefined;
   return (
     `sdlc: la rama ${branch} no empieza con la clave del ticket (${ticketKeyOf(branchName)}). ` +

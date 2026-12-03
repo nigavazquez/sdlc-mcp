@@ -35,16 +35,10 @@ export async function fetchRepoConfig(
       | { ok?: boolean; data?: Partial<RepoConfigData>; error?: string }
       | undefined;
     if (!res.ok || !body?.ok || !body.data) {
-      return {
-        kind: 'error',
-        detail: `el server respondió ${res.status}: ${body?.error ?? 'sin detalle'}`,
-      };
+      return { kind: 'error', detail: `el server respondió ${res.status}: ${body?.error ?? 'sin detalle'}` };
     }
     const d = body.data;
-    if (
-      !Array.isArray(d.protected_branches) ||
-      d.protected_branches.some((b) => typeof b !== 'string')
-    ) {
+    if (!Array.isArray(d.protected_branches) || d.protected_branches.some((b) => typeof b !== 'string')) {
       return { kind: 'error', detail: 'respuesta sin protected_branches' };
     }
     return {
