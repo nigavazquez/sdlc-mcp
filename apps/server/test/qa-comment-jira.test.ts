@@ -35,10 +35,12 @@ interface Call {
 }
 
 /** Jira falso: guarda comentarios en memoria; `properties` se puede apagar. */
-function fakeJira(opts: { listProperties?: boolean; failWrites?: number; slowPosts?: Promise<void> } = {}) {
+function fakeJira(opts: { listProperties?: boolean; failWrites?: number; slowPosts?: Promise<void>; slowFirstGet?: Promise<void> } = {}) {
+  let firstGetGate = opts.slowFirstGet;
   const calls: Call[] = [];
   const comments: Array<{ id: string; body: unknown; properties: any[] }> = [];
   let failWrites = opts.failWrites ?? 0;
+  const failNext = (n: number) => void (failWrites = n);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
@@ -60,6 +62,11 @@ function fakeJira(opts: { listProperties?: boolean; failWrites?: number; slowPos
         return json({ values: comments.filter((c) => ids.includes(c.id)).map((c) => ({ id: c.id, properties: c.properties })) });
       }
       if (method === 'POST' && opts.slowPosts) await opts.slowPosts;
+      if (method === 'GET' && firstGetGate) {
+        const g = firstGetGate;
+        firstGetGate = undefined;
+        await g; // la primera lectura queda colgada: el estado de la lista se toma tarde
+      }
       if (method === 'GET') {
         return json({
           comments: comments.map((c) => (opts.listProperties === false ? { id: c.id, body: c.body } : c)),
@@ -77,7 +84,7 @@ function fakeJira(opts: { listProperties?: boolean; failWrites?: number; slowPos
       return json({ id: c.id });
     }),
   );
-  return { calls, comments, writes: () => calls.filter((c) => c.method !== 'GET' && !c.url.includes('/comment/list')) };
+  return { calls, comments, failNext, writes: () => calls.filter((c) => c.method !== 'GET' && !c.url.includes('/comment/list')) };
 }
 
 function jiraProvider(settings: Record<string, unknown>): TaskSystemProvider {
@@ -225,14 +232,96 @@ describe('QA por ticket comentado en Jira', () => {
     expect(JSON.stringify(jira.comments[0]!.body)).toContain('failed');
   });
 
-  it('el estado de generaciones se limpia al terminar cada entrega', async () => {
-    fakeJira({ failWrites: 1 });
-    const { tool, story } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+  it('el estado de generaciones se limpia al terminar cada entrega (con reintento y con 2.ª entrega aceptada)', async () => {
+    const jira = fakeJira({ failWrites: 1 });
+    let unblock!: () => void;
+    const gate = new Promise<void>((r) => (unblock = r));
+    setQaCommentTestHooks({ sleep: () => gate });
+    const { tool, story, store } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
     await submitStory(tool, story.story_id);
+    expect(qaCommentGenerationSize()).toBeGreaterThan(0); // reintento en espera: el slot está vivo
+    unblock();
     await settleQaComments();
     expect(qaCommentGenerationSize()).toBe(0);
-    fakeJira();
-    await submitStory(tool, story.story_id).catch(() => undefined);
+    // 2.ª entrega: el QA pasado se reabre a in_review para que la tool la acepte de verdad.
+    await store.updateStory(story.story_id, { status: 'in_review' });
+    const r2 = await submitStory(tool, story.story_id);
+    expect(r2.ok).toBe(true);
+    expect(r2.data?.qa_comment).toBe('posted');
+    await settleQaComments();
+    expect(jira.comments).toHaveLength(1);
+    expect(qaCommentGenerationSize()).toBe(0);
+  });
+
+  it('un primer intento lento no pisa ni duplica el comentario de un QA nuevo', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const jira = fakeJira({ slowFirstGet: gate });
+    setQaCommentTestHooks({ sleep: async () => {}, firstAttemptMs: 20 });
+    const { tool, story, store } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    const r1 = await submitStory(tool, story.story_id);
+    expect(r1.data?.qa_comment).toBe('retrying');
+    await store.updateStory(story.story_id, { status: 'in_review' });
+    await submitStory(tool, story.story_id, { verdict: 'failed', block_reason: 'rompe', results: [{ case_id: 'AC-1', status: 'failed', evidence_url: EVIDENCE }] });
+    release();
+    await settleQaComments();
+    expect(jira.comments).toHaveLength(1);
+    expect(JSON.stringify(jira.comments[0]!.body)).toContain('failed');
+  });
+
+  it('con comentarios duplicados con el mismo marcador se actualiza el más nuevo', async () => {
+    const jira = fakeJira();
+    const { tool, story, store } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    await submitStory(tool, story.story_id);
+    jira.comments.push({ id: '200', body: jira.comments[0]!.body, properties: jira.comments[0]!.properties });
+    await store.updateStory(story.story_id, { status: 'in_review' });
+    await submitStory(tool, story.story_id);
+    const put = jira.writes().find((c) => c.method === 'PUT')!;
+    expect(put.url).toContain('/comment/200');
+  });
+
+  it('un reintento viejo no escribe tras liberarse el slot: la generación nunca se reutiliza', async () => {
+    const jira = fakeJira({ failWrites: 1 });
+    const unblock: Array<() => void> = [];
+    // Cada reintento espera su propia compuerta: QA1 despierta antes que QA3.
+    setQaCommentTestHooks({ sleep: () => new Promise<void>((r) => unblock.push(r)) });
+    const { tool, story, store, flow } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    const reopen = () => store.updateStory(story.story_id, { status: 'in_review' });
+    const r1 = await submitStory(tool, story.story_id, { environment: 'qa-uno' });
+    expect(r1.data?.qa_comment).toBe('retrying'); // QA1 falla y espera el reintento
+    await reopen();
+    const r2 = await submitStory(tool, story.story_id, { environment: 'qa-dos' });
+    expect(r2.data?.qa_comment).toBe('posted'); // QA2 escribe y libera el slot
+    jira.failNext(1);
+    await reopen();
+    const r3 = await submitStory(tool, story.story_id, { environment: 'qa-tres' });
+    expect(r3.data?.qa_comment).toBe('retrying'); // QA3 falla y espera con el slot de nuevo vivo
+    expect(unblock).toHaveLength(2);
+    unblock[0]!(); // despierta QA1: ya hay un QA más nuevo, no debe escribir
+    await new Promise((r) => setTimeout(r, 20));
+    expect(jira.comments).toHaveLength(1);
+    expect(JSON.stringify(jira.comments[0]!.body)).toContain('qa-dos');
+    unblock[1]!();
+    await settleQaComments();
+    expect(jira.comments).toHaveLength(1);
+    const body = JSON.stringify(jira.comments[0]!.body);
+    expect(body).toContain('qa-tres'); // gana el QA más nuevo, no el viejo
+    expect(body).not.toContain('qa-uno');
+    const events = await store.listEvents(flow.flow_id);
+    expect(events.filter((e) => e.type === 'qa.comment.failed')).toHaveLength(0);
+  });
+
+  it('un intento descartado por un QA más nuevo no se reporta como posted', async () => {
+    fakeJira({ failWrites: 1 });
+    let unblock!: () => void;
+    const gate = new Promise<void>((r) => (unblock = r));
+    setQaCommentTestHooks({ sleep: () => gate, firstAttemptMs: 20 });
+    const { tool, story, store } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    await submitStory(tool, story.story_id);
+    await store.updateStory(story.story_id, { status: 'in_review' });
+    const r2 = await submitStory(tool, story.story_id);
+    expect(r2.data?.qa_comment).toBe('posted');
+    unblock();
     await settleQaComments();
     expect(qaCommentGenerationSize()).toBe(0);
   });
@@ -256,14 +345,17 @@ describe('QA por ticket comentado en Jira', () => {
     expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
     expect((await store.listEvents(flow.flow_id)).filter((e) => e.type === 'qa.results.submitted')).toHaveLength(1);
     await settleQaComments();
-    const failed = (await store.listEvents(flow.flow_id)).filter((e) => e.type === 'qa.comment.failed');
-    expect(failed).toHaveLength(1);
-    expect(failed[0]!.payload).toMatchObject({ external_id: 'PRJ-101', attempts: 1, retrying: true });
+    // Un fallo que se recupera no es un `failed`: queda un evento de reintento, no una alerta.
+    const events = await store.listEvents(flow.flow_id);
+    expect(events.filter((e) => e.type === 'qa.comment.failed')).toHaveLength(0);
+    const retrying = events.filter((e) => e.type === 'qa.comment.retrying');
+    expect(retrying).toHaveLength(1);
+    expect(retrying[0]!.payload).toMatchObject({ external_id: 'PRJ-101', attempts: 1 });
     // Dos escrituras fallidas y la tercera entra: un solo comentario.
     expect(jira.comments).toHaveLength(1);
   });
 
-  it('si se agotan los reintentos queda un segundo qa.comment.failed final', async () => {
+  it('si se agotan los reintentos queda un solo qa.comment.failed (y un retrying)', async () => {
     fakeJira({ failWrites: 99 });
     const sleeps: number[] = [];
     setQaCommentTestHooks({ sleep: async (ms) => void sleeps.push(ms) });
@@ -271,8 +363,11 @@ describe('QA por ticket comentado en Jira', () => {
     await submitStory(tool, story.story_id);
     await settleQaComments();
     expect(sleeps).toEqual([1_000, 5_000, 20_000, 60_000]);
-    const failed = (await store.listEvents(flow.flow_id)).filter((e) => e.type === 'qa.comment.failed');
-    expect(failed.map((e) => e.payload.retrying)).toEqual([true, false]);
+    const events = await store.listEvents(flow.flow_id);
+    const failed = events.filter((e) => e.type === 'qa.comment.failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.payload).toMatchObject({ attempts: 5 });
+    expect(events.filter((e) => e.type === 'qa.comment.retrying')).toHaveLength(1);
     expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
   });
 
@@ -349,7 +444,7 @@ describe('QA funcional comentado en el ticket ancla', () => {
     await settleQaComments();
     const events = await store.listEvents(flow.flow_id);
     expect(events.some((e) => e.type === 'flow.qa.submitted')).toBe(true);
-    expect(events.some((e) => e.type === 'qa.comment.failed')).toBe(true);
+    expect(events.some((e) => e.type === 'qa.comment.retrying')).toBe(true);
   });
 });
 

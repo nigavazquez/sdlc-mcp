@@ -369,6 +369,7 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
   private async findCommentByMarker(id: string, marker: string): Promise<string | undefined> {
     const pageSize = 100;
     const unverified: string[] = [];
+    let found: string | undefined;
     for (let startAt = 0, page = 0; page < MAX_COMMENT_PAGES; page++) {
       const res = await this.request(
         'list_comments',
@@ -380,27 +381,35 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
         total?: number;
       }>(res, id);
       const comments = data.comments ?? [];
-      const hit = comments.find(
-        (c) =>
+      // Si hay duplicados se queda con el más nuevo (Jira lista de más viejo a más nuevo).
+      for (const c of comments) {
+        if (
           c.properties?.some((p) => p.key === MARKER_PROPERTY && p.value?.marker === marker) ||
-          JSON.stringify(c.body ?? '').includes(marker),
-      );
-      if (hit) return hit.id;
+          JSON.stringify(c.body ?? '').includes(marker)
+        )
+          found = c.id;
+      }
       for (const c of comments) if (c.properties === undefined) unverified.push(c.id);
       startAt += comments.length;
       if (comments.length === 0 || startAt >= (data.total ?? 0)) break;
     }
     // Una sola llamada en lote (POST /comment/list con expand=properties) en vez de un GET por
     // comentario: con muchos comentarios eso eran decenas de requests (y de 404 esperados).
-    const ids = unverified.slice(-MAX_PROPERTY_LOOKUPS).filter((c) => /^\d+$/.test(c));
-    if (ids.length === 0) return undefined;
+    // Los sin propiedades más nuevos que el acierto del listado también pueden ser el comentario vigente.
+    const ids = unverified
+      .slice(-MAX_PROPERTY_LOOKUPS)
+      .filter((c) => /^\d+$/.test(c) && (!found || Number(c) > Number(found)));
+    if (ids.length === 0) return found;
     const res = await this.request('list_comments_by_id', id, '/rest/api/3/comment/list?expand=properties', 'POST', { ids: ids.map(Number) });
     const data = await this.readJson<{
       values?: Array<{ id: string; properties?: Array<{ key?: string; value?: { marker?: string } }> }>;
     }>(res, id);
-    const hit = (data.values ?? []).find((c) => c.properties?.some((p) => p.key === MARKER_PROPERTY && p.value?.marker === marker));
-    if (hit) return hit.id;
-    return undefined;
+    const hits = (data.values ?? [])
+      .filter((c) => c.properties?.some((p) => p.key === MARKER_PROPERTY && p.value?.marker === marker))
+      .map((c) => c.id)
+      .concat(found ? [found] : []);
+    // El id numérico más alto es el comentario más nuevo.
+    return hits.sort((a, b) => Number(b) - Number(a))[0];
   }
 
   createEpic(_input: EpicInput, _ctx: TenantCtx): Promise<ExternalRef> {

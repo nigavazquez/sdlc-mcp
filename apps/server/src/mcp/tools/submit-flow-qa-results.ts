@@ -304,7 +304,7 @@ async function commentFlowQa(
     at: string;
     vivas: Story[];
   },
-): Promise<'posted' | 'retrying' | 'skipped'> {
+): Promise<'posted' | 'retrying' | 'superseded' | 'skipped'> {
   const anchor = flow.spec_ref?.external_id;
   if (!deps.taskSystemProvider || !anchor) return 'skipped';
   const provider = deps.taskSystemProvider;
@@ -340,7 +340,7 @@ async function commentFlowQa(
       flow_id: flow.flow_id,
       type: 'qa.comment.failed',
       actor: 'sdlc-server',
-      payload: { target: 'flow', external_id: anchor, attempts: 1, retrying: false, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) },
+      payload: { target: 'flow', external_id: anchor, attempts: 1, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) },
     });
     return 'skipped';
   }

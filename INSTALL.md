@@ -439,7 +439,8 @@ Cómo sacar cada credencial, con el CLI y desde el repo: [docs/runbook-credencia
 **Jira (sólo lectura).** El usuario de servicio necesita el permiso mínimo *Browse projects* en
 el proyecto (*Add comments* sólo si activás `qa_comment`). El server lee el ticket ancla, sus
 subtareas o links y los Components; **no mueve estados ni crea tickets**, y comentar en el
-ticket es opcional (`capabilities: ["read", "comment"]` y `qa_comment: true`). El secreto es
+ticket es opcional (`capabilities: ["read", "comment"]` y `qa_comment: true`; si Jira falla queda
+`qa.comment.retrying` y, al agotar los reintentos, un único `qa.comment.failed`). El secreto es
 `email:token` en `SECRET_JIRA_{WORKSPACE}` (`sdlc server credentials jira` lo carga y lo valida);
 el runbook de credenciales trae el paso a paso:
 [docs/runbook-credenciales.md](docs/runbook-credenciales.md#4-jira-sólo-lectura).

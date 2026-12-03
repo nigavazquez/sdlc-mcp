@@ -541,8 +541,8 @@ export function makeSubmitQaResultsTool(
       });
 
       // Comentario en el ticket (Jira con `comment` y `qa_comment`). El QA ya quedó registrado:
-      // un fallo acá no lo deshace, deja `qa.comment.failed` y se reintenta con backoff.
-      let qaComment: 'posted' | 'retrying' | 'skipped' = 'skipped';
+      // un fallo acá no lo deshace: deja `qa.comment.retrying`, se reintenta con backoff y, si se agotan, `qa.comment.failed`.
+      let qaComment: 'posted' | 'retrying' | 'superseded' | 'skipped' = 'skipped';
       if (qaCommentEnabled(taskSystem)) {
         const criterionOf = new Map((story.qa_plan?.cases ?? []).map((c) => [c.case_id, c.description]));
         const annotation = renderQaComment({
