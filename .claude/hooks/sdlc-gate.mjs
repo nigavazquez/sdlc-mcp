@@ -18,6 +18,10 @@ function readConfig(projectDir) {
   if (!Array.isArray(exclude) || exclude.some((e) => typeof e !== "string")) {
     throw new Error(`${CONFIG_PATH}: exclude tiene que ser una lista de globs`);
   }
+  const protectedBranches = raw.protected_branches;
+  if (protectedBranches !== void 0 && (!Array.isArray(protectedBranches) || protectedBranches.some((b) => typeof b !== "string"))) {
+    throw new Error(`${CONFIG_PATH}: protected_branches tiene que ser una lista de ramas`);
+  }
   return { ...raw, exclude };
 }
 var CONFIG_PATH, DEFAULT_EXCLUDE, PROTECTED;
@@ -181,9 +185,12 @@ function location(tree, config, what) {
     ...what.path ? { path: what.path } : {}
   });
   if (tree.top === tree.mainRoot) {
-    if (tree.branch === config.default_branch || tree.branch === "HEAD") {
+    const isDefault = tree.branch === config.default_branch;
+    const isProtected = !isDefault && (config.protected_branches ?? []).includes(tree.branch);
+    if (isDefault || isProtected || tree.branch === "HEAD") {
+      const what2 = tree.branch === "HEAD" ? "un HEAD detached" : isProtected ? `la branch protegida (${tree.branch})` : `la branch default (${config.default_branch})`;
       return deny(
-        `no se trabaja sobre ${tree.branch === "HEAD" ? "un HEAD detached" : `la branch default (${config.default_branch})`} del checkout principal`,
+        `no se trabaja sobre ${what2} del checkout principal`,
         "cre\xE1 una branch (`git switch -c feat/\u2026`) o un worktree en .claude/worktrees/"
       );
     }
@@ -226,6 +233,29 @@ var init_decide = __esm({
     ];
     BYPASS_COMMAND = /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b/;
     COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
+  }
+});
+
+// src/gate/branch-key.ts
+function ticketKeyOf(branchName) {
+  return LEADING_KEY.exec(branchName)?.[1];
+}
+function branchHasTicketKey(branch, branchName) {
+  const key = ticketKeyOf(branchName);
+  if (!key) return true;
+  if (branch.length < key.length || branch.slice(0, key.length).toLowerCase() !== key.toLowerCase())
+    return false;
+  return !/[A-Za-z0-9]/.test(branch.charAt(key.length));
+}
+function branchKeyWarning(branch, branchName) {
+  if (!branchName || branchHasTicketKey(branch, branchName)) return void 0;
+  return `sdlc: la rama ${branch} no empieza con la clave del ticket (${ticketKeyOf(branchName)}). La rama sugerida es ${branchName}: renombrala con \`git branch -m ${branchName}\`. No bloquea el trabajo.`;
+}
+var LEADING_KEY;
+var init_branch_key = __esm({
+  "src/gate/branch-key.ts"() {
+    "use strict";
+    LEADING_KEY = /^([A-Za-z][A-Za-z0-9_]*-\d+)(?![0-9])/;
   }
 });
 
@@ -619,6 +649,12 @@ function denyOutput(reason, nextStep) {
     }
   });
 }
+function warnOutput(event2, message) {
+  return JSON.stringify({
+    systemMessage: message,
+    hookSpecificOutput: { hookEventName: event2, additionalContext: message }
+  });
+}
 var init_output = __esm({
   "src/gate/output.ts"() {
     "use strict";
@@ -648,6 +684,19 @@ function extractGateLease(toolResponse) {
 function isRecord(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
+function extractBranchName(toolResponse) {
+  if (!extractGateLease(toolResponse)) return void 0;
+  const block = toolResponse.find(
+    (b) => typeof b === "object" && b !== null && b.type === "text" && typeof b.text === "string"
+  );
+  try {
+    const body = JSON.parse(String(block?.text));
+    const name = body.data?.branch_name;
+    return typeof name === "string" && name ? name : void 0;
+  } catch {
+    return void 0;
+  }
+}
 var init_claim_response = __esm({
   "src/gate/claim-response.ts"() {
     "use strict";
@@ -669,20 +718,28 @@ function handlePost(event2, projectDir) {
     );
   }
   const input = event2.tool_input ?? {};
+  const branchName = extractBranchName(event2.tool_response);
   clearSession(tree.top);
   writeLease(tree.top, {
     lease_id: lease.lease_id,
     kind: "story",
     ...typeof input.story_id === "string" ? { story_id: input.story_id } : {},
+    ...branchName ? { branch_name: branchName } : {},
     expires_at: lease.expires_at,
     tree: tree.top,
     ...typeof event2.session_id === "string" && event2.session_id ? { session_id: event2.session_id } : {}
   });
   return tree.top;
 }
+function postWarning(root) {
+  const tree = gitTree(root);
+  const lease = readLease(root);
+  return tree && lease ? branchKeyWarning(tree.branch, lease.branch_name) : void 0;
+}
 var init_post = __esm({
   "src/gate/post.ts"() {
     "use strict";
+    init_branch_key();
     init_claim_response();
     init_git();
     init_session_files();
@@ -728,7 +785,7 @@ var SDLC_VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    SDLC_VERSION = true ? "0.0.5" : "dev";
+    SDLC_VERSION = true ? "0.1.1" : "dev";
   }
 });
 
@@ -1208,8 +1265,9 @@ async function main() {
   const projectDir = process.env.CLAUDE_PROJECT_DIR;
   if (!projectDir) throw new Error("falta CLAUDE_PROJECT_DIR");
   if (mode === "post") {
-    handlePost(event2, projectDir);
-    return "";
+    const root = handlePost(event2, projectDir);
+    const warning2 = root ? postWarning(root) : void 0;
+    return warning2 ? warnOutput("PostToolUse", warning2) : "";
   }
   const config = readConfig(projectDir);
   const decision = decidePre(event2, projectDir, config);
@@ -1222,7 +1280,10 @@ async function main() {
     config,
     repo: repoId(project.mainRoot)
   });
-  return outcome.allow ? "" : denyOutput(outcome.reason, outcome.next);
+  if (!outcome.allow) return denyOutput(outcome.reason, outcome.next);
+  if (decision.action !== "commit") return "";
+  const warning = branchKeyWarning(decision.branch, readLease(decision.root)?.branch_name);
+  return warning ? warnOutput("PreToolUse", warning) : "";
 }
 async function sessionStart() {
   const projectDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
@@ -1238,7 +1299,9 @@ var init_run = __esm({
     init_config();
     init_decide();
     init_git();
+    init_branch_key();
     init_lease();
+    init_session_files();
     init_output();
     init_post();
     init_remote();
