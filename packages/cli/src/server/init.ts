@@ -13,6 +13,7 @@ import {
   initialState,
   inspectConfigYaml,
   latestSemver,
+  composeProject,
   maskEnv,
   renderCaddyfile,
   renderCompose,
@@ -130,7 +131,8 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
   // 2a. Un volumen de Postgres de una instancia anterior con el mismo nombre tiene otra
   // contraseña: las migraciones fallarían con 28P01. Se corta antes de escribir nada.
   // Si Docker no responde a la consulta, se sigue como siempre.
-  const pgVolume = `sdlc-${name}_pg-data`;
+  const project = composeProject(name);
+  const pgVolume = `${project}_pg-data`;
   if ((await docker.volumeExists?.(pgVolume).catch(() => undefined)) === true) {
     log(`✗ Ya existe el volumen de Docker ${pgVolume}: tiene los datos de una instancia anterior llamada "${name}" y una contraseña de Postgres que esta init no conoce.`);
     log('  Para seguir, elegí uno de los dos caminos:');
@@ -272,8 +274,10 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
       if (args.includes('migrate') && /28P01|password authentication failed/i.test(r.output)) {
         log('');
         log(`! 28P01: la contraseña de POSTGRES_PASSWORD del .env no coincide con la del volumen ${pgVolume}, que viene de una instancia anterior.`);
-        log(`  Si no necesitás esos datos: docker compose -p sdlc-${name} down -v (borra el volumen y sus datos) y volvé a correr init.`);
-        log('  Si los necesitás: poné en el .env la POSTGRES_PASSWORD original de esa instancia.');
+        log('  Si no necesitás esos datos (se borran):');
+        log(`    docker compose -p ${project} down -v && rm -rf ${dir}   y volvé a correr init con el mismo --name.`);
+        log('  Si los necesitás:');
+        log(`    poné en ${join(dir, '.env')} la POSTGRES_PASSWORD original de esa instancia y corré: docker compose -p ${project} --profile migrate run --rm migrate && docker compose -p ${project} up -d`);
       }
       return fail(`${label} falló (docker compose ${args.join(' ')}). Los archivos quedan en ${dir}.`);
     }

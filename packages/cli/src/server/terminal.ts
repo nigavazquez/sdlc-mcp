@@ -47,6 +47,8 @@ function run(cmd: string, args: string[], cwd?: string): Promise<{ code: number;
   });
 }
 
+const VOLUME_CHECK_MS = 5_000;
+
 const composeBase = (dir: string) => ['compose', '--project-directory', dir, '-f', `${dir}/compose.yml`];
 
 export const systemDocker: DockerOps = {
@@ -76,7 +78,12 @@ export const systemDocker: DockerOps = {
     return r.code === 0 ? r.output.trim() : undefined;
   },
   volumeExists: async (volume) => {
-    const r = await run('docker', ['volume', 'inspect', volume]);
+    // Si Docker no contesta en 5 s, "no sé": init sigue como si no hubiera chequeo.
+    const r = await Promise.race([
+      run('docker', ['volume', 'inspect', volume]),
+      new Promise<undefined>((r) => setTimeout(() => r(undefined), VOLUME_CHECK_MS).unref()),
+    ]);
+    if (!r) return undefined;
     if (r.code === 0) return true;
     // Un volumen inexistente responde "No such volume"; cualquier otra falla es "no sé".
     return /no such volume/i.test(r.output) ? false : undefined;

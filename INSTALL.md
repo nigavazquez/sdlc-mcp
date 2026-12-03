@@ -620,7 +620,8 @@ RFC.
 
 | Síntoma | Causa y salida |
 |---|---|
-| `sdlc server init` dice que ya existe el volumen `sdlc-{nombre}_pg-data`, o las migraciones fallan con `28P01` | El volumen es de una instancia anterior con ese nombre y tiene otra contraseña de Postgres. Sin datos que conservar: `docker volume rm sdlc-{nombre}_pg-data` (borra esos datos) o usá otro `--name`. Detalle en [docs/runbook-server-docker.md](docs/runbook-server-docker.md#problemas-conocidos). |
+| `sdlc server init` dice que ya existe el volumen `sdlc-{nombre}_pg-data` | El volumen es de una instancia anterior con ese nombre. `init` no escribió nada. Sin datos que conservar: `docker volume rm sdlc-{nombre}_pg-data` (borra esos datos; falla si un contenedor todavía lo usa) o usá otro `--name`. |
+| Las migraciones de `sdlc server init` fallan con `28P01` | La `POSTGRES_PASSWORD` del `.env` no coincide con la del volumen de una instancia anterior, y el directorio de la instancia ya quedó escrito. Los pasos para empezar de cero o conservar los datos están en [docs/runbook-server-docker.md](docs/runbook-server-docker.md#problemas-conocidos). |
 | `/oauth/authorize` responde 503 `OIDC identity provider not configured` | Falta la config OIDC. Revisá `auth.oidc` o las variables `OIDC_*` / `GOOGLE_*` y el log `effective config resolved`. |
 | El login termina en "Cuenta sin alta" | El email no tiene membresía en ningún workspace. Un admin lo da de alta en el panel. |
 | Google rechaza el login con `redirect_uri_mismatch` | `PUBLIC_URL` no coincide con el redirect URI registrado: tiene que ser exactamente `<PUBLIC_URL>/oauth/callback`. |
