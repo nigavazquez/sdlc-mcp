@@ -25,11 +25,14 @@ comando no existe y los casos de `-C`/`cd` se deniegan por la branch de la sesi�
 
 ## Qué cambio
 
-- Nuevo `packages/cli/src/gate/command-dir.ts`: parte el comando en tramos (`&&`, `||`, `;`,
-  `|`, saltos de línea), sigue los `cd` y extrae `-C`, `--work-tree` de cada tramo
-  `git … commit|push`, y devuelve el directorio donde corre cada uno. Si un tramo usa algo
-  que no se puede resolver estáticamente (`$VAR`, `$(…)`, backticks, `~user`) cae al cwd de
-  la sesión: lo conservador es evaluar el repo del proyecto, no dejar pasar.
+- Nuevo `packages/cli/src/gate/command-dir.ts`: resuelve dónde corre cada tramo
+  `git … commit|push` sólo cuando es inequívoco: `git -C X` y `cd X` encadenados con `&&`,
+  con rutas resueltas en forma física (un `..` sube desde el destino del symlink). Ante
+  cualquier duda cae al cwd de la sesión (deny conservador): `--work-tree`, `--git-dir`,
+  `core.worktree`, `GIT_*` (inline o exportadas), `$(` o backticks en cualquier lugar,
+  `;`, `|`, `||`, `&`, saltos de línea y paréntesis (el `cd` deja de valer), `cd` con
+  opciones, `cd -`, a un directorio inexistente o con `$VAR`, `pushd`/`popd`, y un `git`
+  que no es la primera palabra del tramo (`env git`, `bash -c`).
 - `decideBash` evalúa cada tramo contra el árbol de su directorio: otro repo sigue siendo
   "no es asunto de este gate" (paso 4); mismo repo valida branch y raíz del lease del
   árbol destino. Con varios tramos, un deny gana sobre un needs_lease y éste sobre allow.

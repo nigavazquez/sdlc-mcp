@@ -53,7 +53,8 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
 2. **Bash que no es commit ni push**: pasa.
 3. **Fuera del repo**: pasa; no es asunto de este gate. En un commit o push, "dónde" es el
    directorio donde corre el comando (`git -C`, `cd … &&`, `--work-tree`), no el de la sesión;
-   si no se puede resolver (`$VAR`, `$(…)`), se evalúa el de la sesión.
+   ante cualquier duda (`--work-tree`, `--git-dir`, `GIT_*`, `$(…)`, `;`, `|`, `||`, `&`,
+   `cd` a un directorio inexistente, `pushd`) se evalúa el de la sesión.
 4. **Exclusiones**: `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md`, `.claude/skills/**`, `.claude/commands/**`,
    `.claude/agents/**` y las que agregues en `init` pasan sin historia.
 5. **Dónde trabaja la sesión**: en el checkout principal, nunca sobre la branch por defecto

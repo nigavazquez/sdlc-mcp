@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
@@ -46,6 +46,8 @@ beforeAll(() => {
   initRepo(repoB);
   wtB = join(repoB, '.claude', 'worktrees', 'feat-b');
   git(repoB, 'worktree', 'add', '-q', '-b', 'feat/b', wtB);
+  mkdirSync(join(repoA, 'sub'));
+  symlinkSync(join(repoA, 'sub'), join(base, 'link'));
 });
 
 // La sesión está en A, sobre main (el checkout principal).
@@ -58,9 +60,6 @@ describe('el gate evalúa donde corre el comando', () => {
   });
   it('cd a un worktree de otro repo, y después commit', () => {
     expect(bash(`cd ${wtB} && git commit -m x`)).toEqual({ decision: 'allow' });
-  });
-  it('--work-tree de otro repo', () => {
-    expect(bash(`git --work-tree=${wtB} commit -m x`)).toEqual({ decision: 'allow' });
   });
   it('git -C a un worktree del mismo repo pide lease con la raíz y la branch del worktree', () => {
     expect(bash(`git -C ${wtA} commit -m x`)).toMatchObject({
@@ -92,10 +91,48 @@ describe('el gate evalúa donde corre el comando', () => {
   });
 });
 
+// Formas de que git commit caiga en el repo del proyecto mientras el texto apunta a otro
+// lado (QA de #349). Todas se evalúan contra el cwd de la sesión: deny.
+describe('evasiones: ante la duda, el cwd de la sesión', () => {
+  const bt = '`';
+  it.each([
+    ['--work-tree', () => `git --work-tree=${wtB} commit -m x`],
+    ['--git-dir antes de -C', () => `git --git-dir=${repoA}/.git -C ${wtB} commit -m x`],
+    ['--git-dir después de -C', () => `git -C ${wtB} --git-dir=${repoA}/.git commit -m x`],
+    ['GIT_DIR inline', () => `GIT_DIR=${repoA}/.git git -C ${wtB} commit -m x`],
+    ['GIT_DIR exportada', () => `export GIT_DIR=${repoA}/.git; git -C ${wtB} commit -m x`],
+    ['GIT_WORK_TREE', () => `GIT_WORK_TREE=${repoA} git -C ${wtB} commit -m x`],
+    ['core.worktree', () => `git -c core.worktree=${repoA} -C ${wtB} commit -m x`],
+    ['symlink con ..', () => `git -C ${base}/link/.. commit -m x`],
+    ['cd por symlink con ..', () => `cd ${base}/link/.. && git commit -m x`],
+    ['commit anidado con $(', () => `git -C ${wtB} commit -m "$(git -C ${repoA} commit -m y)"`],
+    ['commit anidado sin comillas', () => `git -C ${wtB} commit -m $(git commit -m y)`],
+    ['commit anidado con backticks', () => `git -C ${wtB} commit -m ${bt}git commit -m y${bt}`],
+    ['cd inexistente con ||', () => `cd ${base}/no-existe || git commit -m x`],
+    ['cd inexistente con &&', () => `cd ${base}/no-existe && git commit -m x`],
+    ['false && cd; commit', () => `false && cd ${wtB}; git commit -m x`],
+    ['cd en background', () => `cd ${wtB} & git commit -m x`],
+    ['cd con pipe', () => `cd ${wtB} | git commit -m x`],
+    ['cd ; commit', () => `cd ${wtB}; git commit -m x`],
+    ['cd en subshell', () => `(cd ${wtB} && true); git commit -m x`],
+    ['cd -P de vuelta al proyecto', () => `cd ${wtB} && cd -P ${repoA} && git commit -m x`],
+    ['cd -', () => `cd ${wtB} && cd - && git commit -m x`],
+    ['pushd', () => `pushd ${wtB} && git commit -m x`],
+    ['env git', () => `env git -C ${wtB} commit -m x`],
+    ['bash -c', () => `bash -c "git -C ${wtB} commit -m x"`],
+  ])('%s', (_name, cmd) => {
+    expect(bash(cmd()).decision).toBe('deny');
+  });
+});
+
 describe('commandDirs', () => {
-  it('resuelve -C acumulados y cd relativos', () => {
-    expect(commandDirs('git -C a -C b commit', '/s')).toEqual(['/s/a/b']);
-    expect(commandDirs('cd /x && cd y; git push', '/s')).toEqual(['/x/y']);
-    expect(commandDirs('git status', '/s')).toEqual([]);
+  it('resuelve -C acumulados y cd encadenados con &&, en forma física', () => {
+    expect(commandDirs(`git -C ${wtA} -C .. commit`, repoA)).toEqual([
+      join(repoA, '.claude', 'worktrees'),
+    ]);
+    expect(commandDirs(`cd ${repoB} && cd .claude && git push`, repoA)).toEqual([
+      join(repoB, '.claude'),
+    ]);
+    expect(commandDirs('git status', repoA)).toEqual([]);
   });
 });
