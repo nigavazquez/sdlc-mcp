@@ -30,6 +30,14 @@ class FakeDocker implements Docker {
   async composeAuth() {
     return { code: 1, stdout: '' };
   }
+  /** Lo que responde la consulta del volumen (undefined = no pudo consultar, 'throw' = rechaza). */
+  volume?: boolean | undefined | 'throw';
+  queried: string[] = [];
+  async volumeExists(name: string) {
+    this.queried.push(name);
+    if (this.volume === 'throw') throw new Error('docker caído');
+    return this.volume;
+  }
 }
 
 function healthFetch(body: object = { ok: true, version: '0.0.1', setup: { oidc: true } }): typeof fetch {
@@ -79,7 +87,76 @@ beforeEach(() => {
   seq = 0;
 });
 
+class PgAuthDocker extends FakeDocker {
+  constructor(private readonly migrateOutput: string) {
+    super();
+    this.volume = false;
+  }
+  async compose(dir: string, args: string[]) {
+    const r = await super.compose(dir, args);
+    if (args.includes('migrate')) return { code: 1, output: this.migrateOutput };
+    return r;
+  }
+}
+
 const mode = (p: string) => (statSync(p).mode & 0o777).toString(8);
+
+describe('sdlc server init: volumen de Postgres de una instancia anterior (#312)', () => {
+  const dir = () => join(home, '.sdlc', 'servers', 'nigav');
+
+  it('GIVEN el volumen sdlc-{nombre}_pg-data WHEN init THEN sale con error antes de escribir o correr compose y da los dos caminos', async () => {
+    const docker = new FakeDocker();
+    docker.volume = true;
+    const code = await runServerInit(deps({ docker }));
+    expect(code).toBe(1);
+    expect(docker.queried).toEqual(['sdlc-nigav_pg-data']);
+    expect(docker.calls).toEqual([]);
+    expect(existsSync(dir())).toBe(false);
+    const out = lines.join('\n');
+    expect(out).toContain('sdlc-nigav_pg-data');
+    expect(out).toContain('instancia anterior');
+    expect(out).toContain('docker volume rm sdlc-nigav_pg-data');
+    expect(out).toContain('BORRA');
+    expect(out).toContain('--name');
+  });
+
+  it('GIVEN que el volumen no existe WHEN init THEN se comporta como siempre', async () => {
+    const docker = new FakeDocker();
+    docker.volume = false;
+    expect(await runServerInit(deps({ docker })), lines.join('\n')).toBe(0);
+    expect(docker.calls).toHaveLength(3);
+    expect(existsSync(join(dir(), '.env'))).toBe(true);
+  });
+
+  it.each([undefined, 'throw' as const])('GIVEN que Docker no responde a la consulta (%s) WHEN init THEN sigue como hoy', async (v) => {
+    const docker = new FakeDocker();
+    docker.volume = v;
+    expect(await runServerInit(deps({ docker })), lines.join('\n')).toBe(0);
+    expect(docker.calls).toHaveLength(3);
+  });
+
+  it('GIVEN migraciones que fallan con 28P01 WHEN init THEN el error explica POSTGRES_PASSWORD y cómo resolverlo', async () => {
+    const docker = new PgAuthDocker('error: password authentication failed for user "sdlc" (28P01)');
+    expect(await runServerInit(deps({ docker }))).toBe(1);
+    const out = lines.join('\n');
+    expect(out).toContain('28P01');
+    expect(out).toContain('POSTGRES_PASSWORD');
+    expect(out).toContain('sdlc-nigav_pg-data');
+    expect(out).toContain('down -v');
+    expect(out).toContain(`rm -rf ${dir()}`);
+    expect(out).toContain('--profile migrate run --rm migrate');
+    expect(out).toContain('Aplicando migraciones falló');
+  });
+
+  it('GIVEN migraciones que fallan por otra causa WHEN init THEN el mensaje no cambia', async () => {
+    const docker = new PgAuthDocker('connection refused');
+    expect(await runServerInit(deps({ docker }))).toBe(1);
+    const out = lines.join('\n');
+    expect(out).not.toContain('28P01');
+    expect(out).not.toContain('no coincide con la del volumen');
+    expect(out).toContain('Aplicando migraciones falló');
+  });
+});
 
 describe('sdlc server init', () => {
   it('GIVEN compose v2.20+ y URL localhost WHEN init THEN deja el directorio 0700, archivos 0600, secretos generados y la instancia healthy', async () => {

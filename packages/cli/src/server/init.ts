@@ -13,6 +13,7 @@ import {
   initialState,
   inspectConfigYaml,
   latestSemver,
+  composeProject,
   maskEnv,
   renderCaddyfile,
   renderCompose,
@@ -125,6 +126,20 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
   }
   if (insideGitRepo(dir)) {
     return fail(`${dir} queda adentro de un repo git: los secretos de la instancia terminarían versionados. Usá otro --root.`);
+  }
+
+  // 2a. Un volumen de Postgres de una instancia anterior con el mismo nombre tiene otra
+  // contraseña: las migraciones fallarían con 28P01. Se corta antes de escribir nada.
+  // Si Docker no responde a la consulta, se sigue como siempre.
+  const project = composeProject(name);
+  const pgVolume = `${project}_pg-data`;
+  if ((await docker.volumeExists?.(pgVolume).catch(() => undefined)) === true) {
+    log(`✗ Ya existe el volumen de Docker ${pgVolume}: tiene los datos de una instancia anterior llamada "${name}" y una contraseña de Postgres que esta init no conoce.`);
+    log('  Para seguir, elegí uno de los dos caminos:');
+    log(`    - docker volume rm ${pgVolume}   (BORRA esos datos de forma permanente; hacelo sólo si no los necesitás)`);
+    log('    - usar otro nombre: --name <otro>');
+    log('  No se escribió ningún archivo ni se corrió docker compose.');
+    return EXIT.error;
   }
 
   // 2b. YAML de estructura (opcional). Se valida ahora, antes de preguntar el resto o
@@ -256,6 +271,14 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
     if (r.code !== 0) {
       await record(dir, state, { ok: false, version, ms: now().getTime() - started, at: now() });
       log(r.output.trim().split('\n').slice(-15).join('\n'));
+      if (args.includes('migrate') && /28P01|password authentication failed/i.test(r.output)) {
+        log('');
+        log(`! 28P01: la contraseña de POSTGRES_PASSWORD del .env no coincide con la del volumen ${pgVolume}, que viene de una instancia anterior.`);
+        log('  Si no necesitás esos datos (se borran):');
+        log(`    docker compose -p ${project} down -v && rm -rf ${dir}   y volvé a correr init con el mismo --name.`);
+        log('  Si los necesitás:');
+        log(`    poné en ${join(dir, '.env')} la POSTGRES_PASSWORD original de esa instancia y corré: docker compose -p ${project} --profile migrate run --rm migrate && docker compose -p ${project} up -d`);
+      }
       return fail(`${label} falló (docker compose ${args.join(' ')}). Los archivos quedan en ${dir}.`);
     }
   }
