@@ -1,0 +1,44 @@
+---
+repo: https://github.com/nigavazquez/sdlc-mcp
+repro: 'pnpm --filter @nigav/sdlc exec vitest run test/gate-command-dir.test.ts'
+---
+
+# Fix: el gate evalúa la branch del repo donde corre el comando, no la del checkout de la sesión
+
+## Qué pasa
+
+Con la sesión abierta en un repo A parado en `main`, un `git commit` que apunta a otro
+directorio (`git -C DIR commit`, `cd DIR && git commit`, `--work-tree=DIR`) se evalúa
+contra A y se deniega con "no se trabaja sobre la branch default (main) del checkout
+principal", aunque el directorio de destino sea un worktree de otro repo, en su propia
+branch y con su historia reclamada. Esperado: el gate mira el árbol donde corre el comando.
+
+## Cómo lo sé
+
+Issue #252, observado en vivo: sesión en un repo con `main` en el checkout principal; el
+commit en un worktree de sdlc-mcp fue rechazado igual con `cd WT && git commit` y con
+`git -C WT commit`. Causa en `packages/cli/src/gate/decide.ts` (`decideBash`): resuelve el
+árbol con `gitTree(cwd)`, el cwd de la sesión, y nunca mira el directorio que el comando
+cambia. El repro es el test de regresión `test/gate-command-dir.test.ts`, que se agrega
+con esta nota y falla contra el gate actual (el módulo que resuelve el directorio del
+comando no existe y los casos de `-C`/`cd` se deniegan por la branch de la sesión).
+
+## Qué cambio
+
+- Nuevo `packages/cli/src/gate/command-dir.ts`: parte el comando en tramos (`&&`, `||`, `;`,
+  `|`, saltos de línea), sigue los `cd` y extrae `-C`, `--work-tree` de cada tramo
+  `git … commit|push`, y devuelve el directorio donde corre cada uno. Si un tramo usa algo
+  que no se puede resolver estáticamente (`$VAR`, `$(…)`, backticks, `~user`) cae al cwd de
+  la sesión: lo conservador es evaluar el repo del proyecto, no dejar pasar.
+- `decideBash` evalúa cada tramo contra el árbol de su directorio: otro repo sigue siendo
+  "no es asunto de este gate" (paso 4); mismo repo valida branch y raíz del lease del
+  árbol destino. Con varios tramos, un deny gana sobre un needs_lease y éste sobre allow.
+- Fuera de alcance: el falso positivo de archivos protegidos por texto del comando (la otra
+  parte de la issue) queda para otra historia.
+- Descartado: cargar la config del gate del otro repo. Un commit en otro repo lo cubre el
+  gate de esa sesión; acá se mantiene el paso 4 existente.
+
+## Cómo se verifica
+
+`pnpm --filter @nigav/sdlc exec vitest run test/gate-command-dir.test.ts` (rojo antes, verde
+después), más la suite del CLI (`pnpm --filter @nigav/sdlc test`), `typecheck` y `lint`.

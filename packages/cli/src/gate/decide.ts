@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { COMMIT_OR_PUSH, commandDirs } from './command-dir.js';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { matchesAny } from './glob.js';
@@ -39,14 +40,8 @@ const PROTECTED_IN_COMMANDS = [
   '.mcp.json',
 ];
 
-/**
- * Conservador a propósito: cualquier `git … commit|push` cuenta, aunque la palabra sea
- * un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
- */
 /** `sdlc bypass` es para personas en una terminal: el agente no puede pedirlo (RFC § Security). */
 const BYPASS_COMMAND = /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b/;
-
-const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
 export function decidePre(
   event: PreToolUseEvent,
@@ -93,10 +88,20 @@ function decideBash(
   // 3. Bash que no es commit ni push.
   if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
 
-  const tree = gitTree(nearestExistingDir(cwd));
-  // 4. Un commit en otro repo no es asunto de este gate.
-  if (!tree || tree.commonDir !== project.commonDir) return { decision: 'allow' };
-  return location(tree, config, { action: 'commit' });
+  // 4 y 6, donde corre cada git commit/push: el directorio del comando (`git -C`, `cd`,
+  // `--work-tree`), no el cwd de la sesión. Un commit en otro repo no es asunto de este gate.
+  const found = commandDirs(command, cwd);
+  const dirs = found.length ? found : [cwd];
+  const decisions = dirs.map((dir): PreDecision => {
+    const tree = gitTree(nearestExistingDir(dir));
+    if (!tree || tree.commonDir !== project.commonDir) return { decision: 'allow' };
+    return location(tree, config, { action: 'commit' });
+  });
+  // Un deny gana sobre un lease pendiente, y éste sobre allow.
+  return (
+    decisions.find((d) => d.decision === 'deny') ??
+    decisions.find((d) => d.decision === 'needs_lease') ?? { decision: 'allow' }
+  );
 }
 
 function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConfig): PreDecision {
