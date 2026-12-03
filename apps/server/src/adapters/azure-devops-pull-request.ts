@@ -87,6 +87,8 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       createdBy: { uniqueName: string };
       targetRefName?: string;
       sourceRefName?: string;
+      lastMergeCommit?: { commitId?: string };
+      lastMergeSourceCommit?: { commitId?: string };
     };
     const branch = (r?: string) => (r ? r.replace(/^refs\/heads\//, '') : undefined);
     const base_ref = branch(data.targetRefName);
@@ -99,6 +101,12 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       created_by: data.createdBy.uniqueName,
       ...(base_ref ? { base_ref } : {}),
       ...(head_ref ? { head_ref } : {}),
+      ...(data.lastMergeSourceCommit?.commitId ? { head_sha: data.lastMergeSourceCommit.commitId } : {}),
+      // 'completed' es el PR mergeado; 'abandoned' no.
+      merged: data.status === 'completed',
+      ...(data.status === 'completed' && data.lastMergeCommit?.commitId
+        ? { merge_commit_sha: data.lastMergeCommit.commitId }
+        : {}),
     };
   }
 

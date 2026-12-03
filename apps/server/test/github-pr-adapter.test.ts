@@ -54,6 +54,29 @@ describe('GitHubPullRequestAdapter', () => {
       expect(details.created_by).toBe('alice');
     });
 
+    const gh = (extra: Record<string, unknown>) =>
+      resp({ number: 7, title: 'T', state: 'closed', user: { login: 'a' }, head: { ref: 'f', sha: 'h1' }, ...extra });
+
+    it('mergeado con merge_commit_sha: merged, sha del merge y head_sha', async () => {
+      mockFetch.mockResolvedValueOnce(gh({ merged: true, merge_commit_sha: 'm1' }));
+      const d = await adapter.getPullRequest(adapter.parsePrUrl(PR_URL), ctx);
+      expect(d).toMatchObject({ merged: true, merge_commit_sha: 'm1', head_sha: 'h1' });
+    });
+
+    it('mergeado sin sha: merged true y sin merge_commit_sha', async () => {
+      mockFetch.mockResolvedValueOnce(gh({ merged: true, merge_commit_sha: null }));
+      const d = await adapter.getPullRequest(adapter.parsePrUrl(PR_URL), ctx);
+      expect(d.merged).toBe(true);
+      expect(d.merge_commit_sha).toBeUndefined();
+    });
+
+    it('cerrado sin merge: merged false', async () => {
+      mockFetch.mockResolvedValueOnce(gh({ merged: false, merge_commit_sha: null }));
+      const d = await adapter.getPullRequest(adapter.parsePrUrl(PR_URL), ctx);
+      expect(d.merged).toBe(false);
+      expect(d.merge_commit_sha).toBeUndefined();
+    });
+
     it('throws on HTTP 404', async () => {
       const prRef = adapter.parsePrUrl(PR_URL);
       mockFetch.mockResolvedValueOnce(resp({ message: 'Not Found' }, 404));

@@ -439,7 +439,8 @@ Cómo sacar cada credencial, con el CLI y desde el repo: [docs/runbook-credencia
 **Jira (sólo lectura).** El usuario de servicio necesita el permiso mínimo *Browse projects* en
 el proyecto (*Add comments* sólo si activás `qa_comment`). El server lee el ticket ancla, sus
 subtareas o links y los Components; **no mueve estados ni crea tickets**, y comentar en el
-ticket es opcional (`capabilities: ["read", "comment"]` y `qa_comment: true`). El secreto es
+ticket es opcional (`capabilities: ["read", "comment"]` y `qa_comment: true`; si Jira falla queda
+`qa.comment.retrying` y, al agotar los reintentos, un único `qa.comment.failed`). El secreto es
 `email:token` en `SECRET_JIRA_{WORKSPACE}` (`sdlc server credentials jira` lo carga y lo valida);
 el runbook de credenciales trae el paso a paso:
 [docs/runbook-credenciales.md](docs/runbook-credenciales.md#4-jira-sólo-lectura).
@@ -467,6 +468,17 @@ archivo queda en `<basePath>/<grupo>/<workspace>/<flow>/prd.md` o `rfc.md` (los 
 sobreescribe el mismo archivo. Por eso los agentes **no escriben copia local** del documento:
 el commit del server es la única copia, y `verify_artifact` la relee de la rama para detectar
 ediciones posteriores.
+
+**Verificar un documento sellado.** Al aprobar, el server cambia la línea Estado del documento
+(`Aprobado por X el Y`). Si el contenido era el aprobado, registra el hash del documento
+sellado y `verify_artifact` da `ok` con `normalizations_applied: ["approval_status"]`; cualquier
+otra edición, incluida la línea Estado a mano, da `mismatch`. Un documento sellado antes de
+esta versión, o cuyo contenido ya difería de lo aprobado al sellar, da `mismatch` con
+`sealed_without_hash: true`: **no lo reenvíes** (reenviar invalida la aprobación). Verificalo a
+mano: bajá el `.md`, devolvé la línea Estado a su valor anterior (`draft`, `Borrador`...) y
+comprobá que `sha256sum` sea el `sha256` del `prd_ref` o `rfc_ref` en `get_flow_state`. El
+sello tolera sólo ese cambio: un documento sellado y además reguardado con BOM, CRLF o salto
+final distinto da `mismatch`, porque la tolerancia de esos tres no se combina con el sello.
 
 **Aislamiento.** Cada workspace resuelve sus propios adapters con sus propios secretos.
 Si trabajás para varios clientes, usá un workspace por proyecto y nunca compartas token
@@ -620,6 +632,8 @@ RFC.
 
 | Síntoma | Causa y salida |
 |---|---|
+| `sdlc server init` dice que ya existe el volumen `sdlc-{nombre}_pg-data` | El volumen es de una instancia anterior con ese nombre. `init` no escribió nada. Sin datos que conservar: `docker volume rm sdlc-{nombre}_pg-data` (borra esos datos; falla si un contenedor todavía lo usa) o usá otro `--name`. |
+| Las migraciones de `sdlc server init` fallan con `28P01` | La `POSTGRES_PASSWORD` del `.env` no coincide con la del volumen de una instancia anterior, y el directorio de la instancia ya quedó escrito. Los pasos para empezar de cero o conservar los datos están en [docs/runbook-server-docker.md](docs/runbook-server-docker.md#problemas-conocidos). |
 | `/oauth/authorize` responde 503 `OIDC identity provider not configured` | Falta la config OIDC. Revisá `auth.oidc` o las variables `OIDC_*` / `GOOGLE_*` y el log `effective config resolved`. |
 | El login termina en "Cuenta sin alta" | El email no tiene membresía en ningún workspace. Un admin lo da de alta en el panel. |
 | Google rechaza el login con `redirect_uri_mismatch` | `PUBLIC_URL` no coincide con el redirect URI registrado: tiene que ser exactamente `<PUBLIC_URL>/oauth/callback`. |
