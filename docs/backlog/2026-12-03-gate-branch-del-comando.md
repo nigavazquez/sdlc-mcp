@@ -37,8 +37,11 @@ comando no existe y los casos de `-C`/`cd` se deniegan por la branch de la sesi�
   antes del git, `;`, `|`, `||`, `&`, saltos de línea, paréntesis, barra invertida al final
   de línea, `--work-tree`, `--git-dir`, `core.worktree`, `GIT_*`, `$(` o backticks en
   cualquier lugar, `pushd`/`popd`/`eval`/`source`. Un comando de este tipo evalúa además cada
-  `-C RUTA` que nombra (resuelto desde el cwd), así `git commit && git -C MAIN commit` desde
-  un worktree con lease también valida MAIN. No hay detección de funciones definidas en el
+  `-C RUTA` y `cd RUTA` que nombra (resuelto desde el cwd), así `git commit && git -C MAIN commit`
+  y `git commit && cd MAIN && git commit` desde un worktree con lease también validan MAIN.
+- La identidad del repo es dev+ino del `.git` común (`sameRepo` en `gate/git.ts`) y las rutas se
+  canonicalizan con `realpathSync.native`: en macOS (FS case-insensitive) otra capitalización de
+  la ruta del proyecto es el mismo repo y no se puede usar para escapar del gate. No hay detección de funciones definidas en el
   perfil de la persona: sólo las que aparecen en el propio comando, que caen al cwd por el
   `;` o el comando intermedio.
 - `decideBash` evalúa cada destino contra el árbol de su directorio: otro repo sigue siendo

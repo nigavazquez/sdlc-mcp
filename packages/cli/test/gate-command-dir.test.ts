@@ -1,6 +1,13 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
@@ -150,6 +157,28 @@ describe('evasiones: ante la duda, el cwd de la sesión', () => {
     ['bash -c', () => `bash -c "git -C ${wtB} commit -m x"`],
   ])('%s', (_name, cmd) => {
     expect(bash(cmd()).decision).toBe('deny');
+  });
+});
+
+// macOS: el FS es case-insensitive y la misma ruta con otra capitalización es el mismo repo.
+describe('capitalización distinta', () => {
+  const swapped = () => repoA.replace(/[a-z]+$/, (m) => m.toUpperCase());
+  const insensitive = () => swapped() !== repoA && existsSync(swapped());
+  it.skipIf(process.platform !== 'darwin' && process.platform !== 'win32')(
+    'git -C y cd con otra capitalización del proyecto siguen negados',
+    () => {
+      if (!insensitive()) return;
+      expect(bash(`git -C ${swapped()} commit -m x`).decision).toBe('deny');
+      expect(bash(`cd ${swapped()} && git commit -m x`).decision).toBe('deny');
+    },
+  );
+});
+
+describe('destinos de cd en el fallback', () => {
+  it('desde un worktree con lease, un cd literal a main después de otro tramo niega', () => {
+    const fromWt = (command: string) =>
+      decidePre({ tool_name: 'Bash', tool_input: { command }, cwd: wtA }, repoA, config);
+    expect(fromWt(`git commit -m x && cd ${repoA} && git commit -m y`).decision).toBe('deny');
   });
 });
 

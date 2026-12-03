@@ -64,13 +64,13 @@ function resolveWhitelisted(command: string, cwd: string): string | undefined {
 }
 
 /**
- * Los `-C RUTA` que el comando nombra, resueltos desde el cwd. Se suman a la evaluación del
+ * Los `-C RUTA` y `cd RUTA` que el comando nombra, resueltos desde el cwd. Se suman a la evaluación del
  * cwd cuando el comando no entra en la lista blanca: así `git commit && git -C MAIN commit`
- * evalúa también MAIN, y un deny en cualquiera niega todo.
+ * evalúa también MAIN (y `git commit && cd MAIN && git commit` también), y un deny en cualquiera niega todo.
  */
 function literalCDirs(command: string, cwd: string): string[] {
   const dirs: string[] = [];
-  for (const m of command.matchAll(/-C\s*['"]?([^\s'";&|()`]+)/g)) {
+  for (const m of command.matchAll(/(?:-C\s*|\bcd\s+)['"]?([^\s'";&|()`]+)/g)) {
     const raw = m[1]!;
     if (raw.includes('$')) continue;
     const dir = physical(cwd, raw);
@@ -123,10 +123,10 @@ function physical(base: string, p: string): string | undefined {
   if (rest === '~' || rest.startsWith('~/')) rest = join(homedir(), rest.slice(1));
   else if (rest.startsWith('~')) return undefined;
   try {
-    let cur = realpathSync(isAbsolute(rest) ? sep : base);
+    let cur = realpathSync.native(isAbsolute(rest) ? sep : base);
     for (const part of rest.split(sep)) {
       if (part === '' || part === '.') continue;
-      cur = part === '..' ? dirname(cur) : realpathSync(resolve(cur, part));
+      cur = part === '..' ? dirname(cur) : realpathSync.native(resolve(cur, part));
     }
     return cur;
   } catch {

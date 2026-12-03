@@ -8,10 +8,22 @@ export interface GitTree {
   top: string;
   /** `.git` del repo, compartido por el checkout principal y sus worktrees. */
   commonDir: string;
+  /** `dev:ino` de `commonDir`: la identidad del repo, inmune a mayúsculas y symlinks. */
+  commonId: string;
   /** Raíz del checkout principal: el padre de `commonDir`. */
   mainRoot: string;
   /** Branch actual; `HEAD` si está detached. */
   branch: string;
+}
+
+function fileId(path: string): string {
+  const st = statSync(path);
+  return `${st.dev}:${st.ino}`;
+}
+
+/** ¿Es el mismo repo? Compara dev+ino del `.git` común, no el texto de la ruta. */
+export function sameRepo(a: GitTree, b: GitTree): boolean {
+  return a.commonId === b.commonId;
 }
 
 /** `undefined` si `dir` no está dentro de un repo git. */
@@ -26,10 +38,11 @@ export function gitTree(dir: string): GitTree | undefined {
   }
   const [top, common] = out.trim().split('\n');
   if (!top || !common) throw new Error('git rev-parse devolvió una salida inesperada');
-  const commonDir = realpathSync(isAbsolute(common) ? common : resolve(dir, common));
+  const commonDir = realpathSync.native(isAbsolute(common) ? common : resolve(dir, common));
   return {
-    top: realpathSync(top),
+    top: realpathSync.native(top),
     commonDir,
+    commonId: fileId(commonDir),
     mainRoot: dirname(commonDir),
     branch: currentBranch(dir),
   };

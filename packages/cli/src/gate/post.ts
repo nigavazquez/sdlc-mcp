@@ -1,6 +1,6 @@
 import { branchKeyWarning } from './branch-key.js';
 import { extractBranchName, extractGateLease } from './claim-response.js';
-import { gitTree, nearestExistingDir } from './git.js';
+import { gitTree, nearestExistingDir, sameRepo } from './git.js';
 import { clearSession, readLease, writeLease } from './session-files.js';
 
 export interface PostToolUseEvent {
@@ -25,7 +25,7 @@ export function handlePost(event: PostToolUseEvent, projectDir: string): string 
   const cwd = typeof event.cwd === 'string' && event.cwd ? event.cwd : projectDir;
   const tree = gitTree(nearestExistingDir(cwd));
   const project = gitTree(projectDir);
-  if (!tree || !project || tree.commonDir !== project.commonDir) {
+  if (!tree || !project || !sameRepo(tree, project)) {
     throw new Error(
       'claim_story corrió fuera del repo del proyecto: no hay dónde guardar el lease',
     );

@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { COMMIT_OR_PUSH, commandDirs } from './command-dir.js';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
-import { gitTree, nearestExistingDir, type GitTree } from './git.js';
+import { gitTree, nearestExistingDir, sameRepo, type GitTree } from './git.js';
 import { matchesAny } from './glob.js';
 
 /**
@@ -95,7 +95,7 @@ function decideBash(
   let pending: PreDecision | undefined;
   for (const dir of commandDirs(command, cwd)) {
     const tree = gitTree(nearestExistingDir(dir));
-    if (!tree || tree.commonDir !== project.commonDir) continue;
+    if (!tree || !sameRepo(tree, project)) continue;
     const decision = location(tree, config, { action: 'commit' });
     if (decision.decision === 'deny') return decision; // un deny gana sobre todo lo demás
     pending ??= decision;
@@ -117,7 +117,7 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
   }
 
   // 4. Fuera del repo: otro repo o ningún repo.
-  if (!tree || tree.commonDir !== project.commonDir) return { decision: 'allow' };
+  if (!tree || !sameRepo(tree, project)) return { decision: 'allow' };
 
   // 5. Exclusiones.
   const rel = toPosix(relative(tree.top, abs));
@@ -173,7 +173,7 @@ function deny(reason: string, next: string): PreDecision {
 /** Ruta absoluta con los symlinks resueltos (macOS: /tmp → /private/tmp), aunque no exista. */
 function canonical(abs: string): string {
   const dir = nearestExistingDir(abs);
-  return join(realpathSync(dir), relative(dir, abs));
+  return join(realpathSync.native(dir), relative(dir, abs));
 }
 
 function inside(rel: string): boolean {
