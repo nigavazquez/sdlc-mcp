@@ -16,6 +16,11 @@ export interface Docker {
    * `docker compose <args>` interactivo: stdin y stderr van a la terminal (ahí aparece
    * la URL de login) y stdout se captura (la credencial). `env` se suma al entorno.
    */
+  /**
+   * `docker volume inspect <nombre>`: true si existe, false si Docker responde que no,
+   * undefined si no pudo consultar (Docker caído, timeout). Opcional: sin él, init no chequea.
+   */
+  volumeExists?(volume: string): Promise<boolean | undefined>;
   composeAuth(dir: string, args: string[], env: Record<string, string>): Promise<{ code: number; stdout: string }>;
 }
 

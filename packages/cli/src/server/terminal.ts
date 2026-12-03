@@ -75,6 +75,12 @@ export const systemDocker: DockerOps = {
     const r = await run('docker', ['compose', 'version', '--short']);
     return r.code === 0 ? r.output.trim() : undefined;
   },
+  volumeExists: async (volume) => {
+    const r = await run('docker', ['volume', 'inspect', volume]);
+    if (r.code === 0) return true;
+    // Un volumen inexistente responde "No such volume"; cualquier otra falla es "no sé".
+    return /no such volume/i.test(r.output) ? false : undefined;
+  },
   compose: (dir, args) => run('docker', ['compose', '--project-directory', dir, '-f', `${dir}/compose.yml`, ...args], dir),
   composeAuth: (dir, args, env) =>
     new Promise((resolveRun) => {
