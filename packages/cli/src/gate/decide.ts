@@ -88,20 +88,19 @@ function decideBash(
   // 3. Bash que no es commit ni push.
   if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
 
-  // 4 y 6, donde corre cada git commit/push: el directorio del comando (`git -C`, `cd`,
-  // `--work-tree`), no el cwd de la sesión. Un commit en otro repo no es asunto de este gate.
-  const found = commandDirs(command, cwd);
-  const dirs = found.length ? found : [cwd];
-  const decisions = dirs.map((dir): PreDecision => {
+  // 4 y 6, donde corre el commit/push: el directorio del comando si es inequívoco (una
+  // cadena de `cd` y un `git -C` con rutas literales) y, ante cualquier duda, el cwd de la
+  // sesión; si el comando nombra varios destinos se evalúan todos. Un commit en otro repo
+  // no es asunto de este gate.
+  let pending: PreDecision | undefined;
+  for (const dir of commandDirs(command, cwd)) {
     const tree = gitTree(nearestExistingDir(dir));
-    if (!tree || tree.commonDir !== project.commonDir) return { decision: 'allow' };
-    return location(tree, config, { action: 'commit' });
-  });
-  // Un deny gana sobre un lease pendiente, y éste sobre allow.
-  return (
-    decisions.find((d) => d.decision === 'deny') ??
-    decisions.find((d) => d.decision === 'needs_lease') ?? { decision: 'allow' }
-  );
+    if (!tree || tree.commonDir !== project.commonDir) continue;
+    const decision = location(tree, config, { action: 'commit' });
+    if (decision.decision === 'deny') return decision; // un deny gana sobre todo lo demás
+    pending ??= decision;
+  }
+  return pending ?? { decision: 'allow' };
 }
 
 function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConfig): PreDecision {

@@ -6,17 +6,11 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
  * Dónde corre cada `git … commit|push` de un comando de Bash (issue #252): el gate evalúa
  * ese directorio y no el cwd de la sesión.
  *
- * Criterio de diseño: "otro directorio" sólo cuando la resolución es inequívoca. Ante
- * cualquier duda el resultado es el cwd de la sesión, que es evaluar el repo del proyecto
- * (deny conservador), nunca dejar pasar de más. Se resuelven `git -C X` y los `cd X`
- * encadenados con `&&`, con las rutas resueltas en forma física (symlinks antes de `..`).
- * Todo lo demás cae al cwd:
- *  - `--work-tree`, `--git-dir`, `core.worktree`, `GIT_*` (inline o exportadas);
- *  - `$(` o backticks en cualquier lugar, incluso entre comillas;
- *  - `;`, `|`, `||`, `&`, saltos de línea y paréntesis entre tramos: el `cd` deja de valer
- *    (la semántica de shell ya no es "se ejecuta en orden");
- *  - `cd` con opciones, sin argumento, a `-`, a un directorio inexistente o con `$VAR`;
- *    `pushd`/`popd`; un `git` que no es la primera palabra (`env git`, `sudo git`, `bash -c`).
+ * Criterio de diseño: "otro directorio" sólo cuando la resolución es inequívoca; ante
+ * cualquier duda vale el cwd de la sesión (deny conservador), nunca dejar pasar de más.
+ * Lista blanca (ver `commandDirs`): rutas literales simples, `cd` encadenados con `&&` y un
+ * `git [-C RUTA] commit|push` final. Todo lo demás cae al cwd, y además cada `-C RUTA`
+ * literal del comando se evalúa por su cuenta, para que un commit extra no pase inadvertido.
  */
 
 /** Cualquier `git … commit|push` cuenta, aunque la palabra sea un argumento. */
@@ -24,12 +18,15 @@ export const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
 /** Lo que cambia dónde opera git sin pasar por `-C` o `cd`: no se intenta resolver. */
 const OPAQUE =
-  /--work-tree|--git-dir|core\.worktree|\bGIT_[A-Z_]+|\$\(|`|\b(?:pushd|popd|eval|source)\b/i;
+  /\\\n|--work-tree|--git-dir|core\.worktree|\bGIT_[A-Z_]+|\$\(|`|\b(?:pushd|popd|eval|source)\b/i;
+
+/** Ruta literal simple: sin comillas, `\\`, `~`, `$`, globs ni espacios. */
+const SIMPLE_PATH = /^[A-Za-z0-9._/@+,=-]+$/;
 
 interface Token {
   text: string;
-  /** Tiene `$` o backtick fuera de comillas simples: el valor depende del shell. */
-  dynamic: boolean;
+  /** Sin comillas ni `\\` en el texto original: lo que se ve es lo que el shell usa. */
+  plain: boolean;
 }
 
 interface Parsed {
@@ -47,27 +44,49 @@ interface Parsed {
  */
 export function commandDirs(command: string, cwd: string): string[] {
   if (!COMMIT_OR_PUSH.test(command)) return [];
-  if (OPAQUE.test(command)) return [cwd];
+  const whitelisted = OPAQUE.test(command) ? undefined : resolveWhitelisted(command, cwd);
+  if (whitelisted) return [whitelisted];
+  return [cwd, ...literalCDirs(command, cwd)];
+}
 
+function resolveWhitelisted(command: string, cwd: string): string | undefined {
   const { segments, chained } = parse(command);
-  if (!chained || segments.length === 0) return [cwd];
+  if (!chained || segments.length === 0) return undefined;
   let current = cwd;
   for (const tokens of segments.slice(0, -1)) {
-    if (tokens[0]?.text !== 'cd') return [cwd];
+    if (tokens[0]?.text !== 'cd') return undefined;
     const next = cdTarget(tokens, current);
-    if (next === undefined) return [cwd];
+    if (next === undefined) return undefined;
     current = next;
   }
   const last = segments[segments.length - 1]!;
-  if (last[0]?.text !== 'git') return [cwd];
-  return [gitDir(last, current) ?? cwd];
+  return last[0]?.text === 'git' ? gitDir(last, current) : undefined;
 }
 
-/** `cd X` sin opciones, a un directorio que existe. */
+/**
+ * Los `-C RUTA` que el comando nombra, resueltos desde el cwd. Se suman a la evaluación del
+ * cwd cuando el comando no entra en la lista blanca: así `git commit && git -C MAIN commit`
+ * evalúa también MAIN, y un deny en cualquiera niega todo.
+ */
+function literalCDirs(command: string, cwd: string): string[] {
+  const dirs: string[] = [];
+  for (const m of command.matchAll(/-C\s*['"]?([^\s'";&|()`]+)/g)) {
+    const raw = m[1]!;
+    if (raw.includes('$')) continue;
+    const dir = physical(cwd, raw);
+    if (dir !== undefined && dir !== cwd) dirs.push(dir);
+  }
+  return dirs;
+}
+
+/** `cd RUTA`: ruta simple, absoluta o `./…`, sin `..` (el `cd` es lógico) y que existe. */
 function cdTarget(words: Token[], current: string): string | undefined {
   if (words.length !== 2) return undefined;
   const arg = words[1]!;
-  if (arg.dynamic || arg.text.startsWith('-')) return undefined;
+  if (!arg.plain || !SIMPLE_PATH.test(arg.text)) return undefined;
+  // Un relativo sin `./` pasa por CDPATH; `-…` es una opción.
+  if (!arg.text.startsWith('/') && !arg.text.startsWith('./')) return undefined;
+  if (arg.text.split('/').includes('..')) return undefined;
   return physical(current, arg.text);
 }
 
@@ -82,11 +101,11 @@ function gitDir(words: Token[], current: string): string | undefined {
     }
     if (w.text === '-C') {
       const arg = words[++i];
-      if (!arg || arg.dynamic) return undefined;
+      if (!arg?.plain || !SIMPLE_PATH.test(arg.text)) return undefined;
       const next = physical(dir, arg.text);
       if (next === undefined) return undefined;
       dir = next;
-    } else if (w.text.startsWith('-C') || w.dynamic) {
+    } else if (w.text.startsWith('-C') || !w.plain) {
       return undefined; // `-Cdir` pegado u opción con valor dinámico
     } else if (w.text === '-c' || w.text === '--exec-path' || w.text === '--namespace') {
       i++; // opción con valor separado, no cambia el directorio
@@ -121,14 +140,14 @@ function parse(command: string): Parsed {
   let chained = true;
   let tokens: Token[] = [];
   let text = '';
-  let dynamic = false;
+  let plain = true;
   let inToken = false;
   let quote: '"' | "'" | undefined;
 
   const endToken = () => {
-    if (inToken) tokens.push({ text, dynamic });
+    if (inToken) tokens.push({ text, plain });
     text = '';
-    dynamic = false;
+    plain = true;
     inToken = false;
   };
   const endSegment = () => {
@@ -145,6 +164,7 @@ function parse(command: string): Parsed {
       continue;
     }
     if (c === '\\' && i + 1 < command.length) {
+      plain = false;
       text += command[++i]!;
       inToken = true;
       continue;
@@ -152,12 +172,12 @@ function parse(command: string): Parsed {
     if (quote === '"') {
       if (c === '"') quote = undefined;
       else {
-        if (c === '$' || c === '`') dynamic = true;
         text += c;
       }
       continue;
     }
     if (c === "'" || c === '"') {
+      plain = false;
       quote = c;
       inToken = true;
       continue;
@@ -181,7 +201,6 @@ function parse(command: string): Parsed {
       endToken();
       continue;
     }
-    if (c === '$' || c === '`') dynamic = true;
     text += c;
     inToken = true;
   }

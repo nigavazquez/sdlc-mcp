@@ -52,9 +52,12 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
    Tampoco puede correr `sdlc bypass`.
 2. **Bash que no es commit ni push**: pasa.
 3. **Fuera del repo**: pasa; no es asunto de este gate. En un commit o push, "dónde" es el
-   directorio donde corre el comando, no el de la sesión, y sólo si el comando es una cadena de `cd RUTA` y un `git [-C RUTA] commit|push` final, unidos con `&&`;
-   ante cualquier otra cosa (`builtin cd`, `env`, un comando intermedio, `--work-tree`, `--git-dir`, `GIT_*`, `$(…)`, `;`, `|`, `||`, `&`,
-   `cd` a un directorio inexistente, `pushd`) se evalúa el de la sesión.
+   directorio donde corre el comando, no el de la sesión, y sólo si el comando es una cadena de
+   `cd RUTA` y un `git [-C RUTA] commit|push` final, unidos con `&&` y con rutas literales
+   simples (sin comillas, `~`, `$` ni globs; el `cd` en absoluta o `./…`, sin `..`). Ante
+   cualquier otra cosa (`builtin cd`, `env`, un comando intermedio, `--work-tree`,
+   `--git-dir`, `GIT_*`, `$(…)`, `;`, `|`, `&`, `pushd`) se evalúa el de la sesión, más cada
+   `-C RUTA` que el comando nombra.
 4. **Exclusiones**: `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md`, `.claude/skills/**`, `.claude/commands/**`,
    `.claude/agents/**` y las que agregues en `init` pasan sin historia.
 5. **Dónde trabaja la sesión**: en el checkout principal, nunca sobre la branch por defecto

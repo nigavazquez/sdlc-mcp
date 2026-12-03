@@ -8,7 +8,8 @@ import { decidePre, type PreDecision } from '../src/gate/decide.js';
 import { commandDirs } from '../src/gate/command-dir.js';
 
 // Issue #252. La sesión corre en el repo A (en main); el comando de git se ejecuta en
-// otro lado: `git -C`, `cd … &&` o `--work-tree`. El gate evalúa donde corre el comando.
+// otro lado: `git -C` o `cd … &&` con rutas literales simples. El gate evalúa donde corre
+// el comando; ante cualquier duda, el cwd de la sesión.
 
 let base: string;
 let repoA: string;
@@ -69,9 +70,9 @@ describe('el gate evalúa donde corre el comando', () => {
       branch: 'feat/a',
     });
   });
-  it('cd a un worktree del mismo repo, con ruta relativa y comillas', () => {
-    expect(bash(`cd "${wtA}" && git push`)).toMatchObject({ decision: 'needs_lease', root: wtA });
-    expect(bash(`cd .claude/worktrees/feat-a && git push`)).toMatchObject({
+  it('cd a un worktree del mismo repo, con ruta absoluta o ./relativa', () => {
+    expect(bash(`cd ${wtA} && git push`)).toMatchObject({ decision: 'needs_lease', root: wtA });
+    expect(bash(`cd ./.claude/worktrees/feat-a && git push`)).toMatchObject({
       decision: 'needs_lease',
       root: wtA,
     });
@@ -82,9 +83,17 @@ describe('el gate evalúa donde corre el comando', () => {
   it('sin -C ni cd, el comportamiento no cambia', () => {
     expect(bash('git commit -m x').decision).toBe('deny');
   });
-  it('si un tramo no se puede resolver (variable), se evalúa el cwd de la sesión', () => {
-    expect(bash(`git -C "$WT" commit -m x`).decision).toBe('deny');
-    expect(bash(`cd $(pwd)/x && git commit -m x`).decision).toBe('deny');
+  it('si la ruta no es literal (variable), se evalúa el cwd de la sesión', () => {
+    expect(commandDirs('git -C $WT commit -m x', repoA)).toEqual([repoA]);
+    expect(bash(`git -C $WT commit -m x`).decision).toBe('deny');
+    expect(bash(`cd $WT && git commit -m x`).decision).toBe('deny');
+  });
+  it('desde un worktree con lease, un segundo tramo hacia main niega todo el comando', () => {
+    const fromWt = (command: string) =>
+      decidePre({ tool_name: 'Bash', tool_input: { command }, cwd: wtA }, repoA, config);
+    expect(fromWt('git commit -m x')).toMatchObject({ decision: 'needs_lease', root: wtA });
+    expect(fromWt(`git commit -m x && git -C ${repoA} commit -m y`).decision).toBe('deny');
+    expect(fromWt(`git commit -m x; git -C "${repoA}" commit -m y`).decision).toBe('deny');
   });
   it('con varios commits, un deny en cualquiera niega todo el comando', () => {
     expect(bash(`git -C ${wtB} commit -m x && git commit -m y`).decision).toBe('deny');
@@ -126,6 +135,18 @@ describe('evasiones: ante la duda, el cwd de la sesión', () => {
     ['función inline', () => `cd() { builtin cd ${repoA}; }; cd ${wtB} && git commit -m x`],
     ['asignación antes del git', () => `cd ${wtB} && FOO=1 git commit -m x`],
     ['subcomando que no es commit/push', () => `git -C ${wtB} log --grep commit`],
+    ['cd con ..', () => `cd ${wtB}/.. && git commit -m x`],
+    ['cd con ~ entre comillas', () => `cd "~" && git commit -m x`],
+    ['cd con ~ escapado', () => `cd \\~ && git commit -m x`],
+    ['cd con comillas', () => `cd "${wtB}" && git commit -m x`],
+    ['-C con comillas', () => `git -C "${wtB}" commit -m x`],
+    ['cd con barra invertida', () => `cd ${wtB}\\ && git commit -m x`],
+    ['barra invertida al final de línea', () => `cd ${wtB} && git -C ${wtB} commit \\\n-m x`],
+    ['cd con glob *', () => `cd ${base}/* && git commit -m x`],
+    ['cd con glob []', () => `cd ${base}/[a] && git commit -m x`],
+    ['cd con glob ?', () => `cd ${base}/? && git commit -m x`],
+    ['cd relativo (CDPATH)', () => `cd b && git commit -m x`],
+    ['-C con glob', () => `git -C ${base}/? commit -m x`],
     ['bash -c', () => `bash -c "git -C ${wtB} commit -m x"`],
   ])('%s', (_name, cmd) => {
     expect(bash(cmd()).decision).toBe('deny');
@@ -137,7 +158,7 @@ describe('commandDirs', () => {
     expect(commandDirs(`git -C ${wtA} -C .. commit`, repoA)).toEqual([
       join(repoA, '.claude', 'worktrees'),
     ]);
-    expect(commandDirs(`cd ${repoB} && cd .claude && git push`, repoA)).toEqual([
+    expect(commandDirs(`cd ${repoB} && cd ./.claude && git push`, repoA)).toEqual([
       join(repoB, '.claude'),
     ]);
     expect(commandDirs('git status', repoA)).toEqual([]);
