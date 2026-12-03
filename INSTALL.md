@@ -413,7 +413,7 @@ documentos (en Drive, dentro de `_sdlc-check`); sale con 1 si algo falla.
 | Backlog | `github` | `owner`, `repo` |
 | | `linear` | `teamId` (y opcional `projectId`) |
 | | `azure-devops` | `org`, `project` |
-| | `jira` | `site`, `project_key`, `component_map` (y opcionales `capabilities`, `children`, `spec`, `qa_comment`); [tabla de settings](docs/runbook-credenciales.md#settings-de-jira) |
+| | `jira` | `site`, `project_key`, `component_map` (y opcionales `component_field`, `capabilities`, `children`, `spec`, `qa_comment`); [tabla de settings](docs/runbook-credenciales.md#settings-de-jira) |
 | Documentos | `google-drive` | `rootFolderId` (Mi unidad, cuenta personal) **o** `sharedDriveId` (unidad compartida, service account) |
 | | `github-repo` | `owner`, `repo` (y opcional `branch`): commitea los documentos en `docs/sdlc/…` |
 | | varios destinos | `doc_store` como lista: el primero es el principal y los demás son copias |
@@ -642,7 +642,7 @@ RFC.
 | El gate bloquea todo con el server caído | Es a propósito: falla cerrado. `sdlc bypass --reason "…"` mientras tanto. |
 | Una integración falla con `Env var SECRET_… not set` | Falta la variable del secreto en el contenedor. Agregala a `infra/.env.local` y recreá el server (`up -d server`). |
 | Jira responde 401 o 403 (`Jira no disponible (status 401)`) | 401: el email o el API token no valen; generá un token nuevo y corré `sdlc server credentials jira`. 403: el usuario no tiene *Browse projects* en el proyecto, o el `project_key` o el `site` están mal. `sdlc server integrations check {workspace}` lo reproduce. |
-| `start_flow` o `create_stories` rechaza un ticket por Component | El ticket no tiene Component, tiene más de uno o el que tiene no está en `component_map`. Corregilo en Jira (un Component, el del repo donde se implementa) o sumá el Component a `component_map`, y volvé a llamar: no se registró nada. |
+| `start_flow` o `create_stories` rechaza un ticket por Component | El ticket no tiene Component, tiene más de uno o el que tiene no está en `component_map`. Si en tu Jira el Component vive en un campo custom y no en el estándar, configurá `component_field` (`customfield_10334`) en los settings de Jira; el mensaje nombra el campo cuando no es el estándar. Corregilo en Jira (un Component, el del repo donde se implementa) o sumá el Component a `component_map`, y volvé a llamar: no se registró nada. |
 | `claim_story` bloqueado por `PROPUESTO` o por `is blocked by` | El ticket ancla todavía tiene puntos marcados `PROPUESTO` (se resuelven en Jira), o la historia está bloqueada por un ticket que no está terminado. Resolvelo en Jira y reintentá. |
 | La confirmación del borrador quedó invalidada | Cambió la descripción del ticket ancla o del ticket de la historia después de confirmar. Corré `sync_ticket_spec` y pedí la confirmación de nuevo. |
 | El evento `doc.mirror.failed` en el historial del flow | Falló la copia a un destino secundario de documentos (credencial, repo o rama). El principal ya quedó publicado; el evento sale al agotar los reintentos y no trae el motivo: el motivo de cada intento está en el log del server (`evt: doc.mirror`, campo `error`). Revisá el destino con `sdlc server integrations check {workspace}`. |

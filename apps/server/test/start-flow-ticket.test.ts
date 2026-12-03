@@ -180,6 +180,18 @@ describe('start_flow con external_ref: ancla con subtareas', () => {
     expect(events).toEqual(expect.arrayContaining(['flow.started', 'spec.registered', 'backlog.draft.submitted', 'approval.requested']));
   });
 
+  it('con component_field el flow resuelve el repo por component_map', async () => {
+    const cfg = {
+      task_system: { ...jiraCfg, settings: { ...jiraCfg.settings, component_field: 'customfield_10334' } },
+      process: ProcessConfig.parse({ flow_origins: ['ticket', 'standard'] }),
+    };
+    const { tool, store } = setup(anchorWithSubs(), { cfg });
+    const r = await start(tool);
+    expect(r.ok).toBe(true);
+    const [flow] = await store.listFlows('t1');
+    expect(flow!.components.map((c) => c.repo)).toEqual(['https://github.com/org/backoffice', 'https://github.com/org/app']);
+  });
+
   it('lee el ancla y después sus hijos en una segunda llamada', async () => {
     const { tool, jira } = setup(anchorWithSubs());
     await start(tool);
@@ -196,6 +208,21 @@ describe('start_flow con external_ref: ancla con subtareas', () => {
 });
 
 describe('start_flow con external_ref: rechazos', () => {
+  it('el mensaje de "no tiene Component" nombra el campo configurado', async () => {
+    const cfg = {
+      task_system: { ...jiraCfg, settings: { ...jiraCfg.settings, component_field: 'customfield_10334' } },
+      process: ProcessConfig.parse({ flow_origins: ['ticket', 'standard'] }),
+    };
+    const items = [
+      item('PRJ-101', { type: 'story', description_markdown: ANCHOR_MD, children: ['PRJ-102'] }),
+      item('PRJ-102', { type: 'subtask', components: [] }),
+    ];
+    const { tool } = setup(items, { cfg });
+    const r = await start(tool);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('PRJ-102: no tiene Component (campo customfield_10334)');
+  });
+
   it('sin Component, con uno desconocido o con más de uno: no crea el flow y lista cada ticket', async () => {
     const items = [
       item('PRJ-101', { type: 'story', description_markdown: ANCHOR_MD, children: ['PRJ-102', 'PRJ-103', 'PRJ-104', 'PRJ-105'] }),
@@ -208,6 +235,7 @@ describe('start_flow con external_ref: rechazos', () => {
     const r = await start(tool);
     expect(r.ok).toBe(false);
     expect(r.error).toContain('PRJ-102: no tiene Component');
+    expect(r.error).not.toContain('campo customfield');
     expect(r.error).toContain('PRJ-103: el Component "Otro" no está en component_map');
     expect(r.error).toContain('PRJ-104: tiene 2 Components');
     expect(r.error).not.toContain('PRJ-105');

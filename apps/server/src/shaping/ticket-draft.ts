@@ -18,6 +18,7 @@ import {
 export interface TicketDraftSettings {
   project_key: string;
   component_map?: Record<string, { repo: string; base_branch: string; kind?: 'app' | 'infra' | undefined }> | undefined;
+  component_field?: string | undefined;
   blocked_by_link: { type: string; label: string };
   spec?: { scope_headings?: string[] | undefined; criteria_headings?: string[] | undefined; pending_marker?: string | undefined } | undefined;
 }
@@ -119,7 +120,7 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
     let target: { repo: string; base_branch: string; kind?: 'app' | 'infra' | undefined } | undefined;
     const name = comps[0];
     if (comps.length === 0) {
-      fail(id, 'no tiene Component: asignale en Jira el Component del repo donde se implementa');
+      fail(id, noComponentMessage(settings.component_field));
     } else if (comps.length > 1) {
       fail(id, `tiene ${comps.length} Components (${comps.join(', ')}): dejá uno solo, una historia es un repo y un PR`);
     } else {
@@ -176,4 +177,9 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
       anchor_sha256: anchor.description_sha256 ?? '',
     },
   };
+}
+
+function noComponentMessage(field: string | undefined): string {
+  const campo = field !== undefined && field !== 'components' ? ` (campo ${field})` : '';
+  return `no tiene Component${campo}: asignale en Jira el Component del repo donde se implementa`;
 }

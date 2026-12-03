@@ -52,6 +52,8 @@ export interface VerifySettings {
   parent: string;
   link_types: string[];
   component_map?: Record<string, { repo: string }> | undefined;
+  /** Campo configurado del Component; sólo cambia el mensaje cuando no es el estándar. */
+  component_field?: string | undefined;
   criteria_headings?: string[] | undefined;
   /** Claves tomadas por historias o épicas de otro flow vivo (o ya registradas en éste). */
   taken: ReadonlySet<string>;
@@ -82,7 +84,7 @@ export function verifyTickets(checks: TicketCheck[], items: Map<string, TaskItem
       }
       const comps = it.components ?? [];
       if (comps.length === 0) {
-        bad('no_component', 'no tiene Component: asignale en Jira el Component del repo donde se implementa');
+        bad('no_component', `no tiene Component${s.component_field && s.component_field !== 'components' ? ` (campo ${s.component_field})` : ''}: asignale en Jira el Component del repo donde se implementa`);
       } else if (comps.length > 1) {
         bad('multiple_components', `tiene ${comps.length} Components (${comps.join(', ')}): dejá uno solo, una historia es un repo y un PR`);
       } else {
