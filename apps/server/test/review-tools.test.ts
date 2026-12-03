@@ -76,11 +76,22 @@ type GhStubOpts = {
   /** Campos de merge que GitHub devuelve en GET /pulls/:n. */
   merged?: boolean;
   mergeCommitSha?: string | null;
+  headSha?: string;
+  /** Comentarios ya existentes del issue/PR (para probar la idempotencia del annotate). */
+  comments?: Array<{ id: number; body: string }>;
 };
 
 function ghFetchStub(opts: GhStubOpts = {}) {
   return (url: string, init?: RequestInit) => {
     const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'GET' && url.includes('/comments')) {
+      return Promise.resolve(new Response(JSON.stringify(opts.comments ?? []), { status: 200 }));
+    }
+    if (method === 'POST' && opts.comments && url.endsWith('/comments')) {
+      const body = JSON.parse(String(init?.body)) as { body: string };
+      opts.comments.push({ id: opts.comments.length + 1, body: body.body });
+      return Promise.resolve(new Response('{}', { status: 201 }));
+    }
     if (method === 'GET') {
       if (opts.getStatus) {
         return Promise.resolve(new Response('upstream exploded', { status: opts.getStatus }));
@@ -92,6 +103,7 @@ function ghFetchStub(opts: GhStubOpts = {}) {
             title: 'PR de prueba',
             ...(opts.omitState ? {} : { state: opts.state ?? 'open' }),
             user: { login: 'alice' },
+            ...(opts.headSha ? { head: { ref: 'f', sha: opts.headSha } } : {}),
             ...(opts.merged !== undefined ? { merged: opts.merged } : {}),
             ...(opts.mergeCommitSha !== undefined ? { merge_commit_sha: opts.mergeCommitSha } : {}),
           }),
@@ -179,12 +191,13 @@ async function seedReviewRequested(
   flowId: string,
   storyId: string,
   prUrl?: string,
+  headSha?: string,
 ) {
   await store.appendEvent({
     flow_id: flowId,
     type: 'review.requested',
     actor: 'quincy',
-    payload: { story_id: storyId, reviewer_ids: ['bob'], ...(prUrl ? { pr_url: prUrl } : {}) },
+    payload: { story_id: storyId, reviewer_ids: ['bob'], ...(prUrl ? { pr_url: prUrl } : {}), ...(headSha ? { head_sha: headSha } : {}) },
   });
 }
 
@@ -198,6 +211,8 @@ async function seedQaPassed(
     assignee?: string;
     /** Siembra el `review.requested` de la story (lo que hace request_code_review). */
     reviewRequested?: boolean;
+    /** `head_sha` que registró el review.requested (lo que guarda request_code_review). */
+    headSha?: string;
     /**
      * Repo declarado de la story (lo que denormaliza create_stories del componente).
      * `null` = la story NO declara repo, que es el flow greenfield del hallazgo A.
@@ -258,7 +273,7 @@ async function seedQaPassed(
       }),
     );
   }
-  if (opts.reviewRequested) await seedReviewRequested(store, flow.flow_id, story.story_id, prUrl);
+  if (opts.reviewRequested) await seedReviewRequested(store, flow.flow_id, story.story_id, prUrl, opts.headSha);
   return { flow, story: updatedStory, siblings };
 }
 
@@ -1038,8 +1053,7 @@ describe('real GitHub adapter — tool-seam tests', () => {
     expect(out.data?.flow.status).toBe('impl_in_review');
     // fetch must have been called for the reviewers endpoint
     expect(mockFetch).toHaveBeenCalled();
-    const calledUrl = (mockFetch.mock.calls[0] as [string, ...unknown[]])[0];
-    expect(calledUrl).toContain('requested_reviewers');
+    expect(mockFetch.mock.calls.some((c) => String((c as [string])[0]).includes('requested_reviewers'))).toBe(true);
   });
 
   it('Test A (cont): submit_review_outcome(approved) → story merged, flow done, ok:true', async () => {
@@ -1799,14 +1813,15 @@ describe('submit_review_outcome — los dos ejes son un gate, no un adorno', () 
 
 describe('submit_review_outcome — PR mergeado antes de firmar (#242)', () => {
   const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const HEAD = '0f1e2d3c4b5a69788796a5b4c3d2e1f001122334';
   const mergedPr = (over: Partial<GhStubOpts> = {}) =>
-    ghFetchStub({ state: 'closed', merged: true, mergeCommitSha: SHA, ...over });
+    ghFetchStub({ state: 'closed', merged: true, mergeCommitSha: SHA, headSha: HEAD, ...over });
   const posts = () =>
     mockFetch.mock.calls.filter((c) => ((c as [string, RequestInit])[1]?.method ?? 'GET') !== 'GET');
 
   it('approved sobre un PR mergeado cierra la story, deja el sha y no postea un APPROVE', async () => {
     const { store, taskSystem, registry } = await makeRegistry();
-    const { flow, story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    const { flow, story } = await seedQaPassed(store, taskSystem, { reviewRequested: true, headSha: HEAD });
     mockFetch.mockImplementation(mergedPr());
 
     const out = (await registry.get('submit_review_outcome')!.handler(
@@ -1825,7 +1840,7 @@ describe('submit_review_outcome — PR mergeado antes de firmar (#242)', () => {
 
   it('un PR mergeado que no informa el sha del merge sigue rechazado', async () => {
     const { store, taskSystem, registry } = await makeRegistry();
-    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true, headSha: HEAD });
     mockFetch.mockImplementation(mergedPr({ mergeCommitSha: null }));
 
     const out = (await registry.get('submit_review_outcome')!.handler(
@@ -1840,7 +1855,7 @@ describe('submit_review_outcome — PR mergeado antes de firmar (#242)', () => {
 
   it('un PR cerrado sin merge sigue rechazado', async () => {
     const { store, taskSystem, registry } = await makeRegistry();
-    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true, headSha: HEAD });
     mockFetch.mockImplementation(mergedPr({ merged: false }));
 
     const out = (await registry.get('submit_review_outcome')!.handler(
@@ -1854,7 +1869,7 @@ describe('submit_review_outcome — PR mergeado antes de firmar (#242)', () => {
 
   it('changes_requested sobre un PR mergeado no se acepta y el mensaje no sugiere una transición inválida', async () => {
     const { store, taskSystem, registry } = await makeRegistry();
-    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true, headSha: HEAD });
     mockFetch.mockImplementation(mergedPr());
 
     const out = (await registry.get('submit_review_outcome')!.handler(
@@ -1870,7 +1885,7 @@ describe('submit_review_outcome — PR mergeado antes de firmar (#242)', () => {
 
   it('el error de un PR cerrado sin merge ya no manda a report_progress(in_review)', async () => {
     const { store, taskSystem, registry } = await makeRegistry();
-    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true, headSha: HEAD });
     mockFetch.mockImplementation(ghFetchStub({ state: 'closed' }));
 
     const out = (await registry.get('submit_review_outcome')!.handler(
@@ -1880,5 +1895,75 @@ describe('submit_review_outcome — PR mergeado antes de firmar (#242)', () => {
 
     expect(out.ok).toBe(false);
     expect(out.error).not.toMatch(/report_progress/);
+  });
+
+  it('hubo commits después del QA: el head mergeado no es el registrado, se rechaza y explica cómo seguir', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true, headSha: HEAD });
+    mockFetch.mockImplementation(mergedPr({ headSha: 'ffffffffffffffffffffffffffffffffffffffff' }));
+
+    const out = (await registry.get('submit_review_outcome')!.handler(
+      { story_id: story.story_id, outcome: 'approved', comment: 'LGTM', review: reviewOk() },
+      reviewerCtx(),
+    )) as ToolOut;
+
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/commits después del QA/);
+    expect(out.error).toMatch(/flow fix/);
+    expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
+    expect(posts().length).toBe(0);
+  });
+
+  it('sin head_sha registrado al pedir el review no se firma después del merge', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    mockFetch.mockImplementation(mergedPr());
+
+    const out = (await registry.get('submit_review_outcome')!.handler(
+      { story_id: story.story_id, outcome: 'approved', comment: 'LGTM', review: reviewOk() },
+      reviewerCtx(),
+    )) as ToolOut;
+
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/no hay un sha del head registrado/);
+    expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
+  });
+
+  it('request_code_review registra el head_sha del PR en el evento', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { flow, story } = await seedQaPassed(store, taskSystem);
+    mockFetch.mockImplementation(ghFetchStub({ headSha: HEAD }));
+
+    const out = (await registry.get('request_code_review')!.handler(
+      { story_id: story.story_id, reviewer_ids: ['bob'] },
+      qaCtx(),
+    )) as ToolOut;
+
+    expect(out.ok).toBe(true);
+    const ev = (await store.listEvents(flow.flow_id)).find((e) => e.type === 'review.requested');
+    expect(ev?.payload).toMatchObject({ head_sha: HEAD });
+  });
+
+  it('un reintento tras annotate no duplica el comentario del PR', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true, headSha: HEAD });
+    const comments: Array<{ id: number; body: string }> = [];
+    mockFetch.mockImplementation(mergedPr({ comments }));
+    const spy = vi.spyOn(store, 'updateStory').mockRejectedValueOnce(new Error('db caída'));
+    const call = () =>
+      registry.get('submit_review_outcome')!.handler(
+        { story_id: story.story_id, outcome: 'approved', comment: 'LGTM', review: reviewOk() },
+        reviewerCtx(),
+      ) as Promise<ToolOut>;
+
+    await expect(call()).rejects.toThrow(/db caída/);
+    expect(comments.length).toBe(1);
+    spy.mockRestore();
+
+    const out = await call();
+    expect(out.ok).toBe(true);
+    // El segundo annotate encontró el marcador y actualizó (PATCH) en vez de crear otro.
+    expect(comments.length).toBe(1);
+    expect(mockFetch.mock.calls.some((c) => (c as [string, RequestInit])[1]?.method === 'PATCH')).toBe(true);
   });
 });

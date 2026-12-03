@@ -77,7 +77,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       state: string;
       user: { login: string };
       base?: { ref?: string };
-      head?: { ref?: string };
+      head?: { ref?: string; sha?: string };
       merged?: boolean;
       merge_commit_sha?: string | null;
     };
@@ -89,6 +89,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       created_by: data.user.login,
       ...(data.base?.ref ? { base_ref: data.base.ref } : {}),
       ...(data.head?.ref ? { head_ref: data.head.ref } : {}),
+      ...(data.head?.sha ? { head_sha: data.head.sha } : {}),
       ...(typeof data.merged === 'boolean' ? { merged: data.merged } : {}),
       ...(data.merge_commit_sha ? { merge_commit_sha: data.merge_commit_sha } : {}),
     };

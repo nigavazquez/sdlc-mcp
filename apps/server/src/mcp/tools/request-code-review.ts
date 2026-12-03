@@ -204,6 +204,16 @@ export function makeRequestCodeReviewTool(
       );
       if (repoDenied) return { ok: false, error: repoDenied };
 
+      // Sha del código que QA acaba de aprobar: el envelope de QA no guarda ningún sha, así
+      // que éste es el punto más cercano. Un review posterior al merge (#242) lo compara
+      // contra el head del PR mergeado. Best-effort: sin sha no se firma después del merge.
+      let headSha: string | undefined;
+      try {
+        headSha = (await prAdapter.getPullRequest(prRef, ctx)).head_sha;
+      } catch {
+        headSha = undefined;
+      }
+
       // Al autor no se le pide review en el provider: GitHub responde 422 si le
       // pedís review al autor del PR. A los demás reviewers sí. Si el autor es el
       // único, no hay nada que pedir y el pedido queda sólo en el evento.
@@ -254,6 +264,7 @@ export function makeRequestCodeReviewTool(
           // El autor está entre los reviewers y la política lo permitió: no se le
           // pidió review en el provider y la firma va a ser propia.
           self_review: selfReview,
+          ...(headSha ? { head_sha: headSha } : {}),
         },
       });
 
