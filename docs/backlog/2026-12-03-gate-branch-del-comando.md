@@ -37,7 +37,12 @@ git -C <ABS> commit|push [args…]
 - Args: palabras `^[A-Za-z0-9._/@+,=:-]+$`; el valor de `-m`/`--message` entre comillas
   simples (sin `'`) o dobles (sin `$`, backtick, `\` ni `"`); `-F <ruta con ese charset>`; o la
   forma heredoc exacta `-m "$(cat <<'EOF'` + cuerpo + línea `EOF` + `)"` como final del
-  comando (el cuerpo no puede tener una línea `EOF` antes de la final).
+  comando. El cuerpo no puede tener una línea `EOF` antes de la final ni ningún `(`, `)`,
+  backtick, `$`, `\` o `"` (bash 3.2 de macOS cierra el `$(…)` en un `)"` del cuerpo y
+  ejecuta lo que sigue). Un mensaje como `feat(cli): …` en heredoc deja de usar la excepción
+  y se decide por el cwd; con `-m "…"` sin esos caracteres sigue valiendo.
+- Para `push`, los args no pueden empezar con `/`, `.` ni `~`, ni contener `:` ni `.git`, ni
+  llevar `-m`: así no hay destinos por ruta ni refspecs hacia otro repo.
 - Sin `;`, `&`, `|`, `<`, `>`, `(`, `)`, `{`, `}`, `#`, saltos de línea, `$`, backticks ni `\`
   fuera del valor del mensaje.
 

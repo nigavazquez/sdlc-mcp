@@ -55,7 +55,8 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
    única excepción: un comando que es exactamente `git -C <ruta absoluta> commit|push [args]`
    (ruta `[A-Za-z0-9._/@+,=-]`, sin `.` ni `..`, existente; args como palabras simples,
    `-m`/`--message` entre comillas sin `$`, backtick ni `\`, `-F <ruta>` o el heredoc
-   `-m "$(cat <<'EOF' … EOF)"` al final; sin `;`, `&`, `|`, redirecciones, saltos de línea,
+   `-m "$(cat <<'EOF' … EOF)"` al final, con un cuerpo sin paréntesis, backticks, `$`, `\` ni
+   comillas dobles (un `feat(cli):` en heredoc cae al cwd); en `push`, sin rutas, `:` ni `.git`; sin `;`, `&`, `|`, redirecciones, saltos de línea,
    `$` ni `\` fuera del mensaje) se evalúa contra el repo de `-C`: otro repo pasa; el mismo repo
    sigue la regla de siempre en ese árbol. Cualquier otra forma (`cd X && git commit`,
    variables, `GIT_DIR`, `--git-dir`, rutas relativas o entre comillas) se decide por el cwd

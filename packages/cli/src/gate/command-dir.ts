@@ -18,7 +18,7 @@ export function gitDashCDir(raw: string): string | undefined {
   const m = HEAD.exec(command);
   if (!m) return undefined;
   const abs = m[1] ?? '';
-  if (!ABS.test(abs) || !validArgs(m[3] ?? '')) return undefined;
+  if (!ABS.test(abs) || !validArgs(m[3] ?? '', m[2] === 'push')) return undefined;
   if (abs.split('/').slice(1).some((c) => c === '' || c === '.' || c === '..')) return undefined;
   try {
     const real = realpathSync.native(abs);
@@ -28,11 +28,12 @@ export function gitDashCDir(raw: string): string | undefined {
   }
 }
 
-function validArgs(rest: string): boolean {
+function validArgs(rest: string, push: boolean): boolean {
   let s = rest;
   while (s.length > 0) {
     if (s[0] !== ' ') return false;
     s = s.slice(1);
+    if (push && /^-m|^--message/.test(s)) return false;
     if (s.startsWith(HEREDOC_OPEN)) return heredocEnd(s.slice(HEREDOC_OPEN.length));
     const m = /^(-m|--message) /.exec(s);
     if (m) {
@@ -44,6 +45,8 @@ function validArgs(rest: string): boolean {
     }
     const w = /^[^ ]+/.exec(s);
     if (!w || !WORD.test(w[0])) return false;
+    // push: nada que parezca una ruta, un repo o un refspec (`push /otro/.git HEAD:refs/…`).
+    if (push && /^[/.~]|:|\.git/.test(w[0])) return false;
     s = s.slice(w[0].length);
   }
   return true;
@@ -65,7 +68,9 @@ function quotedLength(s: string): number | undefined {
 function heredocEnd(afterOpen: string): boolean {
   const lines = afterOpen.split('\n');
   const first = lines.indexOf('EOF');
-  return first >= 0 && first === lines.length - 2 && lines[first + 1] === ')"';
+  if (first < 0 || first !== lines.length - 2 || lines[first + 1] !== ')"') return false;
+  // bash 3.2 cierra el `$(…)` en un `)"` del cuerpo: sin caracteres de shell en ninguna línea.
+  return lines.slice(0, first).every((l) => !/[()`$\\"]/.test(l));
 }
 
 /** Mismo repo: dev:ino del `.git` común (no depende de mayúsculas ni de symlinks). */

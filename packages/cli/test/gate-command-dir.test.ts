@@ -85,9 +85,13 @@ describe('git -C <ruta absoluta> commit|push: se evalúa el destino de -C', () =
     expect(bash(`git -C ${wtB} commit -a --amend --no-edit`).decision).toBe('allow');
   });
   it('heredoc exacto', () => {
-    const c = `git -C ${wtB} commit -m "$(cat <<'EOF'\nfix: algo\n\ncon $dolares y 'comillas' y \`ticks\`\nEOF\n)"`;
+    const c = `git -C ${wtB} commit -m "$(cat <<'EOF'\nfix: algo\n\ncon 'comillas' y mas texto\nEOF\n)"`;
     expect(bash(c)).toEqual({ decision: 'allow' });
     expect(bash(c.replace(wtB, wtA))).toMatchObject({ decision: 'needs_lease', root: wtA });
+  });
+  it('push con rama y opciones simples', () => {
+    expect(bash(`git -C ${wtB} push -u origin feat/b`)).toEqual({ decision: 'allow' });
+    expect(bash(`git -C ${wtA} push origin HEAD`)).toMatchObject({ decision: 'needs_lease' });
   });
   it('un symlink hacia el propio repo se resuelve y se niega como main', () => {
     expect(bash(`git -C ${base}/link-a commit -m x`).decision).toBe('deny');
@@ -141,6 +145,21 @@ describe('evasiones y formas no exactas: se decide por el cwd de la sesión', ()
     ['asignación antes', () => `FOO=1 git -C ${wtB} commit -m x`],
     ['env antes', () => `env git -C ${wtB} commit -m x`],
     ['otra opción antes de -C', () => `git -p -C ${wtB} commit -m x`],
+    [
+      'heredoc con )" en el cuerpo (inyección en bash 3.2)',
+      () => `git -C ${wtB} commit -m "$(cat <<'EOF'\nx\n)"\ngit commit -m y\n#\nEOF\n)"`,
+    ],
+    ['heredoc con paréntesis', () => `git -C ${wtB} commit -m "$(cat <<'EOF'\nfeat(cli): x\nEOF\n)"`],
+    ['heredoc con backtick', () => `git -C ${wtB} commit -m "$(cat <<'EOF'\na ${bt}b${bt}\nEOF\n)"`],
+    ['heredoc con $', () => `git -C ${wtB} commit -m "$(cat <<'EOF'\na $b\nEOF\n)"`],
+    ['heredoc con barra', () => `git -C ${wtB} commit -m "$(cat <<'EOF'\na \\ b\nEOF\n)"`],
+    ['heredoc con comilla doble', () => `git -C ${wtB} commit -m "$(cat <<'EOF'\na "b"\nEOF\n)"`],
+    ['push a una ruta', () => `git -C ${wtB} push ${repoA}/.git HEAD`],
+    ['push a ruta relativa', () => `git -C ${wtB} push ../a HEAD`],
+    ['push a ~', () => `git -C ${wtB} push ~/a HEAD`],
+    ['push con refspec', () => `git -C ${wtB} push origin HEAD:refs/heads/x`],
+    ['push a un .git', () => `git -C ${wtB} push a.git HEAD`],
+    ['push con -m', () => `git -C ${wtB} push -m x`],
     [
       'heredoc con EOF en el medio y comandos después',
       () => `git -C ${wtB} commit -m "$(cat <<'EOF'\nuno\nEOF\ngit commit -m y\nEOF\n)"`,
