@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
+import type { FlowEvent } from '@sdlc/core';
 import type { FlowStore } from '../../state/index.js';
 import { resolveFlowForCtx } from './flow-access.js';
 import { isNoOpDocStoreAdapter } from '../../adapters/doc-store-provider.js';
-import type { DocStatusPayload } from '../../approvals/doc-status.js';
+import { docStatusOf } from '../../approvals/doc-status.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
 
 export const VerifyArtifactInput = z.object({
@@ -114,22 +115,15 @@ function sha256de(texto: string): string {
 }
 
 /** ¿El documento traído es exactamente el que el server publicó al sellar esta versión? */
-async function selloVigente(
-  store: FlowStore,
-  flowId: string,
-  artifact: 'prd' | 'rfc',
-  anchorSha: string,
-  actualSha: string,
-): Promise<boolean> {
-  const events = await store.listEvents(flowId);
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i]!;
-    if (e.type !== 'doc.status.updated') continue;
-    const p = e.payload as Partial<DocStatusPayload>;
-    if (p.artifact !== artifact || p.sha256 !== anchorSha || p.status !== 'updated') continue;
-    return p.published_sha256 === actualSha;
-  }
-  return false;
+function selloCoincide(events: FlowEvent[], artifact: 'prd' | 'rfc', anchorSha: string, actualSha: string): boolean {
+  const st = docStatusOf(events, artifact, anchorSha);
+  return st?.status === 'updated' && st.published_sha256 === actualSha;
+}
+
+/** Hay un sello aplicado pero sin hash registrado: documentos anteriores al fix o con contenido distinto al aprobado. */
+function selloSinHash(events: FlowEvent[], artifact: 'prd' | 'rfc', anchorSha: string): boolean {
+  const st = docStatusOf(events, artifact, anchorSha);
+  return st?.status === 'updated' && !st.published_sha256;
 }
 
 export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocStoreProvider) {
@@ -358,7 +352,8 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
       // No es un hash más laxo: es igualdad exacta contra el sha256 de los bytes que el
       // server publicó (`published_sha256` del `doc.status.updated` de esta versión). Una
       // edición posterior, incluida la de la línea Estado, cambia los bytes y da mismatch.
-      if (input.kind !== 'change_note' && (await selloVigente(store, flow.flow_id, input.kind, ref.sha256, actual_sha256))) {
+      const eventos = input.kind === 'change_note' ? [] : await store.listEvents(flow.flow_id);
+      if (input.kind !== 'change_note' && selloCoincide(eventos, input.kind, ref.sha256, actual_sha256)) {
         return {
           ok: true,
           data: {
@@ -366,6 +361,28 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
             verdict: 'match_normalized' as VerifyVerdict,
             strict: false,
             normalizations_applied: ['approval_status'] as Normalizacion[],
+          },
+          next_actions: ['get_flow_state'],
+        };
+      }
+
+      // Aprobado y sellado sin hash del sello (sellado antes de #295, o con un contenido
+      // distinto al aprobado): reenviar invalidaría la aprobación, así que no se sugiere.
+      if (input.kind !== 'change_note' && selloSinHash(eventos, input.kind, ref.sha256)) {
+        return {
+          ok: false,
+          error:
+            `El ${nombre} publicado no coincide con el sha256 aprobado (esperado ${ref.sha256}, obtenido ${actual_sha256}) ` +
+            'y ya tiene el sello de Estado del server, pero no hay hash del sello registrado: se selló antes de que ' +
+            'verify_artifact lo registrara, o el contenido ya difería de lo aprobado al sellar. No reenvíes: ' +
+            'reenviar invalida la aprobación. Verificá a mano: bajá el documento, devolvé la línea Estado a su valor ' +
+            'anterior y comprobá que su sha256 sea el esperado (ver INSTALL.md, "Verificar un documento sellado").',
+          data: {
+            ...base,
+            verdict: 'mismatch' as VerifyVerdict,
+            strict: false,
+            normalizations_applied: [] as Normalizacion[],
+            sealed_without_hash: true,
           },
           next_actions: ['get_flow_state'],
         };

@@ -15,11 +15,11 @@ Verificado en un flow real el 2026-12-02: el `.md` publicado hashea distinto del
 
 ## Qué cambio
 
-- `apps/server/src/approvals/doc-status.ts`: el evento `doc.status.updated` suma `published_sha256`, el sha256 del markdown que el server publicó con el sello (sólo cuando el estado es `updated`).
-- `apps/server/src/mcp/tools/verify-artifact.ts`: si el hash no coincide con el ancla ni con las normalizaciones de editor, se compara con el `published_sha256` del último sello de esa versión del artefacto (mismo `sha256` aprobado). Si coincide: `ok: true`, `verdict: match_normalized`, `normalizations_applied: ["approval_status"]`.
+- `apps/server/src/approvals/doc-status.ts`: el evento `doc.status.updated` suma `published_sha256`, el sha256 del markdown que el server publicó con el sello. Sólo se registra si el documento traído hashea exactamente al `sha256` aprobado; si no (edición entre el submit y la aprobación), el evento lleva `unverified_reason: content_changed` y el sello no se ancla.
+- `apps/server/src/mcp/tools/verify-artifact.ts`: si el hash no coincide con el ancla ni con las normalizaciones de editor, se compara con el `published_sha256` del último sello de esa versión (vía `docStatusOf`). Si coincide: `ok: true`, `verdict: match_normalized`, `normalizations_applied: ["approval_status"]`.
 - Es una igualdad exacta contra los bytes que publicó el server, no un hash más laxo: cualquier otro cambio, incluida una edición a mano de la línea Estado, sigue dando `mismatch`.
 - Alternativa descartada: invertir `rewriteEstado` hacia un valor de Estado original, porque no se sabe cuál era (draft, borrador, otro) y tolerar cualquier valor abre la puerta a ediciones.
-- Límite conocido: los documentos sellados antes de este cambio no tienen `published_sha256`; para ellos hay que reenviar el documento.
+- Límite conocido: los documentos sellados antes de este cambio no tienen `published_sha256`. Dan `mismatch` con `sealed_without_hash: true` y un mensaje que NO sugiere reenviar (reenviar invalida la aprobación): se verifican a mano, como explica INSTALL.md ("Verificar un documento sellado"). BOM o CRLF agregados sobre un documento sellado también dan `mismatch`.
 
 ## Cómo se verifica
 

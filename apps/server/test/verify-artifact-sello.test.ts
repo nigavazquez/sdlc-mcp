@@ -98,6 +98,37 @@ describe.each([
     expect(v.data.verdict).toBe('mismatch');
   });
 
+  it('una edición hecha ANTES del sello no se blanquea: mismatch y sin hash del sello', async () => {
+    drive.edit(externalId, (md) => `${md}\nedición previa a la aprobación\n`);
+    const r = await updateDocStatus({ store, docs, ctx, sleep }, flow.flow_id, approval);
+    expect(r?.status).toBe('updated');
+    expect(r?.published_sha256).toBeUndefined();
+    expect(r?.unverified_reason).toBe('content_changed');
+    const v = await verify();
+    expect(v.ok).toBe(false);
+    expect(v.data.verdict).toBe('mismatch');
+    expect((v.data as { sealed_without_hash?: boolean }).sealed_without_hash).toBe(true);
+  });
+
+  it('un documento sellado antes del fix (sin hash) da mismatch sin sugerir reenviar', async () => {
+    await store.appendEvent({
+      flow_id: flow.flow_id, type: 'doc.status.updated', actor: 'sdlc-server',
+      payload: { artifact: kind, sha256: sha(original), status: 'updated', attempts: 1 },
+    });
+    drive.edit(externalId, (md) => md.replace(/^# .*$/m, (h) => `${h} (sellado)`));
+    const tool = makeVerifyArtifactTool(store, docs);
+    const v = (await tool.handler({ flow_id: flow.flow_id, kind }, ctx)) as { ok: boolean; error: string; data: { sealed_without_hash?: boolean } };
+    expect(v.ok).toBe(false);
+    expect(v.data.sealed_without_hash).toBe(true);
+    expect(v.error).toContain('No reenvíes');
+  });
+
+  it('con el sello, BOM o CRLF agregados después dan mismatch', async () => {
+    await updateDocStatus({ store, docs, ctx, sleep }, flow.flow_id, approval);
+    drive.edit(externalId, (md) => md.replace(/\n/g, '\r\n'));
+    expect((await verify()).data.verdict).toBe('mismatch');
+  });
+
   it('con el sello, tocar la línea Estado a mano no se tolera', async () => {
     await updateDocStatus({ store, docs, ctx, sleep }, flow.flow_id, approval);
     drive.edit(externalId, (md) => md.replace(/Aprobado por [^\n|]*/, 'Aprobado por otra persona el 2020-01-01'));
