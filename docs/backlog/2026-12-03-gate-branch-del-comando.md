@@ -32,16 +32,21 @@ comando no existe y los casos de `-C`/`cd` se deniegan por la branch de la sesi�
   `cd` es lógico, así que además exige ruta absoluta o `./…`, sin ningún `..` (un relativo
   sin `./` pasaría por CDPATH) y que exista; el `-C` es físico, y acepta `..`, que se
   resuelve siguiendo los symlinks.
-- Cualquier otra cosa (`builtin cd`, `command cd`, `exec`, `env`, alias, un comando
-  intermedio, una asignación antes del git, `;`, `|`, `||`, `&`, saltos de línea, paréntesis,
-  barra invertida al final de línea, `--work-tree`, `--git-dir`, `core.worktree`, `GIT_*`,
-  `$(` o backticks en cualquier lugar, `pushd`/`popd`/`eval`/`source`) va al fallback: se
-  evalúa el cwd de la sesión y además cada `cd`/`pushd`/`-C` que el comando nombra con una
-  ruta absoluta simple, existente y sin `..`. Si algún `cd`, `pushd` o `-C` no cumple (`~`,
-  `$`, comillas, globs, relativo, `..`, inexistente, un `-C` relativo con un `cd` en el
-  comando) el gate niega. Caer al cwd no alcanza: desde un worktree con lease era allow y
-  el commit podía caer en main. Los mensajes con `$(cat <<EOF)` van al fallback; la
-  alternativa es `git commit -F archivo`.
+- El comando se tokeniza como el shell: palabras des-escapadas y des-comilladas (así `G\IT_DIR`
+  y `'GIT_'DIR` cuentan como `GIT_DIR`), cuerpos de heredoc aparte y `$(…)`/backticks como
+  sub-comandos. Las reglas miran sólo palabras en posición de comando u opción de git; nunca
+  el valor de `-m`/`-F`, un string entre comillas ni un heredoc. Un `$(cat <<'EOF' …)` dentro
+  de un `-m` pasa; un `$(…)` o backtick fuera de un mensaje, o con un commit adentro, es
+  unresolved.
+- Lo que no entra en la lista blanca va al fallback: se evalúa el cwd de la sesión y además cada
+  `cd`/`pushd`/`-C` con una ruta absoluta simple, existente y sin `..`. Es unresolved (el gate
+  niega, no cae al cwd: desde un worktree con lease era allow y el commit podía caer en main)
+  si hay: `--git-dir`, `--work-tree`, `-c core.worktree|core.bare`, una asignación `GIT_*`
+  (inline o con `env`/`export`/`declare`/`typeset`), una opción de un comando prefijo,
+  `chdir`/`popd`/`eval`/`source`/`alias`/una función como comando, o un `cd`/`pushd`/`-C` con
+  `~`, `$`, comillas, globs, ruta relativa, `..` o inexistente (un `-C` relativo sólo vale sin
+  ningún `cd` en el comando). Un comando que no es git y menciona commit/push (`bash -c`,
+  `xargs`) también.
 - La identidad del repo es dev+ino del `.git` común (`sameRepo` en `gate/git.ts`) y las rutas se
   canonicalizan con `realpathSync.native`: en macOS (FS case-insensitive) otra capitalización de
   la ruta del proyecto es el mismo repo y no se puede usar para escapar del gate. No hay
@@ -55,12 +60,9 @@ comando no existe y los casos de `-C`/`cd` se deniegan por la branch de la sesi�
   repo hay caídas al cwd; commit/push se detecta por texto literal; los alias de git y
   `cherry-pick`/`merge`/`rebase` no se reconocen como commits; con varios worktrees del mismo
   repo como destino sólo se valida el lease del primero (`needs_lease` devuelve uno).
-- En un comando con commit/push, `--git-dir`, `--work-tree`, `core.worktree`/`core.bare`,
-  cualquier `GIT_*` (también vía `env` o `export`) o `chdir` como comando niegan desde
-  cualquier posición de la sesión. El `$(…)` o heredoc dentro de un `-m` no niega: va al
-  fallback y pasa.
 - Límites conocidos más, también previos: los alias de git sin la palabra commit (`git ci`) y
-  la ofuscación (`com\\mit`) no se detectan como commits.
+  la ofuscación (`com\\mit`) no se detectan como commits. Una barra invertida al final de
+  línea se resuelve como el shell (continuación).
 - Descartado: cargar la config del gate del otro repo. Un commit en otro repo lo cubre el
   gate de esa sesión; acá se mantiene el paso 4 existente.
 

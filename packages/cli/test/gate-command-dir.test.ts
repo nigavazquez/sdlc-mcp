@@ -148,7 +148,6 @@ describe('evasiones: ante la duda, el cwd de la sesión', () => {
     ['cd con comillas', () => `cd "${wtB}" && git commit -m x`],
     ['-C con comillas', () => `git -C "${wtB}" commit -m x`],
     ['cd con barra invertida', () => `cd ${wtB}\\ && git commit -m x`],
-    ['barra invertida al final de línea', () => `cd ${wtB} && git -C ${wtB} commit \\\n-m x`],
     ['cd con glob *', () => `cd ${base}/* && git commit -m x`],
     ['cd con glob []', () => `cd ${base}/[a] && git commit -m x`],
     ['cd con glob ?', () => `cd ${base}/? && git commit -m x`],
@@ -251,6 +250,104 @@ describe('--git-dir, --work-tree, GIT_*, chdir: unresolved', () => {
       ')"',
     ].join('\n');
     expect(fromWt(cmd)).toMatchObject({ decision: 'needs_lease', root: wtA });
+  });
+});
+
+// Séptima vuelta de QA: las reglas miran palabras en posición de comando u opción de git,
+// no el texto del mensaje. Ningún mensaje normal puede dar un falso deny.
+describe('mensajes de commit: sin falsos deny', () => {
+  const fromWt = (command: string) =>
+    decidePre({ tool_name: 'Bash', tool_input: { command }, cwd: wtA }, repoA, config);
+  const msgs = [
+    'fix: cd al directorio correcto',
+    'fix: hacer cd al directorio',
+    'feat: usa chdir en vez de cd',
+    'docs: explica GIT_DIR y GIT_WORK_TREE',
+    'docs: la opción --git-dir',
+    'docs: la opción --work-tree',
+    'fix: pushd/popd en el script',
+    'fix(gate): ruta ~/proyecto',
+    'fix: ruta /usr/local/bin',
+    'fix: usa $HOME y $PWD',
+    'fix: arregla `cd` en el hook',
+    'fix: maneja core.bare',
+    'fix: evalúa el directorio (#252)',
+    'fix: cd',
+    'fix: cd..',
+    'fix: sdlc cd -P',
+    'refactor: eval y source',
+    'fix: -C flag',
+    'docs: git -C dir',
+    'fix: `git -C` ya no rompe',
+    'fix: acción, versión, año; ñandú',
+    'fix: a && b || c',
+    'fix: usa $(pwd)',
+    'fix: compara a|b',
+    'fix: el cd ../ sube',
+    'fix: cd /tmp',
+    'fix: cd ~ falla',
+    'fix: dice "hola" y don\'t',
+    'feat: algo\n\nPor qué: la validación.\n- cambio (acción)\n\nCierra #349',
+    'feat: cd al directorio\n\nSe hace cd al directorio (~/x) y se usa GIT_DIR.\nRuta: /Users/a/b $HOME',
+  ];
+  const wraps: ((m: string) => string)[] = [
+    (m) => `git commit -m "${m.replace(/(["\\`$])/g, '\\$1')}"`,
+    (m) => `git commit -m '${m.replace(/'/g, `'\\''`)}'`,
+    (m) => `git add -A && git commit -m '${m.replace(/'/g, `'\\''`)}'`,
+    (m) => `git add -A && git commit -m '${m.replace(/'/g, `'\\''`)}' && git push -u origin HEAD`,
+    (m) => `git commit -m "$(cat <<'EOF'\n${m}\n\nCuerpo con más texto.\nEOF\n)"`,
+    (m) => `git add -A && git commit -m "$(cat <<'EOF'\n${m}\n\nCo-Authored-By: X <x@y.z>\nEOF\n)"`,
+    (m) => `git commit -F - <<'EOF'\n${m}\nEOF`,
+    (m) => `git add -A && git commit -F - <<'EOF'\n${m}\nEOF\ngit push`,
+    (m) => `git commit -m "x" -m '${m.replace(/'/g, `'\\''`)}'`,
+    (m) => `cd ${wtA} && git commit -m '${m.replace(/'/g, `'\\''`)}'`,
+    (m) => `git -C ${wtA} commit -m '${m.replace(/'/g, `'\\''`)}'`,
+  ];
+  it('desde un worktree con lease ningún mensaje da deny', () => {
+    const denied: string[] = [];
+    let total = 0;
+    for (const m of msgs)
+      for (const wrap of wraps) {
+        total++;
+        const r = fromWt(wrap(m));
+        if (r.decision === 'deny') denied.push(wrap(m));
+      }
+    expect(total).toBe(msgs.length * wraps.length);
+    expect(denied).toEqual([]);
+  });
+  it('desde main siguen en deny por estar en main (si no apuntan a un worktree)', () => {
+    for (const m of msgs.slice(0, 12)) {
+      expect(bash(wraps[0]!(m)).decision).toBe('deny');
+      expect(bash(wraps[4]!(m)).decision).toBe('deny');
+    }
+  });
+  it('un $(…) con un commit adentro del mensaje sigue siendo unresolved', () => {
+    expect(fromWt(`git commit -m "$(git -C ${repoA} commit -m y)"`).decision).toBe('deny');
+  });
+  it('un $(…) fuera de un mensaje es unresolved', () => {
+    expect(fromWt(`git add $(ls) && git commit -m x`).decision).toBe('deny');
+    expect(fromWt(`echo $(pwd) && git commit -m x`).decision).toBe('deny');
+  });
+});
+
+describe('GIT_DIR ofuscado niega desde main y desde un worktree con lease', () => {
+  const fromWt = (command: string) =>
+    decidePre({ tool_name: 'Bash', tool_input: { command }, cwd: wtA }, repoA, config);
+  const cmds = (): string[] => [
+    `export G\\IT_DIR=${repoA}/.git; git commit -m x`,
+    `env G"IT"_DIR=${repoA}/.git git commit -m x`,
+    `export 'GIT_'DIR=${repoA}/.git; git commit -m x`,
+    `declare -x G\\IT_DIR=${repoA}/.git; git commit -m x`,
+  ];
+  it.each(cmds())('%s', (cmd) => {
+    expect(bash(cmd).decision).toBe('deny');
+    expect(fromWt(cmd).decision).toBe('deny');
+  });
+});
+
+describe('continuación de línea', () => {
+  it('git -C a otro repo con una barra invertida al final se resuelve como el shell', () => {
+    expect(bash(`cd ${wtB} && git -C ${wtB} commit \\\n-m x`)).toEqual({ decision: 'allow' });
   });
 });
 

@@ -54,13 +54,12 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
 3. **Fuera del repo**: pasa; no es asunto de este gate. En un commit o push, "dónde" es el
    directorio donde corre el comando, no el de la sesión, y sólo si el comando es una cadena de
    `cd RUTA` y un `git [-C RUTA] commit|push` final, unidos con `&&` y con rutas literales
-   simples (sin comillas, `~`, `$` ni globs; el `cd` en absoluta o `./…`, sin `..`). Ante
-   cualquier otra cosa (`builtin cd`, `env`, un comando intermedio, `--work-tree`,
-   `--git-dir`, `GIT_*`, `$(…)`, `;`, `|`, `&`, `pushd`) se evalúa el de la sesión, más cada
-   `cd` y `-C` que el comando nombra con una ruta absoluta simple que existe. Si algún `cd`,
-   `pushd` o `-C` no cumple (`~`, `$`, comillas, globs, relativo, `..`, inexistente), el gate
-   niega. El mensaje del commit con `$(cat <<EOF …)` cae en el fallback: usá
-   `git commit -F archivo`.
+   simples (sin comillas, `~`, `$` ni globs; el `cd` en absoluta o `./…`, sin `..`). El comando
+   se tokeniza como el shell y las reglas miran sólo comandos y opciones de git, nunca el texto
+   del mensaje (`-m`, `-F`, heredoc). Ante cualquier otra cosa se evalúa el de la sesión, más
+   cada `cd` y `-C` absoluto simple y existente. Niega si hay `--git-dir`, `--work-tree`,
+   `-c core.worktree`, una variable `GIT_*`, `chdir`, un `$(…)` fuera de un mensaje, o un `cd`/`-C`
+   con una ruta que no se puede resolver. El mensaje con `$(cat <<'EOF' …)` pasa.
 4. **Exclusiones**: `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md`, `.claude/skills/**`, `.claude/commands/**`,
    `.claude/agents/**` y las que agregues en `init` pasan sin historia.
 5. **Dónde trabaja la sesión**: en el checkout principal, nunca sobre la branch por defecto
