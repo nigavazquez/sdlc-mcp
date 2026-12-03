@@ -11,7 +11,7 @@ import { cell, inline, safeUrl } from './self-signoff-comment.js';
 // `submit_flow_qa_results` dejan un comentario en el ticket de la historia o en el
 // ancla. El comentario es idempotente por un marcador oculto (el mismo mecanismo que
 // `annotate`): reenviar el QA lo actualiza. Un fallo al comentar no deshace el QA:
-// queda `qa.comment.failed` y se reintenta con el backoff de doc-status.ts.
+// queda `qa.comment.retrying` y, si se agotan los reintentos, `qa.comment.failed`; se reintenta con el backoff de doc-status.ts.
 // ---------------------------------------------------------------------------
 
 export interface QaCommentCase {
@@ -87,6 +87,8 @@ let firstAttemptMs = QA_COMMENT_FIRST_ATTEMPT_MS;
 const inflight = new Set<Promise<void>>();
 /** Último envío por ticket+marcador: un reintento viejo no pisa el comentario de un QA más nuevo. */
 const generation = new Map<string, number>();
+/** Último intento en curso por slot: los intentos del mismo ticket+marcador se serializan. */
+const tails = new Map<string, Promise<void>>();
 
 /** Sólo para tests: reemplaza la espera del backoff. Sin argumentos restaura. */
 export function setQaCommentTestHooks(hooks: { sleep?: (ms: number) => Promise<void>; firstAttemptMs?: number } = {}): void {
@@ -115,8 +117,8 @@ const errMsg = (err: unknown): string => (err instanceof Error ? err.message : S
 
 /**
  * Deja el comentario. El primer intento se espera hasta 5 s; si falla, el QA ya está registrado: queda
- * `qa.comment.failed` (con `retrying: true`) y los reintentos corren en segundo plano con el
- * backoff de doc-status.ts. Si se agotan, un segundo `qa.comment.failed` con `retrying: false`.
+ * `qa.comment.retrying` y los reintentos corren en segundo plano con el backoff de doc-status.ts.
+ * Sólo si se agotan queda `qa.comment.failed` (una única vez por entrega).
  * Nunca tira.
  */
 export async function publishQaComment(
@@ -129,17 +131,34 @@ export async function publishQaComment(
   const gen = (generation.get(slot) ?? 0) + 1;
   generation.set(slot, gen);
 
+  // Serializado por slot: un QA nuevo espera a que termine el intento anterior (que ya puede estar
+  // escribiendo) y recién entonces busca el comentario por marcador, así no duplica ni pisa. Un intento
+  // que todavía no escribió y ve un QA más nuevo se descarta.
   const attempt = async (): Promise<void> => {
-    const adapter = await resolveAdapter();
-    await adapter.annotate(target.external_id, target.annotation, deps.ctx);
+    const prev = tails.get(slot);
+    const mine = (async () => {
+      await prev?.catch(() => undefined);
+      if (generation.get(slot) !== gen) return;
+      const adapter = await resolveAdapter();
+      if (generation.get(slot) !== gen) return;
+      await adapter.annotate(target.external_id, target.annotation, deps.ctx);
+    })();
+    const tail = mine.catch(() => undefined);
+    tails.set(slot, tail);
+    try {
+      await mine;
+    } finally {
+      if (tails.get(slot) === tail) tails.delete(slot);
+    }
   };
-  const emitFailed = async (attempts: number, retrying: boolean, error: string): Promise<void> => {
+  // `qa.comment.retrying`: falló y se reintenta (no es una alerta). `qa.comment.failed`: una sola vez, al agotar.
+  const emitFailed = async (type: 'qa.comment.retrying' | 'qa.comment.failed', attempts: number, error: string): Promise<void> => {
     try {
       await deps.store.appendEvent({
         flow_id: deps.flowId,
-        type: 'qa.comment.failed',
+        type,
         actor: 'sdlc-server',
-        payload: { target: target.scope, external_id: target.external_id, attempts, retrying, error },
+        payload: { target: target.scope, external_id: target.external_id, attempts, error },
       });
     } catch (err) {
       deps.log?.warn?.({ evt: 'qa.comment.event_failed', flow_id: deps.flowId, error: errMsg(err) }, 'qa comment event failed');
@@ -157,7 +176,7 @@ export async function publishQaComment(
     } catch (err) {
       deps.log?.warn?.({ evt: 'qa.comment', flow_id: deps.flowId, external_id: target.external_id, attempt: 1, error: errMsg(err) }, 'qa comment failed');
       settle('retrying');
-      await emitFailed(1, true, errMsg(err));
+      await emitFailed('qa.comment.retrying', 1, errMsg(err));
     }
     let last = '';
     for (let n = 2; n <= DOC_STATUS_ATTEMPTS; n++) {
@@ -172,7 +191,7 @@ export async function publishQaComment(
         deps.log?.warn?.({ evt: 'qa.comment', flow_id: deps.flowId, external_id: target.external_id, attempt: n, error: last }, 'qa comment failed');
       }
     }
-    await emitFailed(DOC_STATUS_ATTEMPTS, false, last);
+    await emitFailed('qa.comment.failed', DOC_STATUS_ATTEMPTS, last);
   })()
     .catch(() => undefined)
     .finally(() => {

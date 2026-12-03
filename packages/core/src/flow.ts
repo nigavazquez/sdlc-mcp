@@ -270,7 +270,9 @@ export const FlowEventType = z.enum([
   'ticket.registered',
   /** Se rechazó registrar un ticket: { external_id, reason }. */
   'ticket.rejected',
-  /** No se pudo dejar el comentario de QA en el ticket: { target, external_id, attempts, retrying, error }. */
+  /** El comentario de QA falló y se reintenta en segundo plano: { target, external_id, attempts, error }. */
+  'qa.comment.retrying',
+  /** Se agotaron los reintentos del comentario de QA (una vez por entrega): { target, external_id, attempts, error }. */
   'qa.comment.failed',
   /** Se envió (o reenvió) el borrador de backlog: { sha256, story_count, criteria_count }. */
   'backlog.draft.submitted',

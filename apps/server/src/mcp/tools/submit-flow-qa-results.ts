@@ -340,7 +340,7 @@ async function commentFlowQa(
       flow_id: flow.flow_id,
       type: 'qa.comment.failed',
       actor: 'sdlc-server',
-      payload: { target: 'flow', external_id: anchor, attempts: 1, retrying: false, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) },
+      payload: { target: 'flow', external_id: anchor, attempts: 1, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) },
     });
     return 'skipped';
   }
