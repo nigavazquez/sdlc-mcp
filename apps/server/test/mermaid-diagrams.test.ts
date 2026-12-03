@@ -80,6 +80,17 @@ describe('embedMermaidDiagrams', () => {
     expect(out.markdown).toContain('Texto en el medio.');
   });
 
+  it('conserva la fuente: debajo de cada imagen va un bloque text legible, no mermaid', async () => {
+    const out = await embedMermaidDiagrams(MD, okRenderer());
+    expect(out.markdown).toContain(
+      `![Diagrama 1](${DATA_URI})\n\n\`\`\`text\nflowchart LR\n  a --> b\n\`\`\``,
+    );
+    expect(out.markdown).toContain(
+      `![Diagrama 2](${DATA_URI})\n\n\`\`\`text\nsequenceDiagram\n  A->>B: hola\n\`\`\``,
+    );
+    expect(out.markdown).not.toContain('```mermaid');
+  });
+
   it('si un diagrama falla, deja ese bloque como código y sigue con los demás', async () => {
     let n = 0;
     const flaky: DiagramRenderer = {
@@ -222,6 +233,7 @@ describe('GoogleDriveDocStoreAdapter.publish con diagramas', () => {
     expect(md).toBe(MD);
     expect(doc.match(/!\[Diagrama \d\]\(data:image\/png;base64,/g)).toHaveLength(2);
     expect(doc).not.toContain('```mermaid');
+    expect(doc).toContain('```text\nflowchart LR\n  a --> b\n```');
   });
 
   it('si el renderer falla en todos, publica igual con los bloques como código', async () => {

@@ -59,7 +59,11 @@ export async function embedMermaidDiagrams(
           `el diagrama mide ${width} px y la página ${DOC_PAGE_WIDTH_PX}: simplificalo o hacelo vertical`,
         );
       }
-      images.push(`![Diagrama ${i + 1}](data:image/png;base64,${png.toString('base64')})`);
+      // La fuente va debajo, como código `text` (no mermaid): quien revisa la lee y la copia.
+      const source = block[1] ?? '';
+      images.push(
+        `![Diagrama ${i + 1}](data:image/png;base64,${png.toString('base64')})\n\n\`\`\`text\n${source}\n\`\`\``,
+      );
     } catch (err) {
       images.push(null);
       failed.push({ index: i + 1, error: (err as Error).message });
