@@ -18,6 +18,13 @@ export const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 const OPAQUE =
   /\\\n|--work-tree|--git-dir|core\.worktree|\bGIT_[A-Z_]+|\$\(|`|\b(?:pushd|popd|eval|source)\b/i;
 
+/**
+ * Cambia el repo o el árbol sobre el que opera git sin pasar por `-C` o `cd`, o es un `cd`
+ * con otro nombre (`chdir` en zsh): no se puede seguir sin ejecutar el shell, el gate niega
+ * desde cualquier posición de la sesión.
+ */
+const REDIRECTS_GIT = /--git-dir|--work-tree|core\.(?:worktree|bare)|\bGIT_[A-Z_]+|\bchdir\b/i;
+
 /** Ruta literal simple: sin comillas, `\\`, `~`, `$`, globs ni espacios. */
 const SIMPLE_PATH = /^[A-Za-z0-9._/@+,=-]+$/;
 
@@ -55,6 +62,7 @@ export interface CommandTargets {
  */
 export function commandDirs(command: string, cwd: string): CommandTargets {
   if (!COMMIT_OR_PUSH.test(command)) return { dirs: [], unresolved: false };
+  if (REDIRECTS_GIT.test(command)) return { dirs: [cwd], unresolved: true };
   const whitelisted = OPAQUE.test(command) ? undefined : resolveWhitelisted(command, cwd);
   if (whitelisted) return { dirs: [whitelisted], unresolved: false };
   return fallback(command, cwd);

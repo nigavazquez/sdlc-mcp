@@ -55,6 +55,12 @@ comando no existe y los casos de `-C`/`cd` se deniegan por la branch de la sesi�
   repo hay caídas al cwd; commit/push se detecta por texto literal; los alias de git y
   `cherry-pick`/`merge`/`rebase` no se reconocen como commits; con varios worktrees del mismo
   repo como destino sólo se valida el lease del primero (`needs_lease` devuelve uno).
+- En un comando con commit/push, `--git-dir`, `--work-tree`, `core.worktree`/`core.bare`,
+  cualquier `GIT_*` (también vía `env` o `export`) o `chdir` como comando niegan desde
+  cualquier posición de la sesión. El `$(…)` o heredoc dentro de un `-m` no niega: va al
+  fallback y pasa.
+- Límites conocidos más, también previos: los alias de git sin la palabra commit (`git ci`) y
+  la ofuscación (`com\\mit`) no se detectan como commits.
 - Descartado: cargar la config del gate del otro repo. Un commit en otro repo lo cubre el
   gate de esa sesión; acá se mantiene el paso 4 existente.
 

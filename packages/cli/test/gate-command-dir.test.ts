@@ -217,6 +217,43 @@ describe('desde un worktree con lease, un cd o -C no resoluble niega', () => {
   });
 });
 
+// Casos 1-3 del QA: redirigen git sin pasar por -C ni cd. Niegan desde cualquier sesión.
+describe('--git-dir, --work-tree, GIT_*, chdir: unresolved', () => {
+  const fromWt = (command: string) =>
+    decidePre({ tool_name: 'Bash', tool_input: { command }, cwd: wtA }, repoA, config);
+  const cmds = (): [string, string][] => [
+    ['--git-dir', `git --git-dir=${repoA}/.git commit -m x`],
+    ['GIT_DIR inline', `GIT_DIR=${repoA}/.git git commit -m x`],
+    ['env GIT_DIR', `env GIT_DIR=${repoA}/.git git commit -m x`],
+    ['export GIT_DIR', `export GIT_DIR=${repoA}/.git && git commit -m x`],
+    ['--work-tree', `git --work-tree=${repoA} commit -m x`],
+    ['--git-dir y --work-tree', `git --git-dir=${repoA}/.git --work-tree=${repoA} commit -m x`],
+    ['GIT_WORK_TREE', `GIT_WORK_TREE=${repoA} git commit -m x`],
+    ['env GIT_WORK_TREE', `env GIT_WORK_TREE=${repoA} git commit -m x`],
+    ['core.worktree', `git -c core.worktree=${repoA} commit -m x`],
+    ['core.bare', `git -c core.bare=true commit -m x`],
+    ['chdir', `chdir ${repoA} && git commit -m x`],
+  ];
+  it.each(cmds())('desde main: %s', (_name, cmd) => {
+    expect(bash(cmd).decision).toBe('deny');
+  });
+  it.each(cmds())('desde un worktree con lease: %s', (_name, cmd) => {
+    expect(fromWt(cmd).decision).toBe('deny');
+    expect(commandDirs(cmd, wtA).unresolved).toBe(true);
+  });
+  it('el heredoc de un -m con $(cat <<EOF) sigue pasando desde un worktree con lease', () => {
+    const cmd = [
+      "git commit -m \"$(cat <<'EOF'",
+      'fix(gate): evalúa el repo del comando',
+      '',
+      'Detalle del cambio.',
+      'EOF',
+      ')"',
+    ].join('\n');
+    expect(fromWt(cmd)).toMatchObject({ decision: 'needs_lease', root: wtA });
+  });
+});
+
 describe('commandDirs', () => {
   it('resuelve -C acumulados y cd encadenados con &&, en forma física', () => {
     expect(commandDirs(`git -C ${wtA} -C .. commit`, repoA).dirs).toEqual([
