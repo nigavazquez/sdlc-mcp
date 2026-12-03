@@ -4,6 +4,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
 import { resolveFlowForCtx } from './flow-access.js';
 import { isNoOpDocStoreAdapter } from '../../adapters/doc-store-provider.js';
+import type { DocStatusPayload } from '../../approvals/doc-status.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
 
 export const VerifyArtifactInput = z.object({
@@ -48,7 +49,7 @@ export type VerifyVerdict =
  * cada línea, normalización Unicode (NFC/NFD) y mayúsculas. Todo eso puede cambiar lo
  * que el documento dice o cómo se renderiza, y perdonarlo vacía de sentido al hash.
  */
-export type Normalizacion = 'bom' | 'crlf' | 'trailing_newline';
+export type Normalizacion = 'bom' | 'crlf' | 'trailing_newline' | 'approval_status';
 
 interface Candidato {
   texto: string;
@@ -112,6 +113,25 @@ function sha256de(texto: string): string {
   return createHash('sha256').update(texto, 'utf8').digest('hex');
 }
 
+/** ¿El documento traído es exactamente el que el server publicó al sellar esta versión? */
+async function selloVigente(
+  store: FlowStore,
+  flowId: string,
+  artifact: 'prd' | 'rfc',
+  anchorSha: string,
+  actualSha: string,
+): Promise<boolean> {
+  const events = await store.listEvents(flowId);
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.type !== 'doc.status.updated') continue;
+    const p = e.payload as Partial<DocStatusPayload>;
+    if (p.artifact !== artifact || p.sha256 !== anchorSha || p.status !== 'updated') continue;
+    return p.published_sha256 === actualSha;
+  }
+  return false;
+}
+
 export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocStoreProvider) {
   return {
     name: 'verify_artifact',
@@ -120,7 +140,7 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
       'Fetches the published .md from the configured doc store, recomputes the hash over the fetched bytes and ' +
       'compares it against flow.prd_ref.sha256 / flow.rfc_ref.sha256 / flow.change_note_ref.sha256. Read-only: it never writes to the flow. ' +
       'Returns ok:true only when the content is accounted for (byte-identical, or identical after forgiving ' +
-      'BOM / CRLF / trailing-newline rewrites, which is reported explicitly). A hash mismatch, an unfetchable ' +
+      'BOM / CRLF / trailing-newline rewrites, or the approval status line the server stamps on approval, which is reported explicitly). A hash mismatch, an unfetchable ' +
       'document or a reference that cannot be verified all return ok:false with the verdict in data.verdict. ' +
       'kind="adr" is rejected: submit_adr never persists a sha256, so there is no anchor to compare against.',
     inputSchema: VerifyArtifactInput,
@@ -329,6 +349,23 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
             // el resultado sepa que el OK viene con una salvedad y cuál.
             strict: false,
             normalizations_applied: candidato.aplicadas,
+          },
+          next_actions: ['get_flow_state'],
+        };
+      }
+
+      // Tercer intento: el sello de Estado que el propio server puso al aprobar (#295).
+      // No es un hash más laxo: es igualdad exacta contra el sha256 de los bytes que el
+      // server publicó (`published_sha256` del `doc.status.updated` de esta versión). Una
+      // edición posterior, incluida la de la línea Estado, cambia los bytes y da mismatch.
+      if (input.kind !== 'change_note' && (await selloVigente(store, flow.flow_id, input.kind, ref.sha256, actual_sha256))) {
+        return {
+          ok: true,
+          data: {
+            ...base,
+            verdict: 'match_normalized' as VerifyVerdict,
+            strict: false,
+            normalizations_applied: ['approval_status'] as Normalizacion[],
           },
           next_actions: ['get_flow_state'],
         };

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Approval, Flow, FlowEvent } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
@@ -24,6 +25,11 @@ export interface DocStatusPayload {
   status: DocStatus;
   attempts: number;
   error?: string;
+  /**
+   * sha256 del markdown que el server publicó con el sello (sólo con `updated`).
+   * `verify_artifact` lo acepta como "el documento aprobado, sellado" (issue #295).
+   */
+  published_sha256?: string;
 }
 
 /** `Aprobado por X el AAAA-MM-DD`, con la fecha de la aprobación (UTC). */
@@ -101,10 +107,11 @@ export async function updateDocStatus(
       const doc_kind = artifact === 'acceptance_criteria' ? ('backlog' as const) : artifact;
       const label = approvedLabel(approval);
       const { markdown } = await ds.fetch(ref.external_id, deps.ctx);
+      const sealed = rewriteEstado(markdown, label);
       await ds.publish(
         {
           title,
-          markdown: rewriteEstado(markdown, label),
+          markdown: sealed,
           doc_kind,
           flow_folder: flow.slug,
           folder_path: folderOf(flow),
@@ -129,7 +136,13 @@ export async function updateDocStatus(
           );
         }
       }
-      return await emit(deps, flowId, { artifact, sha256: approval.sha256, status: 'updated', attempts: attempt });
+      return await emit(deps, flowId, {
+        artifact,
+        sha256: approval.sha256,
+        status: 'updated',
+        attempts: attempt,
+        published_sha256: createHash('sha256').update(sealed, 'utf8').digest('hex'),
+      });
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
       deps.log?.warn({ evt: 'doc.status.retry', flow_id: flowId, artifact, attempt, error: lastError }, 'doc status update failed');
