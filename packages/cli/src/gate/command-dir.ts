@@ -38,25 +38,29 @@ interface Parsed {
   chained: boolean;
 }
 
-/** Un directorio por cada tramo del comando que es un `git … commit|push`. Vacío si no hay. */
+/**
+ * Lista blanca: el comando se resuelve a otro directorio sólo si TODOS sus tramos, separados
+ * únicamente por `&&`, son exactamente `cd RUTA` (ruta literal, sin opciones) y el último es
+ * `git [-C RUTA]… commit|push …`. Cualquier otra cosa (`builtin cd`, `command cd`, `exec`,
+ * `env`, alias, funciones, un comando intermedio, una asignación antes del git) hace que
+ * todo el comando valga el cwd de la sesión. Devuelve `[]` si el comando no es commit/push.
+ */
 export function commandDirs(command: string, cwd: string): string[] {
   if (!COMMIT_OR_PUSH.test(command)) return [];
   if (OPAQUE.test(command)) return [cwd];
 
   const { segments, chained } = parse(command);
-  const dirs: string[] = [];
+  if (!chained || segments.length === 0) return [cwd];
   let current = cwd;
-  for (const tokens of segments) {
-    const words = withoutAssignments(tokens);
-    if (words[0]?.text === 'cd') {
-      // Sin cadena `&&` no se sabe si el cd corre antes del commit: vale el cwd.
-      const next = chained ? cdTarget(words, current) : undefined;
-      current = next ?? cwd;
-    } else if (COMMIT_OR_PUSH.test(tokens.map((t) => t.text).join(' '))) {
-      dirs.push(words[0]?.text === 'git' ? (gitDir(words, current) ?? cwd) : cwd);
-    }
+  for (const tokens of segments.slice(0, -1)) {
+    if (tokens[0]?.text !== 'cd') return [cwd];
+    const next = cdTarget(tokens, current);
+    if (next === undefined) return [cwd];
+    current = next;
   }
-  return dirs;
+  const last = segments[segments.length - 1]!;
+  if (last[0]?.text !== 'git') return [cwd];
+  return [gitDir(last, current) ?? cwd];
 }
 
 /** `cd X` sin opciones, a un directorio que existe. */
@@ -72,7 +76,10 @@ function gitDir(words: Token[], current: string): string | undefined {
   let dir = current;
   for (let i = 1; i < words.length; i++) {
     const w = words[i]!;
-    if (!w.text.startsWith('-')) break; // el subcomando
+    if (!w.text.startsWith('-')) {
+      // el subcomando: sólo commit y push se resuelven
+      return w.text === 'commit' || w.text === 'push' ? dir : undefined;
+    }
     if (w.text === '-C') {
       const arg = words[++i];
       if (!arg || arg.dynamic) return undefined;
@@ -85,7 +92,7 @@ function gitDir(words: Token[], current: string): string | undefined {
       i++; // opción con valor separado, no cambia el directorio
     }
   }
-  return dir;
+  return undefined;
 }
 
 /**
@@ -106,12 +113,6 @@ function physical(base: string, p: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-function withoutAssignments(tokens: Token[]): Token[] {
-  let i = 0;
-  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!.text)) i++;
-  return tokens.slice(i);
 }
 
 /** Parte en tramos respetando comillas, y dice si todos los separadores son `&&`. */

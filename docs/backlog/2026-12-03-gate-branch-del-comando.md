@@ -25,19 +25,22 @@ comando no existe y los casos de `-C`/`cd` se deniegan por la branch de la sesi�
 
 ## Qué cambio
 
-- Nuevo `packages/cli/src/gate/command-dir.ts`: resuelve dónde corre cada tramo
-  `git … commit|push` sólo cuando es inequívoco: `git -C X` y `cd X` encadenados con `&&`,
-  con rutas resueltas en forma física (un `..` sube desde el destino del symlink). Ante
-  cualquier duda cae al cwd de la sesión (deny conservador): `--work-tree`, `--git-dir`,
-  `core.worktree`, `GIT_*` (inline o exportadas), `$(` o backticks en cualquier lugar,
-  `;`, `|`, `||`, `&`, saltos de línea y paréntesis (el `cd` deja de valer), `cd` con
-  opciones, `cd -`, a un directorio inexistente o con `$VAR`, `pushd`/`popd`, y un `git`
-  que no es la primera palabra del tramo (`env git`, `bash -c`).
+- Nuevo `packages/cli/src/gate/command-dir.ts`, con lista blanca: el comando se resuelve a
+  otro directorio sólo si todos sus tramos, separados únicamente por `&&`, son exactamente
+  `cd RUTA` (ruta literal, sin opciones, que existe) y el último es `git [-C RUTA]… commit|push`.
+  Las rutas se resuelven en forma física (un `..` sube desde el destino del symlink).
+  Cualquier otra cosa hace que todo el comando valga el cwd de la sesión (deny conservador):
+  `builtin cd`, `command cd`, `exec`, `env`, alias o funciones, un comando intermedio, una
+  asignación antes del git, `;`, `|`, `||`, `&`, saltos de línea y paréntesis, `--work-tree`,
+  `--git-dir`, `core.worktree`, `GIT_*`, `$(` o backticks en cualquier lugar, `pushd`/`popd`.
 - `decideBash` evalúa cada tramo contra el árbol de su directorio: otro repo sigue siendo
   "no es asunto de este gate" (paso 4); mismo repo valida branch y raíz del lease del
   árbol destino. Con varios tramos, un deny gana sobre un needs_lease y éste sobre allow.
 - Fuera de alcance: el falso positivo de archivos protegidos por texto del comando (la otra
   parte de la issue) queda para otra historia.
+- Límites conocidos, anteriores a este cambio y no arreglados acá: con la sesión en otro
+  repo hay caídas al cwd; commit/push se detecta por texto literal; los alias de git y
+  `cherry-pick`/`merge`/`rebase` no se reconocen como commits.
 - Descartado: cargar la config del gate del otro repo. Un commit en otro repo lo cubre el
   gate de esa sesión; acá se mantiene el paso 4 existente.
 

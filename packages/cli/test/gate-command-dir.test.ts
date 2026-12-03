@@ -119,6 +119,13 @@ describe('evasiones: ante la duda, el cwd de la sesión', () => {
     ['cd -', () => `cd ${wtB} && cd - && git commit -m x`],
     ['pushd', () => `pushd ${wtB} && git commit -m x`],
     ['env git', () => `env git -C ${wtB} commit -m x`],
+    ['builtin cd', () => `cd ${wtB} && builtin cd ${repoA} && git commit -m x`],
+    ['command cd', () => `cd ${wtB} && command cd ${repoA} && git commit -m x`],
+    ['exec', () => `cd ${wtB} && exec git commit -m x`],
+    ['comando intermedio', () => `cd ${wtB} && true && git commit -m x`],
+    ['función inline', () => `cd() { builtin cd ${repoA}; }; cd ${wtB} && git commit -m x`],
+    ['asignación antes del git', () => `cd ${wtB} && FOO=1 git commit -m x`],
+    ['subcomando que no es commit/push', () => `git -C ${wtB} log --grep commit`],
     ['bash -c', () => `bash -c "git -C ${wtB} commit -m x"`],
   ])('%s', (_name, cmd) => {
     expect(bash(cmd()).decision).toBe('deny');
