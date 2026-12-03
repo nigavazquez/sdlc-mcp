@@ -73,6 +73,9 @@ type GhStubOpts = {
   omitState?: boolean;
   /** Cuando está seteado, el GET del PR falla con ese status HTTP. */
   getStatus?: number;
+  /** Campos de merge que GitHub devuelve en GET /pulls/:n. */
+  merged?: boolean;
+  mergeCommitSha?: string | null;
 };
 
 function ghFetchStub(opts: GhStubOpts = {}) {
@@ -89,6 +92,8 @@ function ghFetchStub(opts: GhStubOpts = {}) {
             title: 'PR de prueba',
             ...(opts.omitState ? {} : { state: opts.state ?? 'open' }),
             user: { login: 'alice' },
+            ...(opts.merged !== undefined ? { merged: opts.merged } : {}),
+            ...(opts.mergeCommitSha !== undefined ? { merge_commit_sha: opts.mergeCommitSha } : {}),
           }),
           { status: 200 },
         ),
@@ -583,7 +588,7 @@ describe('submit_review_outcome — verificación del PR', () => {
 
     expect(out.ok).toBe(false);
     expect(out.error).toMatch(/no está abierto/);
-    expect(out.error).toMatch(/report_progress|request_code_review/);
+    expect(out.error).toMatch(/reabrilo/);
     expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
     const posted = mockFetch.mock.calls.some(
       (c) => ((c as [string, RequestInit])[1]?.method ?? 'GET') === 'POST',
@@ -957,7 +962,7 @@ describe('submit_review_outcome — PR sin campo de estado', () => {
 
     expect(out.ok).toBe(false);
     expect(out.error).toMatch(/desconocido/);
-    expect(out.error).toMatch(/request_code_review|report_progress/);
+    expect(out.error).toMatch(/reabrilo/);
     expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
     // Fail-closed: el APPROVE nunca se posteó.
     const posted = mockFetch.mock.calls.some(
@@ -1789,5 +1794,91 @@ describe('submit_review_outcome — los dos ejes son un gate, no un adorno', () 
 
     expect(out.ok).toBe(true);
     expect((await store.getStory(story.story_id))?.status).toBe('merged');
+  });
+});
+
+describe('submit_review_outcome — PR mergeado antes de firmar (#242)', () => {
+  const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const mergedPr = (over: Partial<GhStubOpts> = {}) =>
+    ghFetchStub({ state: 'closed', merged: true, mergeCommitSha: SHA, ...over });
+  const posts = () =>
+    mockFetch.mock.calls.filter((c) => ((c as [string, RequestInit])[1]?.method ?? 'GET') !== 'GET');
+
+  it('approved sobre un PR mergeado cierra la story, deja el sha y no postea un APPROVE', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { flow, story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    mockFetch.mockImplementation(mergedPr());
+
+    const out = (await registry.get('submit_review_outcome')!.handler(
+      { story_id: story.story_id, outcome: 'approved', comment: 'LGTM', review: reviewOk() },
+      reviewerCtx(),
+    )) as ToolOut;
+
+    expect(out.ok).toBe(true);
+    expect((await store.getStory(story.story_id))?.status).toBe('merged');
+    const ev = (await store.listEvents(flow.flow_id)).find((e) => e.type === 'review.outcome.submitted');
+    expect(ev?.payload).toMatchObject({ post_merge: true, merge_commit_sha: SHA });
+    // Sólo comentario (annotate): ninguna llamada a /reviews.
+    expect(posts().some((c) => String((c as [string])[0]).includes('/reviews'))).toBe(false);
+    expect(posts().length).toBeGreaterThan(0);
+  });
+
+  it('un PR mergeado que no informa el sha del merge sigue rechazado', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    mockFetch.mockImplementation(mergedPr({ mergeCommitSha: null }));
+
+    const out = (await registry.get('submit_review_outcome')!.handler(
+      { story_id: story.story_id, outcome: 'approved', comment: 'LGTM', review: reviewOk() },
+      reviewerCtx(),
+    )) as ToolOut;
+
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/no está abierto/);
+    expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
+  });
+
+  it('un PR cerrado sin merge sigue rechazado', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    mockFetch.mockImplementation(mergedPr({ merged: false }));
+
+    const out = (await registry.get('submit_review_outcome')!.handler(
+      { story_id: story.story_id, outcome: 'approved', comment: 'LGTM', review: reviewOk() },
+      reviewerCtx(),
+    )) as ToolOut;
+
+    expect(out.ok).toBe(false);
+    expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
+  });
+
+  it('changes_requested sobre un PR mergeado no se acepta y el mensaje no sugiere una transición inválida', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    mockFetch.mockImplementation(mergedPr());
+
+    const out = (await registry.get('submit_review_outcome')!.handler(
+      { story_id: story.story_id, outcome: 'changes_requested', comment: 'fix X', review: reviewConHallazgos() },
+      reviewerCtx(),
+    )) as ToolOut;
+
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/mergeado/);
+    expect(out.error).not.toMatch(/report_progress/);
+    expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
+  });
+
+  it('el error de un PR cerrado sin merge ya no manda a report_progress(in_review)', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    mockFetch.mockImplementation(ghFetchStub({ state: 'closed' }));
+
+    const out = (await registry.get('submit_review_outcome')!.handler(
+      { story_id: story.story_id, outcome: 'approved', comment: 'LGTM', review: reviewOk() },
+      reviewerCtx(),
+    )) as ToolOut;
+
+    expect(out.ok).toBe(false);
+    expect(out.error).not.toMatch(/report_progress/);
   });
 });

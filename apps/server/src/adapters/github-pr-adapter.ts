@@ -78,6 +78,8 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       user: { login: string };
       base?: { ref?: string };
       head?: { ref?: string };
+      merged?: boolean;
+      merge_commit_sha?: string | null;
     };
     return {
       pr_id: String(data.number),
@@ -87,6 +89,8 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       created_by: data.user.login,
       ...(data.base?.ref ? { base_ref: data.base.ref } : {}),
       ...(data.head?.ref ? { head_ref: data.head.ref } : {}),
+      ...(typeof data.merged === 'boolean' ? { merged: data.merged } : {}),
+      ...(data.merge_commit_sha ? { merge_commit_sha: data.merge_commit_sha } : {}),
     };
   }
 

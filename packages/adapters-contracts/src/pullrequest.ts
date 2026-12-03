@@ -43,6 +43,10 @@ export interface PrDetails {
   base_ref?: string;
   /** Rama origen del PR (sin `refs/heads/`), si el provider la informa. */
   head_ref?: string;
+  /** El PR se mergeó (no sólo se cerró). Ausente si el provider no lo informa. */
+  merged?: boolean;
+  /** Sha del commit del merge, si el provider lo informa. */
+  merge_commit_sha?: string;
 }
 
 export interface PullRequestAdapter {
