@@ -53,6 +53,7 @@ beforeAll(() => {
   wtB = join(repoB, '.claude', 'worktrees', 'feat-b');
   git(repoB, 'worktree', 'add', '-q', '-b', 'feat/b', wtB);
   symlinkSync(repoA, join(base, 'link-a'));
+  symlinkSync(join(repoA, '.git'), join(base, 'link-git'));
   writeFileSync(join(base, 'msg.txt'), 'x');
 });
 
@@ -88,6 +89,14 @@ describe('git -C <ruta absoluta> commit|push: se evalúa el destino de -C', () =
     const c = `git -C ${wtB} commit -m "$(cat <<'EOF'\nfix: algo\n\ncon 'comillas' y mas texto\nEOF\n)"`;
     expect(bash(c)).toEqual({ decision: 'allow' });
     expect(bash(c.replace(wtB, wtA))).toMatchObject({ decision: 'needs_lease', root: wtA });
+  });
+  it('un worktree en .claude/worktrees/<x> sigue funcionando (commit y push)', () => {
+    expect(bash(`git -C ${wtA} commit -m x`)).toMatchObject({ decision: 'needs_lease', root: wtA });
+    expect(bash(`git -C ${wtA} push origin feat/a`)).toMatchObject({
+      decision: 'needs_lease',
+      root: wtA,
+    });
+    expect(bash(`git -C ${wtB} push origin feat/b`)).toEqual({ decision: 'allow' });
   });
   it('push con rama y opciones simples', () => {
     expect(bash(`git -C ${wtB} push -u origin feat/b`)).toEqual({ decision: 'allow' });
@@ -154,7 +163,15 @@ describe('evasiones y formas no exactas: se decide por el cwd de la sesión', ()
     ['heredoc con $', () => `git -C ${wtB} commit -m "$(cat <<'EOF'\na $b\nEOF\n)"`],
     ['heredoc con barra', () => `git -C ${wtB} commit -m "$(cat <<'EOF'\na \\ b\nEOF\n)"`],
     ['heredoc con comilla doble', () => `git -C ${wtB} commit -m "$(cat <<'EOF'\na "b"\nEOF\n)"`],
-    ['push a una ruta', () => `git -C ${wtB} push ${repoA}/.git HEAD`],
+    ['-C al .git (commit)', () => `git -C ${repoA}/.git commit -m x`],
+    ['-C al .git (push)', () => `git -C ${repoA}/.git push origin main`],
+    ['-C a .git/worktrees/x (push)', () => `git -C ${repoA}/.git/worktrees/feat-a push origin main`],
+    ['-C a .git/worktrees/x (commit)', () => `git -C ${repoA}/.git/worktrees/feat-a commit -m x`],
+    ['-C a .git/hooks', () => `git -C ${repoA}/.git/hooks push origin main`],
+    ['-C a .git/refs', () => `git -C ${repoA}/.git/refs commit -m x`],
+    ['-C al .git de otro repo', () => `git -C ${repoB}/.git push origin main`],
+    ['-C a un symlink hacia .git', () => `git -C ${base}/link-git push origin main`],
+    ['push a una ruta',() => `git -C ${wtB} push ${repoA}/.git HEAD`],
     ['push a ruta relativa', () => `git -C ${wtB} push ../a HEAD`],
     ['push a ~', () => `git -C ${wtB} push ~/a HEAD`],
     ['push con refspec', () => `git -C ${wtB} push origin HEAD:refs/heads/x`],

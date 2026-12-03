@@ -41,6 +41,10 @@ git -C <ABS> commit|push [args…]
   backtick, `$`, `\` o `"` (bash 3.2 de macOS cierra el `$(…)` en un `)"` del cuerpo y
   ejecuta lo que sigue). Un mensaje como `feat(cli): …` en heredoc deja de usar la excepción
   y se decide por el cwd; con `-m "…"` sin esos caracteres sigue valiendo.
+- El destino de `-C` no puede tener ningún componente que empiece con `.git` (ni antes ni
+  después de resolver symlinks) ni estar dentro de un git dir (`git rev-parse
+  --is-inside-git-dir`): `<repo>/.git`, `.git/worktrees/x`, `.git/hooks` y `.git/refs` caen al
+  cwd. Un worktree en `.claude/worktrees/<x>` sigue valiendo.
 - Para `push`, los args no pueden empezar con `/`, `.` ni `~`, ni contener `:` ni `.git`, ni
   llevar `-m`: así no hay destinos por ruta ni refspecs hacia otro repo.
 - Sin `;`, `&`, `|`, `<`, `>`, `(`, `)`, `{`, `}`, `#`, saltos de línea, `$`, backticks ni `\`

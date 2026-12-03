@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
 
 /**
@@ -19,12 +20,31 @@ export function gitDashCDir(raw: string): string | undefined {
   if (!m) return undefined;
   const abs = m[1] ?? '';
   if (!ABS.test(abs) || !validArgs(m[3] ?? '', m[2] === 'push')) return undefined;
-  if (abs.split('/').slice(1).some((c) => c === '' || c === '.' || c === '..')) return undefined;
+  const parts = abs.split('/').slice(1);
+  if (parts.some((c) => c === '' || c === '.' || c === '..' || c.startsWith('.git'))) return undefined;
   try {
     const real = realpathSync.native(abs);
-    return statSync(real).isDirectory() ? real : undefined;
+    if (!statSync(real).isDirectory()) return undefined;
+    // Un directorio dentro de un `.git` (hooks, refs, worktrees/…, o un symlink hacia ahí) no es un árbol de trabajo.
+    if (real.split('/').some((c) => c.startsWith('.git')) || insideGitDir(real)) return undefined;
+    return real;
   } catch {
     return undefined;
+  }
+}
+
+/** `git rev-parse --is-inside-git-dir`; ante cualquier falla, se trata como adentro (cae al cwd). */
+function insideGitDir(dir: string): boolean {
+  try {
+    const out = execFileSync('git', ['rev-parse', '--is-inside-git-dir'], {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return out.trim() !== 'false';
+  } catch (err) {
+    // Fuera de un repo sale con 128: no es un git dir, y el gate lo trata como otro repo.
+    return (err as { status?: number }).status !== 128;
   }
 }
 
