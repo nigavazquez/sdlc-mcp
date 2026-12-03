@@ -40,6 +40,7 @@ function fakeJira(opts: { listProperties?: boolean; failWrites?: number; slowPos
   const calls: Call[] = [];
   const comments: Array<{ id: string; body: unknown; properties: any[] }> = [];
   let failWrites = opts.failWrites ?? 0;
+  const failNext = (n: number) => void (failWrites = n);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
@@ -83,7 +84,7 @@ function fakeJira(opts: { listProperties?: boolean; failWrites?: number; slowPos
       return json({ id: c.id });
     }),
   );
-  return { calls, comments, writes: () => calls.filter((c) => c.method !== 'GET' && !c.url.includes('/comment/list')) };
+  return { calls, comments, failNext, writes: () => calls.filter((c) => c.method !== 'GET' && !c.url.includes('/comment/list')) };
 }
 
 function jiraProvider(settings: Record<string, unknown>): TaskSystemProvider {
@@ -277,6 +278,52 @@ describe('QA por ticket comentado en Jira', () => {
     await submitStory(tool, story.story_id);
     const put = jira.writes().find((c) => c.method === 'PUT')!;
     expect(put.url).toContain('/comment/200');
+  });
+
+  it('un reintento viejo no escribe tras liberarse el slot: la generación nunca se reutiliza', async () => {
+    const jira = fakeJira({ failWrites: 1 });
+    const unblock: Array<() => void> = [];
+    // Cada reintento espera su propia compuerta: QA1 despierta antes que QA3.
+    setQaCommentTestHooks({ sleep: () => new Promise<void>((r) => unblock.push(r)) });
+    const { tool, story, store, flow } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    const reopen = () => store.updateStory(story.story_id, { status: 'in_review' });
+    const r1 = await submitStory(tool, story.story_id, { environment: 'qa-uno' });
+    expect(r1.data?.qa_comment).toBe('retrying'); // QA1 falla y espera el reintento
+    await reopen();
+    const r2 = await submitStory(tool, story.story_id, { environment: 'qa-dos' });
+    expect(r2.data?.qa_comment).toBe('posted'); // QA2 escribe y libera el slot
+    jira.failNext(1);
+    await reopen();
+    const r3 = await submitStory(tool, story.story_id, { environment: 'qa-tres' });
+    expect(r3.data?.qa_comment).toBe('retrying'); // QA3 falla y espera con el slot de nuevo vivo
+    expect(unblock).toHaveLength(2);
+    unblock[0]!(); // despierta QA1: ya hay un QA más nuevo, no debe escribir
+    await new Promise((r) => setTimeout(r, 20));
+    expect(jira.comments).toHaveLength(1);
+    expect(JSON.stringify(jira.comments[0]!.body)).toContain('qa-dos');
+    unblock[1]!();
+    await settleQaComments();
+    expect(jira.comments).toHaveLength(1);
+    const body = JSON.stringify(jira.comments[0]!.body);
+    expect(body).toContain('qa-tres'); // gana el QA más nuevo, no el viejo
+    expect(body).not.toContain('qa-uno');
+    const events = await store.listEvents(flow.flow_id);
+    expect(events.filter((e) => e.type === 'qa.comment.failed')).toHaveLength(0);
+  });
+
+  it('un intento descartado por un QA más nuevo no se reporta como posted', async () => {
+    fakeJira({ failWrites: 1 });
+    let unblock!: () => void;
+    const gate = new Promise<void>((r) => (unblock = r));
+    setQaCommentTestHooks({ sleep: () => gate, firstAttemptMs: 20 });
+    const { tool, story, store } = await setupStory({ capabilities: ['read', 'comment'], qa_comment: true });
+    await submitStory(tool, story.story_id);
+    await store.updateStory(story.story_id, { status: 'in_review' });
+    const r2 = await submitStory(tool, story.story_id);
+    expect(r2.data?.qa_comment).toBe('posted');
+    unblock();
+    await settleQaComments();
+    expect(qaCommentGenerationSize()).toBe(0);
   });
 
   it('la actualización no notifica a los watchers (notifyUsers=false)', async () => {

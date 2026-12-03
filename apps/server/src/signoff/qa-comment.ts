@@ -87,8 +87,10 @@ let firstAttemptMs = QA_COMMENT_FIRST_ATTEMPT_MS;
 const inflight = new Set<Promise<void>>();
 /** Último envío por ticket+marcador: un reintento viejo no pisa el comentario de un QA más nuevo. */
 const generation = new Map<string, number>();
+/** Token de entrega que sólo crece: liberar un slot no puede reutilizar la generación de un envío viejo. */
+let nextGeneration = 0;
 /** Último intento en curso por slot: los intentos del mismo ticket+marcador se serializan. */
-const tails = new Map<string, Promise<void>>();
+const tails = new Map<string, Promise<unknown>>();
 
 /** Sólo para tests: reemplaza la espera del backoff. Sin argumentos restaura. */
 export function setQaCommentTestHooks(hooks: { sleep?: (ms: number) => Promise<void>; firstAttemptMs?: number } = {}): void {
@@ -125,34 +127,35 @@ export async function publishQaComment(
   deps: PublishQaCommentDeps,
   resolveAdapter: () => Promise<TaskSystemAdapter>,
   target: { scope: QaCommentInput['scope']; external_id: string; annotation: Annotation },
-): Promise<'posted' | 'retrying'> {
+): Promise<'posted' | 'retrying' | 'superseded'> {
   // El slot es ticket+marcador (estable entre veredictos): un prefijo del cuerpo cambiaba con el veredicto.
   const slot = `${target.external_id}|${findAnnotationMarker(target.annotation.body) ?? target.annotation.body.slice(0, 200)}`;
-  const gen = (generation.get(slot) ?? 0) + 1;
+  const gen = ++nextGeneration;
   generation.set(slot, gen);
 
   // Serializado por slot: un QA nuevo espera a que termine el intento anterior (que ya puede estar
   // escribiendo) y recién entonces busca el comentario por marcador, así no duplica ni pisa. Un intento
   // que todavía no escribió y ve un QA más nuevo se descarta.
-  const attempt = async (): Promise<void> => {
+  const attempt = async (): Promise<'written' | 'superseded'> => {
     const prev = tails.get(slot);
     const mine = (async () => {
       await prev?.catch(() => undefined);
-      if (generation.get(slot) !== gen) return;
+      if (generation.get(slot) !== gen) return 'superseded' as const;
       const adapter = await resolveAdapter();
-      if (generation.get(slot) !== gen) return;
+      if (generation.get(slot) !== gen) return 'superseded' as const;
       await adapter.annotate(target.external_id, target.annotation, deps.ctx);
+      return 'written' as const;
     })();
     const tail = mine.catch(() => undefined);
     tails.set(slot, tail);
     try {
-      await mine;
+      return await mine;
     } finally {
       if (tails.get(slot) === tail) tails.delete(slot);
     }
   };
   // `qa.comment.retrying`: falló y se reintenta (no es una alerta). `qa.comment.failed`: una sola vez, al agotar.
-  const emitFailed = async (type: 'qa.comment.retrying' | 'qa.comment.failed', attempts: number, error: string): Promise<void> => {
+  const emitCommentEvent = async (type: 'qa.comment.retrying' | 'qa.comment.failed', attempts: number, error: string): Promise<void> => {
     try {
       await deps.store.appendEvent({
         flow_id: deps.flowId,
@@ -165,33 +168,38 @@ export async function publishQaComment(
     }
   };
 
-  let settle!: (r: 'posted' | 'retrying') => void;
-  const first = new Promise<'posted' | 'retrying'>((r) => (settle = r));
+  let settle!: (r: 'posted' | 'retrying' | 'superseded') => void;
+  const first = new Promise<'posted' | 'retrying' | 'superseded'>((r) => (settle = r));
 
   const run = (async () => {
     try {
-      await attempt();
-      settle('posted');
+      const res = await attempt();
+      // Descartado por un QA más nuevo: no escribió nada, no es `posted`.
+      settle(res === 'written' ? 'posted' : 'superseded');
       return;
     } catch (err) {
       deps.log?.warn?.({ evt: 'qa.comment', flow_id: deps.flowId, external_id: target.external_id, attempt: 1, error: errMsg(err) }, 'qa comment failed');
       settle('retrying');
-      await emitFailed('qa.comment.retrying', 1, errMsg(err));
+      await emitCommentEvent('qa.comment.retrying', 1, errMsg(err));
     }
     let last = '';
     for (let n = 2; n <= DOC_STATUS_ATTEMPTS; n++) {
       await sleepImpl(DOC_STATUS_BACKOFF_MS[n - 2]!);
       if (generation.get(slot) !== gen) return; // llegó un QA más nuevo para el mismo ticket
       try {
-        await attempt();
-        deps.log?.info({ evt: 'qa.comment', flow_id: deps.flowId, external_id: target.external_id, attempts: n }, 'qa comment posted');
+        const res = await attempt();
+        if (res === 'written') {
+          deps.log?.info({ evt: 'qa.comment', flow_id: deps.flowId, external_id: target.external_id, attempts: n }, 'qa comment posted');
+        } else {
+          deps.log?.info({ evt: 'qa.comment.superseded', flow_id: deps.flowId, external_id: target.external_id, attempts: n }, 'qa comment superseded by a newer QA');
+        }
         return;
       } catch (err) {
         last = errMsg(err);
         deps.log?.warn?.({ evt: 'qa.comment', flow_id: deps.flowId, external_id: target.external_id, attempt: n, error: last }, 'qa comment failed');
       }
     }
-    await emitFailed('qa.comment.failed', DOC_STATUS_ATTEMPTS, last);
+    await emitCommentEvent('qa.comment.failed', DOC_STATUS_ATTEMPTS, last);
   })()
     .catch(() => undefined)
     .finally(() => {

@@ -304,7 +304,7 @@ async function commentFlowQa(
     at: string;
     vivas: Story[];
   },
-): Promise<'posted' | 'retrying' | 'skipped'> {
+): Promise<'posted' | 'retrying' | 'superseded' | 'skipped'> {
   const anchor = flow.spec_ref?.external_id;
   if (!deps.taskSystemProvider || !anchor) return 'skipped';
   const provider = deps.taskSystemProvider;
