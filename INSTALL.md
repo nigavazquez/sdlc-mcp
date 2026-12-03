@@ -468,6 +468,17 @@ sobreescribe el mismo archivo. Por eso los agentes **no escriben copia local** d
 el commit del server es la única copia, y `verify_artifact` la relee de la rama para detectar
 ediciones posteriores.
 
+**Verificar un documento sellado.** Al aprobar, el server cambia la línea Estado del documento
+(`Aprobado por X el Y`). Si el contenido era el aprobado, registra el hash del documento
+sellado y `verify_artifact` da `ok` con `normalizations_applied: ["approval_status"]`; cualquier
+otra edición, incluida la línea Estado a mano, da `mismatch`. Un documento sellado antes de
+esta versión, o cuyo contenido ya difería de lo aprobado al sellar, da `mismatch` con
+`sealed_without_hash: true`: **no lo reenvíes** (reenviar invalida la aprobación). Verificalo a
+mano: bajá el `.md`, devolvé la línea Estado a su valor anterior (`draft`, `Borrador`...) y
+comprobá que `sha256sum` sea el `sha256` del `prd_ref` o `rfc_ref` en `get_flow_state`. El
+sello tolera sólo ese cambio: un documento sellado y además reguardado con BOM, CRLF o salto
+final distinto da `mismatch`, porque la tolerancia de esos tres no se combina con el sello.
+
 **Aislamiento.** Cada workspace resuelve sus propios adapters con sus propios secretos.
 Si trabajás para varios clientes, usá un workspace por proyecto y nunca compartas token
 ni carpeta de Drive entre clientes: el doc store no tiene destino por defecto justamente
