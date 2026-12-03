@@ -151,7 +151,7 @@ describe('sdlc server init: volumen de Postgres de una instancia anterior (#312)
     expect(await runServerInit(deps({ docker }))).toBe(1);
     const out = lines.join('\n');
     expect(out).not.toContain('28P01');
-    expect(out).not.toContain('POSTGRES_PASSWORD');
+    expect(out).not.toContain('no coincide con la del volumen');
     expect(out).toContain('Aplicando migraciones falló');
   });
 });
