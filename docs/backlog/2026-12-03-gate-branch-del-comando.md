@@ -32,18 +32,20 @@ comando no existe y los casos de `-C`/`cd` se deniegan por la branch de la sesi�
   `cd` es lógico, así que además exige ruta absoluta o `./…`, sin ningún `..` (un relativo
   sin `./` pasaría por CDPATH) y que exista; el `-C` es físico, y acepta `..`, que se
   resuelve siguiendo los symlinks.
-- Cualquier otra cosa hace que el comando valga el cwd de la sesión (deny conservador):
-  `builtin cd`, `command cd`, `exec`, `env`, alias, un comando intermedio, una asignación
-  antes del git, `;`, `|`, `||`, `&`, saltos de línea, paréntesis, barra invertida al final
-  de línea, `--work-tree`, `--git-dir`, `core.worktree`, `GIT_*`, `$(` o backticks en
-  cualquier lugar, `pushd`/`popd`/`eval`/`source`. Un comando de este tipo evalúa además cada
-  `-C RUTA` y `cd RUTA` que nombra (resuelto desde el cwd), así `git commit && git -C MAIN commit`
-  y `git commit && cd MAIN && git commit` desde un worktree con lease también validan MAIN.
+- Cualquier otra cosa (`builtin cd`, `command cd`, `exec`, `env`, alias, un comando
+  intermedio, una asignación antes del git, `;`, `|`, `||`, `&`, saltos de línea, paréntesis,
+  barra invertida al final de línea, `--work-tree`, `--git-dir`, `core.worktree`, `GIT_*`,
+  `$(` o backticks en cualquier lugar, `pushd`/`popd`/`eval`/`source`) va al fallback: se
+  evalúa el cwd de la sesión y además cada `cd`/`pushd`/`-C` que el comando nombra con una
+  ruta absoluta simple, existente y sin `..`. Si algún `cd`, `pushd` o `-C` no cumple (`~`,
+  `$`, comillas, globs, relativo, `..`, inexistente, un `-C` relativo con un `cd` en el
+  comando) el gate niega. Caer al cwd no alcanza: desde un worktree con lease era allow y
+  el commit podía caer en main. Los mensajes con `$(cat <<EOF)` van al fallback; la
+  alternativa es `git commit -F archivo`.
 - La identidad del repo es dev+ino del `.git` común (`sameRepo` en `gate/git.ts`) y las rutas se
   canonicalizan con `realpathSync.native`: en macOS (FS case-insensitive) otra capitalización de
-  la ruta del proyecto es el mismo repo y no se puede usar para escapar del gate. No hay detección de funciones definidas en el
-  perfil de la persona: sólo las que aparecen en el propio comando, que caen al cwd por el
-  `;` o el comando intermedio.
+  la ruta del proyecto es el mismo repo y no se puede usar para escapar del gate. No hay
+  detección de funciones definidas en el perfil de la persona.
 - `decideBash` evalúa cada destino contra el árbol de su directorio: otro repo sigue siendo
   "no es asunto de este gate" (paso 4); mismo repo valida branch y raíz del lease del
   árbol destino. Con varios destinos, un deny gana sobre un needs_lease y éste sobre allow.
@@ -51,7 +53,8 @@ comando no existe y los casos de `-C`/`cd` se deniegan por la branch de la sesi�
   parte de la issue) queda para otra historia.
 - Límites conocidos, anteriores a este cambio y no arreglados acá: con la sesión en otro
   repo hay caídas al cwd; commit/push se detecta por texto literal; los alias de git y
-  `cherry-pick`/`merge`/`rebase` no se reconocen como commits.
+  `cherry-pick`/`merge`/`rebase` no se reconocen como commits; con varios worktrees del mismo
+  repo como destino sólo se valida el lease del primero (`needs_lease` devuelve uno).
 - Descartado: cargar la config del gate del otro repo. Un commit en otro repo lo cubre el
   gate de esa sesión; acá se mantiene el paso 4 existente.
 

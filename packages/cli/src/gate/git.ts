@@ -17,7 +17,7 @@ export interface GitTree {
 }
 
 function fileId(path: string): string {
-  const st = statSync(path);
+  const st = statSync(path, { bigint: true });
   return `${st.dev}:${st.ino}`;
 }
 

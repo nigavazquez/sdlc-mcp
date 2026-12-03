@@ -57,7 +57,10 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
    simples (sin comillas, `~`, `$` ni globs; el `cd` en absoluta o `./…`, sin `..`). Ante
    cualquier otra cosa (`builtin cd`, `env`, un comando intermedio, `--work-tree`,
    `--git-dir`, `GIT_*`, `$(…)`, `;`, `|`, `&`, `pushd`) se evalúa el de la sesión, más cada
-   `-C RUTA` que el comando nombra.
+   `cd` y `-C` que el comando nombra con una ruta absoluta simple que existe. Si algún `cd`,
+   `pushd` o `-C` no cumple (`~`, `$`, comillas, globs, relativo, `..`, inexistente), el gate
+   niega. El mensaje del commit con `$(cat <<EOF …)` cae en el fallback: usá
+   `git commit -F archivo`.
 4. **Exclusiones**: `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md`, `.claude/skills/**`, `.claude/commands/**`,
    `.claude/agents/**` y las que agregues en `init` pasan sin historia.
 5. **Dónde trabaja la sesión**: en el checkout principal, nunca sobre la branch por defecto

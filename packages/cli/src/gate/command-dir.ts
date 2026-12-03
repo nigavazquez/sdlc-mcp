@@ -1,6 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, resolve, sep } from 'node:path';
 
 /**
  * Dónde corre cada `git … commit|push` de un comando de Bash (issue #252): el gate evalúa
@@ -9,8 +8,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
  * Criterio de diseño: "otro directorio" sólo cuando la resolución es inequívoca; ante
  * cualquier duda vale el cwd de la sesión (deny conservador), nunca dejar pasar de más.
  * Lista blanca (ver `commandDirs`): rutas literales simples, `cd` encadenados con `&&` y un
- * `git [-C RUTA] commit|push` final. Todo lo demás cae al cwd, y además cada `-C RUTA`
- * literal del comando se evalúa por su cuenta, para que un commit extra no pase inadvertido.
+ * `git [-C RUTA] commit|push` final. Todo lo demás va al fallback (ver `fallback`).
  */
 
 /** Cualquier `git … commit|push` cuenta, aunque la palabra sea un argumento. */
@@ -35,18 +33,31 @@ interface Parsed {
   chained: boolean;
 }
 
+/** A dónde apunta un comando de commit/push. */
+export interface CommandTargets {
+  /** Directorios a evaluar; el gate niega si cualquiera niega. Vacío si no es commit/push. */
+  dirs: string[];
+  /**
+   * Hay un `cd`, `pushd` o `-C` que no se puede resolver con certeza (ruta no literal o
+   * inexistente): el gate niega, no cae al cwd, porque desde un worktree con lease el cwd
+   * habría dejado pasar un commit hacia otro lado.
+   */
+  unresolved: boolean;
+}
+
 /**
  * Lista blanca: el comando se resuelve a otro directorio sólo si TODOS sus tramos, separados
  * únicamente por `&&`, son exactamente `cd RUTA` (ruta literal, sin opciones) y el último es
  * `git [-C RUTA]… commit|push …`. Cualquier otra cosa (`builtin cd`, `command cd`, `exec`,
- * `env`, alias, funciones, un comando intermedio, una asignación antes del git) hace que
- * todo el comando valga el cwd de la sesión. Devuelve `[]` si el comando no es commit/push.
+ * `env`, alias, funciones, un comando intermedio, una asignación antes del git) cae al
+ * fallback: se evalúa el cwd de la sesión más cada `cd`/`-C` literal que el comando nombra
+ * (absoluto, simple, existente, sin `..`); si alguno no cumple, `unresolved`.
  */
-export function commandDirs(command: string, cwd: string): string[] {
-  if (!COMMIT_OR_PUSH.test(command)) return [];
+export function commandDirs(command: string, cwd: string): CommandTargets {
+  if (!COMMIT_OR_PUSH.test(command)) return { dirs: [], unresolved: false };
   const whitelisted = OPAQUE.test(command) ? undefined : resolveWhitelisted(command, cwd);
-  if (whitelisted) return [whitelisted];
-  return [cwd, ...literalCDirs(command, cwd)];
+  if (whitelisted) return { dirs: [whitelisted], unresolved: false };
+  return fallback(command, cwd);
 }
 
 function resolveWhitelisted(command: string, cwd: string): string | undefined {
@@ -64,19 +75,25 @@ function resolveWhitelisted(command: string, cwd: string): string | undefined {
 }
 
 /**
- * Los `-C RUTA` y `cd RUTA` que el comando nombra, resueltos desde el cwd. Se suman a la evaluación del
- * cwd cuando el comando no entra en la lista blanca: así `git commit && git -C MAIN commit`
- * evalúa también MAIN (y `git commit && cd MAIN && git commit` también), y un deny en cualquiera niega todo.
+ * Fallback. Se evalúa el cwd y cada destino que el comando nombra, así `git commit && git -C
+ * MAIN commit` o `git commit && cd MAIN && git commit` validan también MAIN. Un `cd`/`pushd`
+ * sin ruta absoluta simple y existente (sin `..`), o un `-C` que no sea simple y existente,
+ * no se pueden seguir sin ejecutar el shell: `unresolved`. Un `-C` relativo sólo vale si el
+ * comando no tiene ningún `cd` (después de un `cd` ya no se sabe desde dónde se resuelve).
  */
-function literalCDirs(command: string, cwd: string): string[] {
-  const dirs: string[] = [];
-  for (const m of command.matchAll(/(?:-C\s*|\bcd\s+)['"]?([^\s'";&|()`]+)/g)) {
-    const raw = m[1]!;
-    if (raw.includes('$')) continue;
-    const dir = physical(cwd, raw);
-    if (dir !== undefined && dir !== cwd) dirs.push(dir);
-  }
-  return dirs;
+function fallback(command: string, cwd: string): CommandTargets {
+  const dirs = [cwd];
+  let unresolved = false;
+  const hasCd = /\b(?:cd|pushd)\b/.test(command);
+  const add = (raw: string, absolute: boolean) => {
+    const ok = SIMPLE_PATH.test(raw) && (!absolute || raw.startsWith('/'));
+    const dir = ok && !(absolute && raw.split('/').includes('..')) ? physical(cwd, raw) : undefined;
+    if (dir === undefined) unresolved = true;
+    else if (dir !== cwd) dirs.push(dir);
+  };
+  for (const m of command.matchAll(/\b(?:cd|pushd)\b[ \t]*([^\s;&|()]*)/g)) add(m[1]!, true);
+  for (const m of command.matchAll(/(?<![\w-])-C[ \t]*([^\s;&|()]*)/g)) add(m[1]!, hasCd);
+  return { dirs, unresolved };
 }
 
 /** `cd RUTA`: ruta simple, absoluta o `./…`, sin `..` (el `cd` es lógico) y que existe. */
@@ -119,9 +136,7 @@ function gitDir(words: Token[], current: string): string | undefined {
  * `..` sube desde el destino físico, no desde el texto. `undefined` si no existe.
  */
 function physical(base: string, p: string): string | undefined {
-  let rest = p;
-  if (rest === '~' || rest.startsWith('~/')) rest = join(homedir(), rest.slice(1));
-  else if (rest.startsWith('~')) return undefined;
+  const rest = p;
   try {
     let cur = realpathSync.native(isAbsolute(rest) ? sep : base);
     for (const part of rest.split(sep)) {

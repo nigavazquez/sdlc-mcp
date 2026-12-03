@@ -91,7 +91,7 @@ describe('el gate evalúa donde corre el comando', () => {
     expect(bash('git commit -m x').decision).toBe('deny');
   });
   it('si la ruta no es literal (variable), se evalúa el cwd de la sesión', () => {
-    expect(commandDirs('git -C $WT commit -m x', repoA)).toEqual([repoA]);
+    expect(commandDirs('git -C $WT commit -m x', repoA)).toMatchObject({ unresolved: true });
     expect(bash(`git -C $WT commit -m x`).decision).toBe('deny');
     expect(bash(`cd $WT && git commit -m x`).decision).toBe('deny');
   });
@@ -182,14 +182,49 @@ describe('destinos de cd en el fallback', () => {
   });
 });
 
+// Sesión en un worktree con lease: caer al cwd habría dejado pasar un commit hacia main.
+describe('desde un worktree con lease, un cd o -C no resoluble niega', () => {
+  const fromWt = (command: string) =>
+    decidePre({ tool_name: 'Bash', tool_input: { command }, cwd: wtA }, repoA, config);
+  it.each([
+    ['cd ~ y relativo', () => `cd ~ && cd ./Documents/x && git commit -m x`],
+    ['cd relativo sin ./', () => `true && cd / && cd Users/x/repo && git commit -m x`],
+    ['cd sin argumento', () => `cd && true && git commit -m x`],
+    ['cd con ..', () => `cd ${repoA}/sub/.. && true && git commit -m x`],
+    ['cd por symlink con ..', () => `cd ${base}/link/.. && true && git commit -m x`],
+    ['cd con comillas', () => `true && cd "${repoA}" && git commit -m x`],
+    ['cd con variable', () => `true && cd $HOME && git commit -m x`],
+    ['cd con glob', () => `true && cd ${base}/* && git commit -m x`],
+    ['pushd relativo', () => `true && pushd x && git commit -m x`],
+    ['cd inexistente', () => `true && cd ${base}/no-existe && git commit -m x`],
+    ['-C con ~', () => `git commit -m x && git -C ~/x commit -m y`],
+    ['-C con comillas', () => `git commit -m x; git -C "${repoA}" commit -m y`],
+    ['-C relativo después de un cd', () => `cd ${repoA} && true && git -C sub commit -m y`],
+  ])('%s', (_name, cmd) => {
+    expect(fromWt(cmd()).decision).toBe('deny');
+  });
+  it('un fallback con destinos literales válidos sigue pidiendo lease del worktree', () => {
+    expect(fromWt(`git add . && git commit -m x`)).toMatchObject({
+      decision: 'needs_lease',
+      root: wtA,
+    });
+    expect(fromWt(`git add . && git -C ${wtA} commit -m x`)).toMatchObject({
+      decision: 'needs_lease',
+    });
+  });
+  it('un cd literal a main en un tramo posterior niega', () => {
+    expect(fromWt(`git commit -m x && cd ${repoA} && git commit -m y`).decision).toBe('deny');
+  });
+});
+
 describe('commandDirs', () => {
   it('resuelve -C acumulados y cd encadenados con &&, en forma física', () => {
-    expect(commandDirs(`git -C ${wtA} -C .. commit`, repoA)).toEqual([
+    expect(commandDirs(`git -C ${wtA} -C .. commit`, repoA).dirs).toEqual([
       join(repoA, '.claude', 'worktrees'),
     ]);
-    expect(commandDirs(`cd ${repoB} && cd ./.claude && git push`, repoA)).toEqual([
+    expect(commandDirs(`cd ${repoB} && cd ./.claude && git push`, repoA).dirs).toEqual([
       join(repoB, '.claude'),
     ]);
-    expect(commandDirs('git status', repoA)).toEqual([]);
+    expect(commandDirs('git status', repoA).dirs).toEqual([]);
   });
 });

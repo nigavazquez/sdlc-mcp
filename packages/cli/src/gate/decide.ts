@@ -93,7 +93,14 @@ function decideBash(
   // sesión; si el comando nombra varios destinos se evalúan todos. Un commit en otro repo
   // no es asunto de este gate.
   let pending: PreDecision | undefined;
-  for (const dir of commandDirs(command, cwd)) {
+  const targets = commandDirs(command, cwd);
+  if (targets.unresolved) {
+    return deny(
+      'no se puede determinar en qué repo corre el commit: hay un `cd` o `-C` con una ruta que no es literal',
+      'usá rutas absolutas simples (sin ~, $, comillas ni globs) o corré el comando desde el directorio destino; para el mensaje del commit usá `git commit -F archivo`',
+    );
+  }
+  for (const dir of targets.dirs) {
     const tree = gitTree(nearestExistingDir(dir));
     if (!tree || !sameRepo(tree, project)) continue;
     const decision = location(tree, config, { action: 'commit' });
