@@ -438,6 +438,41 @@ describe('logging y robustez (review)', () => {
     expect(bodies[0]!.properties[0].value.marker).toBe('<!-- sdlc-annotation:k -->');
   });
 
+  it('annotate: el comentario de QA llega como heading, table y link, con el marcador en properties', async () => {
+    const bodies: Array<Record<string, any>> = [];
+    stubFetch((_url, init) => {
+      if (init.method === 'GET') return json({ comments: [], total: 0 });
+      bodies.push(JSON.parse(String(init.body)));
+      return json({});
+    });
+    const { adapter } = make({ capabilities: ['read', 'comment'] });
+    const body = [
+      '<!-- sdlc-annotation:k -->',
+      '### QA: pass (Historia)',
+      '',
+      'Ambiente: staging',
+      'Módulo: server',
+      '',
+      '| Caso | Resultado | Evidencia |',
+      '|---|---|---|',
+      '| AC1 | pass | [evidencia](https://ci.acme.dev/1) |',
+      '',
+    ].join('\n');
+    await adapter.annotate('PRJ-1', { labels: [], body }, ctx);
+    const doc = bodies[0]!.body;
+    expect(doc.content.map((n: any) => n.type)).toEqual(['heading', 'paragraph', 'table']);
+    expect(doc.content[0]).toMatchObject({ attrs: { level: 3 }, content: [{ type: 'text', text: 'QA: pass (Historia)' }] });
+    const rows = doc.content[2].content;
+    expect(rows[0].content.every((c: any) => c.type === 'tableHeader')).toBe(true);
+    expect(rows[1].content[2].content[0].content[0]).toEqual({
+      type: 'text',
+      text: 'evidencia',
+      marks: [{ type: 'link', attrs: { href: 'https://ci.acme.dev/1' } }],
+    });
+    expect(JSON.stringify(doc)).not.toContain('sdlc-annotation');
+    expect(bodies[0]!.properties[0].value.marker).toBe('<!-- sdlc-annotation:k -->');
+  });
+
   it('annotate pagina los comentarios y actualiza el existente en la segunda página', async () => {
     const calls: string[] = [];
     stubFetch((url, init) => {
