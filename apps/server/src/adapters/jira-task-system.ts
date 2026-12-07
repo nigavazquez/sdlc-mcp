@@ -16,6 +16,7 @@ import {
 } from '@sdlc/adapters-contracts';
 import { supports } from './capabilities.js';
 import { adfSha256, adfToMarkdown } from './jira-adf.js';
+import { markdownToAdf } from './jira-markdown-adf.js';
 import { otelJiraMetrics, type JiraMetrics } from './jira-metrics.js';
 
 // ---------------------------------------------------------------------------
@@ -344,7 +345,7 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     // El marcador no se ve en el comentario: viaja como propiedad del comentario.
     const visible = marker ? annotation.body.split(marker).join('') : annotation.body;
     const payload: Record<string, unknown> = {
-      body: textToAdf(visible),
+      body: markdownToAdf(visible),
       ...(marker ? { properties: [{ key: MARKER_PROPERTY, value: { marker } }] } : {}),
     };
     if (marker) {
@@ -574,18 +575,4 @@ export function componentNames(raw: unknown): string[] {
   };
   if (raw === null || raw === undefined) return [];
   return Array.isArray(raw) ? raw.flatMap(one) : one(raw);
-}
-
-function textToAdf(markdown: string): unknown {
-  // Jira rechaza (400) un nodo text vacío: se descartan los párrafos en blanco.
-  const paragraphs = markdown
-    .split(/\n{2,}/)
-    .map((p) => p.trim())
-    .filter((p) => p !== '');
-  if (paragraphs.length === 0) paragraphs.push('Anotación del SDLC');
-  return {
-    type: 'doc',
-    version: 1,
-    content: paragraphs.map((p) => ({ type: 'paragraph', content: [{ type: 'text', text: p }] })),
-  };
 }
