@@ -95,6 +95,97 @@ var init_git = __esm({
   }
 });
 
+// src/gate/command-dir.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
+function gitDashCDir(raw) {
+  const command = raw.trim();
+  const m = HEAD.exec(command);
+  if (!m) return void 0;
+  const abs = m[1] ?? "";
+  if (!ABS.test(abs) || !validArgs(m[3] ?? "", m[2] === "push")) return void 0;
+  const parts = abs.split("/").slice(1);
+  if (parts.some((c) => c === "" || c === "." || c === ".." || c.startsWith(".git"))) return void 0;
+  try {
+    const real = realpathSync2.native(abs);
+    if (!statSync2(real).isDirectory()) return void 0;
+    if (real.split("/").some((c) => c.startsWith(".git")) || insideGitDir(real)) return void 0;
+    return real;
+  } catch {
+    return void 0;
+  }
+}
+function insideGitDir(dir) {
+  try {
+    const out = execFileSync2("git", ["rev-parse", "--is-inside-git-dir"], {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    return out.trim() !== "false";
+  } catch (err) {
+    return err.status !== 128;
+  }
+}
+function validArgs(rest, push) {
+  let s = rest;
+  while (s.length > 0) {
+    if (s[0] !== " ") return false;
+    s = s.slice(1);
+    if (push && /^-m|^--message/.test(s)) return false;
+    if (s.startsWith(HEREDOC_OPEN)) return heredocEnd(s.slice(HEREDOC_OPEN.length));
+    const m = /^(-m|--message) /.exec(s);
+    if (m) {
+      const len = quotedLength(s.slice(m[0].length));
+      if (len !== void 0) {
+        s = s.slice(m[0].length + len);
+        continue;
+      }
+    }
+    const w = /^[^ ]+/.exec(s);
+    if (!w || !WORD.test(w[0])) return false;
+    if (push && /^[/.~]|:|\.git/.test(w[0])) return false;
+    s = s.slice(w[0].length);
+  }
+  return true;
+}
+function quotedLength(s) {
+  const q = s[0];
+  if (q !== "'" && q !== '"') return void 0;
+  const end = s.indexOf(q, 1);
+  if (end < 0) return void 0;
+  if (q === '"' && /[$`\\]/.test(s.slice(1, end))) return void 0;
+  const next = s[end + 1];
+  if (next !== void 0 && next !== " ") return void 0;
+  return end + 1;
+}
+function heredocEnd(afterOpen) {
+  const lines = afterOpen.split("\n");
+  const first = lines.indexOf("EOF");
+  if (first < 0 || first !== lines.length - 2 || lines[first + 1] !== ')"') return false;
+  return lines.slice(0, first).every((l) => !/[()`$\\"]/.test(l));
+}
+function sameRepo(a, b) {
+  try {
+    const x = statSync2(a, { bigint: true });
+    const y = statSync2(b, { bigint: true });
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
+var ABS, WORD, HEAD, HEREDOC_OPEN;
+var init_command_dir = __esm({
+  "src/gate/command-dir.ts"() {
+    "use strict";
+    ABS = /^\/[A-Za-z0-9._/@+,=-]+$/;
+    WORD = /^[A-Za-z0-9._/@+,=:-]+$/;
+    HEAD = /^git -C (\S+) (commit|push)((?: [\s\S]*)?)$/;
+    HEREDOC_OPEN = `-m "$(cat <<'EOF'
+`;
+  }
+});
+
 // src/gate/glob.ts
 function globToRegExp(glob) {
   let re = "";
@@ -124,7 +215,7 @@ var init_glob = __esm({
 });
 
 // src/gate/decide.ts
-import { realpathSync as realpathSync2 } from "node:fs";
+import { realpathSync as realpathSync3 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join2, relative, resolve as resolve2, sep } from "node:path";
 function decidePre(event2, projectDir, config) {
   const tool = event2.tool_name;
@@ -157,8 +248,10 @@ function decideBash(command, cwd, project, config) {
     );
   }
   if (!COMMIT_OR_PUSH.test(command)) return { decision: "allow" };
-  const tree = gitTree(nearestExistingDir(cwd));
-  if (!tree || tree.commonDir !== project.commonDir) return { decision: "allow" };
+  const dashC = gitDashCDir(command);
+  const tree = gitTree(nearestExistingDir(dashC ?? cwd));
+  const same = tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
+  if (!tree || !same) return { decision: "allow" };
   return location(tree, config, { action: "commit" });
 }
 function decideEdit(raw, cwd, project, config) {
@@ -208,7 +301,7 @@ function deny(reason, next) {
 }
 function canonical(abs) {
   const dir = nearestExistingDir(abs);
-  return join2(realpathSync2(dir), relative(dir, abs));
+  return join2(realpathSync3(dir), relative(dir, abs));
 }
 function inside(rel) {
   return rel !== "" && !rel.startsWith("..") && !isAbsolute2(rel);
@@ -222,6 +315,7 @@ var init_decide = __esm({
     "use strict";
     init_config();
     init_git();
+    init_command_dir();
     init_glob();
     EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
     PROTECTED_IN_COMMANDS = [
@@ -267,7 +361,7 @@ import {
   closeSync,
   readFileSync as readFileSync2,
   renameSync,
-  statSync as statSync2,
+  statSync as statSync3,
   unlinkSync,
   writeFileSync
 } from "node:fs";
@@ -340,7 +434,7 @@ async function withCredentialsLock(env, fn) {
 }
 function isStale(lock) {
   try {
-    return Date.now() - statSync2(lock).mtimeMs > LOCK_STALE_MS;
+    return Date.now() - statSync3(lock).mtimeMs > LOCK_STALE_MS;
   } catch {
     return false;
   }
@@ -747,11 +841,11 @@ var init_post = __esm({
 });
 
 // src/gate/remote.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
+import { execFileSync as execFileSync3 } from "node:child_process";
 function repoId(mainRoot) {
   let url;
   try {
-    url = execFileSync2("git", ["remote", "get-url", "origin"], {
+    url = execFileSync3("git", ["remote", "get-url", "origin"], {
       cwd: mainRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"]
@@ -785,7 +879,7 @@ var SDLC_VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    SDLC_VERSION = true ? "0.1.1" : "dev";
+    SDLC_VERSION = true ? "0.1.2" : "dev";
   }
 });
 
@@ -797,7 +891,7 @@ import {
   readFileSync as readFileSync4,
   renameSync as renameSync3,
   rmSync as rmSync2,
-  statSync as statSync3,
+  statSync as statSync4,
   writeFileSync as writeFileSync3
 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
@@ -981,14 +1075,14 @@ function localCatalogClaim(home = homedir2()) {
   const dir = digestDir(home, digest);
   let since;
   try {
-    since = statSync3(join5(dir, ".verified")).mtimeMs;
+    since = statSync4(join5(dir, ".verified")).mtimeMs;
   } catch {
     return void 0;
   }
   const have = [];
   for (const f of verified.files) {
     try {
-      if (statSync3(join5(dir, f.path)).mtimeMs <= since) have.push(f.sha256);
+      if (statSync4(join5(dir, f.path)).mtimeMs <= since) have.push(f.sha256);
     } catch {
     }
   }
