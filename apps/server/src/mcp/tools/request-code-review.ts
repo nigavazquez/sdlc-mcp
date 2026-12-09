@@ -13,7 +13,6 @@ import { assertPrTargetsStoryRepo, declaredRepoForStory } from './submit-review-
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import {
-  REVIEW_PLANS,
   readInstructionFiles,
   resolveReviewLevel,
   reviewConfigOf,
@@ -328,7 +327,6 @@ export function makeRequestCodeReviewTool(
           flow: updatedFlow,
           round,
           level,
-          ...(reviewConfig.enabled ? { plan: REVIEW_PLANS[level] } : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
         },
         next_actions: ['submit_review_outcome'],

@@ -26,8 +26,8 @@ const DEEP: ReviewPass[] = [
 ];
 
 /**
- * Plan de pasadas por nivel (RFC reviewer-busca-bugs). El RFC lo ubica en el catálogo
- * (`review_levels`, historia #394); hasta que el catálogo lo declare vive acá.
+ * Plan de pasadas por nivel (RFC reviewer-busca-bugs). El catálogo lo declara en `review_levels`
+ * (packages/catalog/catalog.yaml) y apps/server/test/catalog-review.test.ts cruza las dos copias.
  */
 export const REVIEW_PLANS: Readonly<Record<ReviewLevel, readonly ReviewPass[]>> = {
   quick: QUICK,

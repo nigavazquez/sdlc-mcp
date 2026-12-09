@@ -25,7 +25,7 @@ import { SAMPLE_FILES, snapshotOf } from './helpers/catalog-server.js';
 
 const agentMd = (id: string, v = '0.1.0') =>
   `---\nname: ${id}\ndescription: "x"\nmodel: haiku\nsdlc_agent: ${id}\nsdlc_version: ${v}\n---\n\nCuerpo ${id} ${v}\n`;
-const IDS = ['sdlc-explorer', 'sdlc-story-dev'];
+const IDS = ['sdlc-explorer', 'sdlc-review-finder', 'sdlc-story-dev'];
 const GATE_CONFIG = join('.claude', 'sdlc');
 
 const SERVER = 'http://localhost:3100';
@@ -141,6 +141,7 @@ describe('sdlc init: subagentes', () => {
     const { res } = await init({ only: 'agents' });
     expect(res.written.sort()).toEqual([
       '.claude/agents/sdlc-explorer.md',
+      '.claude/agents/sdlc-review-finder.md',
       '.claude/agents/sdlc-story-dev.md',
     ]);
     expect(existsSync(join(repo, GATE_CONFIG))).toBe(false);
@@ -275,6 +276,22 @@ describe('sdlc doctor: subagentes', () => {
     expect(check.detail).toMatch(/faltan: sdlc-explorer/);
     expect(check.detail).toMatch(/desactualizados: sdlc-story-dev/);
     expect(text).toMatch(/! subagentes/);
+  });
+
+  it('#394: cuenta sdlc-review-finder y avisa si falta', async () => {
+    await init();
+    const ok = await doctor();
+    expect(ok.out.checks.find((c) => c.name === 'subagentes')).toMatchObject({
+      ok: true,
+      detail: expect.stringMatching(/^3 en \.claude\/agents\//),
+    });
+    unlinkSync(agentFile('sdlc-review-finder'));
+    const falta = await doctor();
+    const check = falta.out.checks.find((c) => c.name === 'subagentes')!;
+    expect(check.ok).toBe(false);
+    expect(check.advisory).toBe(true);
+    expect(check.detail).toMatch(/faltan: sdlc-review-finder/);
+    expect(check.detail).toMatch(/sdlc init --only agents/);
   });
 
   it('un archivo propio con el mismo id se informa como propio, no desactualizado', async () => {

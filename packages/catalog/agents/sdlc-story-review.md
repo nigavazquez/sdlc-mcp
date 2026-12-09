@@ -5,7 +5,7 @@ model: opus
 effort: high
 disallowedTools: Edit, Write, NotebookEdit
 sdlc_agent: sdlc-story-review
-sdlc_version: 0.1.6
+sdlc_version: 0.2.0
 ---
 
 # Subagente: review de una historia
@@ -16,9 +16,13 @@ Quien te invoca te pasa sólo tres datos: `flow_id`, `story_id` y el repo (brief
 
 ## Qué hacés
 
-1. Pedí las skills de review con `get_role_prompt` (role `reviewer`, phase `review`, `flow_id`): `get_implementation_context` trae las de QA, no éstas. `skill-review-dos-ejes` define el envelope. Si no podés lanzar subagentes por eje, corré los dos ejes en secuencia en tu contexto, primero standards y después spec, como indica esa skill. Leé el PR (`gh pr view`, `gh pr diff`) y el código que toca; podés ejecutar comandos de lectura y tests, pero **no editás archivos**.
+**Rama v1** (`review.envelope` = `v1`): el review de dos ejes de siempre, `standards` y `spec` en secuencia, envelope `sdlc.review/v1`. Los pasos de abajo valen tal cual.
+
+**Rama v2** (`review.envelope` = `v2`): los finders ya mandaron sus candidatos con `submit_review_candidates` (los lanzó la sesión principal: vos no podés lanzar subagentes). Tomá `review.candidates` de `for:"review"`; si falta una pasada del plan, correla vos en secuencia con `skill-review-correctness-passes`. Verificá cada candidato con `skill-review-verification`, sacá duplicados dentro de cada eje, asigná severidad y veredicto por eje y firmá `sdlc.review/v2` con `discarded` (lo refutado y su motivo) y `resolved_ids`. Usá `review.instructions` de la base, no las del checkout.
+
+1. Pedí las skills de review con `get_role_prompt` (role `reviewer`, phase `review`, `flow_id`): `get_implementation_context` trae las de QA, no éstas. `skill-review-axes` define los envelopes. Pedí `get_implementation_context({story_id, for:"review"})`: `review.envelope` dice qué rama seguís. Leé el PR (`gh pr view`, `gh pr diff`) y el código que toca; podés ejecutar comandos de lectura y tests, pero **no editás archivos**.
 2. Contrastá el diff con los criterios de aceptación y con el RFC: qué falta, qué sobra, qué rompe un contrato, qué no tiene test.
-3. Llamá a `whoami`: el reviewer es su `user_id`. No llamás `request_code_review`: el server sólo lo permite a `qa` y `tech-lead`, y el QA ya lo pidió al cerrar con `passed`. Si la historia sigue en `qa_passed` (nadie pidió el review), frená y reportalo en tu retorno para que la sesión principal se lo pida a QA o al tech lead. Enviá `submit_review_outcome` con el envelope `sdlc.review/v1` y un veredicto por eje (`standards` y `spec`), con hallazgos accionables (archivo y línea). Aunque no edites archivos, podés firmar con las tools del server sdlc (`mcp__{nombre}__*`, con el nombre que el repo le dio en `.mcp.json`). Con `changes_requested` la historia queda para que el developer la re-reclame.
+3. Llamá a `whoami`: el reviewer es su `user_id`. No llamás `request_code_review`: el server sólo lo permite a `qa` y `tech-lead`, y el QA ya lo pidió al cerrar con `passed`. Si la historia sigue en `qa_passed` (nadie pidió el review), frená y reportalo en tu retorno para que la sesión principal se lo pida a QA o al tech lead. Enviá `submit_review_outcome` con el envelope que dice `review.envelope` y un veredicto por eje, con hallazgos accionables (archivo y línea). Aunque no edites archivos, podés firmar con las tools del server sdlc (`mcp__{nombre}__*`, con el nombre que el repo le dio en `.mcp.json`). Con `changes_requested` la historia queda para que el developer la re-reclame.
 
 No arreglás lo que encontrás ni hacés merge: el merge lo hace la sesión principal cuando aprobás.
 
