@@ -219,4 +219,13 @@ describe('sdlc server doctor: process.review (#387)', () => {
     expect(r.exitCode, out()).toBe(0);
     expect(out()).toContain('workspace prj: review: standard (deep en org/core)');
   });
+
+  it('con enabled=false muestra off', async () => {
+    instance();
+    const r = await runServerDoctor(
+      deps([{ project: 'prj', process: { review: { enabled: false, level: 'deep', by_repo: {} } } }]),
+    );
+    expect(r.exitCode, out()).toBe(0);
+    expect(out()).toContain('workspace prj: review: off');
+  });
 });
