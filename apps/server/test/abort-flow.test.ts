@@ -31,6 +31,7 @@ import { makeSubmitFlowQaResultsTool } from '../src/mcp/tools/submit-flow-qa-res
 import { makeSubmitQaResultsTool } from '../src/mcp/tools/submit-qa-results.js';
 import { makeRequestCodeReviewTool } from '../src/mcp/tools/request-code-review.js';
 import { makeSubmitReviewOutcomeTool } from '../src/mcp/tools/submit-review-outcome.js';
+import { makeSubmitReviewCandidatesTool } from '../src/mcp/tools/submit-review-candidates.js';
 import { makeDiscardStoryTool } from '../src/mcp/tools/discard-story.js';
 import { makeRequestApprovalTool } from '../src/mcp/tools/request-approval.js';
 import { makeSubmitBacklogDraftTool } from '../src/mcp/tools/submit-backlog-draft.js';
@@ -520,6 +521,21 @@ const terminalCases: TerminalCase[] = [
       });
       return (await makeSubmitReviewOutcomeTool(store, explodingProvider).handler(
         { story_id: story.story_id, outcome: 'approved' , review: reviewOk() },
+        ctxWith(['reviewer'], { userId: 'bob' }),
+      )) as Res;
+    },
+  },
+  {
+    tool: 'submit_review_candidates',
+    run: async (store) => {
+      const flow = await seedFlow(store, { status: 'aborted' });
+      const story = await seedStory(store, flow.flow_id, {
+        status: 'qa_passed',
+        assignee: 'alice',
+        pr_url: 'https://github.com/acme/app/pull/1',
+      });
+      return (await makeSubmitReviewCandidatesTool(store).handler(
+        { story_id: story.story_id, axis: 'correctness', pass: 'logic', findings: [] },
         ctxWith(['reviewer'], { userId: 'bob' }),
       )) as Res;
     },

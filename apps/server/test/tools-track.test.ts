@@ -39,7 +39,7 @@ const AMBOS = [
   'submit_adr', 'verify_artifact', 'propose_breakdown', 'create_epic', 'create_stories',
   'link_subtasks', 'sync_backlog', 'claim_story', 'get_implementation_context',
   'report_progress', 'generate_qa_plan', 'submit_qa_results', 'submit_flow_qa_results', 'block_story',
-  'discard_story', 'request_code_review', 'submit_review_outcome', 'abort_flow',
+  'discard_story', 'request_code_review', 'submit_review_candidates', 'submit_review_outcome', 'abort_flow',
   'request_approval', 'submit_backlog_draft', 'export_backlog', 'sync_ticket_spec',
 ];
 

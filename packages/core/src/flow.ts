@@ -238,6 +238,7 @@ export const FlowEventType = z.enum([
   'story.blocked',
   'story.discarded',
   'review.requested',
+  'review.candidates.submitted',
   'review.outcome.submitted',
   // Abandono explícito de la iniciativa. `FlowStatus.aborted` existía en el enum
   // desde el principio y ninguna tool lo seteaba, así que un flow abandonado no

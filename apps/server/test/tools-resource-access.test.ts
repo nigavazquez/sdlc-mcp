@@ -33,7 +33,7 @@ const POR_FLOW_ID = [
 const POR_STORY_ID = [
   'block_story', 'claim_story', 'discard_story', 'generate_qa_plan',
   'get_implementation_context', 'report_progress', 'request_code_review',
-  'submit_qa_results', 'submit_review_outcome',
+  'submit_qa_results', 'submit_review_candidates', 'submit_review_outcome',
 ];
 
 /**

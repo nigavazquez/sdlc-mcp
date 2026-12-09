@@ -39,6 +39,7 @@ import { makeSubmitAdrTool } from './submit-adr.js';
 import { makeVerifyArtifactTool } from './verify-artifact.js';
 import { makeRequestCodeReviewTool } from './request-code-review.js';
 import { makeSubmitReviewOutcomeTool } from './submit-review-outcome.js';
+import { makeSubmitReviewCandidatesTool } from './submit-review-candidates.js';
 import { makeAbortFlowTool } from './abort-flow.js';
 import { makeSyncTicketSpecTool } from './sync-ticket-spec.js';
 import type { Labels } from '../../config/labels.js';
@@ -158,6 +159,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeVerifyArtifactTool(store, docStoreProvider) as unknown as ToolDef,
     makeRequestCodeReviewTool(store, pullRequestProvider, signoff, deps.integrationConfig) as unknown as ToolDef,
     makeSubmitReviewOutcomeTool(store, pullRequestProvider, { taskSystemProvider, signoff }) as unknown as ToolDef,
+    makeSubmitReviewCandidatesTool(store, deps.integrationConfig) as unknown as ToolDef,
     makeAbortFlowTool(store) as unknown as ToolDef,
     makeSyncTicketSpecTool(store, {
       taskSystemProvider,
