@@ -197,6 +197,10 @@ const fakePr: PullRequestAdapter = {
   requestReview: async () => {},
   submitOutcome: async () => {},
   getPullRequest: async (ref) => ({ pr_id: ref.pr_id, url: ref.url, title: 'PR', status: 'open', created_by: 'alice' }),
+  getFileAtRef: async () => null,
+  getChangedLines: async () => new Map(),
+  publishReview: async () => ({ published_inline: 0 }),
+  resolveFindingThreads: async () => ({ resolved: 0 }),
 };
 
 interface Row {

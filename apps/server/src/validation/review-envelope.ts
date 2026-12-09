@@ -20,7 +20,12 @@ import { isPlaceholderText } from './qa-envelope.js';
  */
 
 export type ReviewEnvelopeValidation =
-  | { ok: true; envelope: ReviewEnvelopeInput | ReviewEnvelopeInputV2 }
+  | {
+      ok: true;
+      envelope: ReviewEnvelopeInput | ReviewEnvelopeInputV2;
+      /** Avisos del validador v2 (regla 8): no frenan la firma. */
+      warnings?: ValidationIssue[];
+    }
   | { ok: false; issues: ValidationIssue[] };
 
 export const REVIEW_ENVELOPE_TEMPLATE = `{
@@ -50,7 +55,9 @@ export function validateReviewEnvelope(
 ): ReviewEnvelopeValidation {
   if (raw.schema === REVIEW_ENVELOPE_SCHEMA_V2) {
     const res = validateReviewEnvelopeV2(raw as ReviewEnvelopeInputV2, ctx);
-    return res.ok ? { ok: true, envelope: raw as ReviewEnvelopeInputV2 } : res;
+    return res.ok
+      ? { ok: true, envelope: raw as ReviewEnvelopeInputV2, warnings: res.warnings }
+      : res;
   }
   return validateReviewEnvelopeV1(raw as ReviewEnvelopeInput);
 }
@@ -122,13 +129,20 @@ function validateReviewEnvelopeV1(raw: ReviewEnvelopeInput): ReviewEnvelopeValid
  */
 export function verdictContradice(
   outcome: 'approved' | 'changes_requested',
-  envelope: ReviewEnvelopeInput,
+  envelope: ReviewEnvelopeInput | ReviewEnvelopeInputV2,
 ): string | null {
-  const bloqueantes = EJES.filter((eje) => envelope[eje]?.verdict === 'blocking');
+  // v1 mira dos ejes; v2 suma correctness: un bug que bloquea tampoco se aprueba.
+  const ejes: readonly (keyof ReviewEnvelopeInputV2 & string)[] =
+    envelope.schema === REVIEW_ENVELOPE_SCHEMA_V2
+      ? ['standards', 'spec', 'correctness']
+      : ['standards', 'spec'];
+  const reporte = (eje: string) =>
+    (envelope as unknown as Record<string, ReviewAxisReport | undefined>)[eje];
+  const bloqueantes = ejes.filter((eje) => reporte(eje)?.verdict === 'blocking');
 
   if (outcome === 'approved' && bloqueantes.length > 0) {
     const detalle = bloqueantes
-      .map((eje) => `${eje} (${envelope[eje].findings.length} hallazgo(s))`)
+      .map((eje) => `${eje} (${reporte(eje)?.findings.length ?? 0} hallazgo(s))`)
       .join(' y ');
     return (
       `No se puede aprobar: el review marca "blocking" en ${detalle}. Un approved sobre un eje ` +
@@ -138,10 +152,10 @@ export function verdictContradice(
   }
 
   if (outcome === 'changes_requested') {
-    const conHallazgos = EJES.some((eje) => (envelope[eje]?.findings.length ?? 0) > 0);
+    const conHallazgos = ejes.some((eje) => (reporte(eje)?.findings.length ?? 0) > 0);
     if (!conHallazgos) {
       return (
-        'No se pueden pedir cambios sin hallazgos: los dos ejes vinieron sin ninguno. ' +
+        'No se pueden pedir cambios sin hallazgos: los ejes vinieron sin ninguno. ' +
         'Quien reciba el review no tiene qué corregir. Agregá el hallazgo que motiva el rechazo.'
       );
     }

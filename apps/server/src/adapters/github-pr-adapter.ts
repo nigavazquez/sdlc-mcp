@@ -28,6 +28,21 @@ const THREADS_QUERY = `query($owner:String!,$repo:String!,$number:Int!,$after:St
 
 const RESOLVE_MUTATION = `mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}`;
 
+type ThreadsData = {
+  repository?: {
+    pullRequest?: {
+      reviewThreads: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: Array<{
+          id: string;
+          isResolved: boolean;
+          comments: { nodes: Array<{ body: string }> };
+        }>;
+      };
+    };
+  };
+};
+
 // ---------------------------------------------------------------------------
 
 export interface GitHubPrAdapterOptions {
@@ -212,11 +227,28 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     const reviews = await this.listAll<{ body?: string | null }>(`${base}/reviews`);
     if (reviews.some((r) => r.body?.includes(marker))) return { published_inline: 0 };
 
-    // Un hallazgo que sigue abierto ya tiene su hilo: no se vuelve a publicar.
+    // Un hallazgo que sigue abierto ya tiene su hilo: no se vuelve a publicar. Si su hilo
+    // está resuelto y el hallazgo reapareció en otra ronda, se publica de nuevo en línea
+    // (hilo nuevo con el mismo marcador): si no, el hallazgo vigente quedaría sin ubicar.
     const existing = await this.listAll<{ body?: string | null }>(`${base}/comments`);
-    const fresh = input.comments.filter((c) => {
+    const withThread = input.comments.filter((c) => {
       const m = findingMarker(c.key);
-      return !existing.some((e) => e.body?.includes(m));
+      return existing.some((e) => e.body?.includes(m));
+    });
+    let openMarkers: Set<string> | undefined;
+    if (withThread.length > 0) {
+      try {
+        openMarkers = await this.openThreadMarkers(
+          input.pr_ref,
+          withThread.map((c) => findingMarker(c.key)),
+        );
+      } catch {
+        openMarkers = undefined; // sin saber el estado, se asume abierto (no duplica)
+      }
+    }
+    const fresh = input.comments.filter((c) => {
+      if (!withThread.includes(c)) return true;
+      return openMarkers !== undefined && !openMarkers.has(findingMarker(c.key));
     });
 
     const post = async (inline: FindingComment[], moved: FindingComment[]) => {
@@ -255,21 +287,52 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       });
     };
 
+    let first422: PrApiError;
     try {
       await post(fresh, []);
       return { published_inline: fresh.length };
     } catch (err) {
       if (!(err instanceof PrApiError) || err.status !== 422 || fresh.length === 0) throw err;
-      // GitHub rechazó alguna línea: los comentarios que nombra el error (comments[i]) van al
-      // resumen; si no dice cuáles, van todos. Se reintenta una sola vez.
-      const bad = new Set(
-        [...err.message.matchAll(/comments\[(\d+)\]/g)].map((m) => parseInt(m[1]!, 10)),
-      );
-      const moved = bad.size > 0 ? fresh.filter((_, i) => bad.has(i)) : fresh;
-      const inline = fresh.filter((c) => !moved.includes(c));
+      first422 = err;
+    }
+    // GitHub rechazó alguna línea. El 422 real no suele nombrar cuáles (`comments[i]`): si las
+    // nombra, sólo esas van al resumen; si no, van todas. Un segundo 422 deja todo en el
+    // resumen, sin comentarios en línea, para que el review se publique igual.
+    const bad = new Set(
+      [...first422.message.matchAll(/comments\[(\d+)\]/g)].map((m) => parseInt(m[1]!, 10)),
+    );
+    const moved = bad.size > 0 ? fresh.filter((_, i) => bad.has(i)) : fresh;
+    const inline = fresh.filter((c) => !moved.includes(c));
+    try {
       await post(inline, moved);
       return { published_inline: inline.length };
+    } catch (err) {
+      if (!(err instanceof PrApiError) || err.status !== 422 || inline.length === 0) throw err;
     }
+    await post([], fresh);
+    return { published_inline: 0 };
+  }
+
+  /** Marcadores (de `markers`) que tienen un hilo sin resolver en el PR. */
+  private async openThreadMarkers(ref: PullRequestRef, markers: string[]): Promise<Set<string>> {
+    const owner = decodeURIComponent(ref._parsed.owner ?? '');
+    const repo = decodeURIComponent(ref._parsed.repo ?? '');
+    const number = parseInt(ref._parsed.number ?? '', 10);
+    const open = new Set<string>();
+    let after: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const data: ThreadsData = await this.graphql(THREADS_QUERY, { owner, repo, number, after });
+      const threads = data?.repository?.pullRequest?.reviewThreads;
+      if (!threads) throw new PrApiError(200, 'GitHub GraphQL: respuesta sin reviewThreads');
+      for (const t of threads.nodes) {
+        if (t.isResolved) continue;
+        const first = t.comments.nodes[0]?.body ?? '';
+        for (const m of markers) if (first.includes(m)) open.add(m);
+      }
+      if (!threads.pageInfo.hasNextPage) break;
+      after = threads.pageInfo.endCursor;
+    }
+    return open;
   }
 
   async resolveFindingThreads(
@@ -282,24 +345,10 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     const owner = decodeURIComponent(ref._parsed.owner ?? '');
     const repo = decodeURIComponent(ref._parsed.repo ?? '');
     const number = parseInt(ref._parsed.number ?? '', 10);
-    type Threads = {
-      repository?: {
-        pullRequest?: {
-          reviewThreads: {
-            pageInfo: { hasNextPage: boolean; endCursor: string | null };
-            nodes: Array<{
-              id: string;
-              isResolved: boolean;
-              comments: { nodes: Array<{ body: string }> };
-            }>;
-          };
-        };
-      };
-    };
     let resolved = 0;
     let after: string | null = null;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const data: Threads = await this.graphql(THREADS_QUERY, { owner, repo, number, after });
+      const data: ThreadsData = await this.graphql(THREADS_QUERY, { owner, repo, number, after });
       const threads = data.repository?.pullRequest?.reviewThreads;
       if (!threads) break;
       for (const t of threads.nodes) {
@@ -326,7 +375,10 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
         `GitHub GraphQL error: ${res.errors.map((e) => e.message).join('; ')}`,
       );
     }
-    return res.data as T;
+    if (res.data === undefined || res.data === null) {
+      throw new PrApiError(200, 'GitHub GraphQL: la respuesta no trae data ni errors');
+    }
+    return res.data;
   }
 
   async submitOutcome(input: SubmitOutcomeInput, _ctx: TenantCtx): Promise<void> {

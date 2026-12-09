@@ -28,6 +28,25 @@ const input = {
 const reviewPosts = () =>
   f.mock.calls.filter((c) => String(c[0]).endsWith('/pulls/7/reviews') && c[1]?.method === 'POST');
 
+const thread = (id: string, body: string, isResolved = false) => ({
+  id,
+  isResolved,
+  comments: { nodes: [{ body }] },
+});
+const threadsPage = (nodes: unknown[], next: string | null = null) =>
+  json({
+    data: {
+      repository: {
+        pullRequest: {
+          reviewThreads: {
+            pageInfo: { hasNextPage: next !== null, endCursor: next },
+            nodes,
+          },
+        },
+      },
+    },
+  });
+
 describe('GitHub publishReview', () => {
   it('un solo review con el resumen y los comentarios en línea, cada uno con su marcador', async () => {
     f.mockResolvedValueOnce(json([]))
@@ -64,6 +83,7 @@ describe('GitHub publishReview', () => {
   it('no repite el comentario de un hallazgo que ya tiene hilo', async () => {
     f.mockResolvedValueOnce(json([]))
       .mockResolvedValueOnce(json([{ body: '<!-- sdlc-finding:s1%3Aa -->\nbug A' }]))
+      .mockResolvedValueOnce(threadsPage([thread('T1', '<!-- sdlc-finding:s1%3Aa -->\nbug A')]))
       .mockResolvedValueOnce(json({}));
     const r = await gh.publishReview(input, ctx);
     expect(r.published_inline).toBe(1);
@@ -102,6 +122,79 @@ describe('GitHub publishReview', () => {
     expect(retry.body).toContain('bug B');
   });
 
+  it('el 422 real de GitHub (sin comments[i]) mueve todo al resumen', async () => {
+    f.mockResolvedValueOnce(json([]))
+      .mockResolvedValueOnce(json([]))
+      .mockResolvedValueOnce(
+        json(
+          {
+            message: 'Unprocessable Entity',
+            errors: ['Pull request review thread line must be part of the diff'],
+          },
+          422,
+        ),
+      )
+      .mockResolvedValueOnce(json({}));
+    const r = await gh.publishReview(input, ctx);
+    expect(r.published_inline).toBe(0);
+    const retry = JSON.parse(reviewPosts()[1]![1].body);
+    expect(retry.comments).toEqual([]);
+    expect(retry.body).toContain('bug A');
+  });
+
+  it('si el reintento da 422 otra vez, publica todo en el resumen sin comentarios en línea', async () => {
+    f.mockResolvedValueOnce(json([]))
+      .mockResolvedValueOnce(json([]))
+      .mockResolvedValueOnce(json({ message: 'x', errors: ['comments[1].line'] }, 422))
+      .mockResolvedValueOnce(json({ message: 'x', errors: ['comments[0].line'] }, 422))
+      .mockResolvedValueOnce(json({}));
+    const r = await gh.publishReview(input, ctx);
+    expect(r.published_inline).toBe(0);
+    const posts = reviewPosts();
+    expect(posts).toHaveLength(3);
+    const last = JSON.parse(posts[2]![1].body);
+    expect(last.comments).toEqual([]);
+    expect(last.body).toContain('bug A');
+    expect(last.body).toContain('bug B');
+  });
+
+  it('un hallazgo cuyo hilo está resuelto y reaparece se publica de nuevo en línea', async () => {
+    f.mockResolvedValueOnce(json([]))
+      .mockResolvedValueOnce(json([{ body: '<!-- sdlc-finding:s1%3Aa -->\nbug A' }]))
+      .mockResolvedValueOnce(
+        threadsPage([thread('T1', '<!-- sdlc-finding:s1%3Aa -->\nbug A', true)]),
+      )
+      .mockResolvedValueOnce(json({}));
+    const r = await gh.publishReview(input, ctx);
+    expect(r.published_inline).toBe(2);
+  });
+
+  it('si no puede leer los hilos asume abierto y no duplica', async () => {
+    f.mockResolvedValueOnce(json([]))
+      .mockResolvedValueOnce(json([{ body: '<!-- sdlc-finding:s1%3Aa -->\nbug A' }]))
+      .mockResolvedValueOnce(json({ errors: [{ message: 'boom' }] }))
+      .mockResolvedValueOnce(json({}));
+    const r = await gh.publishReview(input, ctx);
+    expect(r.published_inline).toBe(1);
+  });
+
+  it('pagina reviews y comentarios (más de 100)', async () => {
+    const page = (n: number) => Array.from({ length: n }, () => ({ body: 'otro' }));
+    f.mockResolvedValueOnce(json(page(100)))
+      .mockResolvedValueOnce(json([{ body: '<!-- sdlc-review:s1%3A1 -->' }]));
+    const r = await gh.publishReview(input, ctx);
+    expect(r.published_inline).toBe(0);
+    expect(String(f.mock.calls[1]![0])).toContain('page=2');
+    f.mockReset();
+    f.mockResolvedValueOnce(json([]))
+      .mockResolvedValueOnce(json(page(100)))
+      .mockResolvedValueOnce(json([{ body: '<!-- sdlc-finding:s1%3Aa -->' }]))
+      .mockResolvedValueOnce(threadsPage([thread('T1', '<!-- sdlc-finding:s1%3Aa -->')]))
+      .mockResolvedValueOnce(json({}));
+    const r2 = await gh.publishReview(input, ctx);
+    expect(r2.published_inline).toBe(1);
+  });
+
   it('otros errores se propagan', async () => {
     f.mockResolvedValueOnce(json([]))
       .mockResolvedValueOnce(json([]))
@@ -111,12 +204,6 @@ describe('GitHub publishReview', () => {
 });
 
 describe('GitHub resolveFindingThreads', () => {
-  const thread = (id: string, body: string, isResolved = false) => ({
-    id,
-    isResolved,
-    comments: { nodes: [{ body }] },
-  });
-
   it('resuelve sólo los hilos de las claves pedidas', async () => {
     f.mockResolvedValueOnce(
       json({
@@ -145,6 +232,20 @@ describe('GitHub resolveFindingThreads', () => {
   it('sin claves no llama a GitHub', async () => {
     expect((await gh.resolveFindingThreads(ref, [], ctx)).resolved).toBe(0);
     expect(f).not.toHaveBeenCalled();
+  });
+
+  it('pagina los hilos (más de 100)', async () => {
+    f.mockResolvedValueOnce(threadsPage([thread('T0', 'otro')], 'C1'))
+      .mockResolvedValueOnce(threadsPage([thread('T9', '<!-- sdlc-finding:s1%3Aa -->')]))
+      .mockResolvedValueOnce(json({ data: { resolveReviewThread: { thread: { id: 'T9' } } } }));
+    const r = await gh.resolveFindingThreads(ref, ['s1:a'], ctx);
+    expect(r.resolved).toBe(1);
+    expect(JSON.parse(f.mock.calls[1]![1].body).variables.after).toBe('C1');
+  });
+
+  it('una respuesta GraphQL sin data ni errors falla', async () => {
+    f.mockResolvedValueOnce(json({}));
+    await expect(gh.resolveFindingThreads(ref, ['s1:a'], ctx)).rejects.toThrow(/data/);
   });
 
   it('errores de GraphQL se propagan', async () => {
