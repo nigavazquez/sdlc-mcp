@@ -29,24 +29,34 @@ type Out = { ok: boolean; error?: string; data?: any };
 
 const GH_TOKEN = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
 
-function fakeAdapter(opts: { changed?: Map<string, CommentableLines>; publishFailures?: number } = {}) {
+function fakeAdapter(
+  opts: { changed?: Map<string, CommentableLines>; publishFailures?: number } = {},
+) {
   const published: PublishReviewInput[] = [];
   const resolved: string[][] = [];
   let failures = opts.publishFailures ?? 0;
-  const state = { resolveFails: false };
+  const state = { resolveFails: false, merged: false };
+  const annotated: Array<{ labels: string[]; body: string }> = [];
   const adapter = {
     kind: 'github',
-    parsePrUrl: (url: string) => ({ url, pr_id: '7', _parsed: { owner: 'acme', repo: 'web', number: '7' } }),
+    parsePrUrl: (url: string) => ({
+      url,
+      pr_id: '7',
+      _parsed: { owner: 'acme', repo: 'web', number: '7' },
+    }),
     requestReview: async () => {},
     submitOutcome: async () => {
       throw new Error('v2 no usa submitOutcome');
     },
-    annotate: async () => {},
+    annotate: async (_ref: unknown, a: { labels: string[]; body: string }) => {
+      annotated.push(a);
+    },
     getPullRequest: async (ref: { pr_id: string; url: string }) => ({
       pr_id: ref.pr_id,
       url: ref.url,
       title: 'PR',
-      status: 'open',
+      status: state.merged ? 'closed' : 'open',
+      ...(state.merged ? { merged: true, merge_commit_sha: 'merge123' } : {}),
       created_by: 'alice',
       head_sha: 'abc123',
     }),
@@ -66,11 +76,24 @@ function fakeAdapter(opts: { changed?: Map<string, CommentableLines>; publishFai
       return { resolved: keys.length };
     },
   } as unknown as PullRequestAdapter;
-  return { adapter, published, resolved, state };
+  return { adapter, published, resolved, state, annotated };
 }
 
-async function setup(opts: { process?: unknown; adapter?: ReturnType<typeof fakeAdapter> } = {}) {
+async function setup(
+  opts: { process?: unknown; adapter?: ReturnType<typeof fakeAdapter>; assignee?: string } = {},
+) {
   const fake = opts.adapter ?? fakeAdapter();
+  const taskSystem = new InMemoryTaskSystemAdapter();
+  const item = await taskSystem.createStory(
+    {
+      project_key: 'demo',
+      epic_id: 'E-1',
+      title: 'S',
+      description: 'x',
+      acceptance_criteria: ['a'],
+    },
+    reviewer(),
+  );
   const store = new InMemoryFlowStore();
   const configs = new InMemoryIntegrationConfigStore();
   configs.seed('t1', '', {
@@ -88,24 +111,31 @@ async function setup(opts: { process?: unknown; adapter?: ReturnType<typeof fake
   });
   const story = await store.createStory({
     flow_id: flow.flow_id,
-    external_id: 'S-1',
+    external_id: item.external_id,
     external_url: 'https://x',
     title: 'S',
     acceptance_criteria: ['a'],
     target_repo: 'https://github.com/acme/web',
   });
-  await store.updateStory(story.story_id, { status: 'qa_passed', pr_url: PR_URL });
+  await store.updateStory(story.story_id, {
+    status: 'qa_passed',
+    pr_url: PR_URL,
+    ...(opts.assignee ? { assignee: opts.assignee } : {}),
+  });
   const request = makeRequestCodeReviewTool(store, provider, {}, configs);
   const candidates = makeSubmitReviewCandidatesTool(store, configs);
   const outcome = makeSubmitReviewOutcomeTool(store, provider, {
     taskSystemProvider: new ConfigBackedTaskSystemProvider({
       configStore: new InMemoryIntegrationConfigStore(),
-      inMemory: new InMemoryTaskSystemAdapter(),
+      inMemory: taskSystem,
     }),
     integrations: configs,
   });
   const requestReview = async () => {
-    const r = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    const r = (await request.handler(
+      { story_id: story.story_id, reviewer_ids: ['bob'] },
+      qa(),
+    )) as Out;
     expect(r.ok).toBe(true);
     await store.updateStory(story.story_id, { status: 'qa_passed' });
   };
@@ -128,11 +158,14 @@ async function setup(opts: { process?: unknown; adapter?: ReturnType<typeof fake
       reviewer(),
     ) as Promise<Out>;
   const events = async () => (await store.listEvents(flow.flow_id)).map((e) => e.type);
-  return { store, flow, story, submit, requestReview, sendCandidates, events, fake };
+  return { store, flow, story, submit, requestReview, sendCandidates, events, fake, taskSystem };
 }
 
 const ENABLED = { review: { enabled: true, level: 'standard' } };
-const axis = (verdict: 'ok' | 'advisory' | 'blocking', findings: unknown[] = []) => ({ verdict, findings });
+const axis = (verdict: 'ok' | 'advisory' | 'blocking', findings: unknown[] = []) => ({
+  verdict,
+  findings,
+});
 const f = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
   file: 'src/a.ts',
@@ -173,7 +206,9 @@ describe('submit_review_outcome v2 (#393)', () => {
     expect(pub.body).toContain('nit-nombre');
     expect(pub.body).toContain('fuera-del-diff');
     expect((await store.getStory(story.story_id))!.status).toBe('merged');
-    const ev = (await store.listEvents(flow.flow_id)).find((e) => e.type === 'review.outcome.submitted')!;
+    const ev = (await store.listEvents(flow.flow_id)).find(
+      (e) => e.type === 'review.outcome.submitted',
+    )!;
     const p = ev.payload as any;
     expect(p.round).toBe(1);
     expect(p.level).toBe('standard');
@@ -208,7 +243,10 @@ describe('submit_review_outcome v2 (#393)', () => {
     expect((await store.getStory(story.story_id))!.status).toBe('qa_passed');
 
     // Con el id en resolved_ids pasa, y se resuelve su hilo.
-    const ok = await submit({ outcome: 'approved', review: v2({ resolved_ids: ['retry-sin-limite'] }) });
+    const ok = await submit({
+      outcome: 'approved',
+      review: v2({ resolved_ids: ['retry-sin-limite'] }),
+    });
     expect(ok.ok).toBe(true);
     expect(fake.resolved).toEqual([[`${story.story_id}:retry-sin-limite`]]);
   });
@@ -234,7 +272,10 @@ describe('submit_review_outcome v2 (#393)', () => {
     const out = await submit({
       outcome: 'changes_requested',
       comment: 'x',
-      review: v2({ correctness: axis('blocking', [f('abierto-aun')]), resolved_ids: ['abierto-aun'] }),
+      review: v2({
+        correctness: axis('blocking', [f('abierto-aun')]),
+        resolved_ids: ['abierto-aun'],
+      }),
     });
     expect(out.ok).toBe(false);
     expect(out.error).toMatch(/a la vez/);
@@ -265,7 +306,9 @@ describe('submit_review_outcome v2 (#393)', () => {
       outcome: 'changes_requested',
       comment: `mirar ${GH_TOKEN}`,
       review: v2({
-        correctness: axis('blocking', [f('secreto-en-codigo', { why: `el token ${GH_TOKEN} está hardcodeado\n${key}` })]),
+        correctness: axis('blocking', [
+          f('secreto-en-codigo', { why: `el token ${GH_TOKEN} está hardcodeado\n${key}` }),
+        ]),
       }),
     });
     expect(out.ok).toBe(true);
@@ -278,6 +321,46 @@ describe('submit_review_outcome v2 (#393)', () => {
     expect(JSON.stringify(saved)).not.toContain(GH_TOKEN);
     expect(JSON.stringify(saved)).not.toContain('PRIVATE KEY');
     expect(saved.stats.redactions).toBeGreaterThanOrEqual(3);
+  });
+
+  it('AC3 con firma propia: ni el issue ni el PR anotado llevan el secreto', async () => {
+    const { submit, story, taskSystem, fake } = await setup({ process: ENABLED, assignee: 'rob' });
+    const out = await submit({
+      outcome: 'changes_requested',
+      comment: `ojo ${GH_TOKEN}`,
+      review: v2({
+        correctness: axis('blocking', [
+          f('secreto-en-codigo', { why: `token ${GH_TOKEN} hardcodeado` }),
+        ]),
+      }),
+    });
+    expect(out.ok, out.error).toBe(true);
+    expect(fake.annotated.length).toBeGreaterThan(0);
+    expect(JSON.stringify(fake.annotated)).not.toContain(GH_TOKEN);
+    expect(JSON.stringify(fake.annotated)).toContain('[redactado]');
+    expect(JSON.stringify(fake.published)).not.toContain(GH_TOKEN);
+    expect(JSON.stringify(taskSystem.annotationsOf(story.external_id))).not.toContain(GH_TOKEN);
+    expect(JSON.stringify(taskSystem.annotationsOf(story.external_id))).toContain('[redactado]');
+  });
+
+  it('post-merge v2: el resumen va con annotate, redactado y sin comentarios en línea', async () => {
+    const { submit, fake, store, story } = await setup({ process: ENABLED });
+    fake.state.merged = true;
+    const out = await submit({
+      outcome: 'approved',
+      comment: `mirar ${GH_TOKEN}`,
+      review: v2({
+        correctness: axis('advisory', [f('bug-menor', { why: `el token ${GH_TOKEN} sobra` })]),
+      }),
+    });
+    expect(out.ok, out.error).toBe(true);
+    expect(fake.published).toHaveLength(0);
+    const body = fake.annotated.map((a) => a.body).join('\n');
+    expect(body).toContain('Review aprobado después del merge');
+    expect(body).toContain('bug-menor');
+    expect(body).toContain('[redactado]');
+    expect(body).not.toContain(GH_TOKEN);
+    expect((await store.getStory(story.story_id))!.status).toBe('merged');
   });
 
   it('AC4: una falla del provider deja la historia como estaba, registra review.publish_failed y el reintento publica', async () => {
@@ -307,7 +390,10 @@ describe('submit_review_outcome v2 (#393)', () => {
     await store.updateStory(story.story_id, { status: 'qa_passed' });
     await requestReview();
     fake.state.resolveFails = true;
-    const out = await submit({ outcome: 'approved', review: v2({ resolved_ids: ['arreglado-ya'] }) });
+    const out = await submit({
+      outcome: 'approved',
+      review: v2({ resolved_ids: ['arreglado-ya'] }),
+    });
     expect(out.ok).toBe(true);
     expect(out.data.warnings.join(' ')).toMatch(/resolver los hilos/);
     expect(await events()).toContain('review.resolve_failed');

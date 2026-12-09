@@ -46,16 +46,16 @@ describe('review v2 — criterio 1: tres ejes', () => {
 });
 
 describe('review v2 — criterio 2: blocking exige important', () => {
-  it.each([['nit', NIT], ['pre_existing', { ...NIT, severity: 'pre_existing' as const }]])(
-    'blocking con sólo %s se rechaza pidiendo un important',
-    (_n, hallazgo) => {
-      const res = validateReviewEnvelope(
-        con({ correctness: { verdict: 'blocking', findings: [hallazgo] } }),
-      );
-      expect(res.ok).toBe(false);
-      expect(mensajes(res).some((m) => m.includes('important'))).toBe(true);
-    },
-  );
+  it.each([
+    ['nit', NIT],
+    ['pre_existing', { ...NIT, severity: 'pre_existing' as const }],
+  ])('blocking con sólo %s se rechaza pidiendo un important', (_n, hallazgo) => {
+    const res = validateReviewEnvelope(
+      con({ correctness: { verdict: 'blocking', findings: [hallazgo] } }),
+    );
+    expect(res.ok).toBe(false);
+    expect(mensajes(res).some((m) => m.includes('important'))).toBe(true);
+  });
 
   it('blocking con un important es válido', () => {
     const res = validateReviewEnvelope(
@@ -112,6 +112,19 @@ describe('review v2 — rondas', () => {
         previous: previo(),
       }).ok,
     ).toBe(true);
+  });
+
+  it('regla 6 no aplica con un envelope anterior v1; resolved_ids no vacío se rechaza', () => {
+    const v1: Persisted = {
+      schema: REVIEW_ENVELOPE_SCHEMA,
+      standards: { verdict: 'ok', findings: [] },
+      spec: { verdict: 'ok', findings: [] },
+      submitted_at: '2026-12-01T00:00:00Z',
+    } as Persisted;
+    expect(validateReviewEnvelope(OK, { round: 2, previous: v1 }).ok).toBe(true);
+    expect(
+      validateReviewEnvelope(con({ resolved_ids: ['algo'] }), { round: 2, previous: v1 }).ok,
+    ).toBe(false);
   });
 
   it('resolved_ids sólo nombra ids abiertos', () => {

@@ -708,7 +708,24 @@ export function makeSubmitReviewOutcomeTool(
       // primero porque es lo más probable que falle (providers sin `annotate`), y
       // así el PR no queda anotado a medias. Reintentar es seguro: `annotate` es
       // idempotente por el marcador del comentario.
-      let outcomeComment = input.comment;
+      // La redacción va antes de armar cualquier cosa que se publique: la marca de la firma propia
+      // (issue y PR), el review y el comentario del post-merge salen del envelope ya redactado.
+      let v2Env: ReviewEnvelopeInputV2 | undefined;
+      let redactions = 0;
+      const commentSafe = input.comment !== undefined ? redactSecrets(input.comment) : undefined;
+      if (isV2) {
+        const red = redactDeep(input.review as ReviewEnvelopeInputV2);
+        v2Env = red.value;
+        redactions = red.count + (commentSafe?.count ?? 0);
+        if (redactions > 0) {
+          signoff.logger?.warn?.({
+            evt: 'review.redacted',
+            story_id: story.story_id,
+            count: redactions,
+          });
+        }
+      }
+      let outcomeComment = commentSafe?.text;
       if (selfSigned) {
         const annotation = selfSignoffAnnotation({
           kind: 'review',
@@ -721,7 +738,7 @@ export function makeSubmitReviewOutcomeTool(
           },
           flow_id: flow.flow_id,
           signed_at: new Date().toISOString(),
-          results: reviewAxesResults(input.review),
+          results: reviewAxesResults(v2Env ?? input.review),
         });
 
         const annotateFailed = (target: 'issue' | 'pr', err: unknown) => {
@@ -788,22 +805,9 @@ export function makeSubmitReviewOutcomeTool(
       const runtimeWarnings: string[] = [...reviewWarnings];
       const reviewedSha =
         recordedHeadSha(eventsForReview, story.story_id, story.pr_url) ?? prDetails.head_sha;
-      let v2Env: ReviewEnvelopeInputV2 | undefined;
-      let redactions = 0;
       let publication: ReturnType<typeof buildV2Publication> | undefined;
       let publishedInline = 0;
-      const commentSafe = input.comment !== undefined ? redactSecrets(input.comment) : undefined;
-      if (isV2) {
-        const red = redactDeep(input.review as ReviewEnvelopeInputV2);
-        v2Env = red.value;
-        redactions = red.count + (commentSafe?.count ?? 0);
-        if (redactions > 0) {
-          signoff.logger?.warn?.({
-            evt: 'review.redacted',
-            story_id: story.story_id,
-            count: redactions,
-          });
-        }
+      if (isV2 && v2Env) {
         let changed: Awaited<ReturnType<typeof prAdapter.getChangedLines>> | undefined;
         if (reviewConfig.inline && !postMerge) {
           try {
@@ -815,9 +819,7 @@ export function makeSubmitReviewOutcomeTool(
             );
           }
         }
-        const extra = [selfSigned ? outcomeComment : commentSafe?.text]
-          .filter((x): x is string => !!x)
-          .join('\n\n');
+        const extra = outcomeComment ?? '';
         publication = buildV2Publication({
           storyId: story.story_id,
           round,
@@ -842,7 +844,13 @@ export function makeSubmitReviewOutcomeTool(
             `${annotationMarker(`post-merge-review:${story.story_id}`)}\n` +
             `**Review aprobado después del merge** por ${ctx.userId} (story ${story.story_id}). ` +
             `Merge: \`${prDetails.merge_commit_sha}\`.` +
-            (input.comment ? `\n\n${input.comment}` : ''),
+            // v2: el resumen con los hallazgos (sin comentarios en línea: el PR ya está mergeado y no hay
+            // review que publicar; el RFC no define hilos post-merge). Ya lleva el comentario del autor.
+            (publication
+              ? `\n\n${publication.body}`
+              : commentSafe?.text
+                ? `\n\n${commentSafe.text}`
+                : ''),
         };
         try {
           await prAdapter.annotate(prRef, annotation, ctx);
@@ -871,6 +879,13 @@ export function makeSubmitReviewOutcomeTool(
           publishedInline = published.published_inline;
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
+          signoff.logger?.warn?.({
+            evt: 'review.publish_failed',
+            story_id: story.story_id,
+            round,
+            provider: prAdapter.kind,
+            error: reason.slice(0, 300),
+          });
           await store.appendEvent({
             flow_id: flow.flow_id,
             type: 'review.publish_failed',
@@ -896,6 +911,14 @@ export function makeSubmitReviewOutcomeTool(
           try {
             await prAdapter.resolveFindingThreads(prRef, keys, ctx);
           } catch (err) {
+            signoff.logger?.warn?.({
+              evt: 'review.resolve_failed',
+              story_id: story.story_id,
+              round,
+              provider: prAdapter.kind,
+              count: keys.length,
+              error: (err instanceof Error ? err.message : String(err)).slice(0, 300),
+            });
             await store.appendEvent({
               flow_id: flow.flow_id,
               type: 'review.resolve_failed',
