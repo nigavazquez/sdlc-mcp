@@ -1,5 +1,6 @@
 import type {
   Annotation,
+  ChangedFile,
   PrDetails,
   PullRequestAdapter,
   PullRequestRef,
@@ -89,6 +90,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       sourceRefName?: string;
       lastMergeCommit?: { commitId?: string };
       lastMergeSourceCommit?: { commitId?: string };
+      lastMergeTargetCommit?: { commitId?: string };
     };
     const branch = (r?: string) => (r ? r.replace(/^refs\/heads\//, '') : undefined);
     const base_ref = branch(data.targetRefName);
@@ -101,6 +103,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       created_by: data.createdBy.uniqueName,
       ...(base_ref ? { base_ref } : {}),
       ...(head_ref ? { head_ref } : {}),
+      ...(data.lastMergeTargetCommit?.commitId ? { base_sha: data.lastMergeTargetCommit.commitId } : {}),
       ...(data.lastMergeSourceCommit?.commitId ? { head_sha: data.lastMergeSourceCommit.commitId } : {}),
       // 'completed' es el PR mergeado; 'abandoned' no.
       merged: data.status === 'completed',
@@ -108,6 +111,69 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
         ? { merge_commit_sha: data.lastMergeCommit.commitId }
         : {}),
     };
+  }
+
+  async getFileAtRef(
+    ref: PullRequestRef,
+    path: string,
+    sha: string,
+    _ctx: TenantCtx,
+  ): Promise<string | null> {
+    const { org, project, repo } = ref._parsed;
+    const url =
+      `https://dev.azure.com/${encodeURIComponent(org!)}/${encodeURIComponent(project!)}` +
+      `/_apis/git/repositories/${encodeURIComponent(repo!)}/items` +
+      `?path=${encodeURIComponent('/' + path.replace(/^\//, ''))}` +
+      `&versionDescriptor.version=${encodeURIComponent(sha)}&versionDescriptor.versionType=commit` +
+      `&includeContent=true&$format=text&${API_VERSION}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: this.authHeader, Accept: 'text/plain' },
+    });
+    if (res.status === 404) return null;
+    if (res.status === 429) throw new PrRateLimitError('ADO rate limit reached; retry later');
+    if (res.status === 401 || res.status === 403) throw new PrAuthError(`ADO auth failed (${res.status})`);
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new PrApiError(res.status, `ADO API error ${res.status}: ${text}`);
+    }
+    return res.text();
+  }
+
+  /**
+   * ADO acepta un thread con `threadContext` sobre cualquier línea del archivo nuevo, así
+   * que no hay rango por hunk: `lines: 'any'`. Los borrados no se pueden comentar en línea.
+   * Según la doc de la API; no se probó contra un repo real de ADO (no hay instancia disponible).
+   */
+  async getChangedLines(ref: PullRequestRef, _ctx: TenantCtx): Promise<ChangedFile[]> {
+    const iterations = (await this.request(`${this.baseUrl(ref)}/iterations?${API_VERSION}`, {
+      method: 'GET',
+    })) as { value?: Array<{ id: number }> };
+    const last = (iterations.value ?? []).reduce<number>((m, i) => Math.max(m, i.id), 0);
+    if (!last) return [];
+    const out: ChangedFile[] = [];
+    for (let skip = 0; ; ) {
+      const data = (await this.request(
+        `${this.baseUrl(ref)}/iterations/${last}/changes?$compareTo=0&$top=2000&$skip=${skip}&${API_VERSION}`,
+        { method: 'GET' },
+      )) as {
+        changeEntries?: Array<{ changeType?: string | number; item?: { path?: string; isFolder?: boolean } }>;
+        nextSkip?: number;
+      };
+      for (const c of data.changeEntries ?? []) {
+        const path = c.item?.path;
+        if (!path || c.item?.isFolder) continue;
+        const deleted = String(c.changeType ?? '').toLowerCase().includes('delete');
+        out.push({
+          path: path.replace(/^\//, ''),
+          commentable: !deleted,
+          lines: deleted ? [] : 'any',
+        });
+      }
+      if (!data.nextSkip) break;
+      skip = data.nextSkip;
+    }
+    return out;
   }
 
   async requestReview(input: RequestReviewInput, _ctx: TenantCtx): Promise<void> {

@@ -1,6 +1,7 @@
 import type { Flow } from '@sdlc/core';
 import type {
   Annotation,
+  ChangedFile,
   PrDetails,
   PullRequestAdapter,
   PullRequestRef,
@@ -116,6 +117,14 @@ export class NoOpPullRequestAdapter implements PullRequestAdapter {
   /** Para tests: lo que quedó anotado sobre el PR. */
   annotationsOf(prUrl: string): RecordedAnnotations {
     return this.annotations.get(prUrl);
+  }
+
+  async getFileAtRef(ref: PullRequestRef, _path: string, _sha: string, _ctx: TenantCtx): Promise<string | null> {
+    throw new Error(`No pr_provider configured; cannot read files for ${ref.url}.`);
+  }
+
+  async getChangedLines(ref: PullRequestRef, _ctx: TenantCtx): Promise<ChangedFile[]> {
+    throw new Error(`No pr_provider configured; cannot read changed lines for ${ref.url}.`);
   }
 
   async getPullRequest(ref: PullRequestRef, _ctx: TenantCtx): Promise<PrDetails> {

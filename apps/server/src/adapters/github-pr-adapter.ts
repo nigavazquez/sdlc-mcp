@@ -1,5 +1,6 @@
 import type {
   Annotation,
+  ChangedFile,
   PrDetails,
   PullRequestAdapter,
   PullRequestRef,
@@ -76,7 +77,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       title: string;
       state: string;
       user: { login: string };
-      base?: { ref?: string };
+      base?: { ref?: string; sha?: string };
       head?: { ref?: string; sha?: string };
       merged?: boolean;
       merge_commit_sha?: string | null;
@@ -89,10 +90,60 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       created_by: data.user.login,
       ...(data.base?.ref ? { base_ref: data.base.ref } : {}),
       ...(data.head?.ref ? { head_ref: data.head.ref } : {}),
+      ...(data.base?.sha ? { base_sha: data.base.sha } : {}),
       ...(data.head?.sha ? { head_sha: data.head.sha } : {}),
       ...(typeof data.merged === 'boolean' ? { merged: data.merged } : {}),
       ...(data.merge_commit_sha ? { merge_commit_sha: data.merge_commit_sha } : {}),
     };
+  }
+
+  async getFileAtRef(
+    ref: PullRequestRef,
+    path: string,
+    sha: string,
+    _ctx: TenantCtx,
+  ): Promise<string | null> {
+    const { owner, repo } = ref._parsed;
+    const encPath = path.split('/').map(encodeURIComponent).join('/');
+    const res = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/contents/${encPath}?ref=${encodeURIComponent(sha)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.opts.token}`,
+          Accept: 'application/vnd.github.raw+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      },
+    );
+    if (res.status === 404) return null;
+    if (res.status === 429) throw new PrRateLimitError('GitHub rate limit reached; retry later');
+    if (res.status === 401 || res.status === 403)
+      throw new PrAuthError(`GitHub auth failed (HTTP ${res.status})`);
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new PrApiError(res.status, `GitHub API error ${res.status}: ${body}`);
+    }
+    return res.text();
+  }
+
+  async getChangedLines(ref: PullRequestRef, _ctx: TenantCtx): Promise<ChangedFile[]> {
+    const out: ChangedFile[] = [];
+    for (let page = 1; ; page++) {
+      const files = (await this.request(`${this.base(ref)}/files?per_page=100&page=${page}`, {
+        method: 'GET',
+      })) as Array<{ filename: string; status?: string; patch?: string }>;
+      for (const f of files) {
+        // Sin patch: binario, o diff demasiado grande para la API. GitHub no deja comentar ahí.
+        if (f.status === 'removed' || typeof f.patch !== 'string' || f.patch === '') {
+          out.push({ path: f.filename, commentable: false, lines: [] });
+          continue;
+        }
+        out.push({ path: f.filename, commentable: true, lines: rightSideLines(f.patch) });
+      }
+      if (files.length < 100) break;
+    }
+    return out;
   }
 
   async requestReview(input: RequestReviewInput, _ctx: TenantCtx): Promise<void> {
@@ -142,4 +193,22 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       body: JSON.stringify({ event, ...(input.comment !== undefined ? { body: input.comment } : { body: '' }) }),
     });
   }
+}
+
+/** Líneas del lado derecho (contexto y agregadas) de los hunks de un patch unificado. */
+export function rightSideLines(patch: string): number[] {
+  const lines: number[] = [];
+  let next = 0;
+  let inHunk = false;
+  for (const l of patch.split('\n')) {
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+    if (h) {
+      next = parseInt(h[1]!, 10);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || l.startsWith('\\') || l.startsWith('-')) continue;
+    lines.push(next++);
+  }
+  return lines;
 }

@@ -45,10 +45,24 @@ export interface PrDetails {
   head_ref?: string;
   /** Sha del último commit de la rama origen del PR (el código que se revisó), si el provider lo informa. */
   head_sha?: string;
+  /** Sha del commit base del PR (la rama destino en el punto del PR), si el provider lo informa. */
+  base_sha?: string;
   /** El PR se mergeó (no sólo se cerró). Ausente si el provider no lo informa. */
   merged?: boolean;
   /** Sha del commit del merge, si el provider lo informa. */
   merge_commit_sha?: string;
+}
+
+/** Archivo del PR y dónde se puede comentar en línea (lado derecho, o sea el código nuevo). */
+export interface ChangedFile {
+  path: string;
+  /** El provider acepta un comentario en línea sobre este archivo (falso: binario, borrado, sin diff). */
+  commentable: boolean;
+  /**
+   * Líneas del lado derecho que acepta el provider. `null` si no se conoce el
+   * rango exacto: el provider acepta cualquier línea del archivo nuevo.
+   */
+  lines: number[] | 'any';
 }
 
 export interface PullRequestAdapter {
@@ -61,6 +75,13 @@ export interface PullRequestAdapter {
    * marcador del body. Tira un error explícito si el provider no sabe anotar.
    */
   annotate(ref: PullRequestRef, annotation: Annotation, ctx: TenantCtx): Promise<void>;
+  /**
+   * Contenido del archivo `path` en el commit `sha`, o `null` si no existe ahí.
+   * Otros errores (auth, rate limit, 5xx) se propagan.
+   */
+  getFileAtRef(ref: PullRequestRef, path: string, sha: string, ctx: TenantCtx): Promise<string | null>;
+  /** Archivos cambiados del PR y las líneas donde el provider acepta comentarios en línea. */
+  getChangedLines(ref: PullRequestRef, ctx: TenantCtx): Promise<ChangedFile[]>;
   /** Parse a pr_url into a PullRequestRef. Throws if URL format is unrecognised. */
   parsePrUrl(url: string): PullRequestRef;
 }
