@@ -26,8 +26,10 @@ con que se pidió.
 - **Azure DevOps Repos:** un hilo por hallazgo en línea y un hilo de resumen; los resueltos
   pasan a `fixed`.
 - `nit` y `pre_existing` van sólo al resumen. Si el provider rechaza los comentarios en línea
-  (422 o similar), el server reintenta con todo en el resumen; si igual falla, firma igual y
-  registra `review.publish_failed`.
+  (422 o similar), el server reintenta con todo en el resumen; si igual falla, **no firma**:
+  registra `review.publish_failed`, devuelve un error y la historia queda como estaba. Se
+  reintenta `submit_review_outcome` con el mismo envelope, sin duplicar comentarios. La falla
+  al resolver hilos de rondas anteriores (`review.resolve_failed`) sí deja firmar.
 
 ## Leer lo descartado
 
@@ -128,8 +130,54 @@ Cada fila es una pista, no un hecho: hacé `git blame` de las líneas que cambia
 compará con el diff del `pr_url`. Si el bug estaba en el diff, cuenta como escapado; si no,
 queda fuera. Un fix sin fila no tiene historia mergeada de su componente en la ventana.
 
+**`changes_requested` sin commits posteriores.** Un `changes_requested` es "sin respuesta" si
+la historia no volvió a `in_review` después (el desarrollador reporta `in_review` con
+`report_progress` al subir los commits que arreglan lo pedido):
+
+```sql
+SELECT o.flow_id, o.payload->>'story_id' AS historia, o.ts::date AS pedido
+FROM flow_events o
+WHERE o.type = 'review.outcome.submitted'
+  AND o.payload->>'outcome' = 'changes_requested'
+  AND o.ts > now() - interval '30 days'
+  AND NOT EXISTS (
+    SELECT 1 FROM flow_events p
+    WHERE p.flow_id = o.flow_id
+      AND p.type = 'progress.reported'
+      AND p.payload->>'story_id' = o.payload->>'story_id'
+      AND p.payload->>'status' = 'in_review'
+      AND p.ts > o.ts)
+ORDER BY o.ts DESC;
+```
+
+**Vuelta tras `changes_requested`.** Por cada `changes_requested`, cuánto tardó la historia en
+volver a `in_review` y cómo terminó el review siguiente:
+
+```sql
+SELECT o.payload->>'story_id' AS historia, o.ts::date AS pedido,
+       round((extract(epoch FROM (r.ts - o.ts)) / 3600)::numeric, 1) AS horas_hasta_in_review,
+       (SELECT n.payload->>'outcome'
+          FROM flow_events n
+         WHERE n.flow_id = o.flow_id AND n.type = 'review.outcome.submitted'
+           AND n.payload->>'story_id' = o.payload->>'story_id' AND n.ts > r.ts
+         ORDER BY n.ts LIMIT 1) AS review_siguiente
+FROM flow_events o
+JOIN LATERAL (
+  SELECT p.ts FROM flow_events p
+  WHERE p.flow_id = o.flow_id AND p.type = 'progress.reported'
+    AND p.payload->>'story_id' = o.payload->>'story_id'
+    AND p.payload->>'status' = 'in_review' AND p.ts > o.ts
+  ORDER BY p.ts LIMIT 1
+) r ON true
+WHERE o.type = 'review.outcome.submitted'
+  AND o.payload->>'outcome' = 'changes_requested'
+  AND o.ts > now() - interval '30 days'
+ORDER BY o.ts DESC;
+```
+
 **Otras de salud.** `review.redacted` aparece en los logs del server (no es evento): hay que
-mirar si fue un secreto real. `sdlc server doctor` resume los números del último día.
+mirar si fue un secreto real. Que `sdlc server doctor` resuma estos números del último día
+está pendiente (#414).
 
 ## Rollback
 

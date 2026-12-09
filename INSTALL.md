@@ -616,6 +616,7 @@ Desde ahí, el agente no edita código ni commitea sin una historia reclamada co
 `claim_story` (salvo `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md` y las skills, commands y agents de
 `.claude/`). Si el server está caído, `sdlc bypass --reason "…"` da un permiso temporal
 que queda registrado. `sdlc uninstall` saca todo. Detalle: [packages/cli/README.md](packages/cli/README.md).
+
 **REVIEW.md.** Archivo opcional en la raíz del repo con reglas propias del review (qué mirar,
 qué ignorar). El server lo lee de la branch base junto con `CLAUDE.md` y `AGENTS.md`. Después
 de actualizar el CLI, corré `sdlc init --only agents` en cada repo para instalar el subagente
