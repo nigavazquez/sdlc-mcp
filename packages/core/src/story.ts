@@ -215,6 +215,85 @@ export const ReviewEnvelopeInput = z.object({
 });
 export type ReviewEnvelopeInput = z.infer<typeof ReviewEnvelopeInput>;
 
+// ---------------------------------------------------------------------------
+// Review v2: tres ejes, hallazgos con id y severidad
+// ---------------------------------------------------------------------------
+
+export const REVIEW_ENVELOPE_SCHEMA_V2 = 'sdlc.review/v2';
+export const ReviewLevel = z.enum(['quick', 'standard', 'deep']);
+export type ReviewLevel = z.infer<typeof ReviewLevel>;
+export const FindingSeverity = z.enum(['important', 'nit', 'pre_existing']);
+export type FindingSeverity = z.infer<typeof FindingSeverity>;
+export const ReviewAxis = z.enum(['standards', 'spec', 'correctness']);
+export type ReviewAxis = z.infer<typeof ReviewAxis>;
+
+export const ReviewFindingV2 = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{2,39}$/), // estable entre rondas
+  file: z.string().min(1),
+  line: z.number().int().positive().optional(),
+  line_end: z.number().int().positive().optional(),
+  severity: FindingSeverity,
+  why: z.string().min(1).max(2000),
+});
+export type ReviewFindingV2 = z.infer<typeof ReviewFindingV2>;
+
+export const ReviewAxisReportV2 = z.object({
+  verdict: z.enum(['ok', 'advisory', 'blocking']),
+  findings: z.array(ReviewFindingV2).max(50),
+  summary: z.string().max(1000).optional(),
+});
+export type ReviewAxisReportV2 = z.infer<typeof ReviewAxisReportV2>;
+
+export const DiscardedFinding = z.object({
+  axis: ReviewAxis,
+  file: z.string().min(1),
+  line: z.number().int().positive().optional(),
+  why: z.string().min(1).max(2000),
+  refuted_because: z.string().min(1).max(1000),
+});
+export type DiscardedFinding = z.infer<typeof DiscardedFinding>;
+
+/** Lo que manda el agente. */
+export const ReviewEnvelopeInputV2 = z.object({
+  schema: z.string(),
+  level: ReviewLevel,
+  standards: ReviewAxisReportV2,
+  spec: ReviewAxisReportV2,
+  correctness: ReviewAxisReportV2,
+  discarded: z.array(DiscardedFinding).max(100),
+  resolved_ids: z.array(z.string()).default([]),
+});
+export type ReviewEnvelopeInputV2 = z.infer<typeof ReviewEnvelopeInputV2>;
+
+export const ReviewStats = z.object({
+  candidates: z.record(ReviewAxis, z.number().int()),
+  discarded: z.record(ReviewAxis, z.number().int()),
+  published_inline: z.number().int(),
+  in_summary: z.number().int(),
+  redactions: z.number().int(),
+});
+export type ReviewStats = z.infer<typeof ReviewStats>;
+
+/** Lo que se persiste: el server completa lo que el agente no puede afirmar. */
+export const StoryReviewEnvelopeV2 = ReviewEnvelopeInputV2.extend({
+  schema: z.literal(REVIEW_ENVELOPE_SCHEMA_V2),
+  submitted_at: z.string(),
+  round: z.number().int().positive(),
+  reviewed_sha: z.string().optional(),
+  base_sha: z.string().optional(),
+  instructions_ref: z.string().optional(),
+  instructions: z.array(z.object({ path: z.string(), sha256: z.string() })),
+  stats: ReviewStats,
+});
+export type StoryReviewEnvelopeV2 = z.infer<typeof StoryReviewEnvelopeV2>;
+
+/** Lo persistido puede ser de cualquiera de las dos versiones. */
+export const StoryReviewEnvelopeAny = z.discriminatedUnion('schema', [
+  StoryReviewEnvelope,
+  StoryReviewEnvelopeV2,
+]);
+export type StoryReviewEnvelopeAny = z.infer<typeof StoryReviewEnvelopeAny>;
+
 /**
  * Payload del evento `qa.results.submitted` (ver `FlowEventType` en `flow.js`).
  *
@@ -281,7 +360,7 @@ export const Story = z.object({
    * contra el spec" es una afirmación sin respaldo, y el histórico del log no
    * recupera qué se miró.
    */
-  review_envelope: StoryReviewEnvelope.optional(),
+  review_envelope: StoryReviewEnvelopeAny.optional(),
   /**
    * Quién confirmó los criterios de aceptación y cuándo (RFC
    * criterios-confirmados-por-pm): la aprobación vigente del borrador de backlog
