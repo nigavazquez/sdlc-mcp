@@ -60,6 +60,27 @@ export interface PrDetails {
  */
 export type CommentableLines = 'none' | 'any' | Set<number>;
 
+/** Un hallazgo para publicar en la línea del PR. */
+export interface FindingComment {
+  /** `${story_id}:${finding.id}`: estable entre rondas. */
+  key: string;
+  path: string;
+  line: number;
+  line_end?: number;
+  body: string;
+}
+
+export interface PublishReviewInput {
+  pr_ref: PullRequestRef;
+  outcome: ReviewOutcome;
+  as_author?: boolean;
+  commit_sha?: string;
+  /** `${story_id}:${round}`. */
+  review_key: string;
+  body: string;
+  comments: FindingComment[];
+}
+
 export interface PullRequestAdapter {
   readonly kind: PrProviderKind;
   requestReview(input: RequestReviewInput, ctx: TenantCtx): Promise<void>;
@@ -89,6 +110,18 @@ export interface PullRequestAdapter {
     sha: string | undefined,
     ctx: TenantCtx,
   ): Promise<Map<string, CommentableLines>>;
+  /**
+   * Publica el review: voto, resumen y un comentario en la línea de cada hallazgo.
+   * Idempotente por `review_key` y por la clave de cada comentario. `published_inline`
+   * cuenta los comentarios que quedaron en línea; el resto va al resumen.
+   */
+  publishReview(input: PublishReviewInput, ctx: TenantCtx): Promise<{ published_inline: number }>;
+  /** Marca como resueltos los hilos de los hallazgos `keys`; los demás no cambian. */
+  resolveFindingThreads(
+    ref: PullRequestRef,
+    keys: string[],
+    ctx: TenantCtx,
+  ): Promise<{ resolved: number }>;
   /** Parse a pr_url into a PullRequestRef. Throws if URL format is unrecognised. */
   parsePrUrl(url: string): PullRequestRef;
 }

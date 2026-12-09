@@ -1,4 +1,9 @@
-import type { DocPublishInput, DocRef, DocStoreAdapter, DocStoreKind } from '@sdlc/adapters-contracts';
+import type {
+  DocPublishInput,
+  DocRef,
+  DocStoreAdapter,
+  DocStoreKind,
+} from '@sdlc/adapters-contracts';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 
 // Doc store sobre un repo de GitHub: cada PRD / RFC / ADR / nota de cambio es un
@@ -72,9 +77,11 @@ export class GitHubRepoDocStoreAdapter implements DocStoreAdapter {
     ];
     const path = segments.join('/');
 
-    const existing = (await this.request(this.contentsUrl(path), { method: 'GET' }, { allow404: true })) as
-      | { sha?: string }
-      | undefined;
+    const existing = (await this.request(
+      this.contentsUrl(path),
+      { method: 'GET' },
+      { allow404: true },
+    )) as { sha?: string } | undefined;
 
     const res = (await this.request(this.contentsUrl(path, false), {
       method: 'PUT',
@@ -111,9 +118,11 @@ export class GitHubRepoDocStoreAdapter implements DocStoreAdapter {
   /** Borra el archivo publicado (`ref.id` es el path). Un archivo que ya no está no es error. */
   async remove(ref: DocRef, _ctx: TenantCtx): Promise<void> {
     this.assertInsideBase(ref.id);
-    const existing = (await this.request(this.contentsUrl(ref.id), { method: 'GET' }, { allow404: true })) as
-      | { sha?: string }
-      | undefined;
+    const existing = (await this.request(
+      this.contentsUrl(ref.id),
+      { method: 'GET' },
+      { allow404: true },
+    )) as { sha?: string } | undefined;
     if (!existing?.sha) return;
     await this.request(this.contentsUrl(ref.id, false), {
       method: 'DELETE',
@@ -130,9 +139,12 @@ export class GitHubRepoDocStoreAdapter implements DocStoreAdapter {
     const segments = path.split('/');
     const clean = segments.every((s) => s !== '' && s !== '.' && s !== '..' && !s.includes('\\'));
     const inside =
-      segments.length > this.basePath.length && this.basePath.every((seg, i) => segments[i] === seg);
+      segments.length > this.basePath.length &&
+      this.basePath.every((seg, i) => segments[i] === seg);
     if (!clean || !inside) {
-      throw new Error(`github-repo doc store: "${path}" está fuera de la carpeta base (${this.basePath.join('/')})`);
+      throw new Error(
+        `github-repo doc store: "${path}" está fuera de la carpeta base (${this.basePath.join('/')})`,
+      );
     }
   }
 

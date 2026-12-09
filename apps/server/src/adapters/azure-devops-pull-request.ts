@@ -2,12 +2,13 @@ import type {
   Annotation,
   CommentableLines,
   PrDetails,
+  PublishReviewInput,
   PullRequestAdapter,
   PullRequestRef,
   RequestReviewInput,
   SubmitOutcomeInput,
 } from '@sdlc/adapters-contracts';
-import type { TenantCtx } from '@sdlc/adapters-contracts';
+import type { FindingComment, TenantCtx } from '@sdlc/adapters-contracts';
 export { PrApiError, PrAuthError, PrRateLimitError } from './pull-request-errors.js';
 import { PrApiError, PrAuthError, PrRateLimitError } from './pull-request-errors.js';
 import { findAnnotationMarker } from '@sdlc/adapters-contracts';
@@ -250,8 +251,114 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
     }
   }
 
+  /**
+   * Review con comentarios en línea (historia #392). Voto, un thread por hallazgo en su
+   * línea (`threadContext`) y un thread de resumen; todo con marcadores para que reintentar
+   * no duplique. Si ADO rechaza un thread en línea (400), el hallazgo se mueve al resumen.
+   * Según la doc de la API; no se probó contra un repo real de ADO.
+   */
+  async publishReview(
+    input: PublishReviewInput,
+    ctx: TenantCtx,
+  ): Promise<{ published_inline: number }> {
+    const ref = input.pr_ref;
+    const vote = input.outcome === 'approved' ? 10 : -10;
+    await this.request(
+      `${this.baseUrl(ref)}/reviewers/${encodeURIComponent(ctx.userId)}?${API_VERSION}`,
+      { method: 'PUT', body: JSON.stringify({ vote }) },
+    );
+
+    const threads = await this.listThreads(ref);
+    const findFirst = (marker: string) =>
+      threads.find((t) => !t.isDeleted && (t.comments?.[0]?.content ?? '').includes(marker));
+
+    let inline = 0;
+    const moved: FindingComment[] = [];
+    for (const c of input.comments) {
+      const marker = findingMarker(c.key);
+      if (findFirst(marker)) {
+        inline++;
+        continue;
+      }
+      const content = c.body.includes(marker) ? c.body : `${c.body}\n\n${marker}`;
+      try {
+        await this.request(`${this.baseUrl(ref)}/threads?${API_VERSION}`, {
+          method: 'POST',
+          body: JSON.stringify({
+            comments: [{ parentCommentId: 0, content, commentType: 1 }],
+            status: 'active',
+            threadContext: {
+              filePath: '/' + c.path.replace(/^\//, ''),
+              rightFileStart: { line: c.line, offset: 1 },
+              rightFileEnd: { line: c.line_end ?? c.line, offset: c.line_end ? 1 : 2 },
+            },
+          }),
+        });
+        inline++;
+      } catch (e) {
+        if (e instanceof PrApiError && e.status === 400) moved.push(c);
+        else throw e;
+      }
+    }
+
+    const marker = reviewMarker(input.review_key);
+    let body = input.body.includes(marker) ? input.body : `${marker}\n${input.body}`;
+    if (moved.length > 0) {
+      body +=
+        '\n\n**Fuera del diff o sin línea**\n' +
+        moved.map((c) => `- \`${c.path}:${c.line}\` — ${c.body}`).join('\n');
+    }
+    const existing = findFirst(marker);
+    const first = existing?.comments?.[0];
+    if (existing && first) {
+      await this.request(
+        `${this.baseUrl(ref)}/threads/${existing.id}/comments/${first.id}?${API_VERSION}`,
+        { method: 'PATCH', body: JSON.stringify({ content: body }) },
+      );
+    } else {
+      // Nace cerrado: es un registro, no una conversación pendiente (igual que annotate).
+      await this.request(`${this.baseUrl(ref)}/threads?${API_VERSION}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          comments: [{ parentCommentId: 0, content: body, commentType: 1 }],
+          status: 'closed',
+        }),
+      });
+    }
+    return { published_inline: inline };
+  }
+
+  /** Pasa a `fixed` los threads de los hallazgos `keys`; los demás no se tocan. */
+  async resolveFindingThreads(
+    ref: PullRequestRef,
+    keys: string[],
+    _ctx: TenantCtx,
+  ): Promise<{ resolved: number }> {
+    if (keys.length === 0) return { resolved: 0 };
+    const markers = keys.map(findingMarker);
+    let resolved = 0;
+    for (const t of await this.listThreads(ref)) {
+      if (t.isDeleted || t.status === 'fixed') continue;
+      const content = t.comments?.[0]?.content ?? '';
+      if (!markers.some((m) => content.includes(m))) continue;
+      await this.request(`${this.baseUrl(ref)}/threads/${t.id}?${API_VERSION}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'fixed' }),
+      });
+      resolved++;
+    }
+    return { resolved };
+  }
+
   // ---------------------------------------------------------------------------
   // Private helpers
+
+  private async listThreads(ref: PullRequestRef): Promise<AdoThread[]> {
+    const data = (await this.request(`${this.baseUrl(ref)}/threads?${API_VERSION}`, {
+      method: 'GET',
+    })) as { value?: AdoThread[] };
+    return data.value ?? [];
+  }
   // ---------------------------------------------------------------------------
 
   /**
@@ -334,3 +441,13 @@ function isDeleteChange(t: string | number | undefined): boolean {
     .toLowerCase()
     .includes('delete');
 }
+
+interface AdoThread {
+  id: number;
+  status?: string;
+  isDeleted?: boolean;
+  comments?: Array<{ id: number; content?: string | null }>;
+}
+
+const findingMarker = (key: string) => `<!-- sdlc-finding:${encodeURIComponent(key)} -->`;
+const reviewMarker = (key: string) => `<!-- sdlc-review:${encodeURIComponent(key)} -->`;

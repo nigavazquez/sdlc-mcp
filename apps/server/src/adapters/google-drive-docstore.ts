@@ -140,10 +140,19 @@ export class GoogleDriveDocStoreAdapter implements DocStoreAdapter {
    * no deja nada). Es papelera y no borrado permanente: un `ref` equivocado se recupera.
    */
   async remove(ref: DocRef, _ctx: TenantCtx): Promise<void> {
-    const meta = await this.drive.files.get({ fileId: ref.id, supportsAllDrives: true, fields: 'parents' });
+    const meta = await this.drive.files.get({
+      fileId: ref.id,
+      supportsAllDrives: true,
+      fields: 'parents',
+    });
     const parent = meta.data.parents?.[0];
     for (const id of [ref.gdoc_id, ref.id]) {
-      if (id) await this.drive.files.update({ fileId: id, supportsAllDrives: true, requestBody: { trashed: true } });
+      if (id)
+        await this.drive.files.update({
+          fileId: id,
+          supportsAllDrives: true,
+          requestBody: { trashed: true },
+        });
     }
     if (!parent) return;
     const left = await this.drive.files.list({
@@ -155,7 +164,11 @@ export class GoogleDriveDocStoreAdapter implements DocStoreAdapter {
       pageSize: 1,
     });
     if ((left.data.files ?? []).length === 0 && parent !== this.rootId) {
-      await this.drive.files.update({ fileId: parent, supportsAllDrives: true, requestBody: { trashed: true } });
+      await this.drive.files.update({
+        fileId: parent,
+        supportsAllDrives: true,
+        requestBody: { trashed: true },
+      });
     }
   }
 

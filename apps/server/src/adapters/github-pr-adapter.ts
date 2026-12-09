@@ -2,6 +2,7 @@ import type {
   Annotation,
   CommentableLines,
   PrDetails,
+  PublishReviewInput,
   PullRequestAdapter,
   PullRequestRef,
   RequestReviewInput,
@@ -118,6 +119,22 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       { method: 'GET' },
       { raw: true },
     )) as string | null;
+  }
+
+  // Los implementa la historia #391 (GitHub); acá sólo cumplen el contrato.
+  async publishReview(
+    _input: PublishReviewInput,
+    _ctx: TenantCtx,
+  ): Promise<{ published_inline: number }> {
+    throw new Error('GitHubPullRequestAdapter.publishReview: pendiente (#391)');
+  }
+
+  async resolveFindingThreads(
+    _ref: PullRequestRef,
+    _keys: string[],
+    _ctx: TenantCtx,
+  ): Promise<{ resolved: number }> {
+    throw new Error('GitHubPullRequestAdapter.resolveFindingThreads: pendiente (#391)');
   }
 
   async getChangedLines(

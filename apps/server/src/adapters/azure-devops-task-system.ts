@@ -132,8 +132,12 @@ export class AzureDevOpsTaskSystemAdapter implements TaskSystemAdapter {
   }
 
   /** Exposed for provider tests only. */
-  orgName(): string { return this.org; }
-  projectName(): string { return this.project; }
+  orgName(): string {
+    return this.org;
+  }
+  projectName(): string {
+    return this.project;
+  }
 
   async createEpic(input: EpicInput, _ctx: TenantCtx): Promise<ExternalRef> {
     const url = `${this.baseUrl()}/workitems/${encodeURIComponent(`$${this.epicType}`)}?api-version=7.1`;
@@ -251,11 +255,14 @@ export class AzureDevOpsTaskSystemAdapter implements TaskSystemAdapter {
     const marker = findAnnotationMarker(annotation.body);
     const existing = marker ? await this.findCommentWithMarker(commentsUrl, marker) : undefined;
     if (existing !== undefined) {
-      await this.request<unknown>(`${commentsUrl}/${existing}?format=markdown&${COMMENTS_API_VERSION}`, {
-        method: 'PATCH',
-        body: { text: annotation.body },
-        contentType: 'application/json',
-      });
+      await this.request<unknown>(
+        `${commentsUrl}/${existing}?format=markdown&${COMMENTS_API_VERSION}`,
+        {
+          method: 'PATCH',
+          body: { text: annotation.body },
+          contentType: 'application/json',
+        },
+      );
     } else {
       await this.request<unknown>(`${commentsUrl}?format=markdown&${COMMENTS_API_VERSION}`, {
         method: 'POST',
@@ -266,7 +273,10 @@ export class AzureDevOpsTaskSystemAdapter implements TaskSystemAdapter {
   }
 
   /** Recorre los comentarios con el continuation token; el tope evita un loop sin fin. */
-  private async findCommentWithMarker(commentsUrl: string, marker: string): Promise<number | undefined> {
+  private async findCommentWithMarker(
+    commentsUrl: string,
+    marker: string,
+  ): Promise<number | undefined> {
     let token: string | undefined;
     for (let page = 0; page < MAX_COMMENT_PAGES; page++) {
       const url =
@@ -301,15 +311,15 @@ export class AzureDevOpsTaskSystemAdapter implements TaskSystemAdapter {
     }
 
     const topClause = query.limit !== undefined ? `TOP ${query.limit}` : 'TOP 200';
-    const conditions: string[] = [
-      `[System.TeamProject] = '${wiqlEscape(this.project)}'`,
-    ];
+    const conditions: string[] = [`[System.TeamProject] = '${wiqlEscape(this.project)}'`];
     if (query.status) conditions.push(`[System.State] = '${wiqlEscape(query.status)}'`);
     if (query.text) conditions.push(`[System.Title] CONTAINS '${wiqlEscape(query.text)}'`);
 
     const whereClause = conditions.join(' AND ');
     const wiqlUrl = `${this.baseUrl()}/wiql?api-version=7.1`;
-    const wiqlBody = { query: `SELECT ${topClause} [System.Id] FROM workitems WHERE ${whereClause} ORDER BY [System.ChangedDate] DESC` };
+    const wiqlBody = {
+      query: `SELECT ${topClause} [System.Id] FROM workitems WHERE ${whereClause} ORDER BY [System.ChangedDate] DESC`,
+    };
 
     const wiqlResult = await this.request<{ workItems: Array<{ id: number; url: string }> }>(
       wiqlUrl,
@@ -320,14 +330,11 @@ export class AzureDevOpsTaskSystemAdapter implements TaskSystemAdapter {
 
     const ids = wiqlResult.workItems.map((wi) => wi.id);
     const batchUrl = `${this.baseUrl()}/workitemsbatch?api-version=7.1`;
-    const batchResult = await this.request<{ value: AdoWorkItemResponse[] }>(
-      batchUrl,
-      {
-        method: 'POST',
-        body: { ids, $expand: 'relations' },
-        contentType: 'application/json',
-      },
-    );
+    const batchResult = await this.request<{ value: AdoWorkItemResponse[] }>(batchUrl, {
+      method: 'POST',
+      body: { ids, $expand: 'relations' },
+      contentType: 'application/json',
+    });
 
     let items = (batchResult.value ?? []).map((wi) => this.mapWorkItem(wi));
 
@@ -407,11 +414,7 @@ export class AzureDevOpsTaskSystemAdapter implements TaskSystemAdapter {
     const fields = wi.fields;
     const typeName = fields['System.WorkItemType'] ?? '';
     const type: TaskItem['type'] =
-      typeName === this.epicType
-        ? 'epic'
-        : typeName === this.storyType
-          ? 'story'
-          : 'subtask';
+      typeName === this.epicType ? 'epic' : typeName === this.storyType ? 'story' : 'subtask';
 
     const tagsRaw: string = fields['System.Tags'] ?? '';
     const labels = tagsRaw
@@ -419,12 +422,8 @@ export class AzureDevOpsTaskSystemAdapter implements TaskSystemAdapter {
       .map((t) => t.trim())
       .filter(Boolean);
 
-    const parentRel = wi.relations?.find(
-      (r) => r.rel === 'System.LinkTypes.Hierarchy-Reverse',
-    );
-    const parent_id = parentRel
-      ? String(parentRel.url.split('/').pop())
-      : undefined;
+    const parentRel = wi.relations?.find((r) => r.rel === 'System.LinkTypes.Hierarchy-Reverse');
+    const parent_id = parentRel ? String(parentRel.url.split('/').pop()) : undefined;
 
     return {
       external_id: String(wi.id),

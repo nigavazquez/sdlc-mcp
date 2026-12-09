@@ -318,7 +318,10 @@ export class LinearTaskSystemAdapter implements TaskSystemAdapter {
     }
 
     const data = await this.gql<{
-      issueCreate: { success: boolean; issue: { id: string; identifier: string; url: string } | null };
+      issueCreate: {
+        success: boolean;
+        issue: { id: string; identifier: string; url: string } | null;
+      };
     }>(
       `mutation SdlcCreateIssue($input: IssueCreateInput!) {
          issueCreate(input: $input) { success issue { id identifier url } }
@@ -336,7 +339,9 @@ export class LinearTaskSystemAdapter implements TaskSystemAdapter {
   /** Nombres → ids de IssueLabel, creando las que el team todavía no tiene. */
   private async resolveLabelIds(names: string[]): Promise<string[]> {
     if (!this.labelIdsByName) {
-      const data = await this.gql<{ team: { labels: { nodes: Array<{ id: string; name: string }> } } | null }>(
+      const data = await this.gql<{
+        team: { labels: { nodes: Array<{ id: string; name: string }> } } | null;
+      }>(
         `query SdlcTeamLabels($teamId: String!) {
            team(id: $teamId) { labels(first: 250) { nodes { id name } } }
          }`,
@@ -373,7 +378,10 @@ export class LinearTaskSystemAdapter implements TaskSystemAdapter {
   }
 
   /** Pagina los comentarios del issue; el tope evita un loop sin fin. */
-  private async findCommentWithMarker(issueId: string, marker: string): Promise<string | undefined> {
+  private async findCommentWithMarker(
+    issueId: string,
+    marker: string,
+  ): Promise<string | undefined> {
     let after: string | null = null;
     for (let page = 0; page < MAX_COMMENT_PAGES; page++) {
       const data: {
@@ -403,7 +411,9 @@ export class LinearTaskSystemAdapter implements TaskSystemAdapter {
   /** Nombre de workflow state → id. Falla explícito si el team no lo tiene. */
   private async resolveStateId(stateName: string): Promise<string> {
     if (!this.stateIdsByName) {
-      const data = await this.gql<{ team: { states: { nodes: Array<{ id: string; name: string }> } } | null }>(
+      const data = await this.gql<{
+        team: { states: { nodes: Array<{ id: string; name: string }> } } | null;
+      }>(
         `query SdlcTeamStates($teamId: String!) {
            team(id: $teamId) { states(first: 100) { nodes { id name } } }
          }`,
@@ -452,7 +462,10 @@ export class LinearTaskSystemAdapter implements TaskSystemAdapter {
     if (json.errors && json.errors.length > 0) {
       // GraphQL responde 200 con errors[]: sin esto, un "Entity not found" se
       // leería como éxito con data vacía.
-      throw new LinearApiError(200, `Linear GraphQL error: ${json.errors.map((e) => e.message).join('; ')}`);
+      throw new LinearApiError(
+        200,
+        `Linear GraphQL error: ${json.errors.map((e) => e.message).join('; ')}`,
+      );
     }
     if (!json.data) throw new LinearApiError(200, 'Linear GraphQL response without data');
     return json.data;
@@ -471,7 +484,11 @@ function withAcceptanceCriteria(description: string, criteria: string[]): string
 
 function mapIssue(issue: LinearIssueNode): TaskItem {
   const parentId = issue.parent?.id;
-  const type: TaskItem['type'] = !parentId ? 'epic' : issue.parent?.parent?.id ? 'subtask' : 'story';
+  const type: TaskItem['type'] = !parentId
+    ? 'epic'
+    : issue.parent?.parent?.id
+      ? 'subtask'
+      : 'story';
 
   return {
     external_id: issue.id,
