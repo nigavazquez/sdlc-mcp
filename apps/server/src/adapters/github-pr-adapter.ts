@@ -238,7 +238,10 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     let openMarkers: Set<string> | undefined;
     if (withThread.length > 0) {
       try {
-        openMarkers = await this.openThreadMarkers(input.pr_ref, withThread.map((c) => findingMarker(c.key)));
+        openMarkers = await this.openThreadMarkers(
+          input.pr_ref,
+          withThread.map((c) => findingMarker(c.key)),
+        );
       } catch {
         openMarkers = undefined; // sin saber el estado, se asume abierto (no duplica)
       }

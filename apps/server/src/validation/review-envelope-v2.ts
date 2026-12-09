@@ -58,7 +58,9 @@ export function validateReviewEnvelopeV2(
     issues.push({ severity: 'error', section, message });
 
   if (raw.schema !== REVIEW_ENVELOPE_SCHEMA_V2) {
-    problema(`"schema" tiene que ser "${REVIEW_ENVELOPE_SCHEMA_V2}" (llegó ${JSON.stringify(raw.schema)}).`);
+    problema(
+      `"schema" tiene que ser "${REVIEW_ENVELOPE_SCHEMA_V2}" (llegó ${JSON.stringify(raw.schema)}).`,
+    );
   }
 
   if (ctx.expectedLevel && raw.level !== ctx.expectedLevel) {
@@ -102,7 +104,11 @@ export function validateReviewEnvelopeV2(
         eje,
       );
     }
-    if (verdict === 'blocking' && findings.length > 0 && !findings.some((f) => f.severity === 'important')) {
+    if (
+      verdict === 'blocking' &&
+      findings.length > 0 &&
+      !findings.some((f) => f.severity === 'important')
+    ) {
       problema(
         `El eje "${eje}" dice "blocking" y ningún hallazgo es "important" (sólo nit o pre_existing). ` +
           'Un eje no bloquea con eso: agregá al menos un hallazgo important o bajá el veredicto a "advisory".',
@@ -129,13 +135,17 @@ export function validateReviewEnvelopeV2(
         problema(`${donde}.file es un placeholder (${JSON.stringify(f.file)}).`, eje);
       }
       if (f.why !== undefined && isPlaceholderText(f.why)) {
-        problema(`${donde}.why es un placeholder (${JSON.stringify(f.why)}). Escribí qué está mal y por qué importa.`, eje);
+        problema(
+          `${donde}.why es un placeholder (${JSON.stringify(f.why)}). Escribí qué está mal y por qué importa.`,
+          eje,
+        );
       }
     });
   }
 
   for (const [id, n] of vistos) {
-    if (n > 1) problema(`El id "${id}" aparece ${n} veces. Los ids son únicos en todo el envelope.`);
+    if (n > 1)
+      problema(`El id "${id}" aparece ${n} veces. Los ids son únicos en todo el envelope.`);
   }
 
   const resolved = raw.resolved_ids ?? [];
@@ -158,13 +168,24 @@ export function validateReviewEnvelopeV2(
       }
     }
     for (const id of resolved) {
-      if (!abiertos.has(id)) {
-        problema(`resolved_ids nombra "${id}", que no es un hallazgo abierto de una ronda anterior.`, 'resolved_ids');
+      if (ids.has(id)) {
+        problema(
+          `El id "${id}" está en un eje y en resolved_ids a la vez: o sigue abierto (dejalo en el eje) o se arregló (dejalo en resolved_ids).`,
+          'resolved_ids',
+        );
+      } else if (!abiertos.has(id)) {
+        problema(
+          `resolved_ids nombra "${id}", que no es un hallazgo abierto de una ronda anterior.`,
+          'resolved_ids',
+        );
       }
     }
   } else {
     for (const id of resolved) {
-      problema(`resolved_ids nombra "${id}", que no es un hallazgo abierto de una ronda anterior.`, 'resolved_ids');
+      problema(
+        `resolved_ids nombra "${id}", que no es un hallazgo abierto de una ronda anterior.`,
+        'resolved_ids',
+      );
     }
   }
 

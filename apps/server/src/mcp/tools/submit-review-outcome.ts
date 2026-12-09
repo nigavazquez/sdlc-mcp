@@ -9,7 +9,18 @@ import type { PullRequestProvider } from '../../adapters/pull-request-provider.j
 import { isNoOpPullRequestAdapter } from '../../adapters/pull-request-provider.js';
 import { resolveStoryComponent } from './story-component.js';
 import { assertRole } from './role-guard.js';
-import { ReviewEnvelopeInput, REVIEW_ENVELOPE_SCHEMA } from '@sdlc/core';
+import {
+  ReviewEnvelopeInput,
+  ReviewEnvelopeInputV2,
+  REVIEW_ENVELOPE_SCHEMA,
+  REVIEW_ENVELOPE_SCHEMA_V2,
+} from '@sdlc/core';
+import type { StoryReviewEnvelopeAny, StoryReviewEnvelopeV2, ReviewLevel } from '@sdlc/core';
+import type { IntegrationConfigStore } from '../../integrations/types.js';
+import { REVIEW_PLANS, reviewConfigOf } from '../../review/plan.js';
+import { currentCandidates } from './submit-review-candidates.js';
+import { redactDeep, redactSecrets } from '../../signoff/redact.js';
+import { buildV2Publication } from '../../review/publication.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
 import {
@@ -21,6 +32,7 @@ import {
   validateReviewEnvelope,
   verdictContradice,
 } from '../../validation/review-envelope.js';
+import { REVIEW_ENVELOPE_TEMPLATE_V2 } from '../../validation/review-envelope-v2.js';
 import { closeFlowIfSettled, countPending } from './flow-closure.js';
 import { storyTicketKey } from './story-component.js';
 import { hasTicketKey } from '../../shaping/ticket-key.js';
@@ -35,7 +47,7 @@ export const SubmitReviewOutcomeInput = z.object({
    * Los dos ejes del review. Laxo acá y validado en el handler: ver
    * `validation/review-envelope.ts` (mismo razonamiento que el envelope de QA).
    */
-  review: ReviewEnvelopeInput,
+  review: z.union([ReviewEnvelopeInputV2, ReviewEnvelopeInput]),
 });
 export type SubmitReviewOutcomeInput = z.infer<typeof SubmitReviewOutcomeInput>;
 
@@ -155,7 +167,9 @@ export function assertPrTargetsStoryRepo(
   const actual = prRepoIdentity(kind, prRef);
 
   if (!expected || !actual) {
-    const cual = !expected ? `el repo declarado de la story ("${declaredRepo}")` : `la URL del PR (${prRef.url})`;
+    const cual = !expected
+      ? `el repo declarado de la story ("${declaredRepo}")`
+      : `la URL del PR (${prRef.url})`;
     return (
       `${action}: no se puede verificar de forma confiable que el PR pertenezca al repo de la story — ` +
       `no se pudo interpretar ${cual} con el proveedor "${kind}", así que frenamos en vez de firmar a ciegas. ` +
@@ -306,18 +320,27 @@ const REVIEW_AXES = {
   spec: 'Hace lo que pidieron el RFC y los criterios',
 } as const;
 
-export function reviewAxesResults(review: SubmitReviewOutcomeInput['review']): SelfSignoffCaseResult[] {
-  return (Object.keys(REVIEW_AXES) as Array<keyof typeof REVIEW_AXES>).map((axis) => {
-    const report = review[axis];
+export function reviewAxesResults(
+  review: SubmitReviewOutcomeInput['review'],
+): SelfSignoffCaseResult[] {
+  const axes = (
+    review.schema === REVIEW_ENVELOPE_SCHEMA_V2
+      ? { ...REVIEW_AXES, correctness: 'Bugs: caminos concretos donde el código falla' }
+      : REVIEW_AXES
+  ) as Record<string, string>;
+  return Object.keys(axes).map((axis) => {
+    const report = (review as unknown as Record<string, ReviewEnvelopeInput['standards']>)[axis]!;
     const notes = [
       report.summary,
-      ...report.findings.map((f) => `${f.file}${f.line !== undefined ? `:${f.line}` : ''} ${f.why}`),
+      ...report.findings.map(
+        (f) => `${f.file}${f.line !== undefined ? `:${f.line}` : ''} ${f.why}`,
+      ),
     ]
       .filter((n): n is string => !!n && n.trim() !== '')
       .join('; ');
     return {
       case_id: axis,
-      criterion: REVIEW_AXES[axis],
+      criterion: axes[axis]!,
       status: report.verdict,
       ...(notes ? { notes } : {}),
     };
@@ -325,6 +348,8 @@ export function reviewAxesResults(review: SubmitReviewOutcomeInput['review']): S
 }
 
 export interface SubmitReviewOutcomeDeps {
+  /** Para leer process.review del workspace. Sin esto el review es v1 como siempre. */
+  integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>;
   /** Para anotar el issue de la story en una firma propia. Sin esto, la firma propia se rechaza. */
   taskSystemProvider?: TaskSystemProvider;
   signoff?: SelfSignoffDeps;
@@ -355,7 +380,12 @@ export function makeSubmitReviewOutcomeTool(
       // Separación de funciones — antes de cualquier side-effect. Los roles se
       // evalúan contra el workspace del flow: pertenecer al tenant no habilita a
       // firmar el review de un workspace donde no tenés el rol.
-      const roleDenied = assertRole(ctx, ['reviewer', 'tech-lead'], 'submit_review_outcome', flow.project);
+      const roleDenied = assertRole(
+        ctx,
+        ['reviewer', 'tech-lead'],
+        'submit_review_outcome',
+        flow.project,
+      );
       if (roleDenied) {
         return {
           ok: false,
@@ -370,8 +400,7 @@ export function makeSubmitReviewOutcomeTool(
       if (decision.self && !decision.allowed) {
         return {
           ok: false,
-          error:
-            `submit_review_outcome: ${decision.error} Mientras tanto la story queda en qa_passed.`,
+          error: `submit_review_outcome: ${decision.error} Mientras tanto la story queda en qa_passed.`,
         };
       }
       const selfSigned = decision.self;
@@ -417,18 +446,78 @@ export function makeSubmitReviewOutcomeTool(
       // Gate de admisión del review, antes de cualquier side-effect: acá abajo se
       // habla con el proveedor de PRs y se mueve la story. Si el envelope no cierra,
       // no se toca nada.
-      const revision = validateReviewEnvelope(input.review);
+      const reviewConfig = reviewConfigOf(
+        await deps.integrations?.getProcessConfig(ctx.tenantId, flow.project),
+      );
+      const isV2 = input.review.schema === REVIEW_ENVELOPE_SCHEMA_V2;
+      if (isV2 && !reviewConfig.enabled) {
+        return {
+          ok: false,
+          error:
+            'El workspace no tiene process.review.enabled: el review se firma en sdlc.review/v1 ' +
+            '(dos ejes, standards y spec). No se registró nada. La forma esperada es:\n' +
+            REVIEW_ENVELOPE_TEMPLATE,
+          next_actions: ['submit_review_outcome'],
+        };
+      }
+      if (!isV2 && reviewConfig.enabled) {
+        return {
+          ok: false,
+          error:
+            'El workspace tiene process.review.enabled: el review se firma en sdlc.review/v2 ' +
+            '(tres ejes, hallazgos con id y severidad). No se registró nada. La forma esperada es:\n' +
+            REVIEW_ENVELOPE_TEMPLATE_V2,
+          next_actions: ['submit_review_outcome'],
+        };
+      }
+
+      // Lo que el server sabe del review pedido (nivel, ronda, instrucciones) y de los
+      // candidatos: el agente no lo afirma, el validador lo compara.
+      const eventsForReview = await store.listEvents(flow.flow_id);
+      const requestedEvent = [...eventsForReview]
+        .reverse()
+        .find((e) => e.type === 'review.requested' && e.payload['story_id'] === story.story_id);
+      const rp = (requestedEvent?.payload ?? {}) as {
+        round?: number;
+        level?: ReviewLevel;
+        base_sha?: string;
+        instructions_ref?: string;
+        instructions?: { path: string; sha256: string }[];
+      };
+      const round = rp.round ?? 1;
+      const level: ReviewLevel | undefined = rp.level;
+      const candidates = isV2
+        ? currentCandidates(
+            eventsForReview,
+            story.story_id,
+            round,
+            REVIEW_PLANS[level ?? reviewConfig.level],
+          )
+        : [];
+
+      const revision = validateReviewEnvelope(
+        input.review,
+        isV2
+          ? {
+              ...(level ? { expectedLevel: level } : {}),
+              round,
+              ...(story.review_envelope ? { previous: story.review_envelope } : {}),
+              candidatesCount: candidates.reduce((n, c) => n + c.findings.length, 0),
+            }
+          : undefined,
+      );
       if (!revision.ok) {
         const detalle = revision.issues.map((i) => i.message).join(' ');
         return {
           ok: false,
           error:
             `El review no pasó la validación (${revision.issues.length} problema(s)): ${detalle} ` +
-            `No se registró nada. La forma esperada es:\n${REVIEW_ENVELOPE_TEMPLATE}`,
+            `No se registró nada. La forma esperada es:\n${isV2 ? REVIEW_ENVELOPE_TEMPLATE_V2 : REVIEW_ENVELOPE_TEMPLATE}`,
           data: { issues: revision.issues },
           next_actions: ['submit_review_outcome'],
         };
       }
+      const reviewWarnings: string[] = (revision.warnings ?? []).map((w) => w.message);
 
       // El envelope puede estar perfecto y el outcome contradecirlo.
       const contradice = verdictContradice(input.outcome, input.review);
@@ -451,7 +540,11 @@ export function makeSubmitReviewOutcomeTool(
 
       let prAdapter;
       try {
-        prAdapter = await pullRequestProvider.resolve(ctx, flow, repoProject ? { project: repoProject } : undefined);
+        prAdapter = await pullRequestProvider.resolve(
+          ctx,
+          flow,
+          repoProject ? { project: repoProject } : undefined,
+        );
       } catch (err) {
         return {
           ok: false,
@@ -531,7 +624,8 @@ export function makeSubmitReviewOutcomeTool(
       const prState = normalizePrState(rawPrState);
       // PR mergeado antes de firmar (#242): el provider informa el merge y su sha.
       // Sin sha no hay nada que constatar y se trata como cualquier PR cerrado.
-      const postMerge = prState === 'closed' && prDetails.merged === true && !!prDetails.merge_commit_sha;
+      const postMerge =
+        prState === 'closed' && prDetails.merged === true && !!prDetails.merge_commit_sha;
       if (postMerge && input.outcome !== 'approved') {
         return {
           ok: false,
@@ -543,7 +637,11 @@ export function makeSubmitReviewOutcomeTool(
       if (postMerge) {
         // Atar la firma al código que probó QA: el head del PR mergeado tiene que ser el que
         // quedó registrado cuando se pidió el review. Sin sha registrado tampoco se firma.
-        const reviewedSha = recordedHeadSha(await store.listEvents(flow.flow_id), story.story_id, story.pr_url);
+        const reviewedSha = recordedHeadSha(
+          await store.listEvents(flow.flow_id),
+          story.story_id,
+          story.pr_url,
+        );
         const mergedHead = prDetails.head_sha;
         if (!reviewedSha || !mergedHead || reviewedSha.toLowerCase() !== mergedHead.toLowerCase()) {
           const motivo =
@@ -578,7 +676,11 @@ export function makeSubmitReviewOutcomeTool(
       // Rama base del componente (RFC jira-y-flujo-configurable): si la declara, el PR
       // tiene que apuntar a ella al aprobar (un changes_requested no firma el merge). Sin `base_branch` declarado no se chequea.
       const expectedBase = resolved.component?.base_branch;
-      if (input.outcome === 'approved' && expectedBase !== undefined && prDetails.base_ref !== expectedBase) {
+      if (
+        input.outcome === 'approved' &&
+        expectedBase !== undefined &&
+        prDetails.base_ref !== expectedBase
+      ) {
         return {
           ok: false,
           error:
@@ -592,7 +694,9 @@ export function makeSubmitReviewOutcomeTool(
       const ticketKey = storyTicketKey(flow, story);
       const observations: string[] =
         ticketKey && !hasTicketKey(prDetails.title ?? '', ticketKey)
-          ? [`El título del PR no lleva la clave ${ticketKey}; con "${ticketKey} | " el panel Development de Jira lo vincula.`]
+          ? [
+              `El título del PR no lleva la clave ${ticketKey}; con "${ticketKey} | " el panel Development de Jira lo vincula.`,
+            ]
           : [];
 
       // Firma propia: la marca (etiqueta + comentario de detalle) va en el issue y
@@ -627,7 +731,8 @@ export function makeSubmitReviewOutcomeTool(
             story_id: story.story_id,
             error: message.slice(0, 300),
           });
-          const donde = target === 'issue' ? `el issue ${story.external_id}` : `el PR ${story.pr_url}`;
+          const donde =
+            target === 'issue' ? `el issue ${story.external_id}` : `el PR ${story.pr_url}`;
           return {
             ok: false,
             error:
@@ -639,7 +744,10 @@ export function makeSubmitReviewOutcomeTool(
         };
 
         if (!deps.taskSystemProvider) {
-          return annotateFailed('issue', new Error('no hay task system disponible para anotar el issue'));
+          return annotateFailed(
+            'issue',
+            new Error('no hay task system disponible para anotar el issue'),
+          );
         }
         try {
           const taskSystem = await deps.taskSystemProvider.resolve(ctx, flow);
@@ -672,6 +780,55 @@ export function makeSubmitReviewOutcomeTool(
           .join('\n\n');
       }
 
+      // v2: redacción, líneas comentables y armado de lo que se publica. Todo lo que sale
+      // (PR, evento, envelope guardado) sale del envelope ya redactado.
+      const runtimeWarnings: string[] = [...reviewWarnings];
+      const reviewedSha =
+        recordedHeadSha(eventsForReview, story.story_id, story.pr_url) ?? prDetails.head_sha;
+      let v2Env: ReviewEnvelopeInputV2 | undefined;
+      let redactions = 0;
+      let publication: ReturnType<typeof buildV2Publication> | undefined;
+      let publishedInline = 0;
+      const commentSafe = input.comment !== undefined ? redactSecrets(input.comment) : undefined;
+      if (isV2) {
+        const red = redactDeep(input.review as ReviewEnvelopeInputV2);
+        v2Env = red.value;
+        redactions = red.count + (commentSafe?.count ?? 0);
+        if (redactions > 0) {
+          signoff.logger?.warn?.({
+            evt: 'review.redacted',
+            story_id: story.story_id,
+            count: redactions,
+          });
+        }
+        let changed: Awaited<ReturnType<typeof prAdapter.getChangedLines>> | undefined;
+        if (reviewConfig.inline && !postMerge) {
+          try {
+            changed = await prAdapter.getChangedLines(prRef, reviewedSha, ctx);
+          } catch (err) {
+            runtimeWarnings.push(
+              `no se pudieron leer las líneas del diff (${err instanceof Error ? err.message : String(err)}): ` +
+                'todos los hallazgos van al resumen',
+            );
+          }
+        }
+        const extra = [selfSigned ? outcomeComment : commentSafe?.text]
+          .filter((x): x is string => !!x)
+          .join('\n\n');
+        publication = buildV2Publication({
+          storyId: story.story_id,
+          round,
+          outcome: input.outcome,
+          envelope: v2Env,
+          ...(changed ? { changed } : {}),
+          ...(story.review_envelope ? { previous: story.review_envelope } : {}),
+          ...(extra ? { extra } : {}),
+        });
+        // Una segunda pasada por si el comentario del autor o la marca de la firma propia traían un secreto.
+        publication.body = redactSecrets(publication.body).text;
+        for (const c of publication.comments) c.body = redactSecrets(c.body).text;
+      }
+
       if (postMerge) {
         // El PR ya está mergeado: no hay APPROVE que postear. La firma queda como
         // comentario en el PR con el sha, y en el evento (`post_merge`).
@@ -694,24 +851,127 @@ export function makeSubmitReviewOutcomeTool(
               `${err instanceof Error ? err.message : String(err)}. La story sigue en qa_passed: volvé a llamar submit_review_outcome.`,
           };
         }
-      } else try {
-        await prAdapter.submitOutcome(
-          {
-            pr_ref: prRef,
-            outcome: input.outcome,
-            ...(outcomeComment !== undefined ? { comment: outcomeComment } : {}),
-            ...(selfSigned ? { as_author: true } : {}),
-          },
-          ctx,
-        );
-      } catch (err) {
-        return {
-          ok: false,
-          error:
-            `PR provider error during submitOutcome: ${err instanceof Error ? err.message : String(err)}. ` +
-            'La story no cambió de estado: resolvé el error del proveedor y volvé a llamar submit_review_outcome.',
+      } else if (isV2 && publication) {
+        try {
+          const published = await prAdapter.publishReview(
+            {
+              pr_ref: prRef,
+              outcome: input.outcome,
+              ...(selfSigned ? { as_author: true } : {}),
+              ...(reviewedSha ? { commit_sha: reviewedSha } : {}),
+              review_key: `${story.story_id}:${round}`,
+              body: publication.body,
+              comments: publication.comments,
+            },
+            ctx,
+          );
+          publishedInline = published.published_inline;
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          await store.appendEvent({
+            flow_id: flow.flow_id,
+            type: 'review.publish_failed',
+            actor: ctx.userId,
+            payload: {
+              story_id: story.story_id,
+              round,
+              provider: prAdapter.kind,
+              status: (err as { status?: number })?.status ?? null,
+              reason: reason.slice(0, 500),
+            },
+          });
+          return {
+            ok: false,
+            error:
+              `No se pudo publicar el review en el PR (${reason}). La story no cambió de estado y no se ` +
+              'registró la firma: se puede reintentar submit_review_outcome con el mismo envelope, sin duplicar comentarios.',
+          };
+        }
+        // Hilos de los hallazgos de rondas anteriores que ya no están: si falla, la firma sigue.
+        const keys = (v2Env?.resolved_ids ?? []).map((id) => `${story.story_id}:${id}`);
+        if (keys.length > 0) {
+          try {
+            await prAdapter.resolveFindingThreads(prRef, keys, ctx);
+          } catch (err) {
+            await store.appendEvent({
+              flow_id: flow.flow_id,
+              type: 'review.resolve_failed',
+              actor: ctx.userId,
+              payload: { story_id: story.story_id, keys, provider: prAdapter.kind },
+            });
+            runtimeWarnings.push(
+              `no se pudieron resolver los hilos de ${keys.length} hallazgo(s) (${err instanceof Error ? err.message : String(err)}); resolvelos a mano en el PR`,
+            );
+          }
+        }
+      } else
+        try {
+          await prAdapter.submitOutcome(
+            {
+              pr_ref: prRef,
+              outcome: input.outcome,
+              ...(outcomeComment !== undefined ? { comment: outcomeComment } : {}),
+              ...(selfSigned ? { as_author: true } : {}),
+            },
+            ctx,
+          );
+        } catch (err) {
+          return {
+            ok: false,
+            error:
+              `PR provider error during submitOutcome: ${err instanceof Error ? err.message : String(err)}. ` +
+              'La story no cambió de estado: resolvé el error del proveedor y volvé a llamar submit_review_outcome.',
+          };
+        }
+
+      const axisCount = (f: (a: 'standards' | 'spec' | 'correctness') => number) => ({
+        standards: f('standards'),
+        spec: f('spec'),
+        correctness: f('correctness'),
+      });
+      const stats = {
+        candidates: axisCount((a) =>
+          candidates.filter((c) => c.axis === a).reduce((n, c) => n + c.findings.length, 0),
+        ),
+        discarded: axisCount((a) => (v2Env?.discarded ?? []).filter((d) => d.axis === a).length),
+        published_inline: publishedInline,
+        in_summary: publication
+          ? publication.inSummary + (publication.comments.length - publishedInline)
+          : 0,
+        redactions,
+      };
+      const persistedEnvelope = (): StoryReviewEnvelopeAny => {
+        if (!v2Env) {
+          const r = input.review as ReviewEnvelopeInput;
+          return {
+            schema: REVIEW_ENVELOPE_SCHEMA,
+            standards: r.standards,
+            spec: r.spec,
+            submitted_at: new Date().toISOString(),
+          };
+        }
+        const envelope: StoryReviewEnvelopeV2 = {
+          ...v2Env,
+          schema: REVIEW_ENVELOPE_SCHEMA_V2,
+          submitted_at: new Date().toISOString(),
+          round,
+          ...(reviewedSha ? { reviewed_sha: reviewedSha } : {}),
+          ...(rp.base_sha ? { base_sha: rp.base_sha } : {}),
+          ...(rp.instructions_ref ? { instructions_ref: rp.instructions_ref } : {}),
+          instructions: rp.instructions ?? [],
+          stats,
         };
-      }
+        return envelope;
+      };
+      const firstCandidate = eventsForReview.find(
+        (e) =>
+          e.type === 'review.candidates.submitted' &&
+          e.payload['story_id'] === story.story_id &&
+          e.payload['round'] === round,
+      );
+      const durationMs = firstCandidate
+        ? Math.max(0, Date.now() - Date.parse(firstCandidate.ts))
+        : undefined;
 
       let updatedStory: typeof story;
       let updatedFlow: typeof flow;
@@ -722,12 +982,7 @@ export function makeSubmitReviewOutcomeTool(
       if (input.outcome === 'approved') {
         updatedStory = await store.updateStory(story.story_id, {
           status: 'merged',
-          review_envelope: {
-          schema: REVIEW_ENVELOPE_SCHEMA,
-          standards: input.review.standards,
-          spec: input.review.spec,
-          submitted_at: new Date().toISOString(),
-        },
+          review_envelope: persistedEnvelope(),
         });
 
         // Una story aprobada NO cierra el flow entero. El flow es el epic: un
@@ -746,12 +1001,7 @@ export function makeSubmitReviewOutcomeTool(
       } else {
         updatedStory = await store.updateStory(story.story_id, {
           status: 'in_progress',
-          review_envelope: {
-          schema: REVIEW_ENVELOPE_SCHEMA,
-          standards: input.review.standards,
-          spec: input.review.spec,
-          submitted_at: new Date().toISOString(),
-        },
+          review_envelope: persistedEnvelope(),
         });
         // changes_requested sí devuelve el flow entero a implementation, incluso
         // con varias stories en vuelo, y está bien: es un movimiento hacia atrás
@@ -786,11 +1036,25 @@ export function makeSubmitReviewOutcomeTool(
           pr_url: story.pr_url,
           pr_status: prDetails.status,
           outcome: input.outcome,
-          comment: input.comment ?? null,
+          comment: (isV2 ? commentSafe?.text : input.comment) ?? null,
           // Los dos ejes viajan en el evento por la misma razón que la evidencia de
           // QA: un replay del log tiene que recuperar qué se miró, no sólo el
           // veredicto.
-          review: { standards: input.review.standards, spec: input.review.spec },
+          review: v2Env
+            ? v2Env
+            : {
+                standards: (input.review as ReviewEnvelopeInput).standards,
+                spec: (input.review as ReviewEnvelopeInput).spec,
+              },
+          ...(isV2
+            ? {
+                round,
+                ...(level ? { level } : {}),
+                stats,
+                ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
+                resolved_ids: v2Env?.resolved_ids ?? [],
+              }
+            : {}),
           // El autor firmó su propio review (permitido por el workspace).
           self_signed: selfSigned,
           ...(postMerge ? { post_merge: true, merge_commit_sha: prDetails.merge_commit_sha } : {}),
@@ -805,6 +1069,7 @@ export function makeSubmitReviewOutcomeTool(
           flow: updatedFlow,
           stories_pending: storiesPending,
           ...(observations.length > 0 ? { observations } : {}),
+          ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
         },
         next_actions: nextActions,
       };
