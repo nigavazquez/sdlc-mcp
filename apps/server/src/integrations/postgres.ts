@@ -9,7 +9,7 @@ import {
   type IntegrationRef,
   type IntegrationRow,
   type DocStoreConfig,
-  type ProcessConfig,
+  ProcessConfig,
   docStoreList,
   primaryDocStore,
 } from './types.js';
@@ -64,7 +64,7 @@ export class PostgresIntegrationConfigStore implements IntegrationConfigStore, I
 
   async getProcessConfig(tenantId: string, project: string): Promise<ProcessConfig | undefined> {
     const r = await this.row(tenantId, project);
-    return (r?.process as ProcessConfig | null) ?? undefined;
+    return r?.process ? ProcessConfig.parse(r.process) : undefined;
   }
 
   async getPrProviderConfig(tenantId: string, project: string): Promise<IntegrationRef | undefined> {

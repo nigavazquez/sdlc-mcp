@@ -29,7 +29,7 @@ export interface WorkspaceRow {
   project: string;
   task_system?: Ref | null;
   doc_store?: Ref | Ref[] | null;
-  process?: { flow_origins?: string[] } | null;
+  process?: { flow_origins?: string[]; review?: { enabled?: boolean; level?: string; by_repo?: Record<string, string> } } | null;
 }
 
 const SQL =
@@ -148,6 +148,14 @@ async function checkJira(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<Check
   return out;
 }
 
+/** `standard (deep en org/core)`: el nivel del workspace y los overrides por repo; undefined sin process.review. */
+export function reviewLine(w: WorkspaceRow): string | undefined {
+  const r = w.process?.review;
+  if (!r) return undefined;
+  const overrides = Object.entries(r.by_repo ?? {}).map(([repo, lvl]) => `${lvl} en ${repo}`);
+  return `${r.level ?? 'standard'}${overrides.length > 0 ? ` (${overrides.join(', ')})` : ''}`;
+}
+
 export async function checkWorkspaces(rows: WorkspaceRow[], ctx: WorkspaceCheckCtx): Promise<CheckResult[]> {
   const out: CheckResult[] = [];
   for (const w of rows.filter(hasNewConfig)) {
@@ -168,6 +176,9 @@ export async function checkWorkspaces(rows: WorkspaceRow[], ctx: WorkspaceCheckC
         out.push({ name: `${label(w)}: component_map`, status: 'ok', detail: `${Object.keys(map as object).length} component(s) mapeados` });
       }
     }
+
+    const review = reviewLine(w);
+    if (review) out.push({ name: `${label(w)}: review`, status: 'ok', detail: review });
 
     const docs = docList(w.doc_store);
     docs.forEach((ref, i) => {

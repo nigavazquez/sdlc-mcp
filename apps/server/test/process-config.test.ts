@@ -36,7 +36,47 @@ describe('ProcessConfig', () => {
       creation: { default: 'managed', allow_override: false },
       docs: { allow_override: false },
       functional_qa: 'off',
+      review: { enabled: false, inline: true, level: 'standard', by_repo: {} },
     });
+  });
+
+  it('review: guarda las claves de by_repo en minúsculas', () => {
+    const p = proc({ review: { enabled: true, level: 'quick', by_repo: { 'Org/Core': 'deep' } } });
+    expect(p.review).toEqual({ enabled: true, inline: true, level: 'quick', by_repo: { 'org/core': 'deep' } });
+  });
+
+  it('review: rechaza un nivel inválido y claves que difieren sólo en mayúsculas, nombrando el campo', () => {
+    const lvl = validateIntegrationConfig({ process: { review: { level: 'profundo' } } as never });
+    expect(lvl.map((e) => e.path)).toEqual(['process.review.level']);
+    expect(lvl[0]!.message).toContain('quick | standard | deep');
+    const repo = validateIntegrationConfig({ process: { review: { by_repo: { 'o/r': 'profundo' } } } as never });
+    expect(repo[0]!.path).toBe('process.review.by_repo.o/r');
+    expect(repo[0]!.message).toContain('quick | standard | deep');
+    const dup = validateIntegrationConfig({ process: { review: { by_repo: { 'O/R': 'deep', 'o/r': 'quick' } } } as never });
+    expect(dup).toHaveLength(1);
+    expect(dup[0]!.path).toContain('process.review.by_repo');
+    expect(dup[0]!.message).toContain('mayúsculas');
+  });
+
+  it('review: el archivo de integraciones guarda lo mismo con claves en minúsculas', () => {
+    const cfg = parseIntegrationsConfig({
+      tenants: [
+        {
+          tenant_id: 't',
+          projects: [{ project: 'w', doc_store: drive, process: { review: { enabled: true, inline: false, level: 'deep', by_repo: { 'Org/Core': 'quick' } } } }],
+        },
+      ],
+    });
+    expect(cfg.tenants[0]!.projects[0]!.process!.review).toEqual({ enabled: true, inline: false, level: 'deep', by_repo: { 'org/core': 'quick' } });
+    expect(() =>
+      parseIntegrationsConfig({ tenants: [{ tenant_id: 't', projects: [{ project: 'w', doc_store: drive, process: { review: { level: 'x' } } }] }] }),
+    ).toThrow(/invalid_enum_value|quick/);
+  });
+
+  it('review: un workspace sin review lo lee con los defaults desde el store', async () => {
+    const store = new InMemoryIntegrationConfigStore();
+    await store.upsertIntegration({ tenant_id: 't', project: 'w', config: { process: { flow_origins: ['standard'] } as never } });
+    expect((await store.getProcessConfig('t', 'w'))?.review).toEqual({ enabled: false, inline: true, level: 'standard', by_repo: {} });
   });
 });
 

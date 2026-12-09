@@ -209,3 +209,14 @@ describe('nombres de secretos de Jira (nit de #273)', () => {
     expect(secretEnvName('aws-sm://ado-pat#token')).toBe('SECRET_ADO_PAT');
   });
 });
+
+describe('sdlc server doctor: process.review (#387)', () => {
+  it('muestra el nivel del workspace y el override del repo', async () => {
+    instance();
+    const r = await runServerDoctor(
+      deps([{ project: 'prj', process: { review: { enabled: true, level: 'standard', by_repo: { 'org/core': 'deep' } } } }]),
+    );
+    expect(r.exitCode, out()).toBe(0);
+    expect(out()).toContain('workspace prj: review: standard (deep en org/core)');
+  });
+});

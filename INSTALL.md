@@ -519,7 +519,8 @@ Ejemplo de la segunda (documentos en dos destinos):
     "default_origin": "standard",
     "creation": { "default": "managed", "allow_override": false },
     "docs": { "allow_override": false },
-    "functional_qa": "off"
+    "functional_qa": "off",
+    "review": { "enabled": false, "inline": true, "level": "standard", "by_repo": { "org/core": "deep" } }
   }
 }
 ```
@@ -531,6 +532,8 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.creation.default` | Quién crea las tareas: `managed` (sdlc-mcp) o `external` | `managed` |
 | `process.creation.allow_override`, `process.docs.allow_override` | Dejan que `start_flow` reciba `creation` y `doc_stores`; lo elegido queda fijo en el flow | `false` |
 | `process.functional_qa` | `off`, `optional` o `required` | `off` |
+| `process.review.enabled`, `process.review.inline` | Activan el review nuevo y la publicación en línea del PR (`false`: todo va al resumen) | `false`, `true` |
+| `process.review.level`, `process.review.by_repo` | Profundidad del review: `quick`, `standard` o `deep`; `by_repo` pisa el nivel por repo (clave `owner/repo`, se guarda en minúsculas y no admite dos claves que difieran sólo en mayúsculas) | `standard`, `{}` |
 
 **Override por flow.** Lo que el workspace decide se puede cambiar flow por flow sólo si el
 workspace lo permite: `process.creation.allow_override` deja que `start_flow` reciba
