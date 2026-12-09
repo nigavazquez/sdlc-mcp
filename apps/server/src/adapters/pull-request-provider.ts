@@ -1,7 +1,7 @@
 import type { Flow } from '@sdlc/core';
 import type {
   Annotation,
-  ChangedFile,
+  CommentableLines,
   PrDetails,
   PullRequestAdapter,
   PullRequestRef,
@@ -34,8 +34,15 @@ export interface ConfigBackedPullRequestProviderDeps {
 export class ConfigBackedPullRequestProvider implements PullRequestProvider {
   constructor(private readonly deps: ConfigBackedPullRequestProviderDeps) {}
 
-  async resolve(ctx: TenantCtx, flow: Flow, opts?: { project?: string }): Promise<PullRequestAdapter> {
-    const cfg = await this.deps.configStore.getPrProviderConfig(ctx.tenantId, opts?.project ?? flow.project);
+  async resolve(
+    ctx: TenantCtx,
+    flow: Flow,
+    opts?: { project?: string },
+  ): Promise<PullRequestAdapter> {
+    const cfg = await this.deps.configStore.getPrProviderConfig(
+      ctx.tenantId,
+      opts?.project ?? flow.project,
+    );
     if (!cfg) {
       // An explicit component repo_project that has no seeded config is a
       // misconfiguration — fail loudly instead of silently no-op'ing the
@@ -119,12 +126,21 @@ export class NoOpPullRequestAdapter implements PullRequestAdapter {
     return this.annotations.get(prUrl);
   }
 
-  async getFileAtRef(ref: PullRequestRef, _path: string, _sha: string, _ctx: TenantCtx): Promise<string | null> {
-    throw new Error(`No pr_provider configured; cannot read files for ${ref.url}.`);
+  async getFileAtRef(
+    _ref: PullRequestRef,
+    _path: string,
+    _gitRef: string,
+    _ctx: TenantCtx,
+  ): Promise<string | null> {
+    return null;
   }
 
-  async getChangedLines(ref: PullRequestRef, _ctx: TenantCtx): Promise<ChangedFile[]> {
-    throw new Error(`No pr_provider configured; cannot read changed lines for ${ref.url}.`);
+  async getChangedLines(
+    _ref: PullRequestRef,
+    _sha: string | undefined,
+    _ctx: TenantCtx,
+  ): Promise<Map<string, CommentableLines>> {
+    return new Map();
   }
 
   async getPullRequest(ref: PullRequestRef, _ctx: TenantCtx): Promise<PrDetails> {

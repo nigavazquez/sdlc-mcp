@@ -53,17 +53,12 @@ export interface PrDetails {
   merge_commit_sha?: string;
 }
 
-/** Archivo del PR y dónde se puede comentar en línea (lado derecho, o sea el código nuevo). */
-export interface ChangedFile {
-  path: string;
-  /** El provider acepta un comentario en línea sobre este archivo (falso: binario, borrado, sin diff). */
-  commentable: boolean;
-  /**
-   * Líneas del lado derecho que acepta el provider. `null` si no se conoce el
-   * rango exacto: el provider acepta cualquier línea del archivo nuevo.
-   */
-  lines: number[] | 'any';
-}
+/**
+ * Dónde acepta el provider un comentario en línea sobre un archivo cambiado (lado derecho):
+ * `'none'` no se puede comentar (binario, borrado, sin diff); `'any'` cualquier línea del
+ * archivo; un `Set` las líneas exactas.
+ */
+export type CommentableLines = 'none' | 'any' | Set<number>;
 
 export interface PullRequestAdapter {
   readonly kind: PrProviderKind;
@@ -76,12 +71,24 @@ export interface PullRequestAdapter {
    */
   annotate(ref: PullRequestRef, annotation: Annotation, ctx: TenantCtx): Promise<void>;
   /**
-   * Contenido del archivo `path` en el commit `sha`, o `null` si no existe ahí.
-   * Otros errores (auth, rate limit, 5xx) se propagan.
+   * Contenido del archivo `path` en `gitRef` (un sha o el nombre de una branch), o `null`
+   * si no existe ahí. Otros errores (auth, rate limit, 5xx) se propagan.
    */
-  getFileAtRef(ref: PullRequestRef, path: string, sha: string, ctx: TenantCtx): Promise<string | null>;
-  /** Archivos cambiados del PR y las líneas donde el provider acepta comentarios en línea. */
-  getChangedLines(ref: PullRequestRef, ctx: TenantCtx): Promise<ChangedFile[]>;
+  getFileAtRef(
+    ref: PullRequestRef,
+    path: string,
+    gitRef: string,
+    ctx: TenantCtx,
+  ): Promise<string | null>;
+  /**
+   * Archivos cambiados del PR (path -> dónde se puede comentar en línea). `sha` es el commit
+   * revisado; si falta, el último del PR.
+   */
+  getChangedLines(
+    ref: PullRequestRef,
+    sha: string | undefined,
+    ctx: TenantCtx,
+  ): Promise<Map<string, CommentableLines>>;
   /** Parse a pr_url into a PullRequestRef. Throws if URL format is unrecognised. */
   parsePrUrl(url: string): PullRequestRef;
 }
