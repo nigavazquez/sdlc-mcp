@@ -150,6 +150,30 @@ describe('sdlc doctor', () => {
     expect(detail).not.toMatch(/pnpm test/);
   });
 
+  it('con el matcher viejo y el server con otro nombre, avisa que el claim no deja lease (fix #407)', async () => {
+    const settingsPath = join(repo, '.claude/settings.json');
+    const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    settings.hooks.PostToolUse[0].matcher = 'mcp__sdlc__claim_story';
+    writeFileSync(settingsPath, JSON.stringify(settings));
+    const mcpPath = join(repo, '.mcp.json');
+    const mcp = JSON.parse(readFileSync(mcpPath, 'utf8'));
+    mcp.mcpServers['sdlc-local'] = mcp.mcpServers.sdlc;
+    delete mcp.mcpServers.sdlc;
+    writeFileSync(mcpPath, JSON.stringify(mcp));
+
+    const out = await runDoctor(deps());
+    const check = out.checks.find((c) => c.name === 'claim del gate')!;
+    expect(check.ok).toBe(false);
+    expect(check.detail).toMatch(/sdlc-local/);
+    expect(check.detail).toMatch(/sdlc init/);
+    expect(out.exitCode).toBe(1);
+  });
+
+  it('con el init de hoy el claim del gate cubre el server', async () => {
+    const out = await runDoctor(deps());
+    expect(out.checks.find((c) => c.name === 'claim del gate')?.ok).toBe(true);
+  });
+
   it('sin los hooks del gate o con un gate distinto del del CLI falla', async () => {
     const settings = JSON.parse(readFileSync(join(repo, '.claude/settings.json'), 'utf8'));
     delete settings.hooks.PostToolUse;

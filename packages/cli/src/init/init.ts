@@ -2,7 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Env } from '../credentials.js';
-import { DEFAULT_EXCLUDE, readConfig, type GateConfig } from '../gate/config.js';
+import {
+  DEFAULT_EXCLUDE,
+  DEFAULT_MCP_NAME,
+  MCP_NAME_PATTERN,
+  readConfig,
+  type GateConfig,
+} from '../gate/config.js';
 import { gitTree } from '../gate/git.js';
 import { repoId } from '../gate/remote.js';
 import { fetchRepoConfig, type RepoConfigResult } from '../gate/repo-config-client.js';
@@ -31,6 +37,11 @@ export interface InitFlags {
   only?: 'agents';
   /** `--force`: reescribe los subagentes gestionados que difieren del catálogo. */
   force?: boolean;
+  /**
+   * `--mcp-name`: nombre del server MCP con el que Claude Code lo conecta (default `sdlc`,
+   * o el que dejó un `init` anterior).
+   */
+  mcpName?: string;
 }
 
 export interface InitDeps {
@@ -105,6 +116,10 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     return applyChanges(deps, root, plan.changes, plan.warnings, flags);
   }
   const previous = readPrevious(root);
+  const previousMcpName = previous?.mcp_name ?? DEFAULT_MCP_NAME;
+  const mcpName = (flags.mcpName ?? previousMcpName).trim();
+  if (!MCP_NAME_PATTERN.test(mcpName))
+    throw new Error(`--mcp-name "${mcpName}" no es un nombre de server MCP: usá letras, números, - o _`);
 
   const server = (
     flags.server ??
@@ -154,6 +169,8 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     ...(protectedBranches ? { protectedBranches } : {}),
     installedFrom: headCommit(root),
     gateSource: deps.gateSource,
+    mcpName,
+    previousMcpName,
     ...(deps.installedWith ? { installedWith: deps.installedWith } : {}),
     current: {
       ...Object.fromEntries(MANAGED_PATHS.map((p) => [p, readIfExists(join(root, p))])),
