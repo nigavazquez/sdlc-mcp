@@ -40,6 +40,18 @@ class FakePrAdapter implements PullRequestAdapter {
   }
   async requestReview(): Promise<void> {}
   async submitOutcome(): Promise<void> {}
+  async getFileAtRef(): Promise<string | null> {
+    return null;
+  }
+  async getChangedLines(): Promise<Map<string, 'none' | 'any' | Set<number>>> {
+    return new Map();
+  }
+  async publishReview(): Promise<{ published_inline: number }> {
+    return { published_inline: 0 };
+  }
+  async resolveFindingThreads(): Promise<{ resolved: number }> {
+    return { resolved: 0 };
+  }
   async getPullRequest(): Promise<never> {
     throw new Error('no usado');
   }

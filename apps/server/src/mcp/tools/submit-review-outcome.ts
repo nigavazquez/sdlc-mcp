@@ -18,7 +18,7 @@ import {
 import type { StoryReviewEnvelopeAny, StoryReviewEnvelopeV2, ReviewLevel } from '@sdlc/core';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import { REVIEW_PLANS, reviewConfigOf } from '../../review/plan.js';
-import { currentCandidates } from './submit-review-candidates.js';
+import { currentCandidates } from '../../review/candidates.js';
 import { redactDeep, redactSecrets } from '../../signoff/redact.js';
 import { buildV2Publication } from '../../review/publication.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
@@ -370,7 +370,10 @@ export function makeSubmitReviewOutcomeTool(
       'Approved: advances the story to merged; the flow only closes (merged/done) once every story is merged. ' +
       'Changes requested: returns story and flow to in_progress/implementation. If the signer is the story ' +
       'assignee and the workspace allows self sign-off, the issue and PR get the sdlc:review-propio label and ' +
-      'a detail comment, and GitHub records the outcome as a COMMENT review (self_signed:true).',
+      'a detail comment, and GitHub records the outcome as a COMMENT review (self_signed:true). ' +
+      'Workspaces with process.review.enabled sign with review sdlc.review/v2 (three axes, findings with id ' +
+      'and severity): the server publishes the review in the PR (important findings inline, the rest in the ' +
+      'summary), resolves threads of resolved_ids and redacts secrets. Without it, review is sdlc.review/v1.',
     inputSchema: SubmitReviewOutcomeInput,
     handler: async (input: SubmitReviewOutcomeInput, ctx: TenantCtx) => {
       const resolvedStory = await resolveStoryForCtx(store, ctx, input.story_id);
