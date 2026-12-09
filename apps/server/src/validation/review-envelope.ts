@@ -1,5 +1,7 @@
 import type { ReviewAxisReport, ReviewEnvelopeInput, ValidationIssue } from '@sdlc/core';
-import { REVIEW_ENVELOPE_SCHEMA } from '@sdlc/core';
+import { REVIEW_ENVELOPE_SCHEMA, REVIEW_ENVELOPE_SCHEMA_V2 } from '@sdlc/core';
+import type { ReviewEnvelopeInputV2 } from '@sdlc/core';
+import { validateReviewEnvelopeV2, type ReviewV2Context } from './review-envelope-v2.js';
 import { isPlaceholderText } from './qa-envelope.js';
 
 /**
@@ -18,7 +20,7 @@ import { isPlaceholderText } from './qa-envelope.js';
  */
 
 export type ReviewEnvelopeValidation =
-  | { ok: true; envelope: ReviewEnvelopeInput }
+  | { ok: true; envelope: ReviewEnvelopeInput | ReviewEnvelopeInputV2 }
   | { ok: false; issues: ValidationIssue[] };
 
 export const REVIEW_ENVELOPE_TEMPLATE = `{
@@ -38,7 +40,22 @@ const QUE_MIDE: Record<Eje, string> = {
   spec: 'que el código haga lo que el RFC o la nota de cambio dijeron',
 };
 
-export function validateReviewEnvelope(raw: ReviewEnvelopeInput): ReviewEnvelopeValidation {
+/**
+ * Despacha por `schema`: v2 va al validador de tres ejes; todo lo demás sigue el
+ * camino v1 de siempre (que además rechaza un schema desconocido).
+ */
+export function validateReviewEnvelope(
+  raw: ReviewEnvelopeInput | ReviewEnvelopeInputV2,
+  ctx?: ReviewV2Context,
+): ReviewEnvelopeValidation {
+  if (raw.schema === REVIEW_ENVELOPE_SCHEMA_V2) {
+    const res = validateReviewEnvelopeV2(raw as ReviewEnvelopeInputV2, ctx);
+    return res.ok ? { ok: true, envelope: raw as ReviewEnvelopeInputV2 } : res;
+  }
+  return validateReviewEnvelopeV1(raw as ReviewEnvelopeInput);
+}
+
+function validateReviewEnvelopeV1(raw: ReviewEnvelopeInput): ReviewEnvelopeValidation {
   const issues: ValidationIssue[] = [];
   const problema = (message: string, section = 'review_envelope') =>
     issues.push({ severity: 'error', section, message });

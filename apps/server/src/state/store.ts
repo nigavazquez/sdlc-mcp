@@ -19,7 +19,7 @@ import type {
   QaVerdict,
   Story,
   StoryQaEnvelope,
-  StoryReviewEnvelope,
+  StoryReviewEnvelopeAny,
   StoryQaPlan,
   StoryQaResult,
   StoryStatus,
@@ -273,5 +273,5 @@ export interface UpdateStoryInput {
   qa_results?: StoryQaResult[] | null;
   /** Envelope de esa corrida. `null` limpia. */
   qa_envelope?: StoryQaEnvelope | null;
-  review_envelope?: StoryReviewEnvelope | null;
+  review_envelope?: StoryReviewEnvelopeAny | null;
 }
