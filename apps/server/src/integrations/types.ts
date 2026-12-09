@@ -59,6 +59,21 @@ export const ProcessConfig = z.object({
 });
 export type ProcessConfig = z.infer<typeof ProcessConfig>;
 
+/**
+ * Lee un `process` guardado. Si no valida (por ejemplo, editado a mano en SQL) no tira: loguea
+ * y cae a los defaults, para no romper start_flow ni el endpoint del gate.
+ */
+export function parseStoredProcess(raw: unknown, where = ''): ProcessConfig {
+  const r = ProcessConfig.safeParse(raw);
+  if (r.success) return r.data;
+  console.warn(
+    `[integrations] process guardado inválido${where ? ` (${where})` : ''}; uso los defaults: ${r.error.issues
+      .map((i) => `${i.path.join('.')}: ${i.message}`)
+      .join('; ')}`,
+  );
+  return ProcessConfig.parse({});
+}
+
 export type DocStoreConfig = IntegrationRef | IntegrationRef[];
 
 /** Full per-(tenant, project) integration config. Each field is optional; unset → default. */

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
@@ -317,5 +317,17 @@ describe('start_flow con overrides de creation y doc_stores', () => {
     expect(res.ok).toBe(false);
     expect(res.error).toContain('sharepoint');
     expect(res.error).toContain('google-drive');
+  });
+});
+
+describe('process guardado inválido (#387)', () => {
+  it('cae a los defaults y loguea en vez de tirar', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const store = new InMemoryIntegrationConfigStore();
+    await store.upsertIntegration({ tenant_id: 't', project: 'p', config: { process: { review: { level: 'ultra' } } as never } });
+    const p = await store.getProcessConfig('t', 'p');
+    expect(p?.review).toEqual({ enabled: false, inline: true, level: 'standard', by_repo: {} });
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 });

@@ -152,6 +152,7 @@ async function checkJira(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<Check
 export function reviewLine(w: WorkspaceRow): string | undefined {
   const r = w.process?.review;
   if (!r) return undefined;
+  if (r.enabled === false) return 'off';
   const overrides = Object.entries(r.by_repo ?? {}).map(([repo, lvl]) => `${lvl} en ${repo}`);
   return `${r.level ?? 'standard'}${overrides.length > 0 ? ` (${overrides.join(', ')})` : ''}`;
 }

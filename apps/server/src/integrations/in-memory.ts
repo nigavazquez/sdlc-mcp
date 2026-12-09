@@ -6,6 +6,7 @@ import {
   type IntegrationRef,
   type IntegrationRow,
   ProcessConfig,
+  parseStoredProcess,
   docStoreList,
   primaryDocStore,
 } from './types.js';
@@ -41,7 +42,7 @@ export class InMemoryIntegrationConfigStore implements IntegrationConfigStore, I
 
   async getProcessConfig(tenantId: string, project: string): Promise<ProcessConfig | undefined> {
     const p = this.lookup(tenantId, project)?.process;
-    return p ? ProcessConfig.parse(p) : undefined;
+    return p ? parseStoredProcess(p, `${tenantId}/${project}`) : undefined;
   }
 
   async getPrProviderConfig(tenantId: string, project: string): Promise<IntegrationRef | undefined> {

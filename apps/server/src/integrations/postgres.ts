@@ -10,6 +10,7 @@ import {
   type IntegrationRow,
   type DocStoreConfig,
   ProcessConfig,
+  parseStoredProcess,
   docStoreList,
   primaryDocStore,
 } from './types.js';
@@ -64,7 +65,7 @@ export class PostgresIntegrationConfigStore implements IntegrationConfigStore, I
 
   async getProcessConfig(tenantId: string, project: string): Promise<ProcessConfig | undefined> {
     const r = await this.row(tenantId, project);
-    return r?.process ? ProcessConfig.parse(r.process) : undefined;
+    return r?.process ? parseStoredProcess(r.process, `${tenantId}/${project}`) : undefined;
   }
 
   async getPrProviderConfig(tenantId: string, project: string): Promise<IntegrationRef | undefined> {
@@ -84,7 +85,7 @@ export class PostgresIntegrationConfigStore implements IntegrationConfigStore, I
         ...(r.task_system ? { task_system: r.task_system as IntegrationRef } : {}),
         ...(r.doc_store ? { doc_store: r.doc_store as DocStoreConfig } : {}),
         ...(r.pr_provider ? { pr_provider: r.pr_provider as IntegrationRef } : {}),
-        ...(r.process ? { process: r.process as ProcessConfig } : {}),
+        ...(r.process ? { process: parseStoredProcess(r.process, `${r.tenant_id}/${r.project}`) } : {}),
       },
     }));
   }
