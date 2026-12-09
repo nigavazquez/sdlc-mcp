@@ -74,7 +74,7 @@ de `standard` es p95 ≤ 15 min = 900000 ms):
 ```sql
 SELECT payload->>'level' AS nivel,
        count(*) AS reviews,
-       round(percentile_cont(0.95) WITHIN GROUP (ORDER BY (payload->>'duration_ms')::numeric) / 60000, 1) AS p95_min
+       round((percentile_cont(0.95) WITHIN GROUP (ORDER BY (payload->>'duration_ms')::numeric) / 60000)::numeric, 1) AS p95_min
 FROM flow_events
 WHERE type = 'review.outcome.submitted'
   AND payload ? 'duration_ms'
@@ -99,27 +99,34 @@ GROUP BY ax ORDER BY ax;
 ```
 
 **Flows fix atribuidos a historias mergeadas** (bugs escapados). El server no sabe qué
-historia introdujo un bug: la consulta junta, por componente, cada flow `fix` con las
-historias mergeadas en los 30 días anteriores a su creación, y la atribución final se hace a
-mano:
+historia introdujo un bug: la consulta propone, para cada flow `fix`, la historia mergeada
+más reciente del mismo componente que se mergeó hasta 14 días antes de crearse el fix, y la
+atribución final se hace a mano. `flows.components` es un array de objetos `{kind, name, repo}`;
+se cruza por `name`:
 
 ```sql
-SELECT f.flow_id AS flow_fix, f.title, f.created_at AS fix_creado,
-       s.story_id AS historia_candidata, s.pr_url, s.updated_at AS mergeada
+SELECT f.flow_id AS flow_fix, f.created_at::date AS fix_creado,
+       s.story_id AS historia_candidata, s.updated_at::date AS mergeada, s.pr_url
 FROM flows f
-JOIN stories s
-  ON s.status = 'merged'
- AND s.component = ANY (SELECT jsonb_array_elements_text(f.components))
- AND s.updated_at BETWEEN f.created_at - interval '30 days' AND f.created_at
+CROSS JOIN LATERAL jsonb_array_elements(f.components) c
+JOIN LATERAL (
+  SELECT story_id, updated_at, pr_url
+  FROM stories
+  WHERE status = 'merged'
+    AND component = c->>'name'
+    AND updated_at < f.created_at
+    AND updated_at >= f.created_at - interval '14 days'
+  ORDER BY updated_at DESC
+  LIMIT 1
+) s ON true
 WHERE f.initiative_type = 'fix'
   AND f.created_at > now() - interval '30 days'
-ORDER BY f.created_at DESC, s.updated_at DESC;
+ORDER BY f.created_at DESC;
 ```
 
-Para cada fila: `git blame` de las líneas que cambia el fix y comparar con el diff del
-`pr_url`. Si el bug estaba en el diff, cuenta como escapado; si no, queda fuera. Anotá el
-resultado en el flow del fix. Si `f.components` guarda objetos en vez de textos en tu
-instancia, ajustá el `ANY` (`SELECT f.components` muestra el formato).
+Cada fila es una pista, no un hecho: hacé `git blame` de las líneas que cambia el fix y
+compará con el diff del `pr_url`. Si el bug estaba en el diff, cuenta como escapado; si no,
+queda fuera. Un fix sin fila no tiene historia mergeada de su componente en la ventana.
 
 **Otras de salud.** `review.redacted` aparece en los logs del server (no es evento): hay que
 mirar si fue un secreto real. `sdlc server doctor` resume los números del último día.
