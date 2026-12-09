@@ -583,6 +583,11 @@ hooks en `.claude/settings.json` y el server en `.mcp.json`, y suma un bloque en
 y entradas en `.gitignore`. Commiteá esos archivos: el gate corre para todo el que abra el
 repo con Claude Code.
 
+El server queda registrado como `sdlc`. Si en Claude Code lo conectás con otro nombre (por
+ejemplo `sdlc-local`), pasalo con `npx @nigav/sdlc init --mcp-name sdlc-local`: queda en
+`config.json` y un `init` posterior lo conserva. `sdlc doctor` avisa si el hook del gate no cubre
+el `claim_story` de ese server, porque en ese caso el claim no deja lease y el gate niega los commits.
+
 `init` también le pide al server las ramas protegidas del repo (`GET /gate/repo-config`: la default
 más cada `base_branch` del `component_map` de Jira que apunta a él) y las escribe en
 `protected_branches` de `config.json`: el gate niega trabajar sobre ellas en el checkout principal,

@@ -17,7 +17,18 @@ export interface GateConfig {
   exclude: string[];
   /** Con qué versión del CLI y desde dónde (npm o monorepo) se instaló el gate. */
   installed_with?: { version: string; origin: 'npm' | 'monorepo' };
+  /**
+   * Nombre del server MCP en `.mcp.json` (`sdlc init --mcp-name`). Sin la clave es `sdlc`,
+   * el nombre de siempre. Lo conserva un `init` posterior sin la flag.
+   */
+  mcp_name?: string;
 }
+
+/** El nombre por defecto del server MCP en `.mcp.json`. */
+export const DEFAULT_MCP_NAME = 'sdlc';
+
+/** Un nombre de server MCP que Claude Code usa tal cual en `mcp__{nombre}__{tool}`. */
+export const MCP_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 export const CONFIG_PATH = '.claude/sdlc/config.json';
 
@@ -59,6 +70,12 @@ export function readConfig(projectDir: string): GateConfig {
     (!Array.isArray(protectedBranches) || protectedBranches.some((b) => typeof b !== 'string'))
   ) {
     throw new Error(`${CONFIG_PATH}: protected_branches tiene que ser una lista de ramas`);
+  }
+  if (
+    raw.mcp_name !== undefined &&
+    (typeof raw.mcp_name !== 'string' || !MCP_NAME_PATTERN.test(raw.mcp_name))
+  ) {
+    throw new Error(`${CONFIG_PATH}: mcp_name tiene que ser un nombre de server MCP (letras, números, - o _)`);
   }
   return { ...(raw as GateConfig), exclude };
 }

@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.22.5
+catalog_version: 0.22.6
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.22.5
-  digest: sha256:f5b859a9cf6c8b3684e759b4b0ff4c77a28ddf9d76236f78cc465dd016aab154
+  sealed_version: 0.22.6
+  digest: sha256:5b2f446d0b3357715940c6813c2fab5d92f42ccfdd9dfffd646298c7af1f9119
 
 roles:
   product-manager:
@@ -216,7 +216,7 @@ agents:
     summary: Subagente de QA de una historia — plan desde los criterios, prueba del PR y submit_qa_results
   sdlc-story-review:
     path: agents/sdlc-story-review.md
-    version: 0.1.5
+    version: 0.1.6
     summary: Subagente de review de una historia — Opus, sólo lectura, contrasta el PR con criterios y RFC
   sdlc-validator:
     path: agents/sdlc-validator.md

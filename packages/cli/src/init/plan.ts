@@ -1,4 +1,4 @@
-import { CONFIG_PATH, DEFAULT_EXCLUDE } from '../gate/config.js';
+import { CONFIG_PATH, DEFAULT_EXCLUDE, DEFAULT_MCP_NAME } from '../gate/config.js';
 import { hookCommand, sessionStartCommand } from '../hooks.js';
 import { planAgents, type CatalogAgent } from './agents.js';
 
@@ -28,6 +28,10 @@ export interface InstallInput {
   agents?: CatalogAgent[];
   /** Reescribe los subagentes gestionados que difieren del catálogo. */
   force?: boolean;
+  /** Nombre del server MCP en el archivo de servers (`--mcp-name`); default `sdlc`. */
+  mcpName?: string;
+  /** El nombre que había escrito un `init` anterior: si cambia, esa entrada se saca. */
+  previousMcpName?: string;
 }
 
 export interface FileChange {
@@ -48,7 +52,12 @@ export const PATHS = {
 export const MANAGED_PATHS: readonly string[] = Object.values(PATHS);
 
 const PRE_MATCHER = 'Edit|Write|MultiEdit|NotebookEdit|Bash';
-const POST_MATCHER = 'mcp__sdlc__claim_story';
+/**
+ * Regex de Claude Code: el `claim_story` de cualquier server MCP dispara el gate, así que
+ * el nombre del server (`--mcp-name`) no lo rompe. El gate valida la respuesta
+ * (`gate/post.ts`): un `claim_story` sin `gate_lease` no escribe nada.
+ */
+export const POST_MATCHER = 'mcp__.*__claim_story';
 
 /** Segunda capa de protección, independiente del gate (RFC § Security). */
 export const DENY_RULES = [
@@ -71,7 +80,11 @@ export const BLOCK_END = '<!-- sdlc:end -->';
 export function planInstall(input: InstallInput): FileChange[] {
   const c = input.current;
   const changes: FileChange[] = [
-    { path: PATHS.mcp, before: c[PATHS.mcp], after: mergeMcp(c[PATHS.mcp], input.serverUrl) },
+    {
+      path: PATHS.mcp,
+      before: c[PATHS.mcp],
+      after: mergeMcp(c[PATHS.mcp], input.serverUrl, input.mcpName, input.previousMcpName),
+    },
     { path: PATHS.settings, before: c[PATHS.settings], after: mergeSettings(c[PATHS.settings]) },
     { path: PATHS.gate, before: c[PATHS.gate], after: input.gateSource },
     { path: PATHS.config, before: c[PATHS.config], after: configJson(input, c[PATHS.config]) },
@@ -90,10 +103,18 @@ export function planInstall(input: InstallInput): FileChange[] {
   return changes.filter((ch) => ch.before !== ch.after);
 }
 
-export function mergeMcp(before: string | undefined, serverUrl: string): string {
+export function mergeMcp(
+  before: string | undefined,
+  serverUrl: string,
+  name: string = DEFAULT_MCP_NAME,
+  previousName: string = DEFAULT_MCP_NAME,
+): string {
   const obj = parseObject(before, PATHS.mcp);
   const servers = asObject(obj.mcpServers);
-  servers.sdlc = { type: 'http', url: `${serverUrl.replace(/\/+$/, '')}/mcp` };
+  // Si cambió el nombre, se saca sólo la entrada que había escrito init: dos servers que
+  // apuntan al mismo sdlc dejan dos juegos de tools y el claim puede salir por cualquiera.
+  if (previousName !== name) delete servers[previousName];
+  servers[name] = { type: 'http', url: `${serverUrl.replace(/\/+$/, '')}/mcp` };
   obj.mcpServers = servers;
   return json(obj);
 }
@@ -150,6 +171,7 @@ function configJson(input: InstallInput, before: string | undefined): string {
     exclude: input.exclude,
     installed_from: installedFrom,
     ...(input.installedWith ? { installed_with: input.installedWith } : {}),
+    ...(input.mcpName && input.mcpName !== DEFAULT_MCP_NAME ? { mcp_name: input.mcpName } : {}),
   });
 }
 
