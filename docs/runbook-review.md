@@ -1,0 +1,224 @@
+# Runbook: review en tres ejes
+
+Para quien opera una instancia con `process.review` prendido: configuración, qué publica el
+review, cómo leer lo descartado, las consultas de salud y de métricas, y cómo volver atrás.
+La configuración y los permisos del token están en [INSTALL.md](../INSTALL.md#proceso-del-workspace-origen-documentos-y-tareas) y en [runbook-credenciales.md](runbook-credenciales.md#3-github-issues-y-pull-requests).
+
+## Configuración
+
+`process.review` en el workspace (se aplica con `sdlc server integrations apply`):
+
+| Campo | Efecto |
+|---|---|
+| `enabled` | `false` (default): review en dos ejes, envelope v1. `true`: tres ejes, envelope v2 |
+| `inline` | `true` (default): comentarios en las líneas del PR. `false`: todo va al resumen |
+| `level` | `quick`, `standard` (default) o `deep`: cuántas pasadas de finders se lanzan |
+| `by_repo` | Pisa `level` por repo (clave `owner/repo`, en minúsculas) |
+
+Cada cambio vale desde el próximo `request_code_review`; un review en curso sigue con el nivel
+con que se pidió.
+
+## Qué publica en cada provider
+
+- **GitHub:** un review del PR con comentarios en las líneas de los hallazgos `blocker`,
+  `important` y `minor`, y un resumen por eje. Los hilos de hallazgos resueltos en la ronda
+  siguiente se marcan como resueltos.
+- **Azure DevOps Repos:** un hilo por hallazgo en línea y un hilo de resumen; los resueltos
+  pasan a `fixed`.
+- `nit` y `pre_existing` van sólo al resumen. Si el provider rechaza los comentarios en línea
+  (422 o similar), el server reintenta con todo en el resumen; si igual falla, **no firma**:
+  registra `review.publish_failed`, devuelve un error y la historia queda como estaba. Se
+  reintenta `submit_review_outcome` con el mismo envelope, sin duplicar comentarios. La falla
+  al resolver hilos de rondas anteriores (`review.resolve_failed`) sí deja firmar.
+
+## Leer lo descartado
+
+El consolidador intenta refutar cada candidato antes de aceptarlo. Lo que descarta queda en
+`stories.review_envelope->'discarded'` (eje, hallazgo y motivo) y el resumen de la firma suma
+los números por eje (`stats.candidates` y `stats.discarded`). Para revisar a mano los
+descartados de una historia:
+
+```sql
+SELECT jsonb_pretty(review_envelope->'discarded')
+FROM stories WHERE story_id = 'default:mi-workspace:mi-flow::123';
+```
+
+## Consultas
+
+Se corren contra la base de la instancia:
+
+```
+dc exec -T postgres psql -U sdlc -d sdlc -f - < consulta.sql
+```
+
+(`dc` es el atajo de INSTALL.md § C; con una instancia del CLI,
+`docker compose -p sdlc-{nombre} exec -T postgres psql -U sdlc -d sdlc`.) Los eventos viven en
+`flow_events (flow_id, seq, type, actor, payload, ts)`. Todas las consultas miran los últimos
+30 días; cambiá el intervalo si hace falta.
+
+**Tasa de `publish_failed`** sobre firmas (el umbral de salud es 1 %):
+
+```sql
+SELECT
+  count(*) FILTER (WHERE type = 'review.publish_failed') AS publish_failed,
+  count(*) FILTER (WHERE type = 'review.outcome.submitted' AND payload ? 'round') AS firmas_v2,
+  round(100.0 * count(*) FILTER (WHERE type = 'review.publish_failed')
+    / NULLIF(count(*) FILTER (WHERE type = 'review.outcome.submitted' AND payload ? 'round'), 0), 1) AS pct
+FROM flow_events
+WHERE ts > now() - interval '30 days';
+```
+
+Para ver los fallos: `SELECT ts, payload->>'provider', payload->>'status', payload->>'reason' FROM flow_events WHERE type = 'review.publish_failed' ORDER BY ts DESC;`.
+
+**p95 de duración por nivel** (`duration_ms` va del primer candidato a la firma; el objetivo
+de `standard` es p95 ≤ 15 min = 900000 ms):
+
+```sql
+SELECT payload->>'level' AS nivel,
+       count(*) AS reviews,
+       round((percentile_cont(0.95) WITHIN GROUP (ORDER BY (payload->>'duration_ms')::numeric) / 60000)::numeric, 1) AS p95_min
+FROM flow_events
+WHERE type = 'review.outcome.submitted'
+  AND payload ? 'duration_ms'
+  AND ts > now() - interval '30 days'
+GROUP BY 1 ORDER BY 1;
+```
+
+**Descartados sobre candidatos**, por eje (los falsos positivos refutados del PRD, con objetivo
+≤ 10 %; más descartados no es mala señal por sí solo: la verificación está trabajando):
+
+```sql
+SELECT ax AS eje,
+       sum((payload->'stats'->'candidates'->>ax)::int) AS candidatos,
+       sum((payload->'stats'->'discarded'->>ax)::int)  AS descartados,
+       round(100.0 * sum((payload->'stats'->'discarded'->>ax)::int)
+         / NULLIF(sum((payload->'stats'->'candidates'->>ax)::int), 0), 1) AS pct
+FROM flow_events, unnest(ARRAY['standards','spec','correctness']) AS ax
+WHERE type = 'review.outcome.submitted'
+  AND payload ? 'stats'
+  AND ts > now() - interval '30 days'
+GROUP BY ax ORDER BY ax;
+```
+
+**Flows fix atribuidos a historias mergeadas** (bugs escapados). El server no sabe qué
+historia introdujo un bug: la consulta propone, para cada flow `fix`, la historia mergeada
+más reciente del mismo componente que se mergeó hasta 14 días antes de crearse el fix, y la
+atribución final se hace a mano. `flows.components` es un array de objetos `{kind, name, repo}`;
+se cruza por `name`:
+
+```sql
+SELECT f.flow_id AS flow_fix, f.created_at::date AS fix_creado,
+       s.story_id AS historia_candidata, s.updated_at::date AS mergeada, s.pr_url
+FROM flows f
+CROSS JOIN LATERAL jsonb_array_elements(f.components) c
+JOIN LATERAL (
+  SELECT story_id, updated_at, pr_url
+  FROM stories
+  WHERE status = 'merged'
+    AND component = c->>'name'
+    AND updated_at < f.created_at
+    AND updated_at >= f.created_at - interval '14 days'
+  ORDER BY updated_at DESC
+  LIMIT 1
+) s ON true
+WHERE f.initiative_type = 'fix'
+  AND f.created_at > now() - interval '30 days'
+ORDER BY f.created_at DESC;
+```
+
+Cada fila es una pista, no un hecho: hacé `git blame` de las líneas que cambia el fix y
+compará con el diff del `pr_url`. Si el bug estaba en el diff, cuenta como escapado; si no,
+queda fuera. Un fix sin fila no tiene historia mergeada de su componente en la ventana.
+
+**`changes_requested` sin commits posteriores.** Un `changes_requested` es "sin respuesta" si
+la historia no volvió a `in_review` después (el desarrollador reporta `in_review` con
+`report_progress` al subir los commits que arreglan lo pedido):
+
+```sql
+SELECT o.flow_id, o.payload->>'story_id' AS historia, o.ts::date AS pedido
+FROM flow_events o
+WHERE o.type = 'review.outcome.submitted'
+  AND o.payload->>'outcome' = 'changes_requested'
+  AND o.ts > now() - interval '30 days'
+  AND NOT EXISTS (
+    SELECT 1 FROM flow_events p
+    WHERE p.flow_id = o.flow_id
+      AND p.type = 'progress.reported'
+      AND p.payload->>'story_id' = o.payload->>'story_id'
+      AND p.payload->>'status' = 'in_review'
+      AND p.ts > o.ts)
+ORDER BY o.ts DESC;
+```
+
+**Vuelta tras `changes_requested`.** Por cada `changes_requested`, cuánto tardó la historia en
+volver a `in_review` y cómo terminó el review siguiente:
+
+```sql
+SELECT o.payload->>'story_id' AS historia, o.ts::date AS pedido,
+       round((extract(epoch FROM (r.ts - o.ts)) / 3600)::numeric, 1) AS horas_hasta_in_review,
+       (SELECT n.payload->>'outcome'
+          FROM flow_events n
+         WHERE n.flow_id = o.flow_id AND n.type = 'review.outcome.submitted'
+           AND n.payload->>'story_id' = o.payload->>'story_id' AND n.ts > r.ts
+         ORDER BY n.ts LIMIT 1) AS review_siguiente
+FROM flow_events o
+JOIN LATERAL (
+  SELECT p.ts FROM flow_events p
+  WHERE p.flow_id = o.flow_id AND p.type = 'progress.reported'
+    AND p.payload->>'story_id' = o.payload->>'story_id'
+    AND p.payload->>'status' = 'in_review' AND p.ts > o.ts
+  ORDER BY p.ts LIMIT 1
+) r ON true
+WHERE o.type = 'review.outcome.submitted'
+  AND o.payload->>'outcome' = 'changes_requested'
+  AND o.ts > now() - interval '30 days'
+ORDER BY o.ts DESC;
+```
+
+**Otras de salud.** `review.redacted` aparece en los logs del server (no es evento): hay que
+mirar si fue un secreto real. Que `sdlc server doctor` resuma estos números del último día
+está pendiente (#414).
+
+## Rollback
+
+Del más barato al más caro; cada paso se puede hacer solo.
+
+1. **Comentarios en línea rotos** (mal ubicados, 422 en cadena): apagar sólo la publicación en
+   línea del workspace, sin reiniciar nada.
+
+   ```
+   npx @nigav/sdlc server integrations export mi-workspace --out ws.json --name mi-instancia
+   # editar ws.json: "review": { ..., "inline": false }
+   npx @nigav/sdlc server integrations apply ws.json --yes --name mi-instancia
+   ```
+
+   El review manda todo al resumen y sigue firmando.
+
+2. **Problemas con el envelope v2, los finders o la verificación:** el mismo procedimiento con
+   `"enabled": false`. Desde la próxima llamada el server devuelve envelope v1 y el catálogo
+   sigue la rama de dos ejes; no hace falta tocar los repos. Un review en curso que ya mandó
+   candidatos se rechaza en `submit_review_outcome` con la indicación de firmar en v1.
+
+3. **Server nuevo con problemas:** primero el paso 2 en cada workspace prendido, y después
+
+   ```
+   npx @nigav/sdlc server rollback --name mi-instancia
+   ```
+
+   que vuelve a la versión anterior en 3 a 6 s (ver [runbook-server-docker.md](runbook-server-docker.md#volver-atrás)).
+   Con el server viejo vuelve también el catálogo viejo; en cada repo activo:
+
+   ```
+   npx @nigav/sdlc catalog sync --force
+   npx @nigav/sdlc init --only agents --force
+   ```
+
+   Así un agente con el catálogo nuevo no manda v2 ni `submit_review_candidates` a un server
+   que no los conoce. No hay migración de base: las filas v2 de `stories.review_envelope`
+   quedan como jsonb que el server viejo sólo pisa al firmar de nuevo.
+
+4. **Un hilo resuelto por error:** se reabre a mano en GitHub o Azure DevOps;
+   `review.outcome.submitted` lista los `resolved_ids`.
+
+5. **Configuración inválida de `process.review`:** `integrations apply` del respaldo exportado
+   antes del cambio. Sin `process.review`, el default es `enabled: false`.

@@ -124,7 +124,10 @@ Es para que el backlog se cree como issues y para firmar QA y reviews en los PR.
 4. En **Permissions → Repository**, darle lo mínimo:
    - **Issues:** Read and write;
    - **Pull requests:** Read and write: las firmas propias etiquetan y comentan los PR, así que con solo lectura no alcanza;
+   - **Contents:** Read: el review lee `REVIEW.md`, `CLAUDE.md` y `AGENTS.md` de la branch base. Sin este permiso el review sigue con las instrucciones del catálogo y deja un aviso;
    - **Metadata:** Read (viene solo).
+
+   Pull requests en *Read and write* también cubre que el review comente líneas y resuelva hilos. Con Azure DevOps Repos, el PAT lleva **Code (Read)** y **Pull Request Threads (Read & write)**.
 5. Ponerle vencimiento y anotarlo en un calendario: cuando vence, el backlog y las firmas dejan de andar. Renovarlo antes, creando un token nuevo con los mismos permisos.
 6. En el panel, crear las integraciones del workspace:
    - `task_system` de tipo `github` con `secret_ref: aws-sm://github-token`;

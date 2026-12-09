@@ -43,7 +43,7 @@ seguir.
 
 El agente sólo tiene lo que le pasaron. Cuando un paso depende de algo que vive en otro
 lado —una skill, una sección del RFC, el resultado de una tool—, nombralo como un puntero:
-dónde está y qué sacar de ahí. *"Leé `skill-review-dos-ejes` antes de empezar: define cómo se
+dónde está y qué sacar de ahí. *"Leé `skill-review-axes` antes de empezar: define cómo se
 corren los dos ejes"* le dice qué abrir y para qué. *"Seguí las buenas prácticas de review"* no
 le dice nada.
 

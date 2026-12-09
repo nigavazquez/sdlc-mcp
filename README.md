@@ -29,7 +29,7 @@ que la calidad depende de quién escribió el prompt ese día.
 | **Quién avanza cada fase** | Cualquiera, en cualquier orden | Cada tool exige el rol del workspace y el estado correcto del flow |
 | **Un commit en el repo** | Entra sin preguntar | El gate lo frena si no hay una historia activa detrás (o un bypass registrado) |
 | **Por qué se decidió algo, meses después** | Hay que encontrar a quien estuvo | Está el documento, quién lo firmó, cuándo, y se puede verificar que nadie lo editó después |
-| **QA y review** | "Lo probé" | Un sobre con el comando, el exit code y la cobertura de los criterios, y un review en dos ejes |
+| **QA y review** | "Lo probé" | Un sobre con el comando, el exit code y la cobertura de los criterios, y un review en tres ejes (estándares, spec y bugs) con hallazgos verificados |
 
 ## Las tres piezas
 
@@ -65,7 +65,7 @@ después llama a las tools de esa fase:
 | PMO / TL | Épica, historias con criterios de aceptación y subtareas en el backlog | `propose_breakdown` · `create_epic` · `create_stories` · `sync_backlog` |
 | Developer | Reclama una historia, implementa en su branch y abre el PR | `claim_story` · `get_implementation_context` · `report_progress` |
 | QA | Plan desde los criterios y resultados con evidencia ejecutable; QA funcional de la historia de usuario (`process.functional_qa`) | `generate_qa_plan` · `submit_qa_results` · `submit_flow_qa_results` |
-| Reviewer | Review en dos ejes: estándares y spec | `request_code_review` · `submit_review_outcome` |
+| Reviewer | Review en tres ejes (estándares, spec y bugs) con hallazgos verificados | `request_code_review` · `submit_review_candidates` · `submit_review_outcome` |
 
 - **Track completo** (`feature`, `refactor`): la tabla entera.
 - **Track liviano** (`fix`, `improvement`): `submit_change_note`, una nota de cuatro
@@ -164,6 +164,7 @@ producción documentado es AWS (EC2 + compose + Terraform).
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Para entender el diseño, los adapters y el modelo de datos |
 | [docs/PROMPT_AUTHORING.md](docs/PROMPT_AUTHORING.md) | Para escribir o adaptar el catálogo de prompts |
 | [docs/runbook-credenciales.md](docs/runbook-credenciales.md) | Para sacar las credenciales de Google, Drive, GitHub y Jira |
+| [docs/runbook-review.md](docs/runbook-review.md) | Para operar el review: niveles, consultas de salud y métricas, rollback |
 | [docs/runbook-organizacion.md](docs/runbook-organizacion.md) | Para repartir una empresa en workspaces, roles y groups (un workspace por backlog, no por repo) |
 | [docs/runbook-google-sso.md](docs/runbook-google-sso.md) | Para el login con Google en el deploy con AWS |
 | [docs/runbook-deploy-prod.md](docs/runbook-deploy-prod.md) | Para el deploy en AWS |

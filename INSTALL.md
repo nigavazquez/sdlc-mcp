@@ -446,8 +446,16 @@ el runbook de credenciales trae el paso a paso:
 [docs/runbook-credenciales.md](docs/runbook-credenciales.md#4-jira-sólo-lectura).
 
 **GitHub:** un token fine-grained de la organización, sobre los repos del workspace, con
-**Issues** y **Pull requests** en *Read and write*. Las firmas propias etiquetan y comentan
-el PR, así que Pull requests de sólo lectura no alcanza.
+**Issues** y **Pull requests** en *Read and write*, y **Contents** en *Read*. Las firmas
+propias etiquetan y comentan el PR, y el review nuevo comenta líneas y resuelve hilos: con
+Pull requests de sólo lectura no alcanza. Contents: Read es para leer `REVIEW.md`, `CLAUDE.md`
+y `AGENTS.md` de la branch base; sin él el review sigue con las instrucciones del catálogo y
+deja un aviso (no se traba). Si el mismo token publica documentos en un repo (`github-repo`,
+abajo), ahí Contents va en *Read and write*.
+
+**Azure DevOps Repos** (`pr_provider` `azure-devops-repos`): un PAT con **Code** en *Read* y
+**Pull Request Threads** en *Read & write*. Sin Code, el review no lee las instrucciones del
+repo y sigue con las del catálogo.
 
 **Google Drive en Mi unidad:** la credencial `authorized_user` sale de
 `GOOGLE_DRIVE_CLIENT_ID=… GOOGLE_DRIVE_CLIENT_SECRET=… pnpm --filter @sdlc/server drive:auth -`
@@ -535,6 +543,15 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.review.enabled`, `process.review.inline` | Activan el review nuevo y la publicación en línea del PR (`false`: todo va al resumen) | `false`, `true` |
 | `process.review.level`, `process.review.by_repo` | Profundidad del review: `quick`, `standard` o `deep`; `by_repo` pisa el nivel por repo (clave `owner/repo`, se guarda en minúsculas y no admite dos claves que difieran sólo en mayúsculas) | `standard`, `{}` |
 
+**Review.** `process.review` es opcional: sin él el default es `enabled: false` y el review
+sigue en dos ejes (estándares y spec), como antes. Con `enabled: true` el review suma un
+tercer eje de bugs con hallazgos verificados y publica comentarios en las líneas del PR (con
+`inline: false` todo va al resumen). El nivel se resuelve en `request_code_review`:
+`by_repo[owner/repo]` si el repo está, si no `level`; queda en el pedido de review y no se
+copia al flow, así que cambiarlo en el workspace vale desde el próximo review. Apagar
+`enabled` también vuelve atrás sin tocar los repos. Operación, consultas y rollback:
+[docs/runbook-review.md](docs/runbook-review.md).
+
 **Override por flow.** Lo que el workspace decide se puede cambiar flow por flow sólo si el
 workspace lo permite: `process.creation.allow_override` deja que `start_flow` reciba
 `creation` y `process.docs.allow_override` deja que reciba `doc_stores` (un subconjunto de los
@@ -599,6 +616,12 @@ Desde ahí, el agente no edita código ni commitea sin una historia reclamada co
 `claim_story` (salvo `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md` y las skills, commands y agents de
 `.claude/`). Si el server está caído, `sdlc bypass --reason "…"` da un permiso temporal
 que queda registrado. `sdlc uninstall` saca todo. Detalle: [packages/cli/README.md](packages/cli/README.md).
+
+**REVIEW.md.** Archivo opcional en la raíz del repo con reglas propias del review (qué mirar,
+qué ignorar). El server lo lee de la branch base junto con `CLAUDE.md` y `AGENTS.md`. Después
+de actualizar el CLI, corré `sdlc init --only agents` en cada repo para instalar el subagente
+`sdlc-review-finder` y la versión nueva de `sdlc-story-review`.
+
 Las instrucciones propias del repo (`CLAUDE.md`, `AGENTS.md`, las skills de `.claude/skills/`) mandan sobre el catálogo; los controles del gate y del server se cumplen igual y, si chocan con una instrucción del repo, frenás y se lo reportás a la persona.
 
 ## Conectar los clientes MCP
@@ -635,6 +658,9 @@ del ticket:
 El agente llama `start_flow` con `external_ref: "PRJ-101"`: lee el ticket, arma el borrador de
 backlog y devuelve el link para que un product-manager confirme los criterios; no hay PRD ni
 RFC.
+
+Con `process.review.enabled`, el review deja comentarios en las líneas del PR y un resumen
+por eje.
 
 ## Si algo falla
 
