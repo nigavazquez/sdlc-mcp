@@ -4,6 +4,7 @@ import type {
   CommentableLines,
   PublishReviewInput,
   PrDetails,
+  PublishReviewInput,
   PullRequestAdapter,
   PullRequestRef,
   RequestReviewInput,
