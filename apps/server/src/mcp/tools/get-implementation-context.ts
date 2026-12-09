@@ -23,6 +23,7 @@ import {
 } from '../../review/plan.js';
 import type { ReviewLevel } from '../../integrations/types.js';
 import { resolveStoryComponent } from './story-component.js';
+import { currentCandidates } from './submit-review-candidates.js';
 
 export const GetImplementationContextInput = z.object({
   story_id: z.string().min(1),
@@ -123,6 +124,7 @@ async function buildReviewContext(
     candidates: [],
   };
   if (!enabled) return { ok: true, review };
+  review.candidates = currentCandidates(events, story.story_id, base.round, base.plan);
 
   const warnings: string[] = [];
   const gitRef = p.instructions_ref?.replace(/^branch:/, '');

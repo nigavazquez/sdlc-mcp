@@ -16,6 +16,7 @@ import { buildMcpServer } from '../src/mcp/server.js';
 import { catalogRefSourceFrom, InMemoryCatalogClaims } from '../src/mcp/shape/index.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { reviewOk } from './helpers/review-envelope.js';
+import { seedFlowStatus } from './helpers/flow-status.js';
 
 /**
  * Test de presupuesto de tokens (historia #112, épica #105, RFC optimizer-tokens § Observability).
@@ -669,5 +670,87 @@ describe('presupuesto de las tools de planificación con un backlog de 9 histori
   it('el verbose sigue siendo el shape completo, bastante más grande', () => {
     expect(verboseSizes.get('get_flow_state')!).toBeGreaterThan(PLANNING_FLOW_STATE_CAP_BYTES);
     expect(verboseSizes.get('sync_backlog')!).toBeGreaterThan(sizes.get('sync_backlog')!);
+  });
+});
+
+/**
+ * Topes de las tools del review en v2 (RFC reviewer-busca-bugs, historia #390), en bytes sobre
+ * el texto que recibe el cliente MCP. El bloque for:"review" lo leen sólo subagentes: tiene
+ * tope propio y no suma al presupuesto de la sesión principal.
+ */
+const REVIEW_CAP_BYTES = {
+  submit_review_candidates: 200,
+  'get_implementation_context review_plan': 600,
+} as const;
+const REVIEW_BLOCK_CAP_BYTES = 40 * 1024;
+
+describe('presupuesto de las tools del review v2 (#390)', () => {
+  const sizes = new Map<string, number>();
+  let reviewBlockBytes = 0;
+
+  beforeAll(async () => {
+    const catalog = await Catalog.load(CATALOG_ROOT);
+    const store = new InMemoryFlowStore();
+    const configs = new InMemoryIntegrationConfigStore();
+    configs.seed('t1', '', {
+      task_system: { kind: 'in-memory', settings: {} },
+      process: { review: { enabled: true, level: 'deep' } } as never,
+    } as never);
+    const registry = buildToolRegistry({
+      catalog,
+      store,
+      taskSystemProvider: new ConfigBackedTaskSystemProvider({
+        configStore: new InMemoryIntegrationConfigStore(),
+        inMemory: new InMemoryTaskSystemAdapter(),
+      }),
+      pullRequestProvider: { resolve: async () => fakePr },
+      integrationConfig: configs,
+    });
+    const flow = await store.createFlow({ tenant_id: 't1', project: 'demo', slug: 'f', title: 'F' });
+    await seedFlowStatus(store, flow.flow_id, {
+      status: 'qa_passed', current_phase: 'qa', epic_external_id: 'E-1',
+      architecture_mode: 'new', codebase_status: 'greenfield',
+    });
+    const story = await store.createStory({
+      flow_id: flow.flow_id, external_id: 'S-1', external_url: 'https://x', title: 'S',
+      acceptance_criteria: ['a'], target_repo: 'https://github.com/acme/web',
+    });
+    await store.updateStory(story.story_id, { status: 'qa_passed', pr_url: PR_URL });
+    const rr = (await registry.get('request_code_review')!.handler(
+      { story_id: story.story_id, reviewer_ids: ['rob'] } as never,
+      qa(),
+    )) as any;
+    if (!rr.ok) throw new Error(rr.error);
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+
+    const server = buildMcpServer({ registry, resolveCtx: () => rev(), catalogClaims: new InMemoryCatalogClaims() });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'review-budget', version: '0' });
+    await client.connect(clientTransport);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const res = await client.callTool({ name, arguments: args });
+      const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
+      const body = JSON.parse(text) as { ok: boolean; error?: string };
+      if (!body.ok) throw new Error(`${name}: ${body.error}`);
+      return Buffer.byteLength(text, 'utf8');
+    };
+    // 30 hallazgos por pasada de ~300 caracteres: el tamaño de la respuesta no depende de lo enviado.
+    const findings = Array.from({ length: 30 }, (_, i) => ({ file: `src/f${i}.ts`, line: i + 1, severity: 'important', why: 'x'.repeat(300) }));
+    sizes.set('submit_review_candidates', await call('submit_review_candidates', { story_id: story.story_id, axis: 'correctness', pass: 'logic', findings }));
+    sizes.set('get_implementation_context review_plan', await call('get_implementation_context', { story_id: story.story_id, for: 'review_plan' }));
+    reviewBlockBytes = await call('get_implementation_context', { story_id: story.story_id, for: 'review' });
+    await client.close();
+  });
+
+  for (const [key, cap] of Object.entries(REVIEW_CAP_BYTES)) {
+    it(`${key} no supera ${cap} B`, () => {
+      expect(sizes.get(key)!).toBeLessThanOrEqual(cap);
+    });
+  }
+
+  it(`for:"review" con candidatos queda dentro de su tope propio de ${REVIEW_BLOCK_CAP_BYTES} B`, () => {
+    expect(reviewBlockBytes).toBeGreaterThan(REVIEW_CAP_BYTES['get_implementation_context review_plan']);
+    expect(reviewBlockBytes).toBeLessThanOrEqual(REVIEW_BLOCK_CAP_BYTES);
   });
 });
