@@ -7,6 +7,39 @@ export interface IntegrationRef {
   settings: Record<string, unknown>;
 }
 
+export const ReviewLevel = z.enum(['quick', 'standard', 'deep']);
+export type ReviewLevel = z.infer<typeof ReviewLevel>;
+
+/**
+ * Configuración del review del workspace (RFC reviewer-busca-bugs). Las claves de `by_repo` son la
+ * identidad del repo (`owner/repo`, `org/project/repo`) y se guardan en minúsculas, igual que la
+ * comparación de repos/identity.ts; dos claves que difieren sólo en mayúsculas se rechazan.
+ */
+export const ReviewConfig = z.object({
+  enabled: z.boolean().default(false),
+  inline: z.boolean().default(true),
+  level: ReviewLevel.default('standard'),
+  by_repo: z
+    .record(z.string(), ReviewLevel)
+    .default({})
+    .superRefine((rec, ctx) => {
+      const seen = new Map<string, string>();
+      for (const key of Object.keys(rec)) {
+        const lower = key.toLowerCase();
+        const prev = seen.get(lower);
+        if (prev !== undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `las claves "${prev}" y "${key}" difieren sólo en mayúsculas; usá una sola`,
+          });
+        }
+        seen.set(lower, key);
+      }
+    })
+    .transform((rec) => Object.fromEntries(Object.entries(rec).map(([k, v]) => [k.toLowerCase(), v]))),
+});
+
 /**
  * Los tres ejes del proceso de un workspace (RFC jira-y-flujo-configurable). Nula/ausente es el
  * comportamiento de siempre: origen estándar, `managed` y el doc_store de hoy.
@@ -22,8 +55,24 @@ export const ProcessConfig = z.object({
     .default({}),
   docs: z.object({ allow_override: z.boolean().default(false) }).default({}),
   functional_qa: z.enum(['off', 'optional', 'required']).default('off'),
+  review: ReviewConfig.default({}),
 });
 export type ProcessConfig = z.infer<typeof ProcessConfig>;
+
+/**
+ * Lee un `process` guardado. Si no valida (por ejemplo, editado a mano en SQL) no tira: loguea
+ * y cae a los defaults, para no romper start_flow ni el endpoint del gate.
+ */
+export function parseStoredProcess(raw: unknown, where = ''): ProcessConfig {
+  const r = ProcessConfig.safeParse(raw);
+  if (r.success) return r.data;
+  console.warn(
+    `[integrations] process guardado inválido${where ? ` (${where})` : ''}; uso los defaults: ${r.error.issues
+      .map((i) => `${i.path.join('.')}: ${i.message}`)
+      .join('; ')}`,
+  );
+  return ProcessConfig.parse({});
+}
 
 export type DocStoreConfig = IntegrationRef | IntegrationRef[];
 

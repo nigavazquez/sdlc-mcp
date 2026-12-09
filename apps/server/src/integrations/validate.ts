@@ -28,7 +28,12 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
       const path = ['process', ...issue.path].join('.');
-      const allowed = issue.code === 'invalid_enum_value' ? issue.options.join(' | ') : 'ver el esquema de process';
+      const allowed =
+        issue.code === 'invalid_enum_value'
+          ? issue.options.join(' | ')
+          : issue.code === 'custom' && path.startsWith('process.review.by_repo')
+            ? 'una sola clave por repo, sin distinguir mayúsculas'
+            : 'ver el esquema de process';
       errors.push(err(path, allowed, issue.message));
     }
     return errors;

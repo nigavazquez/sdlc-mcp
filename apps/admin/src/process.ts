@@ -20,6 +20,18 @@ export interface ProcessValue {
   creation: { default: CreationDefault; allow_override: boolean };
   docs: { allow_override: boolean };
   functional_qa: FunctionalQa;
+  /**
+   * `process.review` lo escribe `integrations apply`; el panel no lo edita pero lo conserva al
+   * guardar. Ausente en el default: el server lo completa.
+   */
+  review?: ReviewValue;
+}
+
+export interface ReviewValue {
+  enabled?: boolean;
+  inline?: boolean;
+  level?: 'quick' | 'standard' | 'deep';
+  by_repo?: Record<string, 'quick' | 'standard' | 'deep'>;
 }
 
 /** Los defaults de hoy: sin `process` el workspace se comporta como siempre. */
@@ -42,6 +54,7 @@ export function processFormFrom(saved: Partial<ProcessValue> | undefined | null)
     creation: { ...d.creation, ...saved?.creation },
     docs: { ...d.docs, ...saved?.docs },
     functional_qa: saved?.functional_qa ?? d.functional_qa,
+    ...(saved?.review ? { review: structuredClone(saved.review) } : {}),
   };
 }
 

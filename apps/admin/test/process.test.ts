@@ -59,6 +59,23 @@ describe('process form', () => {
   });
 });
 
+describe('process.review en el panel (#387)', () => {
+  const review = { enabled: true, inline: false, level: 'deep' as const, by_repo: { 'org/repo': 'quick' as const } };
+
+  it('guardar la sección conserva process.review aunque el form no lo edite', () => {
+    const f = { ...processFormFrom({ ...defaultProcess(), review }), functional_qa: 'required' as const };
+    const cfg = buildIntegrationConfig(undefined, f, undefined) as { process: { review?: unknown; functional_qa: string } };
+    expect(cfg.process.functional_qa).toBe('required');
+    expect(cfg.process.review).toEqual(review);
+  });
+
+  it('sin review guardado, el form no agrega la clave', () => {
+    const f = { ...processFormFrom(defaultProcess()), functional_qa: 'required' as const };
+    const cfg = buildIntegrationConfig(undefined, f, undefined) as { process: Record<string, unknown> };
+    expect('review' in cfg.process).toBe(false);
+  });
+});
+
 describe('destinos de documentos', () => {
   const two = () => ({
     drafts: [
