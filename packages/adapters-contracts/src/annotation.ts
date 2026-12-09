@@ -41,3 +41,15 @@ export function annotationMarker(key: string): string {
 export function findAnnotationMarker(body: string): string | undefined {
   return MARKER_RE.exec(body)?.[0];
 }
+
+/** Marcador oculto del review publicado (`${story_id}:${round}`). */
+export function reviewMarker(reviewKey: string): string {
+  if (!reviewKey) throw new Error('reviewMarker: la clave no puede ser vacía');
+  return `<!-- sdlc-review:${encodeURIComponent(reviewKey)} -->`;
+}
+
+/** Marcador oculto de un hallazgo (`${story_id}:${finding.id}`); identifica su hilo. */
+export function findingMarker(key: string): string {
+  if (!key) throw new Error('findingMarker: la clave no puede ser vacía');
+  return `<!-- sdlc-finding:${encodeURIComponent(key)} -->`;
+}

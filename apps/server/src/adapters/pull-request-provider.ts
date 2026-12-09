@@ -2,6 +2,7 @@ import type { Flow } from '@sdlc/core';
 import type {
   Annotation,
   CommentableLines,
+  PublishReviewInput,
   PrDetails,
   PullRequestAdapter,
   PullRequestRef,
@@ -141,6 +142,21 @@ export class NoOpPullRequestAdapter implements PullRequestAdapter {
     _ctx: TenantCtx,
   ): Promise<Map<string, CommentableLines>> {
     return new Map();
+  }
+
+  async publishReview(
+    _input: PublishReviewInput,
+    _ctx: TenantCtx,
+  ): Promise<{ published_inline: number }> {
+    return { published_inline: 0 };
+  }
+
+  async resolveFindingThreads(
+    _ref: PullRequestRef,
+    _keys: string[],
+    _ctx: TenantCtx,
+  ): Promise<{ resolved: number }> {
+    return { resolved: 0 };
   }
 
   async getPullRequest(ref: PullRequestRef, _ctx: TenantCtx): Promise<PrDetails> {
