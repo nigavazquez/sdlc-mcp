@@ -22,12 +22,16 @@ function readConfig(projectDir) {
   if (protectedBranches !== void 0 && (!Array.isArray(protectedBranches) || protectedBranches.some((b) => typeof b !== "string"))) {
     throw new Error(`${CONFIG_PATH}: protected_branches tiene que ser una lista de ramas`);
   }
+  if (raw.mcp_name !== void 0 && (typeof raw.mcp_name !== "string" || !MCP_NAME_PATTERN.test(raw.mcp_name))) {
+    throw new Error(`${CONFIG_PATH}: mcp_name tiene que ser un nombre de server MCP (letras, n\xFAmeros, - o _)`);
+  }
   return { ...raw, exclude };
 }
-var CONFIG_PATH, DEFAULT_EXCLUDE, PROTECTED;
+var MCP_NAME_PATTERN, CONFIG_PATH, DEFAULT_EXCLUDE, PROTECTED;
 var init_config = __esm({
   "src/gate/config.ts"() {
     "use strict";
+    MCP_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
     CONFIG_PATH = ".claude/sdlc/config.json";
     DEFAULT_EXCLUDE = [
       "CLAUDE.md",
@@ -879,7 +883,7 @@ var SDLC_VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    SDLC_VERSION = true ? "0.1.2" : "dev";
+    SDLC_VERSION = true ? "0.1.3" : "dev";
   }
 });
 

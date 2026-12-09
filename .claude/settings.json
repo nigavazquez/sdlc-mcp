@@ -22,7 +22,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "mcp__sdlc__claim_story",
+        "matcher": "mcp__.*__claim_story",
         "hooks": [
           {
             "type": "command",
