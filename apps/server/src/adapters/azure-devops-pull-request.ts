@@ -1,7 +1,6 @@
 import type {
   Annotation,
   CommentableLines,
-  PublishReviewInput,
   PrDetails,
   PublishReviewInput,
   PullRequestAdapter,
@@ -10,9 +9,9 @@ import type {
   SubmitOutcomeInput,
 } from '@sdlc/adapters-contracts';
 import type { FindingComment, TenantCtx } from '@sdlc/adapters-contracts';
+import { findAnnotationMarker, findingMarker, reviewMarker } from '@sdlc/adapters-contracts';
 export { PrApiError, PrAuthError, PrRateLimitError } from './pull-request-errors.js';
 import { PrApiError, PrAuthError, PrRateLimitError } from './pull-request-errors.js';
-import { findAnnotationMarker } from '@sdlc/adapters-contracts';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -240,21 +239,6 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
 
   // `as_author` no cambia nada acá: ADO sí deja que el autor vote su propio PR, así
   // que el review propio mantiene el voto.
-  async publishReview(
-    _input: PublishReviewInput,
-    _ctx: TenantCtx,
-  ): Promise<{ published_inline: number }> {
-    throw new Error('AzureDevOpsPullRequestAdapter.publishReview: todavía no implementado');
-  }
-
-  async resolveFindingThreads(
-    _ref: PullRequestRef,
-    _keys: string[],
-    _ctx: TenantCtx,
-  ): Promise<{ resolved: number }> {
-    throw new Error('AzureDevOpsPullRequestAdapter.resolveFindingThreads: todavía no implementado');
-  }
-
   async submitOutcome(input: SubmitOutcomeInput, ctx: TenantCtx): Promise<void> {
     const vote = input.outcome === 'approved' ? 10 : -10;
     // URL-encode userId — prevents path injection if userId contains slashes or special chars.
@@ -285,14 +269,20 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
     );
 
     const threads = await this.listThreads(ref);
-    const findFirst = (marker: string) =>
-      threads.find((t) => !t.isDeleted && (t.comments?.[0]?.content ?? '').includes(marker));
+    const findFirst = (marker: string, inlineOnly = false) =>
+      threads.find(
+        (t) =>
+          !t.isDeleted &&
+          (!inlineOnly || t.threadContext != null) &&
+          (t.comments?.[0]?.content ?? '').includes(marker),
+      );
 
     let inline = 0;
     const moved: FindingComment[] = [];
     for (const c of input.comments) {
       const marker = findingMarker(c.key);
-      if (findFirst(marker)) {
+      // Sólo threads en línea: un hallazgo movido al resumen no cuenta como publicado.
+      if (findFirst(marker, true)) {
         inline++;
         continue;
       }
@@ -319,10 +309,13 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
 
     const marker = reviewMarker(input.review_key);
     let body = input.body.includes(marker) ? input.body : `${marker}\n${input.body}`;
-    if (moved.length > 0) {
+    const header = '**Fuera del diff o sin línea**';
+    if (moved.length > 0 && !body.includes(header)) {
+      // Sin el marcador del hallazgo: no debe parecer un thread en línea.
+      const bare = (t: string) => t.replace(/<!-- sdlc-finding:[^>]*-->\s*/g, '').trim();
       body +=
-        '\n\n**Fuera del diff o sin línea**\n' +
-        moved.map((c) => `- \`${c.path}:${c.line}\` — ${c.body}`).join('\n');
+        `\n\n${header}\n` +
+        moved.map((c) => `- \`${c.path}:${c.line}\` — ${bare(c.body)}`).join('\n');
     }
     const existing = findFirst(marker);
     const first = existing?.comments?.[0];
@@ -462,8 +455,6 @@ interface AdoThread {
   id: number;
   status?: string;
   isDeleted?: boolean;
+  threadContext?: unknown;
   comments?: Array<{ id: number; content?: string | null }>;
 }
-
-const findingMarker = (key: string) => `<!-- sdlc-finding:${encodeURIComponent(key)} -->`;
-const reviewMarker = (key: string) => `<!-- sdlc-review:${encodeURIComponent(key)} -->`;

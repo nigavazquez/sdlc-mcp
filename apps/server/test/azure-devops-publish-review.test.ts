@@ -68,8 +68,16 @@ describe('AzureDevOps publishReview', () => {
       .mockResolvedValueOnce(
         json({
           value: [
-            { id: 7, comments: [{ id: 1, content: 'x <!-- sdlc-finding:s%3AF1 -->' }] },
-            { id: 8, comments: [{ id: 1, content: 'x <!-- sdlc-finding:s%3AF2 -->' }] },
+            {
+              id: 7,
+              threadContext: {},
+              comments: [{ id: 1, content: 'x <!-- sdlc-finding:s%3AF1 -->' }],
+            },
+            {
+              id: 8,
+              threadContext: {},
+              comments: [{ id: 1, content: 'x <!-- sdlc-finding:s%3AF2 -->' }],
+            },
             { id: 9, comments: [{ id: 4, content: '<!-- sdlc-review:s%3A1 -->\nviejo' }] },
           ],
         }),
@@ -153,5 +161,46 @@ describe('AzureDevOps resolveFindingThreads', () => {
   it('sin claves no llama a la API', async () => {
     expect(await ado.resolveFindingThreads(ref, [], ctx)).toEqual({ resolved: 0 });
     expect(f).not.toHaveBeenCalled();
+  });
+});
+
+describe('AzureDevOps publishReview: reintento con hallazgos movidos al resumen', () => {
+  it('un hallazgo que quedó en el resumen no se confunde con un thread en línea', async () => {
+    const movedMarker = '<!-- sdlc-finding:s%3AF1 -->';
+    f.mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(
+        json({
+          value: [
+            // resumen sin threadContext que menciona el marcador
+            { id: 9, comments: [{ id: 4, content: `<!-- sdlc-review:s%3A1 -->\n${movedMarker}` }] },
+          ],
+        }),
+      )
+      .mockImplementation(async () => json({}));
+    const r = await ado.publishReview({ ...input, comments: [input.comments[0]!] }, ctx);
+    expect(r.published_inline).toBe(1);
+    const posts = calls().filter((x) => x.method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.body.threadContext.filePath).toBe('/src/a.ts');
+  });
+
+  it('el resumen no lleva el marcador del hallazgo movido ni repite la sección', async () => {
+    const header = '**Fuera del diff o sin línea**';
+    f.mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(json({ value: [] }))
+      .mockResolvedValueOnce(json({ message: 'bad' }, 400))
+      .mockImplementation(async () => json({}));
+    await ado.publishReview(
+      {
+        ...input,
+        body: `${header}\nya estaba`,
+        comments: [{ ...input.comments[0]!, body: 'bug <!-- sdlc-finding:s%3AF1 -->' }],
+      },
+      ctx,
+    );
+    const summary = calls().filter((x) => x.method === 'POST')[1]!.body.comments[0]
+      .content as string;
+    expect(summary.split(header)).toHaveLength(2);
+    expect(summary).not.toContain('sdlc-finding');
   });
 });

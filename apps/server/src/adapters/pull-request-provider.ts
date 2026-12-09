@@ -2,7 +2,6 @@ import type { Flow } from '@sdlc/core';
 import type {
   Annotation,
   CommentableLines,
-  PublishReviewInput,
   PrDetails,
   PublishReviewInput,
   PullRequestAdapter,
