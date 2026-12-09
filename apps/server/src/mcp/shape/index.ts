@@ -192,6 +192,10 @@ const COMPACT: Record<string, ToolProjection> = {
         status: s.status,
         pr_url: s.pr_url ?? undefined,
         reviewer_ids: input.reviewer_ids,
+        round: data.round,
+        level: data.level,
+        plan: data.plan,
+        warnings: data.warnings,
       });
     },
     detail: 'get_flow_state',

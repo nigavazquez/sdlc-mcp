@@ -11,6 +11,14 @@ import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 // protegen; acá se reusan para que las dos mitades del review exijan lo mismo.
 import { assertPrTargetsStoryRepo, declaredRepoForStory } from './submit-review-outcome.js';
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
+import type { IntegrationConfigStore } from '../../integrations/types.js';
+import {
+  REVIEW_PLANS,
+  readInstructionFiles,
+  resolveReviewLevel,
+  reviewConfigOf,
+  sha256Hex,
+} from '../../review/plan.js';
 
 export const RequestCodeReviewInput = z.object({
   story_id: z.string().min(1),
@@ -48,6 +56,7 @@ export function makeRequestCodeReviewTool(
   store: FlowStore,
   pullRequestProvider: PullRequestProvider,
   signoff: SelfSignoffDeps = {},
+  integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>,
 ) {
   return {
     name: 'request_code_review',
@@ -214,6 +223,45 @@ export function makeRequestCodeReviewTool(
         headSha = undefined;
       }
 
+      // Nivel, ronda e instrucciones de la base: los resuelve el server, el agente no los elige.
+      // Con review.enabled en false no se lee nada del repo y el review sigue como siempre.
+      const reviewConfig = reviewConfigOf(await integrations?.getProcessConfig(ctx.tenantId, flow.project));
+      const level = resolveReviewLevel(reviewConfig, prAdapter.kind, prRef);
+      const previousEvents = await store.listEvents(flow.flow_id);
+      const round =
+        previousEvents.filter((e) => e.type === 'review.requested' && e.payload['story_id'] === story.story_id)
+          .length + 1;
+      const warnings: string[] = [];
+      let baseSha: string | undefined;
+      let baseRef: string | undefined;
+      try {
+        const pr = await prAdapter.getPullRequest(prRef, ctx);
+        baseSha = pr.base_sha;
+        baseRef = pr.base_ref;
+      } catch {
+        // sin base no hay instrucciones: se avisa abajo
+      }
+      let instructionsRef: string | undefined;
+      let instructions: { path: string; sha256: string }[] = [];
+      if (reviewConfig.enabled) {
+        const gitRef = baseSha ?? baseRef;
+        if (!gitRef) {
+          warnings.push('el provider no informó base_sha ni base_ref: no se leyeron las instrucciones del review');
+        } else {
+          if (!baseSha) {
+            instructionsRef = `branch:${gitRef}`;
+            warnings.push(
+              `el provider no informó base_sha: las instrucciones se leyeron de la branch ${gitRef} y pueden no ser las de la base del PR`,
+            );
+          } else {
+            instructionsRef = baseSha;
+          }
+          const read = await readInstructionFiles(prAdapter, prRef, gitRef, ctx);
+          warnings.push(...read.warnings);
+          instructions = read.files.map((f) => ({ path: f.path, sha256: sha256Hex(f.content) }));
+        }
+      }
+
       // Al autor no se le pide review en el provider: GitHub responde 422 si le
       // pedís review al autor del PR. A los demás reviewers sí. Si el autor es el
       // único, no hay nada que pedir y el pedido queda sólo en el evento.
@@ -265,12 +313,24 @@ export function makeRequestCodeReviewTool(
           // pidió review en el provider y la firma va a ser propia.
           self_review: selfReview,
           ...(headSha ? { head_sha: headSha } : {}),
+          round,
+          level,
+          ...(baseSha ? { base_sha: baseSha } : {}),
+          ...(instructionsRef ? { instructions_ref: instructionsRef } : {}),
+          instructions,
         },
       });
 
       return {
         ok: true,
-        data: { story, flow: updatedFlow },
+        data: {
+          story,
+          flow: updatedFlow,
+          round,
+          level,
+          ...(reviewConfig.enabled ? { plan: REVIEW_PLANS[level] } : {}),
+          ...(warnings.length > 0 ? { warnings } : {}),
+        },
         next_actions: ['submit_review_outcome'],
       };
     },

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Flow, Story } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Catalog } from '@sdlc/catalog';
 import type { FlowStore } from '../../state/index.js';
@@ -9,10 +10,25 @@ import { resolveStoryForCtx } from './flow-access.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import { readTicketSpecBundle } from '../../shaping/ticket-claim.js';
+import type { PullRequestProvider } from '../../adapters/pull-request-provider.js';
+import {
+  INSTRUCTIONS_TOTAL_MAX_BYTES,
+  INSTRUCTION_MAX_BYTES,
+  REVIEW_INSTRUCTION_PATHS,
+  REVIEW_PLANS,
+  readInstructionFiles,
+  reviewConfigOf,
+  sha256Hex,
+  truncateBytes,
+} from '../../review/plan.js';
+import type { ReviewLevel } from '../../integrations/types.js';
+import { resolveStoryComponent } from './story-component.js';
 
 export const GetImplementationContextInput = z.object({
   story_id: z.string().min(1),
   rfc_markdown: z.string().optional(),
+  /** `review_plan`: sólo envelope, ronda, nivel y plan. `review`: además las instrucciones de la base. */
+  for: z.enum(['review_plan', 'review']).optional(),
   ...SkillsHaveInput,
 });
 export type GetImplementationContextInput = z.infer<typeof GetImplementationContextInput>;
@@ -35,6 +51,114 @@ function buildExcerpt(rfcMarkdown: string): string | null {
 export interface ImplementationContextTicketDeps {
   taskSystemProvider: TaskSystemProvider;
   integrations?: IntegrationConfigStore | undefined;
+  /** Para leer las instrucciones de la base con `for: "review"`. */
+  pullRequestProvider?: PullRequestProvider | undefined;
+}
+
+interface ReviewContext {
+  envelope: 'v1' | 'v2';
+  round: number;
+  level: ReviewLevel;
+  plan: readonly { axis: string; pass: string; model: string }[];
+  reviewed_sha?: string;
+  base_sha?: string;
+  instructions_ref?: string;
+  instructions?: { path: string; sha256: string; content: string; truncated: boolean }[];
+  instructions_changed_in_pr?: string[];
+  candidates?: { axis: string; pass: string; findings: unknown[] }[];
+  warnings?: string[];
+}
+
+/**
+ * Bloque de review de `get_implementation_context({for})`. El nivel y la ronda salen del último
+ * `review.requested` de la historia (los resolvió request_code_review); el envelope, de la config
+ * vigente del workspace: sin `review.enabled` es `v1` y el plan queda vacío.
+ */
+async function buildReviewContext(
+  mode: 'review_plan' | 'review',
+  store: FlowStore,
+  deps: ImplementationContextTicketDeps | undefined,
+  ctx: TenantCtx,
+  flow: Flow,
+  story: Story,
+): Promise<{ ok: true; review: ReviewContext } | { ok: false; error: string }> {
+  const events = await store.listEvents(flow.flow_id);
+  const requested = [...events]
+    .reverse()
+    .find((e) => e.type === 'review.requested' && e.payload['story_id'] === story.story_id);
+  if (!requested) {
+    return {
+      ok: false,
+      error:
+        `get_implementation_context({for:"${mode}"}): no hay review pedido para la historia ${story.story_id}. ` +
+        'Pedilo con request_code_review (rol qa o tech-lead) y volvé a llamar.',
+    };
+  }
+  const p = requested.payload as {
+    round?: number;
+    level?: ReviewLevel;
+    head_sha?: string;
+    base_sha?: string;
+    instructions_ref?: string;
+    instructions?: { path: string; sha256: string }[];
+  };
+  const config = reviewConfigOf(await deps?.integrations?.getProcessConfig(ctx.tenantId, flow.project));
+  const level: ReviewLevel = p.level ?? config.level;
+  const enabled = config.enabled;
+  const base: ReviewContext = {
+    envelope: enabled ? 'v2' : 'v1',
+    round: p.round ?? 1,
+    level,
+    plan: enabled ? REVIEW_PLANS[level] : [],
+  };
+  if (mode === 'review_plan') return { ok: true, review: base };
+
+  const review: ReviewContext = {
+    ...base,
+    ...(p.head_sha ? { reviewed_sha: p.head_sha } : {}),
+    ...(p.base_sha ? { base_sha: p.base_sha } : {}),
+    ...(p.instructions_ref ? { instructions_ref: p.instructions_ref } : {}),
+    instructions: [],
+    instructions_changed_in_pr: [],
+    candidates: [],
+  };
+  if (!enabled) return { ok: true, review };
+
+  const warnings: string[] = [];
+  const gitRef = p.instructions_ref?.replace(/^branch:/, '');
+  const recorded = p.instructions ?? [];
+  const resolvedComponent = resolveStoryComponent(flow, story);
+  if (!deps?.pullRequestProvider || !story.pr_url || !resolvedComponent.ok) {
+    warnings.push('no se pudo resolver el PR provider: las instrucciones de la base no se incluyen');
+  } else if (gitRef && recorded.length > 0) {
+    const repoProject = resolvedComponent.component?.repo_project;
+    try {
+      const adapter = await deps.pullRequestProvider.resolve(ctx, flow, repoProject ? { project: repoProject } : undefined);
+      const prRef = adapter.parsePrUrl(story.pr_url);
+      const read = await readInstructionFiles(adapter, prRef, gitRef, ctx);
+      warnings.push(...read.warnings);
+      let total = 0;
+      for (const f of read.files) {
+        const hash = sha256Hex(f.content);
+        // Sólo lo que quedó registrado en el evento: si cambió desde el pedido (branch movida), no se entrega.
+        if (!recorded.some((r) => r.path === f.path && r.sha256 === hash)) {
+          warnings.push(`${f.path} cambió desde que se pidió el review: no se incluye`);
+          continue;
+        }
+        const room = Math.min(INSTRUCTION_MAX_BYTES, INSTRUCTIONS_TOTAL_MAX_BYTES - total);
+        const cut = truncateBytes(f.content, Math.max(room, 0));
+        total += Buffer.byteLength(cut.text, 'utf8');
+        review.instructions!.push({ path: f.path, sha256: hash, content: cut.text, truncated: cut.truncated });
+      }
+      // Cuáles de los tres archivos toca el PR: la base manda, y el reviewer tiene que saberlo.
+      const changed = await adapter.getChangedLines(prRef, p.head_sha, ctx);
+      review.instructions_changed_in_pr = REVIEW_INSTRUCTION_PATHS.filter((path) => changed.has(path));
+    } catch (err) {
+      warnings.push(`no se pudieron leer las instrucciones de la base: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (warnings.length > 0) review.warnings = warnings;
+  return { ok: true, review };
 }
 
 export function makeGetImplementationContextTool(
@@ -66,6 +190,15 @@ export function makeGetImplementationContextTool(
         };
       }
 
+      let review: ReviewContext | undefined;
+      if (input.for) {
+        const built = await buildReviewContext(input.for, store, ticket, ctx, flow, story);
+        if (!built.ok) return { ok: false, error: built.error };
+        // review_plan es lo único que lee la sesión principal: sólo el bloque, sin el resto del bundle.
+        if (input.for === 'review_plan') return { ok: true, data: { review: built.review } };
+        review = built.review;
+      }
+
       // Flow ticket: la descripción del ancla y del ticket reemplaza al extracto del RFC (que no hay).
       // A mejor esfuerzo: si Jira no responde no se corta (QA y review no dependen de él).
       const ticketSpec =
@@ -86,6 +219,7 @@ export function makeGetImplementationContextTool(
           ...storyTargetFields(flow, story),
           pr_url: story.pr_url ?? null,
           rfc_excerpt,
+          ...(review ? { review } : {}),
           ...(ticketSpec ?? {}),
           skills: bundle.skills,
         },
