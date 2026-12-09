@@ -2,7 +2,7 @@
 
 Para quien opera una instancia con `process.review` prendido: configuración, qué publica el
 review, cómo leer lo descartado, las consultas de salud y de métricas, y cómo volver atrás.
-La configuración y los permisos del token están en [INSTALL.md](../INSTALL.md#proceso-del-workspace-origen-documentos-y-tareas) y en [runbook-credenciales.md](runbook-credenciales.md#3-github).
+La configuración y los permisos del token están en [INSTALL.md](../INSTALL.md#proceso-del-workspace-origen-documentos-y-tareas) y en [runbook-credenciales.md](runbook-credenciales.md#3-github-issues-y-pull-requests).
 
 ## Configuración
 
