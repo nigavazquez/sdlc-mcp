@@ -16,7 +16,7 @@ npx @nigav/sdlc init
 | Comando | Qué hace |
 |---|---|
 | `login [--server URL]` | Inicia sesión en el server (OAuth en el navegador). |
-| `init` | Habilita el gate en el repo: pregunta workspace y exclusiones, muestra el diff de lo que va a escribir y pide confirmación. Termina corriendo `doctor`. Sin preguntas: `--server URL --workspace W --exclude a,b --yes`. |
+| `init` | Habilita el gate en el repo: pregunta workspace y exclusiones, muestra el diff de lo que va a escribir y pide confirmación. Termina corriendo `doctor`. Sin preguntas: `--server URL --workspace W --exclude a,b --yes`. `--mcp-name NOMBRE` registra el server MCP con otro nombre (default `sdlc`) y un `init` posterior lo conserva. |
 | `doctor` | Diagnostica la instalación (archivos, hooks, sesión, workspace) y simula decisiones del gate. Del catálogo local avisa (`!`, sin fallar) si faltan sus hooks, si el digest local no es el vigente (`GET /catalog/current`, timeout de 3 s; sin red sólo lo dice) y si `claude --version` es anterior a 2.1.326, la primera versión en la que se comprobó que `updatedInput` llega a las tools MCP. |
 | `bypass --reason "…" [--ttl 30m]` | Permiso de emergencia sin historia, por ejemplo con el server caído. Sólo desde una terminal con una persona del otro lado: pide confirmación tipeada y el server lo registra. |
 | `uninstall [--yes] [--only catalog]` | Saca el gate del repo. Con `--only catalog` quita sólo los hooks del catálogo (`SessionStart` y `mcp__sdlc__.*`) de `.claude/settings.json`: el gate queda y el server vuelve a mandar el contenido completo. `sdlc init` los reinstala. |
@@ -35,8 +35,8 @@ npx @nigav/sdlc init
 |---|---|
 | `.claude/sdlc/config.json` | Server, workspace, branch por defecto y exclusiones. |
 | `.claude/hooks/sdlc-gate.mjs` | El gate: un único archivo, sin dependencias ni red para arrancar. |
-| `.claude/settings.json` | Los hooks `PreToolUse` y `PostToolUse` que lo llaman, `SessionStart`, que sincroniza el catálogo local (sin red avisa y la sesión arranca igual), y `PreToolUse` con matcher `mcp__sdlc__.*`, que declara ese catálogo en cada tool del server. |
-| `.mcp.json` | El server sdlc-mcp como server MCP del repo. |
+| `.claude/settings.json` | Los hooks `PreToolUse` y `PostToolUse` que lo llaman (el `PostToolUse` con matcher `mcp__.*__claim_story`, así funciona con cualquier nombre de server) y `SessionStart`, que sincroniza el catálogo local (sin red avisa y la sesión arranca igual). |
+| `.mcp.json` | El server sdlc-mcp como server MCP del repo, con el nombre de `--mcp-name` (default `sdlc`). `doctor` avisa si el `PostToolUse` del gate no cubre el `claim_story` de ese server: el claim no dejaría lease. |
 | `CLAUDE.md` | Un bloque (`<!-- sdlc:begin -->` … `<!-- sdlc:end -->`) que le explica al agente cómo trabajar con el gate. |
 | `.gitignore` | Lo local de cada sesión: `.claude/sdlc/lease.json`, `.claude/sdlc/cache.json` y `.claude/worktrees/`. |
 

@@ -26,7 +26,7 @@ Comandos:
   --version              Versión del CLI
   init [--no-agents] [--only agents] [--force]
                          Habilita el SDLC obligatorio en este repo (interactivo) e instala los subagentes
-         [--server URL] [--workspace W] [--exclude a,b] [--yes]
+         [--server URL] [--workspace W] [--exclude a,b] [--mcp-name NOMBRE] [--yes]
   doctor                 Diagnostica el repo habilitado y prueba el gate
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
@@ -151,6 +151,7 @@ export async function main(argv: string[]): Promise<number> {
     const flags = {
       ...(flag(args, '--server') ? { server: flag(args, '--server')! } : {}),
       ...(flag(args, '--workspace') ? { workspace: flag(args, '--workspace')! } : {}),
+      ...(flag(args, '--mcp-name') ? { mcpName: flag(args, '--mcp-name')! } : {}),
       ...(exclude !== undefined
         ? {
             exclude: exclude

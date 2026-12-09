@@ -104,6 +104,60 @@ beforeEach(() => {
   git('commit', '-q', '-m', 'init');
 });
 
+describe('sdlc init --mcp-name (fix #407)', () => {
+  const unattended = (extra: Record<string, unknown> = {}) => ({
+    server: SERVER,
+    workspace: 'sdlc-mcp',
+    exclude: [],
+    yes: true,
+    noAgents: true,
+    ...extra,
+  });
+
+  it('declara el server con ese nombre, sin entrada sdlc, y un init posterior sin la flag lo conserva', async () => {
+    loggedIn();
+    await runInit(deps(scripted([]).prompter, { flags: unattended({ mcpName: 'sdlc-local' }) }));
+
+    const servers = readJson('.mcp.json').mcpServers;
+    expect(servers['sdlc-local']).toEqual({ type: 'http', url: `${SERVER}/mcp` });
+    expect(servers.sdlc).toBeUndefined();
+    expect(servers.otro).toEqual({ type: 'stdio', command: 'x' });
+    expect(readJson('.claude/sdlc/config.json').mcp_name).toBe('sdlc-local');
+
+    await runInit(deps(scripted([]).prompter, { flags: unattended() }));
+    const again = readJson('.mcp.json').mcpServers;
+    expect(Object.keys(again).sort()).toEqual(['otro', 'sdlc-local']);
+    expect(readJson('.claude/sdlc/config.json').mcp_name).toBe('sdlc-local');
+  });
+
+  it('al cambiar de nombre saca la entrada que había escrito init, y volver a sdlc borra mcp_name', async () => {
+    loggedIn();
+    await runInit(deps(scripted([]).prompter, { flags: unattended() }));
+    expect(readJson('.mcp.json').mcpServers.sdlc).toBeDefined();
+
+    await runInit(deps(scripted([]).prompter, { flags: unattended({ mcpName: 'sdlc-local' }) }));
+    expect(Object.keys(readJson('.mcp.json').mcpServers).sort()).toEqual(['otro', 'sdlc-local']);
+
+    await runInit(deps(scripted([]).prompter, { flags: unattended({ mcpName: 'sdlc' }) }));
+    expect(Object.keys(readJson('.mcp.json').mcpServers).sort()).toEqual(['otro', 'sdlc']);
+    expect(readJson('.claude/sdlc/config.json').mcp_name).toBeUndefined();
+  });
+
+  it('sin --mcp-name declara el server sdlc como hasta hoy', async () => {
+    loggedIn();
+    await runInit(deps(scripted([]).prompter, { flags: unattended() }));
+    expect(readJson('.mcp.json').mcpServers.sdlc).toEqual({ type: 'http', url: `${SERVER}/mcp` });
+    expect(readJson('.claude/sdlc/config.json').mcp_name).toBeUndefined();
+  });
+
+  it('rechaza un nombre que Claude Code no puede usar en mcp__{nombre}__', async () => {
+    loggedIn();
+    await expect(
+      runInit(deps(scripted([]).prompter, { flags: unattended({ mcpName: 'sdlc local' }) })),
+    ).rejects.toThrow(/--mcp-name/);
+  });
+});
+
 describe('sdlc init', () => {
   it('pregunta server, workspace y exclusiones, muestra el diff y escribe todo tras confirmar', async () => {
     loggedIn();
@@ -140,7 +194,8 @@ describe('sdlc init', () => {
     expect(settings.permissions.deny).toEqual(['Read(.env)', ...DENY_RULES]);
     expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('echo propio');
     expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('sdlc-gate.mjs\\" pre || exit 2');
-    expect(settings.hooks.PostToolUse[0].matcher).toBe('mcp__sdlc__claim_story');
+    // Cualquier nombre de server MCP dispara el gate en el claim (fix #407).
+    expect(settings.hooks.PostToolUse[0].matcher).toBe('mcp__.*__claim_story');
     // Historia #109: SessionStart sincroniza el catálogo, sin pisar el hook propio.
     expect(settings.hooks.SessionStart).toEqual([
       { hooks: [{ type: 'command', command: 'echo hola' }] },

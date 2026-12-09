@@ -125,6 +125,7 @@ export async function runDoctor(
     hooksInstalled(join(root, PATHS.settings)),
     'PreToolUse y PostToolUse del gate en .claude/settings.json',
   );
+  claimMatcherCheck(root, config, add);
   catalogHooksCheck(join(root, PATHS.settings), add);
   agentsCheck(deps, root, add);
   const missing = missingDenyRules(join(root, PATHS.settings));
@@ -441,6 +442,72 @@ function hooksInstalled(settingsPath: string): boolean {
     return has('PreToolUse', 'pre') && has('PostToolUse', 'post');
   } catch {
     return false;
+  }
+}
+
+/**
+ * El PostToolUse del gate tiene que dispararse con el `claim_story` del server tal como lo
+ * llama Claude Code (`mcp__{nombre}__claim_story`). Con un matcher que no cubre el nombre
+ * del server el claim responde bien pero no deja lease, y el gate niega todos los commits.
+ */
+function claimMatcherCheck(root: string, config: GateConfig | undefined, add: Add): void {
+  const names = mcpServerNames(join(root, PATHS.mcp), config);
+  if (names.length === 0) {
+    add('claim del gate', false, `no hay un server sdlc en ${PATHS.mcp}: corré \`sdlc init\``);
+    return;
+  }
+  const matchers = postGateMatchers(join(root, PATHS.settings));
+  const uncovered = names.filter(
+    (n) => !matchers.some((m) => matcherMatches(m, `mcp__${n}__claim_story`)),
+  );
+  add(
+    'claim del gate',
+    uncovered.length === 0,
+    uncovered.length === 0
+      ? `el PostToolUse cubre el claim_story de ${names.join(', ')}`
+      : `el PostToolUse del gate no cubre el claim_story del server ${uncovered.join(', ')}: el claim no deja lease. Corré \`sdlc init\``,
+  );
+}
+
+/** Servers de `.mcp.json` que apuntan al server del config (o el nombre del config). */
+function mcpServerNames(mcpPath: string, config: GateConfig | undefined): string[] {
+  try {
+    const servers = (JSON.parse(readFileSync(mcpPath, 'utf8')) as { mcpServers?: unknown })
+      .mcpServers;
+    if (typeof servers !== 'object' || servers === null) return [];
+    const url = config ? `${config.server_url.replace(/\/+$/, '')}/mcp` : undefined;
+    const pointing = Object.entries(servers as Record<string, { url?: unknown }>)
+      .filter(([, s]) => url !== undefined && s?.url === url)
+      .map(([n]) => n);
+    if (pointing.length > 0) return pointing;
+    const named = config?.mcp_name ?? 'sdlc';
+    return named in servers ? [named] : [];
+  } catch {
+    return [];
+  }
+}
+
+function postGateMatchers(settingsPath: string): string[] {
+  try {
+    const s = JSON.parse(readFileSync(settingsPath, 'utf8')) as { hooks?: Record<string, unknown> };
+    const post = s.hooks?.PostToolUse;
+    if (!Array.isArray(post)) return [];
+    const cmd = JSON.stringify(hookCommand('post')).slice(1, -1);
+    return post
+      .filter((e) => JSON.stringify(e).includes(cmd))
+      .map((e) => (e as { matcher?: unknown }).matcher)
+      .filter((m): m is string => typeof m === 'string');
+  } catch {
+    return [];
+  }
+}
+
+/** Como Claude Code: el matcher es una regex sobre el nombre completo de la tool. */
+export function matcherMatches(matcher: string, tool: string): boolean {
+  try {
+    return new RegExp(`^(?:${matcher})$`).test(tool);
+  } catch {
+    return matcher === tool;
   }
 }
 
