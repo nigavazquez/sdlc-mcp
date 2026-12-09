@@ -1,5 +1,6 @@
 import type {
   Annotation,
+  CommentableLines,
   PrDetails,
   PullRequestAdapter,
   PullRequestRef,
@@ -43,12 +44,16 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     return `https://api.github.com/repos/${owner}/${repo}/pulls/${number}`;
   }
 
-  private async request(url: string, options: RequestInit): Promise<unknown> {
+  private async request(
+    url: string,
+    options: RequestInit,
+    mode: { raw?: boolean } = {},
+  ): Promise<unknown> {
     const res = await fetch(url, {
       ...options,
       headers: {
         Authorization: `Bearer ${this.opts.token}`,
-        Accept: 'application/vnd.github+json',
+        Accept: mode.raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
         'Content-Type': 'application/json',
         ...((options.headers ?? {}) as Record<string, string>),
@@ -59,7 +64,10 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     if (res.status === 401 || res.status === 403)
       // Safe message — does NOT leak the auth token
       throw new PrAuthError(`GitHub auth failed (HTTP ${res.status})`);
-    if (res.status === 404) throw new Error(`PR not found: ${url}`);
+    if (res.status === 404) {
+      if (mode.raw) return null;
+      throw new Error(`PR not found: ${url}`);
+    }
     if (!res.ok) {
       // Read body for context but never include Authorization header value
       const body = await res.text().catch(() => '');
@@ -67,6 +75,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     }
 
     const text = await res.text();
+    if (mode.raw) return text;
     return text ? (JSON.parse(text) as unknown) : {};
   }
 
@@ -76,7 +85,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       title: string;
       state: string;
       user: { login: string };
-      base?: { ref?: string };
+      base?: { ref?: string; sha?: string };
       head?: { ref?: string; sha?: string };
       merged?: boolean;
       merge_commit_sha?: string | null;
@@ -89,10 +98,50 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       created_by: data.user.login,
       ...(data.base?.ref ? { base_ref: data.base.ref } : {}),
       ...(data.head?.ref ? { head_ref: data.head.ref } : {}),
+      ...(data.base?.sha ? { base_sha: data.base.sha } : {}),
       ...(data.head?.sha ? { head_sha: data.head.sha } : {}),
       ...(typeof data.merged === 'boolean' ? { merged: data.merged } : {}),
       ...(data.merge_commit_sha ? { merge_commit_sha: data.merge_commit_sha } : {}),
     };
+  }
+
+  async getFileAtRef(
+    ref: PullRequestRef,
+    path: string,
+    gitRef: string,
+    _ctx: TenantCtx,
+  ): Promise<string | null> {
+    const { owner, repo } = ref._parsed;
+    const encPath = path.split('/').map(encodeURIComponent).join('/');
+    return (await this.request(
+      `https://api.github.com/repos/${owner}/${repo}/contents/${encPath}?ref=${encodeURIComponent(gitRef)}`,
+      { method: 'GET' },
+      { raw: true },
+    )) as string | null;
+  }
+
+  async getChangedLines(
+    ref: PullRequestRef,
+    _sha: string | undefined,
+    _ctx: TenantCtx,
+  ): Promise<Map<string, CommentableLines>> {
+    // GitHub lista los archivos del PR completo; el sha no cambia el resultado.
+    const out = new Map<string, CommentableLines>();
+    for (let page = 1; ; page++) {
+      const files = (await this.request(`${this.base(ref)}/files?per_page=100&page=${page}`, {
+        method: 'GET',
+      })) as Array<{ filename: string; status?: string; patch?: string }>;
+      for (const f of files) {
+        // Sin patch: binario, o diff demasiado grande para la API. GitHub no deja comentar ahí.
+        if (f.status === 'removed' || typeof f.patch !== 'string' || f.patch === '') {
+          out.set(f.filename, 'none');
+          continue;
+        }
+        out.set(f.filename, new Set(rightSideLines(f.patch)));
+      }
+      if (files.length < 100) break;
+    }
+    return out;
   }
 
   async requestReview(input: RequestReviewInput, _ctx: TenantCtx): Promise<void> {
@@ -139,7 +188,30 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     const event = input.outcome === 'approved' ? 'APPROVE' : 'REQUEST_CHANGES';
     await this.request(`${this.base(input.pr_ref)}/reviews`, {
       method: 'POST',
-      body: JSON.stringify({ event, ...(input.comment !== undefined ? { body: input.comment } : { body: '' }) }),
+      body: JSON.stringify({
+        event,
+        ...(input.comment !== undefined ? { body: input.comment } : { body: '' }),
+      }),
     });
   }
+}
+
+/** Líneas del lado derecho (contexto y agregadas) de los hunks de un patch unificado. */
+export function rightSideLines(patch: string): number[] {
+  const lines: number[] = [];
+  let next = 0;
+  let inHunk = false;
+  const rows = patch.split('\n');
+  if (rows[rows.length - 1] === '') rows.pop(); // el patch termina en \n
+  for (const l of rows) {
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+    if (h) {
+      next = parseInt(h[1]!, 10);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || l.startsWith('\\') || l.startsWith('-')) continue;
+    lines.push(next++);
+  }
+  return lines;
 }

@@ -1,6 +1,7 @@
 import type { Flow } from '@sdlc/core';
 import type {
   Annotation,
+  CommentableLines,
   PrDetails,
   PullRequestAdapter,
   PullRequestRef,
@@ -33,8 +34,15 @@ export interface ConfigBackedPullRequestProviderDeps {
 export class ConfigBackedPullRequestProvider implements PullRequestProvider {
   constructor(private readonly deps: ConfigBackedPullRequestProviderDeps) {}
 
-  async resolve(ctx: TenantCtx, flow: Flow, opts?: { project?: string }): Promise<PullRequestAdapter> {
-    const cfg = await this.deps.configStore.getPrProviderConfig(ctx.tenantId, opts?.project ?? flow.project);
+  async resolve(
+    ctx: TenantCtx,
+    flow: Flow,
+    opts?: { project?: string },
+  ): Promise<PullRequestAdapter> {
+    const cfg = await this.deps.configStore.getPrProviderConfig(
+      ctx.tenantId,
+      opts?.project ?? flow.project,
+    );
     if (!cfg) {
       // An explicit component repo_project that has no seeded config is a
       // misconfiguration — fail loudly instead of silently no-op'ing the
@@ -116,6 +124,23 @@ export class NoOpPullRequestAdapter implements PullRequestAdapter {
   /** Para tests: lo que quedó anotado sobre el PR. */
   annotationsOf(prUrl: string): RecordedAnnotations {
     return this.annotations.get(prUrl);
+  }
+
+  async getFileAtRef(
+    _ref: PullRequestRef,
+    _path: string,
+    _gitRef: string,
+    _ctx: TenantCtx,
+  ): Promise<string | null> {
+    return null;
+  }
+
+  async getChangedLines(
+    _ref: PullRequestRef,
+    _sha: string | undefined,
+    _ctx: TenantCtx,
+  ): Promise<Map<string, CommentableLines>> {
+    return new Map();
   }
 
   async getPullRequest(ref: PullRequestRef, _ctx: TenantCtx): Promise<PrDetails> {

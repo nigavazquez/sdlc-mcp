@@ -1,5 +1,6 @@
 import type {
   Annotation,
+  CommentableLines,
   PrDetails,
   PullRequestAdapter,
   PullRequestRef,
@@ -89,6 +90,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       sourceRefName?: string;
       lastMergeCommit?: { commitId?: string };
       lastMergeSourceCommit?: { commitId?: string };
+      lastMergeTargetCommit?: { commitId?: string };
     };
     const branch = (r?: string) => (r ? r.replace(/^refs\/heads\//, '') : undefined);
     const base_ref = branch(data.targetRefName);
@@ -101,13 +103,79 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       created_by: data.createdBy.uniqueName,
       ...(base_ref ? { base_ref } : {}),
       ...(head_ref ? { head_ref } : {}),
-      ...(data.lastMergeSourceCommit?.commitId ? { head_sha: data.lastMergeSourceCommit.commitId } : {}),
+      ...(data.lastMergeTargetCommit?.commitId
+        ? { base_sha: data.lastMergeTargetCommit.commitId }
+        : {}),
+      ...(data.lastMergeSourceCommit?.commitId
+        ? { head_sha: data.lastMergeSourceCommit.commitId }
+        : {}),
       // 'completed' es el PR mergeado; 'abandoned' no.
       merged: data.status === 'completed',
       ...(data.status === 'completed' && data.lastMergeCommit?.commitId
         ? { merge_commit_sha: data.lastMergeCommit.commitId }
         : {}),
     };
+  }
+
+  async getFileAtRef(
+    ref: PullRequestRef,
+    path: string,
+    gitRef: string,
+    _ctx: TenantCtx,
+  ): Promise<string | null> {
+    const { org, project, repo } = ref._parsed;
+    // Un sha de commit (40 hex) se lee como commit; cualquier otra cosa, como branch.
+    const versionType = /^[0-9a-f]{40}$/i.test(gitRef) ? 'commit' : 'branch';
+    const url =
+      `https://dev.azure.com/${encodeURIComponent(org!)}/${encodeURIComponent(project!)}` +
+      `/_apis/git/repositories/${encodeURIComponent(repo!)}/items` +
+      `?path=${encodeURIComponent('/' + path.replace(/^\//, ''))}` +
+      `&versionDescriptor.version=${encodeURIComponent(gitRef)}&versionDescriptor.versionType=${versionType}` +
+      `&includeContent=true&$format=text&${API_VERSION}`;
+    return (await this.request(url, { method: 'GET' }, { raw: true })) as string | null;
+  }
+
+  /**
+   * ADO acepta un thread con `threadContext` sobre cualquier línea del archivo nuevo, así
+   * que no hay rango por hunk: `'any'`. Los borrados no se pueden comentar en línea.
+   * Según la doc de la API; no se probó contra un repo real de ADO (no hay instancia disponible).
+   * Con `sha` usa la iteración cuyo commit fuente es ese sha; si no hay, la última.
+   */
+  async getChangedLines(
+    ref: PullRequestRef,
+    sha: string | undefined,
+    _ctx: TenantCtx,
+  ): Promise<Map<string, CommentableLines>> {
+    const iterations = (await this.request(`${this.baseUrl(ref)}/iterations?${API_VERSION}`, {
+      method: 'GET',
+    })) as { value?: Array<{ id: number; sourceRefCommit?: { commitId?: string } }> };
+    const all = iterations.value ?? [];
+    const wanted = sha
+      ? all.find((i) => i.sourceRefCommit?.commitId?.toLowerCase() === sha.toLowerCase())
+      : undefined;
+    const iter = wanted?.id ?? all.reduce<number>((m, i) => Math.max(m, i.id), 0);
+    const out = new Map<string, CommentableLines>();
+    if (!iter) return out;
+    for (let skip = 0; ; ) {
+      const data = (await this.request(
+        `${this.baseUrl(ref)}/iterations/${iter}/changes?$compareTo=0&$top=2000&$skip=${skip}&${API_VERSION}`,
+        { method: 'GET' },
+      )) as {
+        changeEntries?: Array<{
+          changeType?: string | number;
+          item?: { path?: string; isFolder?: boolean };
+        }>;
+        nextSkip?: number;
+      };
+      for (const c of data.changeEntries ?? []) {
+        const path = c.item?.path;
+        if (!path || c.item?.isFolder) continue;
+        out.set(path.replace(/^\//, ''), isDeleteChange(c.changeType) ? 'none' : 'any');
+      }
+      if (!data.nextSkip) break;
+      skip = data.nextSkip;
+    }
+    return out;
   }
 
   async requestReview(input: RequestReviewInput, _ctx: TenantCtx): Promise<void> {
@@ -145,7 +213,9 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
     if (marker) {
       const data = (await this.request(`${this.baseUrl(ref)}/threads?${API_VERSION}`, {
         method: 'GET',
-      })) as { value?: Array<{ id: number; comments?: Array<{ id: number; content?: string | null }> }> };
+      })) as {
+        value?: Array<{ id: number; comments?: Array<{ id: number; content?: string | null }> }>;
+      };
       for (const thread of data.value ?? []) {
         const first = thread.comments?.[0];
         if (first && (first.content ?? '').includes(marker)) {
@@ -169,7 +239,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
   // `as_author` no cambia nada acá: ADO sí deja que el autor vote su propio PR, así
   // que el review propio mantiene el voto.
   async submitOutcome(input: SubmitOutcomeInput, ctx: TenantCtx): Promise<void> {
-    const vote =input.outcome === 'approved' ? 10 : -10;
+    const vote = input.outcome === 'approved' ? 10 : -10;
     // URL-encode userId — prevents path injection if userId contains slashes or special chars.
     await this.request(
       `${this.baseUrl(input.pr_ref)}/reviewers/${encodeURIComponent(ctx.userId)}?${API_VERSION}`,
@@ -222,12 +292,16 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
    * - 404 → generic Error with "PR not found" (no ADO body, no PAT).
    * - Other non-2xx → PrApiError (status + safe body text, no PAT).
    */
-  private async request(url: string, options: RequestInit): Promise<unknown> {
+  private async request(
+    url: string,
+    options: RequestInit,
+    mode: { raw?: boolean } = {},
+  ): Promise<unknown> {
     const res = await fetch(url, {
       ...options,
       headers: {
         Authorization: this.authHeader,
-        Accept: 'application/json',
+        Accept: mode.raw ? 'text/plain' : 'application/json',
         'Content-Type': 'application/json',
         ...((options.headers ?? {}) as Record<string, string>),
       },
@@ -240,6 +314,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       throw new PrAuthError(`ADO auth failed (${res.status})`);
     }
     if (res.status === 404) {
+      if (mode.raw) return null;
       throw new Error(`PR not found: ${url}`);
     }
     if (!res.ok) {
@@ -248,6 +323,14 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       throw new PrApiError(res.status, `ADO API error ${res.status}: ${text}`);
     }
 
-    return res.json() as Promise<unknown>;
+    return mode.raw ? res.text() : (res.json() as Promise<unknown>);
   }
+}
+
+/** `changeType` llega como texto ("delete", "edit, rename") o como flags numéricos (delete = 16). */
+function isDeleteChange(t: string | number | undefined): boolean {
+  if (typeof t === 'number') return (t & 16) !== 0;
+  return String(t ?? '')
+    .toLowerCase()
+    .includes('delete');
 }
