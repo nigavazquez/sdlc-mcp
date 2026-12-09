@@ -32,7 +32,8 @@ import { otelJiraMetrics, type JiraMetrics } from './jira-metrics.js';
 
 export const JIRA_KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
 const JIRA_PROJECT_RE = /^[A-Z][A-Z0-9_]+$/;
-const SITE_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.atlassian\.net$/i;
+const SITE_RE =
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.atlassian\.net$/i;
 
 export const JIRA_TIMEOUT_MS = 4000;
 const MAX_RETRY_AFTER_S = 2;
@@ -90,7 +91,9 @@ const ComponentTarget = z.object({
 });
 
 export const JiraSettings = z.object({
-  site: z.string().refine(isJiraSite, 'un host *.atlassian.net sin esquema ni path (empresa.atlassian.net)'),
+  site: z
+    .string()
+    .refine(isJiraSite, 'un host *.atlassian.net sin esquema ni path (empresa.atlassian.net)'),
   project_key: z.string().regex(JIRA_PROJECT_RE, 'una clave de proyecto en mayúsculas (PRJ)'),
   capabilities: z
     .array(z.enum(['read', 'comment']))
@@ -110,7 +113,10 @@ export const JiraSettings = z.object({
   /** Campo que guarda el "Component": el estándar `components` o un campo custom (`customfield_10334`). */
   component_field: z
     .string()
-    .regex(/^(components|customfield_\d+)$/, "'components' o 'customfield_' seguido de dígitos (customfield_10334)")
+    .regex(
+      /^(components|customfield_\d+)$/,
+      "'components' o 'customfield_' seguido de dígitos (customfield_10334)",
+    )
     .default('components'),
   spec: z
     .object({
@@ -156,13 +162,18 @@ export function validateJiraSettings(settings: Record<string, unknown>): JiraSet
     for (const issue of parsed.error.issues) {
       const path = ['task_system', 'settings', ...issue.path].join('.');
       if (errors.some((e) => e.path === path)) continue;
-      errors.push({ path, allowed: issue.message, message: `${path}: se esperaba ${issue.message}.` });
+      errors.push({
+        path,
+        allowed: issue.message,
+        message: `${path}: se esperaba ${issue.message}.`,
+      });
     }
   } else if (parsed.data.qa_comment && !parsed.data.capabilities.includes('comment')) {
     errors.push({
       path: 'task_system.settings.qa_comment',
       allowed: 'false, o capabilities con "comment"',
-      message: 'task_system.settings.qa_comment: exige que capabilities incluya "comment". Valor permitido: false, o capabilities con "comment".',
+      message:
+        'task_system.settings.qa_comment: exige que capabilities incluya "comment". Valor permitido: false, o capabilities con "comment".',
     });
   }
   return errors;
@@ -284,7 +295,11 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
   async getItem(id: string, _ctx: TenantCtx): Promise<TaskItem> {
     this.require('read', 'getItem');
     assertKey(id);
-    const res = await this.request('get_issue', id, `/rest/api/3/issue/${id}?fields=${this.fields().join(',')}`);
+    const res = await this.request(
+      'get_issue',
+      id,
+      `/rest/api/3/issue/${id}?fields=${this.fields().join(',')}`,
+    );
     return this.toItem(await this.readJson<JiraIssue>(res, id));
   }
 
@@ -296,17 +311,27 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
       const chunk = ids.slice(i, i + BATCH_SIZE);
       let items: TaskItem[];
       try {
-        items = await this.searchJql('get_issues', `key in (${chunk.join(',')})`, chunk.length, chunk.join(','));
+        items = await this.searchJql(
+          'get_issues',
+          `key in (${chunk.join(',')})`,
+          chunk.length,
+          chunk.join(','),
+        );
       } catch (err) {
         // Jira Cloud responde 400 si alguna clave no existe o no se ve: se lee de a una y se omiten esas.
         if (!(err instanceof JiraUnavailableError) || err.status !== 400) throw err;
         items = [];
         for (const key of chunk) {
           try {
-            const res = await this.request('get_issue', key, `/rest/api/3/issue/${key}?fields=${this.fields().join(',')}`);
+            const res = await this.request(
+              'get_issue',
+              key,
+              `/rest/api/3/issue/${key}?fields=${this.fields().join(',')}`,
+            );
             items.push(this.toItem(await this.readJson<JiraIssue>(res, key)));
           } catch (e) {
-            if (e instanceof JiraUnavailableError && (e.status === 400 || e.status === 404)) continue;
+            if (e instanceof JiraUnavailableError && (e.status === 400 || e.status === 404))
+              continue;
             throw e;
           }
         }
@@ -321,11 +346,14 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
   async search(query: TaskQuery, _ctx: TenantCtx): Promise<TaskItem[]> {
     this.require('read', 'search');
     if (query.text !== undefined || query.status !== undefined) {
-      throw new JiraInvalidInputError('jira adapter: search sólo admite project_key y parent_id (sin texto libre).');
+      throw new JiraInvalidInputError(
+        'jira adapter: search sólo admite project_key y parent_id (sin texto libre).',
+      );
     }
     const clauses: string[] = [];
     const project = query.project_key ?? this.settings.project_key;
-    if (!JIRA_PROJECT_RE.test(project)) throw new JiraInvalidInputError('jira adapter: project_key inválido.');
+    if (!JIRA_PROJECT_RE.test(project))
+      throw new JiraInvalidInputError('jira adapter: project_key inválido.');
     clauses.push(`project = ${project}`);
     if (query.parent_id !== undefined) {
       assertKey(query.parent_id);
@@ -384,7 +412,11 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
         `/rest/api/3/issue/${id}/comment?maxResults=${pageSize}&startAt=${startAt}&expand=properties`,
       );
       const data = await this.readJson<{
-        comments?: Array<{ id: string; body?: unknown; properties?: Array<{ key?: string; value?: { marker?: string } }> }>;
+        comments?: Array<{
+          id: string;
+          body?: unknown;
+          properties?: Array<{ key?: string; value?: { marker?: string } }>;
+        }>;
         total?: number;
       }>(res, id);
       const comments = data.comments ?? [];
@@ -407,12 +439,23 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
       .slice(-MAX_PROPERTY_LOOKUPS)
       .filter((c) => /^\d+$/.test(c) && (!found || Number(c) > Number(found)));
     if (ids.length === 0) return found;
-    const res = await this.request('list_comments_by_id', id, '/rest/api/3/comment/list?expand=properties', 'POST', { ids: ids.map(Number) });
+    const res = await this.request(
+      'list_comments_by_id',
+      id,
+      '/rest/api/3/comment/list?expand=properties',
+      'POST',
+      { ids: ids.map(Number) },
+    );
     const data = await this.readJson<{
-      values?: Array<{ id: string; properties?: Array<{ key?: string; value?: { marker?: string } }> }>;
+      values?: Array<{
+        id: string;
+        properties?: Array<{ key?: string; value?: { marker?: string } }>;
+      }>;
     }>(res, id);
     const hits = (data.values ?? [])
-      .filter((c) => c.properties?.some((p) => p.key === MARKER_PROPERTY && p.value?.marker === marker))
+      .filter((c) =>
+        c.properties?.some((p) => p.key === MARKER_PROPERTY && p.value?.marker === marker),
+      )
       .map((c) => c.id)
       .concat(found ? [found] : []);
     // El id numérico más alto es el comentario más nuevo.
@@ -438,14 +481,20 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
   // -- Internos --------------------------------------------------------------
 
   private require(capability: TaskSystemCapability, op: string): void {
-    if (!supports(this, capability)) throw new CapabilityNotSupportedError(capability, this.kind, op);
+    if (!supports(this, capability))
+      throw new CapabilityNotSupportedError(capability, this.kind, op);
   }
 
   private unsupported(capability: TaskSystemCapability, op: string): Promise<never> {
     return Promise.reject(new CapabilityNotSupportedError(capability, this.kind, op));
   }
 
-  private async searchJql(op: string, jql: string, max: number, keyForErrors: string): Promise<TaskItem[]> {
+  private async searchJql(
+    op: string,
+    jql: string,
+    max: number,
+    keyForErrors: string,
+  ): Promise<TaskItem[]> {
     const res = await this.request(op, keyForErrors, '/rest/api/3/search/jql', 'POST', {
       jql,
       fields: this.fields(),
@@ -460,12 +509,23 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
     try {
       return (await res.json()) as T;
     } catch (err) {
-      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
-      throw new JiraUnavailableError(timedOut ? 'timeout' : 'network_error', key, timedOut ? `leyendo el body, más de ${this.timeoutMs} ms` : 'body ilegible');
+      const timedOut =
+        err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      throw new JiraUnavailableError(
+        timedOut ? 'timeout' : 'network_error',
+        key,
+        timedOut ? `leyendo el body, más de ${this.timeoutMs} ms` : 'body ilegible',
+      );
     }
   }
 
-  private async request(op: string, key: string, path: string, method = 'GET', body?: unknown): Promise<Response> {
+  private async request(
+    op: string,
+    key: string,
+    path: string,
+    method = 'GET',
+    body?: unknown,
+  ): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
       const started = Date.now();
       let res: Response;
@@ -482,10 +542,15 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
       } catch (err) {
-        const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+        const timedOut =
+          err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
         const status = timedOut ? 'timeout' : 'network_error';
         this.record(op, status, started, key);
-        throw new JiraUnavailableError(status, key, timedOut ? `más de ${this.timeoutMs} ms` : undefined);
+        throw new JiraUnavailableError(
+          status,
+          key,
+          timedOut ? `más de ${this.timeoutMs} ms` : undefined,
+        );
       }
       this.record(op, String(res.status), started, key);
       if (res.ok) return res;
@@ -503,7 +568,15 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
   private record(op: string, status: string, started: number, key: string): void {
     const ms = Date.now() - started;
     this.metrics.request({ op, status }, ms);
-    this.log({ evt: 'jira.request', ...this.logContext, external_id: key, host: this.host, op, status, ms });
+    this.log({
+      evt: 'jira.request',
+      ...this.logContext,
+      external_id: key,
+      host: this.host,
+      op,
+      status,
+      ms,
+    });
   }
 
   private fields(): string[] {
@@ -550,7 +623,9 @@ export class JiraTaskSystemAdapter implements TaskSystemAdapter {
       labels: f.labels ?? [],
       ...(f.project?.key ? { project_key: f.project.key } : {}),
       components: componentNames(
-        this.settings.component_field === 'components' ? f.components : f[this.settings.component_field as `customfield_${number}`],
+        this.settings.component_field === 'components'
+          ? f.components
+          : f[this.settings.component_field as `customfield_${number}`],
       ),
       links,
       children: this.settings.children.subtasks ? (f.subtasks ?? []).map((s) => s.key) : [],

@@ -36,7 +36,9 @@ function sortKeys(value: unknown): unknown {
 
 /** sha256 (hex) del ADF canónico. Una descripción vacía (`null`) también tiene hash. */
 export function adfSha256(adf: unknown): string {
-  return createHash('sha256').update(canonicalJson(adf ?? null)).digest('hex');
+  return createHash('sha256')
+    .update(canonicalJson(adf ?? null))
+    .digest('hex');
 }
 
 export function adfToMarkdown(adf: unknown): string {
@@ -136,11 +138,16 @@ function listItem(li: AdfNode, bullet: string): string {
 
 function table(n: AdfNode): string {
   const rows = (n.content ?? []).map((row) =>
-    (row.content ?? []).map((cell) => blocks(cell.content ?? []).replace(/\n+/g, ' ').replace(/\|/g, '\\|')),
+    (row.content ?? []).map((cell) =>
+      blocks(cell.content ?? [])
+        .replace(/\n+/g, ' ')
+        .replace(/\|/g, '\\|'),
+    ),
   );
   if (rows.length === 0) return '';
   const width = Math.max(...rows.map((r) => r.length));
-  const line = (r: string[]): string => `| ${[...r, ...Array<string>(width - r.length).fill('')].join(' | ')} |`;
+  const line = (r: string[]): string =>
+    `| ${[...r, ...Array<string>(width - r.length).fill('')].join(' | ')} |`;
   const [head, ...rest] = rows;
   return [line(head!), line(Array<string>(width).fill('---')), ...rest.map(line)].join('\n');
 }

@@ -60,6 +60,29 @@ export interface PrDetails {
  */
 export type CommentableLines = 'none' | 'any' | Set<number>;
 
+/** Comentario en línea de un hallazgo. */
+export interface FindingComment {
+  /** `${story_id}:${finding.id}`: estable entre rondas. */
+  key: string;
+  path: string;
+  line: number;
+  line_end?: number;
+  /** Sin marcador: el adapter lo agrega. */
+  body: string;
+}
+
+export interface PublishReviewInput {
+  pr_ref: PullRequestRef;
+  outcome: ReviewOutcome;
+  as_author?: boolean;
+  commit_sha?: string;
+  /** `${story_id}:${round}`: identifica el review para no publicarlo dos veces. */
+  review_key: string;
+  /** Resumen, sin marcador: el adapter lo agrega. */
+  body: string;
+  comments: FindingComment[];
+}
+
 export interface PullRequestAdapter {
   readonly kind: PrProviderKind;
   requestReview(input: RequestReviewInput, ctx: TenantCtx): Promise<void>;
@@ -89,6 +112,18 @@ export interface PullRequestAdapter {
     sha: string | undefined,
     ctx: TenantCtx,
   ): Promise<Map<string, CommentableLines>>;
+  /**
+   * Publica un solo review con el resumen y los comentarios en línea. Idempotente por
+   * `review_key`; un hallazgo que ya tiene su hilo no se publica de nuevo. Un comentario
+   * que el provider rechaza se mueve al resumen.
+   */
+  publishReview(input: PublishReviewInput, ctx: TenantCtx): Promise<{ published_inline: number }>;
+  /** Resuelve los hilos de los hallazgos `keys`; los demás no cambian. */
+  resolveFindingThreads(
+    ref: PullRequestRef,
+    keys: string[],
+    ctx: TenantCtx,
+  ): Promise<{ resolved: number }>;
   /** Parse a pr_url into a PullRequestRef. Throws if URL format is unrecognised. */
   parsePrUrl(url: string): PullRequestRef;
 }

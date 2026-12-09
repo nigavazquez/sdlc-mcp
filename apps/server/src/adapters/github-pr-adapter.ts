@@ -2,17 +2,31 @@ import type {
   Annotation,
   CommentableLines,
   PrDetails,
+  PublishReviewInput,
+  FindingComment,
   PullRequestAdapter,
   PullRequestRef,
   RequestReviewInput,
   SubmitOutcomeInput,
 } from '@sdlc/adapters-contracts';
+import { findingMarker, reviewMarker } from '@sdlc/adapters-contracts';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 export { PrApiError, PrAuthError, PrRateLimitError } from './pull-request-errors.js';
 import { PrApiError, PrAuthError, PrRateLimitError } from './pull-request-errors.js';
 import { annotateGitHubIssue } from './github-annotation.js';
 
 const GH_PR_RE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i;
+
+const MAX_PAGES = 50;
+
+const THREADS_QUERY = `query($owner:String!,$repo:String!,$number:Int!,$after:String){
+  repository(owner:$owner,name:$repo){pullRequest(number:$number){
+    reviewThreads(first:100,after:$after){
+      pageInfo{hasNextPage endCursor}
+      nodes{id isResolved comments(first:1){nodes{body}}}
+    }}}}`;
+
+const RESOLVE_MUTATION = `mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}`;
 
 // ---------------------------------------------------------------------------
 
@@ -171,6 +185,148 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       parseInt(number ?? '', 10),
       annotation,
     );
+  }
+
+  /** Pagina un GET de lista (100 por página, con tope) y junta los elementos. */
+  private async listAll<T>(url: string): Promise<T[]> {
+    const out: T[] = [];
+    const sep = url.includes('?') ? '&' : '?';
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const items = (await this.request(`${url}${sep}per_page=100&page=${page}`, {
+        method: 'GET',
+      })) as T[];
+      out.push(...items);
+      if (items.length < 100) break;
+    }
+    return out;
+  }
+
+  async publishReview(
+    input: PublishReviewInput,
+    _ctx: TenantCtx,
+  ): Promise<{ published_inline: number }> {
+    const base = this.base(input.pr_ref);
+    const marker = reviewMarker(input.review_key);
+
+    // Reintento: si el review ya está publicado no se hace nada.
+    const reviews = await this.listAll<{ body?: string | null }>(`${base}/reviews`);
+    if (reviews.some((r) => r.body?.includes(marker))) return { published_inline: 0 };
+
+    // Un hallazgo que sigue abierto ya tiene su hilo: no se vuelve a publicar.
+    const existing = await this.listAll<{ body?: string | null }>(`${base}/comments`);
+    const fresh = input.comments.filter((c) => {
+      const m = findingMarker(c.key);
+      return !existing.some((e) => e.body?.includes(m));
+    });
+
+    const post = async (inline: FindingComment[], moved: FindingComment[]) => {
+      const event = input.as_author
+        ? 'COMMENT'
+        : input.outcome === 'approved'
+          ? 'APPROVE'
+          : 'REQUEST_CHANGES';
+      const body = [
+        marker,
+        input.body,
+        ...(moved.length > 0
+          ? [
+              '',
+              '**Hallazgos que GitHub no pudo ubicar en el diff**',
+              ...moved.map((c) => `- \`${c.path}:${c.line}\` — ${c.body}`),
+            ]
+          : []),
+      ].join('\n');
+      await this.request(`${base}/reviews`, {
+        method: 'POST',
+        body: JSON.stringify({
+          event,
+          body,
+          ...(input.commit_sha ? { commit_id: input.commit_sha } : {}),
+          comments: inline.map((c) => ({
+            path: c.path,
+            line: c.line_end ?? c.line,
+            side: 'RIGHT',
+            ...(c.line_end !== undefined && c.line_end !== c.line
+              ? { start_line: c.line, start_side: 'RIGHT' }
+              : {}),
+            body: `${findingMarker(c.key)}\n${c.body}`,
+          })),
+        }),
+      });
+    };
+
+    try {
+      await post(fresh, []);
+      return { published_inline: fresh.length };
+    } catch (err) {
+      if (!(err instanceof PrApiError) || err.status !== 422 || fresh.length === 0) throw err;
+      // GitHub rechazó alguna línea: los comentarios que nombra el error (comments[i]) van al
+      // resumen; si no dice cuáles, van todos. Se reintenta una sola vez.
+      const bad = new Set(
+        [...err.message.matchAll(/comments\[(\d+)\]/g)].map((m) => parseInt(m[1]!, 10)),
+      );
+      const moved = bad.size > 0 ? fresh.filter((_, i) => bad.has(i)) : fresh;
+      const inline = fresh.filter((c) => !moved.includes(c));
+      await post(inline, moved);
+      return { published_inline: inline.length };
+    }
+  }
+
+  async resolveFindingThreads(
+    ref: PullRequestRef,
+    keys: string[],
+    _ctx: TenantCtx,
+  ): Promise<{ resolved: number }> {
+    if (keys.length === 0) return { resolved: 0 };
+    const markers = keys.map((k) => findingMarker(k));
+    const owner = decodeURIComponent(ref._parsed.owner ?? '');
+    const repo = decodeURIComponent(ref._parsed.repo ?? '');
+    const number = parseInt(ref._parsed.number ?? '', 10);
+    type Threads = {
+      repository?: {
+        pullRequest?: {
+          reviewThreads: {
+            pageInfo: { hasNextPage: boolean; endCursor: string | null };
+            nodes: Array<{
+              id: string;
+              isResolved: boolean;
+              comments: { nodes: Array<{ body: string }> };
+            }>;
+          };
+        };
+      };
+    };
+    let resolved = 0;
+    let after: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const data: Threads = await this.graphql(THREADS_QUERY, { owner, repo, number, after });
+      const threads = data.repository?.pullRequest?.reviewThreads;
+      if (!threads) break;
+      for (const t of threads.nodes) {
+        if (t.isResolved) continue;
+        const first = t.comments.nodes[0]?.body ?? '';
+        if (!markers.some((m) => first.includes(m))) continue;
+        await this.graphql(RESOLVE_MUTATION, { id: t.id });
+        resolved++;
+      }
+      if (!threads.pageInfo.hasNextPage) break;
+      after = threads.pageInfo.endCursor;
+    }
+    return { resolved };
+  }
+
+  private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+    const res = (await this.request('https://api.github.com/graphql', {
+      method: 'POST',
+      body: JSON.stringify({ query, variables }),
+    })) as { data?: T; errors?: Array<{ message?: string }> };
+    if (res.errors?.length) {
+      throw new PrApiError(
+        200,
+        `GitHub GraphQL error: ${res.errors.map((e) => e.message).join('; ')}`,
+      );
+    }
+    return res.data as T;
   }
 
   async submitOutcome(input: SubmitOutcomeInput, _ctx: TenantCtx): Promise<void> {

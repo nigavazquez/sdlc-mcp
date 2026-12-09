@@ -130,7 +130,11 @@ export function markdownToAdf(markdown: string): { type: 'doc'; version: 1; cont
     const h = HEADING_RE.exec(line.trim());
     if (h) {
       flush();
-      blocks.push({ type: 'heading', attrs: { level: h[1]!.length }, content: inlineToAdf(h[2]!.trim()) });
+      blocks.push({
+        type: 'heading',
+        attrs: { level: h[1]!.length },
+        content: inlineToAdf(h[2]!.trim()),
+      });
       continue;
     }
     if (isRow(line) && i + 1 < lines.length && isSeparator(lines[i + 1]!)) {

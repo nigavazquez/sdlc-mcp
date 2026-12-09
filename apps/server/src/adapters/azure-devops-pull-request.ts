@@ -1,6 +1,7 @@
 import type {
   Annotation,
   CommentableLines,
+  PublishReviewInput,
   PrDetails,
   PullRequestAdapter,
   PullRequestRef,
@@ -238,6 +239,21 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
 
   // `as_author` no cambia nada acá: ADO sí deja que el autor vote su propio PR, así
   // que el review propio mantiene el voto.
+  async publishReview(
+    _input: PublishReviewInput,
+    _ctx: TenantCtx,
+  ): Promise<{ published_inline: number }> {
+    throw new Error('AzureDevOpsPullRequestAdapter.publishReview: todavía no implementado');
+  }
+
+  async resolveFindingThreads(
+    _ref: PullRequestRef,
+    _keys: string[],
+    _ctx: TenantCtx,
+  ): Promise<{ resolved: number }> {
+    throw new Error('AzureDevOpsPullRequestAdapter.resolveFindingThreads: todavía no implementado');
+  }
+
   async submitOutcome(input: SubmitOutcomeInput, ctx: TenantCtx): Promise<void> {
     const vote = input.outcome === 'approved' ? 10 : -10;
     // URL-encode userId — prevents path injection if userId contains slashes or special chars.

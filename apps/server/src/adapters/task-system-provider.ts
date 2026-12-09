@@ -47,15 +47,15 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
         const pat = await ctx.resolveSecret(cfg.secret_ref);
         const s = cfg.settings as Record<string, unknown>;
         return new AzureDevOpsTaskSystemAdapter({
-          org:     s.org as string,
+          org: s.org as string,
           project: s.project as string,
           pat,
-          ...(s.epicType      !== undefined ? { epicType:      s.epicType      as string }                    : {}),
-          ...(s.storyType     !== undefined ? { storyType:     s.storyType     as string }                    : {}),
-          ...(s.subtaskType   !== undefined ? { subtaskType:   s.subtaskType   as string }                    : {}),
-          ...(s.stateMap      !== undefined ? { stateMap:      s.stateMap      as Record<string, string> }    : {}),
-          ...(s.areaPath      !== undefined ? { areaPath:      s.areaPath      as string }                    : {}),
-          ...(s.iterationPath !== undefined ? { iterationPath: s.iterationPath as string }                    : {}),
+          ...(s.epicType !== undefined ? { epicType: s.epicType as string } : {}),
+          ...(s.storyType !== undefined ? { storyType: s.storyType as string } : {}),
+          ...(s.subtaskType !== undefined ? { subtaskType: s.subtaskType as string } : {}),
+          ...(s.stateMap !== undefined ? { stateMap: s.stateMap as Record<string, string> } : {}),
+          ...(s.areaPath !== undefined ? { areaPath: s.areaPath as string } : {}),
+          ...(s.iterationPath !== undefined ? { iterationPath: s.iterationPath as string } : {}),
         });
       }
       case 'linear': {
@@ -68,8 +68,8 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
           apiKey,
           teamId: s.teamId as string,
           ...(s.projectId !== undefined ? { projectId: s.projectId as string } : {}),
-          ...(s.apiUrl    !== undefined ? { apiUrl:    s.apiUrl    as string } : {}),
-          ...(s.stateMap  !== undefined ? { stateMap:  s.stateMap  as Record<string, string> } : {}),
+          ...(s.apiUrl !== undefined ? { apiUrl: s.apiUrl as string } : {}),
+          ...(s.stateMap !== undefined ? { stateMap: s.stateMap as Record<string, string> } : {}),
         });
       }
       case 'github': {
@@ -81,12 +81,20 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
         return new GitHubIssuesTaskSystemAdapter({
           token,
           owner: s.owner as string,
-          repo:  s.repo  as string,
-          ...(s.apiBaseUrl          !== undefined ? { apiBaseUrl:          s.apiBaseUrl          as string } : {}),
-          ...(s.typeLabelPrefix     !== undefined ? { typeLabelPrefix:     s.typeLabelPrefix     as string } : {}),
-          ...(s.statusLabelPrefix   !== undefined ? { statusLabelPrefix:   s.statusLabelPrefix   as string } : {}),
-          ...(s.estimateLabelPrefix !== undefined ? { estimateLabelPrefix: s.estimateLabelPrefix as string } : {}),
-          ...(s.stateMap            !== undefined ? { stateMap:            s.stateMap            as Record<string, GitHubIssueState> } : {}),
+          repo: s.repo as string,
+          ...(s.apiBaseUrl !== undefined ? { apiBaseUrl: s.apiBaseUrl as string } : {}),
+          ...(s.typeLabelPrefix !== undefined
+            ? { typeLabelPrefix: s.typeLabelPrefix as string }
+            : {}),
+          ...(s.statusLabelPrefix !== undefined
+            ? { statusLabelPrefix: s.statusLabelPrefix as string }
+            : {}),
+          ...(s.estimateLabelPrefix !== undefined
+            ? { estimateLabelPrefix: s.estimateLabelPrefix as string }
+            : {}),
+          ...(s.stateMap !== undefined
+            ? { stateMap: s.stateMap as Record<string, GitHubIssueState> }
+            : {}),
         });
       }
       case 'jira': {
@@ -99,7 +107,11 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
           credential,
           settings,
           ...(this.deps.logger ? { logger: this.deps.logger } : {}),
-          logContext: { tenant_id: ctx.tenantId, workspace_id: flow.project, flow_id: flow.flow_id },
+          logContext: {
+            tenant_id: ctx.tenantId,
+            workspace_id: flow.project,
+            flow_id: flow.flow_id,
+          },
         });
       }
       default:

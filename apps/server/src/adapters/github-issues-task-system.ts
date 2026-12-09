@@ -207,7 +207,9 @@ export class GitHubIssuesTaskSystemAdapter implements TaskSystemAdapter {
   async linkChildToParent(parentId: string, childId: string, _ctx: TenantCtx): Promise<void> {
     // La API de sub-issues toma el id de base de datos del hijo, no su número
     // visible: hay que leerlo primero.
-    const child = await this.request<GitHubIssueResponse>(this.issueUrl(childId), { method: 'GET' });
+    const child = await this.request<GitHubIssueResponse>(this.issueUrl(childId), {
+      method: 'GET',
+    });
     await this.request<unknown>(`${this.issueUrl(parentId)}/sub_issues`, {
       method: 'POST',
       body: { sub_issue_id: child.id },
@@ -291,7 +293,10 @@ export class GitHubIssuesTaskSystemAdapter implements TaskSystemAdapter {
     // para que nada del input se cuele en el path.
     const n = parseInt(idOrNumber, 10);
     if (!Number.isFinite(n)) {
-      throw new GitHubIssuesApiError(400, `github-issues adapter: invalid issue id "${idOrNumber}"`);
+      throw new GitHubIssuesApiError(
+        400,
+        `github-issues adapter: invalid issue id "${idOrNumber}"`,
+      );
     }
     return `${this.apiBaseUrl}/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}/issues/${n}`;
   }
@@ -324,7 +329,9 @@ export class GitHubIssuesTaskSystemAdapter implements TaskSystemAdapter {
   private mapIssue(issue: GitHubIssueResponse): TaskItem {
     const names = labelNames(issue);
 
-    const typeName = names.find((n) => n.startsWith(this.typeLabelPrefix))?.slice(this.typeLabelPrefix.length);
+    const typeName = names
+      .find((n) => n.startsWith(this.typeLabelPrefix))
+      ?.slice(this.typeLabelPrefix.length);
     const type: TaskItem['type'] =
       typeName === 'epic' || typeName === 'story' || typeName === 'subtask' ? typeName : 'task';
 
@@ -369,7 +376,10 @@ export class GitHubIssuesTaskSystemAdapter implements TaskSystemAdapter {
 
     // GitHub devuelve el rate limit agotado como 403 con el header en cero; sin
     // esto se leería como un problema de permisos y el operador buscaría donde no es.
-    if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
+    if (
+      res.status === 429 ||
+      (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')
+    ) {
       throw new GitHubIssuesRateLimitError();
     }
     if (!res.ok) {

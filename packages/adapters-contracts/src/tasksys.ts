@@ -80,12 +80,8 @@ export interface TaskQuery {
  */
 export type TaskSystemCapability = 'read' | 'create' | 'transition' | 'comment';
 
-export const ALL_TASK_SYSTEM_CAPABILITIES: ReadonlySet<TaskSystemCapability> = new Set<TaskSystemCapability>([
-  'read',
-  'create',
-  'transition',
-  'comment',
-]);
+export const ALL_TASK_SYSTEM_CAPABILITIES: ReadonlySet<TaskSystemCapability> =
+  new Set<TaskSystemCapability>(['read', 'create', 'transition', 'comment']);
 
 /** Un método de una capacidad que el adapter no declara. */
 export class CapabilityNotSupportedError extends Error {
