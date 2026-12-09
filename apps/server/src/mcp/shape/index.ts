@@ -194,7 +194,6 @@ const COMPACT: Record<string, ToolProjection> = {
         reviewer_ids: input.reviewer_ids,
         round: data.round,
         level: data.level,
-        plan: data.plan,
         warnings: data.warnings,
       });
     },

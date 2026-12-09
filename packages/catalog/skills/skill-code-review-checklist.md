@@ -1,12 +1,14 @@
 ---
 id: skill-code-review-checklist
-version: 0.1.1
+version: 0.2.0
 description: Checklist priorizado para code review.
 ---
 
 # Skill: Checklist de code review
 
 Pasadas en orden de severidad:
+
+En un workspace con review v2, seguridad, performance y errores los cubre la pasada `correctness:errors-security` y "Correctness vs RFC" es el eje spec: ver `skill-review-axes`.
 
 **1. Seguridad (bloquea)**
 - [ ] Auth/AuthZ correcto en endpoints nuevos.
@@ -15,7 +17,7 @@ Pasadas en orden de severidad:
 - [ ] PII enmascarada en logs/respuestas.
 - [ ] Inyección (SQL, command, log) imposible por construcción.
 
-**2. Correctness vs RFC (bloquea si diverge sin justificación)**
+**2. Spec: el código vs el RFC (bloquea si diverge sin justificación)**
 - [ ] El código implementa lo que el RFC describe.
 - [ ] Decisiones que divergen del RFC tienen comentario explicando por qué.
 

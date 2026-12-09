@@ -211,7 +211,7 @@ describe('agentes del catálogo (subagentes de Claude Code)', () => {
     return root;
   }
 
-  it('el catálogo bundleado trae los 5 subagentes del flow en el snapshot', async () => {
+  it('el catálogo bundleado trae los 6 subagentes del flow en el snapshot', async () => {
     const snap = await (await Catalog.load(CATALOG_ROOT)).snapshot();
     const ids = snap.manifest.entries
       .filter((e) => e.kind === 'agent')
@@ -219,6 +219,7 @@ describe('agentes del catálogo (subagentes de Claude Code)', () => {
       .sort();
     expect(ids).toEqual([
       'sdlc-explorer',
+      'sdlc-review-finder',
       'sdlc-story-dev',
       'sdlc-story-qa',
       'sdlc-story-review',

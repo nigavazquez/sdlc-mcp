@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.22.6
+catalog_version: 0.23.0
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.22.6
-  digest: sha256:5b2f446d0b3357715940c6813c2fab5d92f42ccfdd9dfffd646298c7af1f9119
+  sealed_version: 0.23.0
+  digest: sha256:7c9644a8baf37e4fd26c610a308dec18bb34874aaeec52702a1fa0be358a0c80
 
 roles:
   product-manager:
@@ -117,9 +117,11 @@ roles:
     phases:
       review:
         path: roles/reviewer/phases/review.md
-        version: 0.7.0
+        version: 0.8.0
         skills:
-          - skill-review-dos-ejes
+          - skill-review-axes
+          - skill-review-verification
+          - skill-review-correctness-passes
           - skill-code-review-checklist
           - skill-catalogo-local
         templates: []
@@ -128,9 +130,19 @@ skills:
   skill-catalogo-local:
     path: skills/skill-catalogo-local.md
     version: 0.4.0
+  skill-review-axes:
+    path: skills/skill-review-axes.md
+    version: 0.2.0
+  skill-review-verification:
+    path: skills/skill-review-verification.md
+    version: 0.1.0
+  skill-review-correctness-passes:
+    path: skills/skill-review-correctness-passes.md
+    version: 0.1.0
+  # Alias del id viejo, una versión; se saca en la siguiente.
   skill-review-dos-ejes:
     path: skills/skill-review-dos-ejes.md
-    version: 0.1.2
+    version: 0.2.0
   skill-approval-link:
     path: skills/skill-approval-link.md
     version: 0.1.0
@@ -157,7 +169,7 @@ skills:
     version: 0.1.1
   skill-code-review-checklist:
     path: skills/skill-code-review-checklist.md
-    version: 0.1.1
+    version: 0.2.0
   skill-greenfield-implementation:
     path: skills/skill-greenfield-implementation.md
     version: 0.1.1
@@ -216,8 +228,12 @@ agents:
     summary: Subagente de QA de una historia — plan desde los criterios, prueba del PR y submit_qa_results
   sdlc-story-review:
     path: agents/sdlc-story-review.md
-    version: 0.1.6
-    summary: Subagente de review de una historia — Opus, sólo lectura, contrasta el PR con criterios y RFC
+    version: 0.2.0
+    summary: Subagente de review de una historia — Opus, sólo lectura, consolida candidatos, verifica y firma (v1 o v2)
+  sdlc-review-finder:
+    path: agents/sdlc-review-finder.md
+    version: 0.1.0
+    summary: Subagente finder de una pasada del review — Sonnet, sólo lectura, manda candidatos con submit_review_candidates
   sdlc-validator:
     path: agents/sdlc-validator.md
     version: 0.1.1
@@ -226,6 +242,26 @@ agents:
     path: agents/sdlc-explorer.md
     version: 0.1.1
     summary: Subagente explorador — Haiku, sólo lectura, mapea código, docs y antecedentes
+
+# Plan de pasadas del review por nivel (axis:pass y modelo del finder). El server lo espeja en
+# apps/server/src/review/plan.ts; un test los cruza.
+review_levels:
+  quick:
+    - {axis: standards, pass: conventions, model: sonnet}
+    - {axis: spec, pass: rfc, model: sonnet}
+    - {axis: correctness, pass: logic, model: sonnet}
+  standard:
+    - {axis: standards, pass: conventions, model: sonnet}
+    - {axis: spec, pass: rfc, model: sonnet}
+    - {axis: correctness, pass: logic, model: sonnet}
+    - {axis: correctness, pass: errors-security, model: sonnet}
+  deep:
+    - {axis: standards, pass: conventions, model: opus}
+    - {axis: spec, pass: rfc, model: opus}
+    - {axis: correctness, pass: logic, model: opus}
+    - {axis: correctness, pass: errors-security, model: opus}
+    - {axis: correctness, pass: contracts-data, model: opus}
+    - {axis: correctness, pass: tests-regression, model: opus}
 
 scenario_skills:
   developer.implement:

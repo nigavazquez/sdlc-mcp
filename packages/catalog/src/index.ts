@@ -89,6 +89,13 @@ const Seal = z.object({
 });
 export type CatalogSeal = z.infer<typeof Seal>;
 
+const ReviewPassEntry = z.object({
+  axis: z.enum(['standards', 'spec', 'correctness']),
+  pass: z.string().min(1),
+  model: z.enum(['sonnet', 'opus']),
+});
+export type CatalogReviewPass = z.infer<typeof ReviewPassEntry>;
+
 const CatalogIndex = z.object({
   schema: z.literal(1),
   catalog_version: z.string(),
@@ -99,6 +106,8 @@ const CatalogIndex = z.object({
   templates: z.record(SimpleEntry).default({}),
   /** Opcional: un catálogo sin `agents` sigue funcionando igual. */
   agents: z.record(AgentEntry).default({}),
+  /** Plan de pasadas del review por nivel (quick | standard | deep). */
+  review_levels: z.record(z.array(ReviewPassEntry)).default({}),
   scenario_skills: z.record(ScenarioSkillMap).default({}),
 });
 export type CatalogIndex = z.infer<typeof CatalogIndex>;
@@ -238,6 +247,11 @@ export class Catalog {
   /** El sello declarado en `catalog.yaml`, si el catálogo está sellado. */
   get seal(): CatalogSeal | undefined {
     return this.index.seal;
+  }
+
+  /** Plan de pasadas del review por nivel, tal como lo declara `catalog.yaml`. */
+  get reviewLevels(): Record<string, CatalogReviewPass[]> {
+    return this.index.review_levels;
   }
 
   /**
