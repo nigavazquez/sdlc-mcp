@@ -3,7 +3,8 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { AuthError, type AuthRequestLike } from '../src/auth/oauth-bearer.js';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
-import { InMemoryGateStore, registerGateRoutes, sameRepo } from '../src/gate/index.js';
+import { InMemoryGateStore, registerGateRoutes } from '../src/gate/index.js';
+import { sameRepo } from '../src/repos/identity.js';
 import { normalizeRemote } from '../src/repos/remote.js';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
 import { ProcessConfig } from '../src/integrations/types.js';
@@ -77,8 +78,6 @@ describe('GET /gate/repo-config', () => {
         in_component_map: true,
         origin: 'ticket',
         creation: 'external',
-        protected_paths: [],
-        lock_repro_tests: false,
       },
     });
   });
@@ -114,8 +113,6 @@ describe('GET /gate/repo-config', () => {
       in_component_map: false,
       origin: 'standard',
       creation: 'managed',
-      protected_paths: [],
-      lock_repro_tests: false,
     });
   });
 });
@@ -149,10 +146,18 @@ describe('GET /gate/repo-config: process.gate (#427)', () => {
     expect(res.json().data.release).toEqual({ tag_patterns: ['cli-v*'] });
   });
 
+  it('sin process.gate la respuesta no trae protected_paths, lock_repro_tests ni release', async () => {
+    const res = await get(`workspace=prj&repo=${BACKOFFICE}`);
+    const data = res.json().data;
+    expect(data).not.toHaveProperty('protected_paths');
+    expect(data).not.toHaveProperty('lock_repro_tests');
+    expect(data).not.toHaveProperty('release');
+  });
+
   it('un repo sin entrada en by_repo no recibe rutas ni release; lock_repro_tests es del workspace', async () => {
     await withGate();
     const res = await get('workspace=prj&repo=github.com/acme/otro');
-    expect(res.json().data.protected_paths).toEqual([]);
+    expect(res.json().data.protected_paths).toBeUndefined();
     expect(res.json().data.release).toBeUndefined();
     expect(res.json().data.lock_repro_tests).toBe(true);
   });

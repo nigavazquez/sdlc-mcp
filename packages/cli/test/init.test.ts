@@ -495,14 +495,7 @@ describe('sdlc init: ramas protegidas (RFC jira-y-flujo-configurable)', () => {
   const ok = (branches: string[]) => async () =>
     ({
       kind: 'ok',
-      data: {
-        protected_branches: branches,
-        in_component_map: true,
-        origin: 'ticket',
-        creation: 'external',
-        protected_paths: [],
-        lock_repro_tests: false,
-      },
+      data: { protected_branches: branches, in_component_map: true, origin: 'ticket', creation: 'external' },
     }) as const;
 
   it('escribe protected_branches del server en el config, con el repo normalizado', async () => {

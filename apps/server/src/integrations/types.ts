@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { RoleId } from '@sdlc/core';
+import { repoKey } from '../repos/identity.js';
 
 /** A single integration's config: which adapter kind, which secret, and adapter-specific settings. */
 export interface IntegrationRef {
@@ -12,8 +13,8 @@ export const ReviewLevel = z.enum(['quick', 'standard', 'deep']);
 export type ReviewLevel = z.infer<typeof ReviewLevel>;
 
 /**
- * Un `record` cuyas claves son repos: se guardan en minúsculas y dos claves que difieren sólo en
- * mayúsculas se rechazan (mismo criterio para `review.by_repo` y `gate.by_repo`).
+ * Un `record` cuyas claves son repos: se guardan en minúsculas y dos claves que son el mismo repo
+ * (mayúsculas, `acme/app` y `github.com/acme/app`) se rechazan (mismo criterio para `review.by_repo` y `gate.by_repo`).
  */
 function repoKeyed<T extends z.ZodTypeAny>(value: T) {
   return z
@@ -22,16 +23,16 @@ function repoKeyed<T extends z.ZodTypeAny>(value: T) {
     .superRefine((rec, ctx) => {
       const seen = new Map<string, string>();
       for (const key of Object.keys(rec)) {
-        const lower = key.toLowerCase();
-        const prev = seen.get(lower);
+        const canonical = repoKey(key);
+        const prev = seen.get(canonical);
         if (prev !== undefined) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: [key],
-            message: `las claves "${prev}" y "${key}" difieren sólo en mayúsculas; usá una sola`,
+            message: `las claves "${prev}" y "${key}" son el mismo repo (mayúsculas, URL o forma corta); usá una sola`,
           });
         }
-        seen.set(lower, key);
+        seen.set(canonical, key);
       }
     })
     .transform((rec) => Object.fromEntries(Object.entries(rec).map(([k, v]) => [k.toLowerCase(), v])) as Record<string, z.output<T>>);

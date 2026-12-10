@@ -1,4 +1,5 @@
 import type { PullRequestRef } from '@sdlc/adapters-contracts';
+import { normalizeRemote } from './remote.js';
 
 // ---------------------------------------------------------------------------
 // Identidad canónica de un repo, por proveedor.
@@ -182,3 +183,16 @@ export function prRepoIdentity(kind: string, ref: PullRequestRef): string | null
 export const DECLARA_EL_REPO =
   'Declaralo en el frontmatter del RFC —components: [{name, kind, repo}], o existing_repo para un ' +
   'flow de un solo repo— y reenvialo con submit_rfc.';
+
+/**
+ * Clave canónica de un repo para comparar: la identidad de GitHub o de Azure DevOps si la
+ * tiene; si no, el remote normalizado en minúsculas (GitLab, Gitea, ssh con puerto, scp).
+ */
+export function repoKey(raw: string): string {
+  return githubRepoIdentity(raw) ?? adoRepoIdentity(raw) ?? normalizeRemote(raw).toLowerCase();
+}
+
+/** Misma identidad de repo aunque uno venga como URL y el otro como `host/owner/repo`. */
+export function sameRepo(a: string, b: string): boolean {
+  return repoKey(a) === repoKey(b);
+}

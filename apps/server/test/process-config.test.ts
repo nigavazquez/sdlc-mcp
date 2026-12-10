@@ -382,6 +382,14 @@ describe('process.gate (#427)', () => {
     expect(errs[0]!.allowed).toBe('una sola clave por repo, sin distinguir mayúsculas');
   });
 
+  it('rechaza `acme/app` y `github.com/acme/app` como la misma clave de repo', () => {
+    const errs = validateIntegrationConfig({
+      process: { gate: { by_repo: { 'acme/app': {}, 'https://github.com/Acme/App.git': {} } } } as never,
+    });
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.path).toContain('process.gate.by_repo');
+  });
+
   it('el store lee un gate guardado', async () => {
     const store = new InMemoryIntegrationConfigStore();
     await store.upsertIntegration({ tenant_id: 't', project: 'w', config: { process: proc({ gate: full }) } });

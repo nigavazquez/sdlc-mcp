@@ -153,7 +153,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   const { agents, current: agentFiles } = agentInputs();
   for (const w of planAgents(agents, agentFiles, flags.force).warnings) deps.log(`Atención: ${w}`);
   const defaultBranch = detectDefaultBranch(root, tree.branch);
-  const { protectedBranches, gate } = await resolveProtectedBranches(deps, {
+  const { protectedBranches, gate } = await resolveRepoConfig(deps, {
     root,
     server,
     token,
@@ -204,11 +204,6 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   return { root, written: changes.map((c) => c.path), applied: true };
 }
 
-/**
- * Las ramas protegidas del repo según el server (RFC jira-y-flujo-configurable). Un 404, un
- * error o un repo sin remote `origin` no escriben nada nuevo: se conserva lo que había
- * (sin red no se pierde una protección) y se avisa.
- */
 interface ResolvedRepoConfig {
   protectedBranches: string[] | undefined;
   gate: InstallInput['gate'];
@@ -224,7 +219,12 @@ function gateOf(c: GateConfig | undefined): InstallInput['gate'] {
   };
 }
 
-async function resolveProtectedBranches(
+/**
+ * Las ramas protegidas y las puertas del repo según el server (RFC jira-y-flujo-configurable,
+ * playbook-metricas-evals-puertas). Un 404, un error o un repo sin remote `origin` no escriben
+ * nada nuevo: se conserva lo que había (sin red no se pierde una protección) y se avisa.
+ */
+async function resolveRepoConfig(
   deps: InitDeps,
   q: {
     root: string;
@@ -259,8 +259,8 @@ async function resolveProtectedBranches(
     return {
       protectedBranches: d.protected_branches,
       gate: {
-        protectedPaths: d.protected_paths,
-        lockReproTests: d.lock_repro_tests,
+        protectedPaths: d.protected_paths ?? [],
+        lockReproTests: d.lock_repro_tests === true,
         ...(d.release ? { release: d.release } : {}),
       },
     };

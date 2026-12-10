@@ -144,8 +144,8 @@ export function configInputWarnings(config: IntegrationsConfig): string[] {
   return config.tenants.flatMap((t) =>
     t.projects.flatMap((p) =>
       integrationConfigWarnings({
-        ...(p.task_system ? { task_system: p.task_system as never } : {}),
-        ...(p.process ? { process: p.process as never } : {}),
+        ...(p.task_system ? { task_system: p.task_system } : {}),
+        ...(p.process ? { process: p.process } : {}),
       }).map((w) => `${t.tenant_id}/${p.project}: ${w}`),
     ),
   );

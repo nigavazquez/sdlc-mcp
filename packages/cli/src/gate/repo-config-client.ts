@@ -5,8 +5,8 @@ export interface RepoConfigData {
   origin: string;
   creation: string;
   /** Puertas opcionales del workspace (`process.gate`); un server viejo no las manda = apagadas. */
-  protected_paths: GateProtectedPath[];
-  lock_repro_tests: boolean;
+  protected_paths?: GateProtectedPath[];
+  lock_repro_tests?: boolean;
   release?: { tag_patterns: string[] };
 }
 

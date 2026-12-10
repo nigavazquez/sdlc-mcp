@@ -1,5 +1,5 @@
 import { validateJiraSettings } from '../adapters/jira-task-system.js';
-import { sameRepo } from '../gate/repo-config.js';
+import { sameRepo } from '../repos/identity.js';
 import { docStoreList, ProcessConfig, type IntegrationConfig } from './types.js';
 
 /** Un error de configuración: la ruta del campo y el valor permitido, ya dentro del mensaje. */
@@ -101,7 +101,7 @@ export function formatIntegrationConfigErrors(errors: IntegrationConfigError[]):
  * Los repos que el workspace declara: los del `component_map` y el `owner/repo` de un
  * task_system de GitHub. Vacío si no declara ninguno (no hay contra qué comparar).
  */
-function workspaceRepos(config: IntegrationConfig): string[] {
+function workspaceRepos(config: WarningsInput): string[] {
   const s = config.task_system?.settings ?? {};
   const repos: string[] = [];
   const map = s['component_map'];
@@ -117,13 +117,19 @@ function workspaceRepos(config: IntegrationConfig): string[] {
   return repos;
 }
 
+/** Lo único que leen los avisos: acepta tanto el `IntegrationConfig` como el proyecto ya parseado. */
+export interface WarningsInput {
+  task_system?: { settings?: Record<string, unknown> | undefined } | undefined;
+  process?: unknown;
+}
+
 /**
  * Avisos (no errores) de la config: una clave de `process.gate.by_repo` que no coincide con
  * ningún repo del workspace no frena el guardado (el repo puede no estar en el `component_map`),
  * pero casi siempre es un error de tipeo y la puerta nunca se aplicaría. Sin repos declarados no
  * hay contra qué comparar y no avisa.
  */
-export function integrationConfigWarnings(config: IntegrationConfig): string[] {
+export function integrationConfigWarnings(config: WarningsInput): string[] {
   const parsed = ProcessConfig.safeParse(config.process ?? {});
   if (!parsed.success) return [];
   const keys = Object.keys(parsed.data.gate.by_repo);
