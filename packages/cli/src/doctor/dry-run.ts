@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeServerCredential } from '../credentials.js';
 import { CONFIG_PATH } from '../gate/config.js';
+import type { GateProtectedPath } from '../gate/repo-config-client.js';
 import { writeLease } from '../gate/session-files.js';
 
 export interface DryRunCase {
@@ -22,7 +23,10 @@ const UNREACHABLE = 'http://127.0.0.1:9';
  * de trabajo y con el server apuntando a un puerto sin nadie. Así se prueba el archivo
  * que corre de verdad en los hooks, sin tocar el repo ni la métrica del workspace.
  */
-export function dryRunGate(gatePath: string): DryRunCase[] {
+export function dryRunGate(
+  gatePath: string,
+  protectedPaths: GateProtectedPath[] = [],
+): DryRunCase[] {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-doctor-')));
   try {
     const repo = join(base, 'repo');
@@ -50,6 +54,7 @@ export function dryRunGate(gatePath: string): DryRunCase[] {
         workspace: 'doctor',
         default_branch: 'main',
         exclude: [],
+        ...(protectedPaths.length ? { protected_paths: protectedPaths } : {}),
       }),
     );
     // Credencial falsa: sin ella el caso "server inaccesible" fallaría antes, por falta de login.
@@ -87,6 +92,18 @@ export function dryRunGate(gatePath: string): DryRunCase[] {
         run({ tool_name: 'Bash', tool_input: { command: 'git commit -m x' }, cwd: repo }),
       ),
     );
+    // Con una regla de rutas protegidas: un Edit en esa ruta se deniega por la regla (y no por falta de lease).
+    const first = protectedPaths[0];
+    if (first) {
+      cases.push(
+        check(
+          `Edit en una ruta protegida (${first.path})`,
+          'deny',
+          run({ ...edit, tool_input: { file_path: join(repo, sample(first.path)) } }),
+          /ruta protegida/,
+        ),
+      );
+    }
     writeLease(repo, {
       lease_id: 'gl_doctor',
       kind: 'story',
@@ -135,4 +152,9 @@ function check(
 ): DryRunCase {
   const ok = r.got === expected && (!reasonMatch || reasonMatch.test(r.reason ?? ''));
   return { name, expected, got: r.got, ...(r.reason ? { reason: r.reason } : {}), ok };
+}
+
+/** Una ruta concreta que cumple el glob. */
+function sample(glob: string): string {
+  return glob.replace(/\*\*\//g, '').replace(/\*\*/g, 'x').replace(/\*/g, 'x').replace(/\?/g, 'x');
 }

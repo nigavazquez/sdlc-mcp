@@ -379,7 +379,7 @@ describe('process.gate (#427)', () => {
     const errs = validateIntegrationConfig({ process: { gate: { by_repo: { 'O/R': {}, 'o/r': {} } } } as never });
     expect(errs).toHaveLength(1);
     expect(errs[0]!.path).toContain('process.gate.by_repo');
-    expect(errs[0]!.allowed).toBe('una sola clave por repo, sin distinguir mayúsculas');
+    expect(errs[0]!.allowed).toBe('una sola clave por repo (mayúsculas, URL y forma corta cuentan como el mismo)');
   });
 
   it('rechaza `acme/app` y `github.com/acme/app` como la misma clave de repo', () => {

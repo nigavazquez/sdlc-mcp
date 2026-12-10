@@ -33,7 +33,7 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
         issue.code === 'invalid_enum_value'
           ? issue.options.join(' | ')
           : issue.code === 'custom' && /^process\.(review|gate)\.by_repo/.test(path)
-            ? 'una sola clave por repo, sin distinguir mayúsculas'
+            ? 'una sola clave por repo (mayúsculas, URL y forma corta cuentan como el mismo)'
             : 'ver el esquema de process';
       errors.push(err(path, allowed, issue.message));
     }
