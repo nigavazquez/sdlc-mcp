@@ -10,6 +10,7 @@ import {
   type ReleaseApprovalRequest,
 } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
+import { ReleaseApprovalConflictError } from '../state/store.js';
 import type { DirectoryStore } from '../oauth/directory-store.js';
 import type { AdminStore } from '../admin/store.js';
 import type { IntegrationConfigStore } from '../integrations/types.js';
@@ -325,7 +326,10 @@ ${notes}
       }
       return send(reply, 410, 'Link vencido o ya usado', '<p>Este link ya se usó o venció.</p>');
     }
-    const approval = await deps.flowStore.recordReleaseApproval({
+    let approval;
+    try {
+      approval = await deps.flowStore.recordReleaseApproval({
+      requested_at: rr.requested_at ?? new Date(Date.parse(rr.expires_at) - APPROVAL_LINK_TTL_MS).toISOString(),
       tenant_id: rr.tenant_id,
       workspace_id: rr.workspace_id,
       repo: rr.repo,
@@ -334,7 +338,16 @@ ${notes}
       approved_by: c.email,
       approver_roles: c.roles,
       self_signed: c.selfSigned,
-    });
+      });
+    } catch (err) {
+      if (!(err instanceof ReleaseApprovalConflictError)) throw err;
+      return send(
+        reply,
+        409,
+        'Hay una aprobación más nueva',
+        `<p>El tag <code>${esc(rr.tag)}</code> se aprobó para otro commit mientras se confirmaba este link. Si el release es el commit de este link, pedí de nuevo con <code>request_release_approval</code>.</p>`,
+      );
+    }
     req.log.info(
       {
         evt: 'release.approval.granted',

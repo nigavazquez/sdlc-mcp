@@ -51,6 +51,14 @@ export interface CreateFlowInput {
 }
 
 /** El ticket ancla ya es el ancla de otro flow vivo del workspace (índice único parcial). */
+/** `recordReleaseApproval`: otra aprobación de un commit distinto se registró después del pedido. */
+export class ReleaseApprovalConflictError extends Error {
+  constructor(public readonly tag: string) {
+    super(`El tag ${tag} ya tiene una aprobación más nueva para otro commit.`);
+    this.name = 'ReleaseApprovalConflictError';
+  }
+}
+
 export class AnchorTakenError extends Error {
   constructor(public readonly anchor: string) {
     super(`El ticket ${anchor} ya es el ancla de otro flow vivo.`);
@@ -251,8 +259,14 @@ export interface FlowStore {
    * aprobación más nueva).
    */
   consumeReleaseApprovalRequest(tokenHash: string, now: Date): Promise<boolean>;
-  /** Guarda la aprobación; aprobar de nuevo el mismo tag (movido de commit) reemplaza la anterior. */
-  recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval>;
+  /**
+   * Guarda la aprobación; aprobar de nuevo el mismo tag (movido de commit) reemplaza la anterior.
+   * Con `requested_at`, no pisa una aprobación de otro commit hecha después de ese pedido: lanza
+   * `ReleaseApprovalConflictError`.
+   */
+  recordReleaseApproval(
+    input: Omit<ReleaseApproval, 'id' | 'approved_at'> & { requested_at?: string },
+  ): Promise<ReleaseApproval>;
   getReleaseApproval(tenantId: string, workspaceId: string, repo: string, tag: string): Promise<ReleaseApproval | undefined>;
 }
 

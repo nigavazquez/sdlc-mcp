@@ -19,6 +19,12 @@ export async function resolveRelease(d: NeedsRelease, deps: LeaseDeps): Promise<
   const checked: Array<{ tag: string; sha: string; approved_by?: string }> = [];
 
   for (const op of d.ops) {
+    if (op.repo && !sameRepoName(op.repo, deps.repo)) {
+      return deny(
+        `\`gh release create -R ${op.repo}\` apunta a un repo distinto del del gate (${deps.repo})`,
+        'la puerta de release sólo verifica el repo de este proyecto: corré el release desde ese repo, sin `-R`, o con `-R` igual al del config',
+      );
+    }
     const sha = releaseSha(d.dir, op, deps.config.default_branch);
     if (!sha) {
       return deny(
@@ -103,4 +109,19 @@ function event(
 
 function deny(reason: string, next: string): { allow: false; reason: string; next: string } {
   return { allow: false, reason, next };
+}
+
+/** `owner/repo`, `host/owner/repo` o URL, contra el `host/owner/repo` normalizado del gate. */
+function sameRepoName(given: string, repoId: string): boolean {
+  const norm = (r: string) =>
+    r
+      .trim()
+      .replace(/^[a-z+]+:\/\//i, '')
+      .replace(/^[^@/]+@/, '')
+      .replace(/^([^/:]+):(?!\/)/, '$1/')
+      .replace(/\.git$/, '')
+      .replace(/\/+$/, '')
+      .toLowerCase();
+  const full = (r: string) => (r.split('/').length === 2 ? `github.com/${r}` : r);
+  return full(norm(given)) === full(norm(repoId));
 }

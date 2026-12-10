@@ -307,6 +307,19 @@ describe('link pendiente de un commit viejo (advisory historia 14)', () => {
     expect((await c.store.getReleaseApprovalRequest(hashApprovalToken(linkA)))?.used_at).toBeUndefined();
   });
 
+  it('recordReleaseApproval con requested_at no pisa la aprobación de otro commit hecha después del pedido', async () => {
+    const c = await setup({ tag_patterns: ['cli-v*'] });
+    const pedido = new Date(Date.now() - 1000).toISOString();
+    const base2 = { tenant_id: 't1', workspace_id: 'p1', repo: REPO, tag: 'cli-v1.2.0', approved_by: TL, approver_roles: ['tech-lead'], self_signed: false };
+    await c.store.recordReleaseApproval({ ...base2, commit_sha: 'b'.repeat(40) });
+    await expect(
+      c.store.recordReleaseApproval({ ...base2, commit_sha: 'a'.repeat(40), requested_at: pedido }),
+    ).rejects.toThrow(/aprobación más nueva/);
+    expect(await c.store.getReleaseApproval('t1', 'p1', REPO, 'cli-v1.2.0')).toMatchObject({ commit_sha: 'b'.repeat(40) });
+    // Mismo commit: se puede re-aprobar.
+    await c.store.recordReleaseApproval({ ...base2, commit_sha: 'b'.repeat(40), requested_at: pedido });
+  });
+
   it('un pedido anterior a la migración (sin requested_at) cae a expires_at - TTL', async () => {
     const c = await setup({ tag_patterns: ['cli-v*'] });
     const linkA = tokenOf(await c.call(base));

@@ -43,7 +43,7 @@ import type {
   UpdateFlowInput,
   UpdateStoryInput,
 } from './store.js';
-import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
+import { AnchorTakenError, ReleaseApprovalConflictError, rejectStatusInFlowPatch } from './store.js';
 import { APPROVAL_LINK_TTL_MS } from './approval-ttl.js';
 import {
   approval_requests,
@@ -508,7 +508,9 @@ export class PostgresFlowStore implements FlowStore {
     return rows.length === 1;
   }
 
-  async recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval> {
+  async recordReleaseApproval(
+    input: Omit<ReleaseApproval, 'id' | 'approved_at'> & { requested_at?: string },
+  ): Promise<ReleaseApproval> {
     const values = {
       tenant_id: input.tenant_id,
       workspace_id: input.workspace_id,
@@ -525,10 +527,20 @@ export class PostgresFlowStore implements FlowStore {
       .onConflictDoUpdate({
         target: [release_approvals.tenant_id, release_approvals.workspace_id, release_approvals.repo, release_approvals.tag],
         set: { ...values, id: randomUUID(), approved_at: new Date() },
+        // No pisa la aprobación de otro commit hecha después del pedido (el consumo del link ya lo
+        // chequea, pero entre el consumo y este upsert puede entrar otra).
+        ...(input.requested_at
+          ? {
+              setWhere: sql`${release_approvals.commit_sha} = ${input.commit_sha} OR ${release_approvals.approved_at} < ${new Date(input.requested_at)}`,
+            }
+          : {}),
       })
       .returning();
     const row = rows[0];
-    if (!row) throw new Error(`Insert returned no rows for release approval of ${input.tag}`);
+    if (!row) {
+      if (input.requested_at) throw new ReleaseApprovalConflictError(input.tag);
+      throw new Error(`Insert returned no rows for release approval of ${input.tag}`);
+    }
     return rowToReleaseApproval(row);
   }
 

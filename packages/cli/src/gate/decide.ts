@@ -153,7 +153,7 @@ function decideBash(
       if (scan.unresolved) {
         return deny(
           `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${scan.unresolved}`,
-          'corré el comando de git directamente (sin `sh -c`/`eval`/variables) para que el gate verifique la aprobación del release',
+          'corré `git push`/`git tag`/`gh release create` como comando simple (sin `sh -c`/`eval`/`timeout`/`env -u`/`sudo -u`/`$(…)`/variables) para que el gate verifique la aprobación del release',
         );
       }
       if (scan.ops.length > 0) {

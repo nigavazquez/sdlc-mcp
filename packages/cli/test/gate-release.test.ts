@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
 import { decidePre, type PreDecision } from '../src/gate/decide.js';
 import { resolveRelease } from '../src/gate/release.js';
-import { scanRelease, tagMatches } from '../src/gate/release-cmd.js';
+import { releaseSha, scanRelease, tagMatches } from '../src/gate/release-cmd.js';
 import {
   ServerUnavailableError,
   type GateEvent,
@@ -485,5 +485,92 @@ describe('advisories', () => {
       event: { kind: 'release.blocked', branch: 'feat/a', detail: { tag: 'cli-v0.2.0', via: 'push' } },
     });
     expect(events).toEqual([]);
+  });
+});
+
+describe('ronda 3: formas no resueltas, mirror, gh y follow-tags', () => {
+  it.each([
+    ['timeout 60 git push origin cli-v1.0.0'],
+    ['env -u X git push origin cli-v1.0.0'],
+    ['sudo -u u git push origin cli-v1.0.0'],
+    ['echo "$(git push origin cli-v1.0.0)"'],
+    ['echo `git push origin cli-v1.0.0`'],
+    ['timeout 60 gh release create cli-v1.0.0'],
+    ['timeout 60 git push origin feat/a'],
+  ])('comando no simple con git push o gh release: %s → deny que pide el comando simple', (cmd) => {
+    expect(bash(cmd)).toMatchObject({ decision: 'deny', reason: expect.stringMatching(/no puede leerlo/) });
+    expect((bash(cmd) as { next?: string }).next ?? JSON.stringify(bash(cmd))).toMatch(/comando simple/);
+  });
+
+  it('un git push de branch simple no cambia, ni sin la puerta configurada', () => {
+    expect(bash('git push origin feat/a').decision).toBe('needs_lease');
+    expect(bash('git push').decision).toBe('needs_lease');
+    expect(bash('timeout 60 git push origin cli-v1.0.0', withoutRelease).decision).not.toBe('needs_release');
+  });
+
+  it('remote.<r>.mirror en la config o en git -c falla cerrado como --mirror', () => {
+    const viaC = bash('git -c remote.origin.mirror=true push origin') as NeedsRel;
+    expect(viaC.decision).toBe('needs_release');
+    expect(tagsOf(viaC)).toEqual(['cli-v0.1.0', 'cli-v0.2.0', 'server-v0.5.0']);
+    git(repo, 'config', 'remote.origin.mirror', 'true');
+    try {
+      const d = bash('git push origin') as NeedsRel;
+      expect(tagsOf(d)).toEqual(['cli-v0.1.0', 'cli-v0.2.0', 'server-v0.5.0']);
+      expect(d.lease).toBeDefined();
+      expect(bash('git push').decision).toBe('needs_release');
+      expect(bash('git -c remote.origin.mirror=false push origin feat/a').decision).toBe('needs_lease');
+    } finally {
+      git(repo, 'config', '--unset', 'remote.origin.mirror');
+    }
+    expect(bash('git push origin feat/a').decision).toBe('needs_lease');
+  });
+
+  it('gh release create: la punta real del remoto, no el origin/<default> local viejo', async () => {
+    const stale = git(repo, 'rev-parse', 'refs/remotes/origin/main');
+    // Avanza el remoto por otro camino: el tracking local queda viejo.
+    const other = join(dirname(repo), 'otro');
+    git(dirname(repo), 'clone', '-q', remote, other);
+    git(other, 'config', 'user.email', 't@example.org');
+    git(other, 'config', 'user.name', 'T');
+    writeFileSync(join(other, 'n.txt'), 'n');
+    git(other, 'add', '.');
+    git(other, 'commit', '-q', '-m', 'nuevo');
+    git(other, 'push', '-q', 'origin', 'main');
+    const tip = git(other, 'rev-parse', 'HEAD');
+    try {
+      expect(git(repo, 'rev-parse', 'refs/remotes/origin/main')).toBe(stale);
+      expect(releaseSha(repo, { tag: 'cli-v9.9.9', via: 'gh' })).toBe(tip);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('gh -R/--repo se guarda en la op y un repo distinto del config se deniega', async () => {
+    const scan = scanRelease('gh release create cli-v3.0.0 -R otro/repo', wt, release.tag_patterns);
+    expect(scan.ops).toEqual([{ tag: 'cli-v3.0.0', via: 'gh', repo: 'otro/repo' }]);
+    const { server } = fakeServer({ release: async () => ({ valid: true, approved_by: 'x@y' }) });
+    const mk = (repoOpt: string) =>
+      resolveRelease(
+        { decision: 'needs_release', ops: [{ tag: 'cli-v3.0.0', via: 'gh', target: shaA, repo: repoOpt }], dir: repo, branch: 'main' },
+        deps(server),
+      );
+    expect(await mk('otro/repo')).toMatchObject({ allow: false, reason: expect.stringMatching(/repo distinto/) });
+    expect((await mk('acme/app')).allow).toBe(true);
+    expect((await mk('https://github.com/acme/app.git')).allow).toBe(true);
+  });
+
+  it('--follow-tags con upstream también incluye los anotados alcanzables que el upstream no tiene', () => {
+    git(wt, 'branch', '--set-upstream-to=origin/main');
+    // Un tag anotado en un commit viejo (A) que el upstream no conoce por no estar mergeado... se agrega en B.
+    git(wt, 'tag', '-a', 'cli-v0.9.0', '-m', 'x', shaA);
+    try {
+      // A está en origin/main: no se incluye; los de B sí.
+      const tags = scanRelease('git push --follow-tags', wt, release.tag_patterns).ops.map((o) => o.tag);
+      expect(tags).toContain('server-v0.5.0');
+      expect(tags).not.toContain('cli-v0.9.0');
+    } finally {
+      git(wt, 'branch', '--unset-upstream');
+      git(wt, 'tag', '-d', 'cli-v0.9.0');
+    }
   });
 });

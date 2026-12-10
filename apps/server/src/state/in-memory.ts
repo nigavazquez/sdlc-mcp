@@ -23,7 +23,7 @@ import type {
   UpdateFlowInput,
   UpdateStoryInput,
 } from './store.js';
-import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
+import { AnchorTakenError, ReleaseApprovalConflictError, rejectStatusInFlowPatch } from './store.js';
 import { APPROVAL_LINK_TTL_MS } from './approval-ttl.js';
 
 export class InMemoryFlowStore implements FlowStore {
@@ -344,9 +344,15 @@ export class InMemoryFlowStore implements FlowStore {
     return true;
   }
 
-  async recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval> {
+  async recordReleaseApproval(
+    input: Omit<ReleaseApproval, 'id' | 'approved_at'> & { requested_at?: string },
+  ): Promise<ReleaseApproval> {
+    const { requested_at, ...rest } = input;
+    const prev = this.releaseApprovals.get(releaseKey(input.tenant_id, input.workspace_id, input.repo, input.tag));
+    if (requested_at && prev && prev.commit_sha !== input.commit_sha && Date.parse(prev.approved_at) >= Date.parse(requested_at))
+      throw new ReleaseApprovalConflictError(input.tag);
     const approval: ReleaseApproval = {
-      ...input,
+      ...rest,
       approver_roles: [...input.approver_roles],
       id: randomUUID(),
       approved_at: new Date().toISOString(),

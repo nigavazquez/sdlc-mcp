@@ -23,6 +23,8 @@ export interface ReleaseOp {
   rev?: string;
   /** `gh release create --target`: dónde GitHub crea el tag si no existe. */
   target?: string;
+  /** `gh release create -R <repo>`: el repo destino, tal como se escribió. */
+  repo?: string;
 }
 
 export interface ReleaseScan {
@@ -34,6 +36,15 @@ export interface ReleaseScan {
 }
 
 const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
+const GIT_PUSH = /\bgit\b[\s\S]*\bpush\b/;
+const GH_RELEASE = /\bgh\b[\s\S]*\brelease\b/;
+const SIMPLE_ONLY =
+  'la puerta de release necesita el comando simple (`git push …` / `gh release create …` directo, sin `timeout`, `env -u`, `sudo -u`, `$(…)` ni backticks)';
+
+/** Un segmento que nombra `git push` o `gh release` y que el parser directo no resolvió. */
+function mentionsRelease(raw: string): boolean {
+  return GIT_PUSH.test(raw) || GH_RELEASE.test(raw);
+}
 const MAX_DEPTH = 4;
 
 /** Globs de tags: `*` es cualquier tramo y `?` un carácter. Igual que `tagMatches` del server. */
@@ -80,6 +91,14 @@ function followTags(cwd: string, patterns: string[]): string[] | undefined {
       for (const t of (git(cwd, ['tag', '--points-at', sha]) ?? '').split('\n')) {
         if (t && matchesAnyTag(patterns, t)) found.add(t);
       }
+    }
+    // Además, todo tag anotado alcanzable desde HEAD que el upstream no tiene (git los lleva aunque
+    // apunten a un commit fuera del rango por el que se mira).
+    const extra = git(cwd, ['tag', '--merged', 'HEAD', '--no-merged', '@{u}']);
+    if (extra === undefined) return undefined;
+    for (const t of extra.split('\n')) {
+      if (t && matchesAnyTag(patterns, t) && git(cwd, ['cat-file', '-t', `refs/tags/${t}`]) === 'tag')
+        found.add(t);
     }
     return [...found];
   }
@@ -160,6 +179,7 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
     const raw = seg.join(' ');
     if (!c) {
       if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+      if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
       continue;
     }
     const base = c.name.replace(/^.*\//, '');
@@ -168,6 +188,7 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
       const g = parseGit(c.args);
       if (!g) {
         if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+        if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
         continue;
       }
       if (g.sub === 'tag') {
@@ -189,8 +210,9 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
         const rest = c.args.slice(2);
         const [name] = positionals(rest, GH_VALUE_OPTS);
         const target = optValue(rest, '--target');
+        const repo = optValue(rest, '-R') ?? optValue(rest, '--repo');
         if (name && matchesAnyTag(patterns, name))
-          out.ops.push({ tag: name, via: 'gh', ...(target ? { target } : {}) });
+          out.ops.push({ tag: name, via: 'gh', ...(target ? { target } : {}), ...(repo ? { repo } : {}) });
       }
       continue;
     }
@@ -219,6 +241,9 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
       continue;
     }
     if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+    // `timeout 60 git push …`, `env -u X git push …`, `sudo -u u git push …`, `"$(git push …)"`: el
+    // comando real no es `git`/`gh`; no se puede leer con certeza y no pasa sin release-check.
+    if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
   }
   return out;
 }
@@ -240,7 +265,7 @@ function commandOf(seg: string[]): { name: string; args: string[] } | undefined 
 function dedupe(ops: ReleaseOp[]): ReleaseOp[] {
   const seen = new Set<string>();
   return ops.filter((o) => {
-    const k = `${o.via}|${o.tag}|${o.rev ?? ''}|${o.target ?? ''}`;
+    const k = `${o.via}|${o.tag}|${o.rev ?? ''}|${o.target ?? ''}|${o.repo ?? ''}`;
     return seen.has(k) ? false : (seen.add(k), true);
   });
 }
@@ -271,9 +296,12 @@ function parseGit(args: string[]): GitCmd | undefined {
 const TRUE = /^(?:true|1|yes|on)$/i;
 
 /** `push.followTags` y `remote.*.push` de la config del repo, más los `-c` del comando. */
-function pushConfig(cwd: string, cmd: GitCmd): { followTags: boolean; remotePush: string[] } {
+function pushConfig(
+  cwd: string,
+  cmd: GitCmd,
+): { followTags: boolean; remotePush: string[]; mirrorRemotes: Map<string, boolean> } {
   const entries: Array<[string, string]> = [];
-  const raw = git(cwd, ['config', '--get-regexp', '^(push\\.followtags|remote\\..*\\.push)$']);
+  const raw = git(cwd, ['config', '--get-regexp', '^(push\\.followtags|remote\\..*\\.(push|mirror))$']);
   for (const line of (raw ?? '').split('\n')) {
     const sp = line.indexOf(' ');
     if (line) entries.push(sp < 0 ? [line, 'true'] : [line.slice(0, sp), line.slice(sp + 1)]);
@@ -281,11 +309,14 @@ function pushConfig(cwd: string, cmd: GitCmd): { followTags: boolean; remotePush
   entries.push(...cmd.config);
   let followTags = false;
   const remotePush: string[] = [];
+  const mirrorRemotes = new Map<string, boolean>();
   for (const [k, v] of entries) {
+    const mirror = /^remote\.(.*)\.mirror$/.exec(k);
     if (k === 'push.followtags') followTags = TRUE.test(v);
     else if (/^remote\..*\.push$/.test(k) && v) remotePush.push(v);
+    else if (mirror) mirrorRemotes.set(mirror[1]!.toLowerCase(), TRUE.test(v));
   }
-  return { followTags, remotePush };
+  return { followTags, remotePush, mirrorRemotes };
 }
 
 function scanPush(
@@ -298,9 +329,15 @@ function scanPush(
   let unresolved: string | undefined;
   const cfg = pushConfig(cwd, cmd);
   const tagsFlag = args.includes('--tags');
-  const mirror = args.includes('--mirror');
+  const [remoteName, ...explicit] = positionals(args, PUSH_VALUE_OPTS);
+  // `remote.<r>.mirror=true` (config o `-c`) equivale a `--mirror`; sin remoto en la línea no se sabe
+  // cuál usa git, así que cualquiera con mirror cuenta.
+  const cfgMirror = remoteName
+    ? cfg.mirrorRemotes.get(remoteName.toLowerCase()) === true ||
+      [...cfg.mirrorRemotes].some(([n, v]) => v && n === remoteName.toLowerCase())
+    : [...cfg.mirrorRemotes.values()].some(Boolean);
+  const mirror = args.includes('--mirror') || cfgMirror;
   const follow = args.includes('--follow-tags') || (cfg.followTags && !args.includes('--no-follow-tags'));
-  const [, ...explicit] = positionals(args, PUSH_VALUE_OPTS); // el primero es el remoto
   // Sin refspec en la línea de comandos, git usa `remote.<n>.push`.
   const refspecs = explicit.length === 0 && !tagsFlag && !mirror ? cfg.remotePush : explicit;
   let branchPush = false;
@@ -357,7 +394,7 @@ function scanPush(
  * - `git tag <n> [<commit>]`: `<commit>` o HEAD.
  * - push: el `src` del refspec si lo hay (`HEAD:refs/tags/x`, `<sha>:x`); si no, `<tag>^{commit}`.
  * - `gh release create`: el tag remoto si ya existe; si no, GitHub lo crea en `--target` o en la
- *   punta de la branch default remota (`origin/<default>`).
+ *   punta real de la branch default (`git ls-remote origin refs/heads/<default>`).
  */
 export function releaseSha(cwd: string, op: ReleaseOp, defaultBranch = 'main'): string | undefined {
   const rev = (r: string) => git(cwd, ['rev-parse', '--verify', '-q', `${r}^{commit}`]) || undefined;
@@ -370,8 +407,9 @@ export function releaseSha(cwd: string, op: ReleaseOp, defaultBranch = 'main'): 
     const lines = remote.split('\n').map((l) => l.split('\t'));
     return (lines.find((l) => l[1]?.endsWith('^{}')) ?? lines[0])?.[0] || undefined;
   }
-  if (op.target) {
-    return /^[0-9a-f]{7,40}$/i.test(op.target) ? rev(op.target) : rev(`refs/remotes/origin/${op.target}`);
-  }
-  return rev(`refs/remotes/origin/${defaultBranch}`);
+  if (op.target && /^[0-9a-f]{7,40}$/i.test(op.target)) return rev(op.target);
+  // La punta real de la branch en el remoto (no el `origin/<branch>` local, que puede estar viejo).
+  const branch = (op.target ?? defaultBranch).replace(/^refs\/heads\//, '');
+  const tip = git(cwd, ['ls-remote', 'origin', `refs/heads/${branch}`], 8000);
+  return tip?.split('\n')[0]?.split('\t')[0] || undefined;
 }
