@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
 import type { Check, EvalCase } from './case.js';
+import { baseEnv } from './env.js';
 import { InfraError, type AgentEvent, type ParseOptions } from './events.js';
 import { parseClaudeStream } from './parse-claude.js';
 import { parseOpencodeStream } from './parse-opencode.js';
@@ -52,10 +53,12 @@ function runCommand(
   timeoutS: number,
 ): Promise<{ code: number | null; timedOut: boolean; tail: string }> {
   return new Promise((done) => {
+    // Sólo PATH, HOME, TMPDIR, LANG y CI: el comando no ve los secrets del proceso padre.
     const child = spawn(run, {
       cwd,
       shell: true,
       detached: true,
+      env: baseEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -65,20 +68,27 @@ function runCommand(
     };
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const killGroup = () => {
       try {
         process.kill(-child.pid!, 'SIGKILL'); // el grupo entero: el shell y sus hijos
       } catch {
-        child.kill('SIGKILL');
+        // el grupo ya no existe
       }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup();
     }, timeoutS * 1000);
     child.on('error', (e) => {
       clearTimeout(timer);
       done({ code: null, timedOut: false, tail: e.message });
     });
-    child.on('close', (code) => {
+    // El código se toma en `exit`: con `close` un proceso en segundo plano que hereda los pipes
+    // (`sleep 5 & exit 0`) retrasa el evento y se reportaba como timeout. Después se mata el grupo
+    // para no dejar nada vivo.
+    child.on('exit', (code) => {
       clearTimeout(timer);
+      killGroup();
       done({ code, timedOut, tail: out.trim() });
     });
   });

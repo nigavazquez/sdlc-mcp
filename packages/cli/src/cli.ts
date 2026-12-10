@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline/promises';
 import { runBypass } from './bypass/bypass.js';
 import { runDoctor } from './doctor/doctor.js';
 import { runUninstall } from './uninstall/uninstall.js';
+import { runEvalCommand } from './eval/command.js';
 import { runCatalogCommand } from './catalog/command.js';
 import { DEFAULT_SERVER, isUnattended, runInit, type Prompter } from './init/init.js';
 import { terminalPrompter } from './init/prompter.js';
@@ -34,6 +35,9 @@ Comandos:
                          Quita el gate de este repo (--only catalog: sólo los hooks del catálogo; --only agents: sólo los subagentes)
   catalog sync [--force] [--server URL]
                          Baja y verifica el catálogo local (~/.@nigav-sdlc-mcp/catalog)
+  eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
+         [--threshold 0.9] [--max-budget-usd 0.5] [--retries 1] [--server-cmd CMD] [--json]
+                         Corre las evals del catálogo contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre)
   server init            Crea y levanta una instancia del server (docker compose)
          [--name N] [--public-url http://localhost:PUERTO | https://DOMINIO]
          [--admin a@x.com,...] [--version X.Y.Z] [--tls-email E] [--port P] [--insecure]
@@ -191,6 +195,14 @@ export async function main(argv: string[]): Promise<number> {
       ...(flags.only === 'agents' ? { only: 'agents' as const } : {}),
     });
     return exitCode;
+  }
+  if (command === 'eval') {
+    return runEvalCommand({
+      cwd: process.cwd(),
+      args,
+      log,
+      err: (line) => process.stderr.write(`${line}\n`),
+    });
   }
   if (command === 'server' && args[0] === 'init') {
     const rest = args.slice(1);
