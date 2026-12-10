@@ -93,6 +93,14 @@ function makeAdapter(flavor: Flavor, mcpConfig: AgentAdapter['prepare'], extraEn
             }
           }
         }
+        // La última línea puede no terminar en salto de línea: se procesa igual.
+        if (pending.trim() !== '') {
+          const u = live?.(pending);
+          if (u) {
+            sawLive = true;
+            yield u;
+          }
+        }
         killGroup(child); // lo que quede en segundo plano
         const code = await closed;
         if (input.signal?.aborted) return;
@@ -153,9 +161,10 @@ export function claudeSpec(input: RunInput, extraEnv: string[] = []): ProcessSpe
 }
 
 // Las líneas `assistant` del stream-json traen `message.usage`; un mismo mensaje puede repetirse
-// (una línea por bloque de contenido) y se cuenta una vez, por `message.id`.
+// (una línea por bloque de contenido) con un uso que puede crecer: se guarda el último de cada
+// `message.id` y se suma sólo la diferencia.
 export function claudeLiveUsage(): (line: string) => Usage | undefined {
-  const seen = new Set<string>();
+  const seen = new Map<string, { input: number; output: number }>();
   return (line) => {
     if (!line.includes('"assistant"')) return undefined;
     try {
@@ -166,14 +175,16 @@ export function claudeLiveUsage(): (line: string) => Usage | undefined {
       if (o.type !== 'assistant') return undefined;
       const id = o.message?.id;
       const u = o.message?.usage;
-      if (typeof id !== 'string' || !u || seen.has(id)) return undefined;
-      seen.add(id);
+      if (typeof id !== 'string' || !u) return undefined;
       const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-      return {
-        kind: 'usage',
-        input_tokens: n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens),
-        output_tokens: n(u.output_tokens),
-      };
+      const input = n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens);
+      const output = n(u.output_tokens);
+      const prev = seen.get(id) ?? { input: 0, output: 0 };
+      const dIn = Math.max(0, input - prev.input);
+      const dOut = Math.max(0, output - prev.output);
+      seen.set(id, { input: Math.max(input, prev.input), output: Math.max(output, prev.output) });
+      if (dIn === 0 && dOut === 0) return undefined;
+      return { kind: 'usage', input_tokens: dIn, output_tokens: dOut };
     } catch {
       return undefined;
     }
