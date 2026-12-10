@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import postgres from 'postgres';
 import { PostgresFlowStore } from '../src/state/postgres.js';
+import { ReleaseApprovalConflictError } from '../src/state/store.js';
 
 /**
  * Historia #431 (advisory del review): consumo atómico del link de aprobación de un release contra
@@ -62,5 +63,31 @@ maybe('consumeReleaseApprovalRequest (Postgres)', () => {
       ...key, commit_sha: 'c'.repeat(40), approved_by: 'tl@x.com', approver_roles: ['tech-lead'], self_signed: false,
     });
     expect(await store.consumeReleaseApprovalRequest('h-legacy', new Date())).toBe(false);
+  });
+  describe('recordReleaseApproval con requested_at', () => {
+    const base = { ...key, tag: 'cli-v2', approved_by: 'tl@x.com', approver_roles: ['tech-lead'], self_signed: false };
+    const sha = (c: string) => c.repeat(40);
+
+    it('aprueba con requested_at (sin conflicto previo)', async () => {
+      const a = await store.recordReleaseApproval({ ...base, commit_sha: sha('d'), requested_at: new Date().toISOString() });
+      expect(a.commit_sha).toBe(sha('d'));
+    });
+
+    it('upsert del mismo sha con requested_at', async () => {
+      const again = await store.recordReleaseApproval({ ...base, commit_sha: sha('d'), requested_at: new Date().toISOString() });
+      expect(again.commit_sha).toBe(sha('d'));
+    });
+
+    it('otro sha aprobado después del pedido: ReleaseApprovalConflictError y la vigente queda intacta', async () => {
+      await expect(
+        store.recordReleaseApproval({ ...base, commit_sha: sha('e'), requested_at: new Date(Date.now() - 60_000).toISOString() }),
+      ).rejects.toBeInstanceOf(ReleaseApprovalConflictError);
+      expect((await store.getReleaseApproval(TENANT, 'p', 'acme/app', 'cli-v2'))?.commit_sha).toBe(sha('d'));
+    });
+
+    it('otro sha con pedido posterior a la aprobación vigente la reemplaza', async () => {
+      const a = await store.recordReleaseApproval({ ...base, commit_sha: sha('f'), requested_at: new Date(Date.now() + 60_000).toISOString() });
+      expect(a.commit_sha).toBe(sha('f'));
+    });
   });
 });

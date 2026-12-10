@@ -531,7 +531,7 @@ export class PostgresFlowStore implements FlowStore {
         // chequea, pero entre el consumo y este upsert puede entrar otra).
         ...(input.requested_at
           ? {
-              setWhere: sql`${release_approvals.commit_sha} = ${input.commit_sha} OR ${release_approvals.approved_at} < ${new Date(input.requested_at)}`,
+              setWhere: sql`${release_approvals.commit_sha} = ${input.commit_sha} OR ${release_approvals.approved_at} < ${new Date(input.requested_at).toISOString()}::timestamptz`,
             }
           : {}),
       })
