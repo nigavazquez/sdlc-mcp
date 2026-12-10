@@ -1,7 +1,8 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { baseEnv } from './env.js';
+import { killGroup } from './proc.js';
 
 // Server en memoria para `sdlc eval` (RFC, API / Contracts, paso 2; Security): sin config ni base,
 // escucha sólo en 127.0.0.1 y en un puerto libre, con un secreto de firma efímero por corrida y
@@ -56,18 +57,12 @@ export interface MemoryServer {
   stop(): Promise<void>;
 }
 
-const killGroup = (child: ChildProcess, signal: NodeJS.Signals) => {
-  try {
-    process.kill(-child.pid!, signal);
-  } catch {
-    // ya terminó
-  }
-};
-
 export async function startMemoryServer(opts: {
   cmd: string;
   cwd: string;
   timeoutMs?: number;
+  // Corta la espera del arranque (Ctrl-C mientras levanta).
+  signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }): Promise<MemoryServer> {
   const port = await freePort();
@@ -115,6 +110,10 @@ export async function startMemoryServer(opts: {
   const f = opts.fetchImpl ?? fetch;
   const deadline = Date.now() + (opts.timeoutMs ?? 30_000);
   for (;;) {
+    if (opts.signal?.aborted) {
+      await stop();
+      throw new Error('arranque del server cancelado');
+    }
     if (exited) {
       await stop();
       throw new Error(`el server en memoria terminó antes de estar listo: ${stderr.trim() || 'sin salida'}`);

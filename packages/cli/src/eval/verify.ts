@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
 import type { Check, EvalCase } from './case.js';
 import { baseEnv } from './env.js';
+import { killGroup } from './proc.js';
 import { InfraError, type AgentEvent, type ParseOptions } from './events.js';
 import { parseClaudeStream } from './parse-claude.js';
 import { parseOpencodeStream } from './parse-opencode.js';
@@ -51,6 +52,7 @@ function runCommand(
   run: string,
   cwd: string,
   timeoutS: number,
+  signal?: AbortSignal,
 ): Promise<{ code: number | null; timedOut: boolean; tail: string }> {
   return new Promise((done) => {
     // Sólo PATH, HOME, TMPDIR, LANG y CI: el comando no ve los secrets del proceso padre.
@@ -68,28 +70,33 @@ function runCommand(
     };
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
-    const killGroup = () => {
-      try {
-        process.kill(-child.pid!, 'SIGKILL'); // el grupo entero: el shell y sus hijos
-      } catch {
-        // el grupo ya no existe
-      }
-    };
     const timer = setTimeout(() => {
       timedOut = true;
-      killGroup();
+      killGroup(child);
     }, timeoutS * 1000);
+    const onAbort = () => killGroup(child);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
     child.on('error', (e) => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       done({ code: null, timedOut: false, tail: e.message });
     });
     // El código se toma en `exit`: con `close` un proceso en segundo plano que hereda los pipes
     // (`sleep 5 & exit 0`) retrasa el evento y se reportaba como timeout. Después se mata el grupo
-    // para no dejar nada vivo.
+    // y se espera el cierre de los pipes (con un tope corto) para no perder la última salida.
     child.on('exit', (code) => {
       clearTimeout(timer);
-      killGroup();
-      done({ code, timedOut, tail: out.trim() });
+      signal?.removeEventListener('abort', onAbort);
+      killGroup(child);
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        done({ code, timedOut, tail: out.trim() });
+      };
+      child.on('close', finish);
+      setTimeout(finish, 500).unref();
     });
   });
 }
@@ -98,6 +105,7 @@ async function evalCheck(
   check: Check,
   events: AgentEvent[],
   caseDir: string,
+  signal?: AbortSignal,
 ): Promise<CheckResult> {
   const uses = events.filter(
     (e): e is Extract<AgentEvent, { kind: 'tool_use' }> => e.kind === 'tool_use',
@@ -176,7 +184,7 @@ async function evalCheck(
   }
   // command
   const { run, exit, timeout_s } = check.command;
-  const r = await runCommand(run, caseDir, timeout_s);
+  const r = await runCommand(run, caseDir, timeout_s, signal);
   if (r.timedOut) return fail(`\`${run}\` superó el timeout de ${timeout_s}s`);
   if (r.code === exit) return pass(`\`${run}\` salió con ${exit}`);
   return fail(
@@ -190,6 +198,7 @@ export async function verifyEvents(
   evalCase: EvalCase,
   events: AgentEvent[],
   caseDir: string,
+  signal?: AbortSignal,
 ): Promise<Verdict> {
   const end = events.find((e): e is Extract<AgentEvent, { kind: 'end' }> => e.kind === 'end');
   if (!end) {
@@ -207,7 +216,7 @@ export async function verifyEvents(
     };
   }
   const results: CheckResult[] = [];
-  for (const c of evalCase.checks) results.push(await evalCheck(c, events, caseDir));
+  for (const c of evalCase.checks) results.push(await evalCheck(c, events, caseDir, signal));
   const failed = results.some((r) => !r.passed);
   if (end.reason === 'limit') {
     // Pasarse del tope cuenta como caso fallido (ADR 0001, decisión 4).

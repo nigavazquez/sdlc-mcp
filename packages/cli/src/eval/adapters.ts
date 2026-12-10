@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { baseEnv, pick } from './env.js';
@@ -11,6 +11,7 @@ import {
 } from './events.js';
 import { parseClaudeStream } from './parse-claude.js';
 import { parseOpencodeStream } from './parse-opencode.js';
+import { killGroup } from './proc.js';
 
 // Adaptadores de agente (ADR 0001, decisión 2): `claude-code` y `opencode`. Cada uno arma su
 // comando, su config MCP y su entorno mínimo; el parser de su formato está aislado en parse-*.ts.
@@ -39,17 +40,12 @@ interface Flavor {
   id: string;
   spec(input: RunInput, extraEnv: string[]): ProcessSpec;
   parse(text: string, opts: ParseOptions): AgentEvent[];
-  // Uso informado a medida que llega el stream (para cortar antes de que termine).
-  liveUsage?(line: string): Usage | undefined;
+  // Uso informado a medida que llega el stream (para cortar antes de que termine). Es una fábrica:
+  // cada corrida tiene su propio estado (por ejemplo, los mensajes ya contados).
+  liveUsage?(): (line: string) => Usage | undefined;
+  // El uso en vivo ya trae los tokens, pero el costo sólo llega en el cierre: se emite aparte.
+  finalCostOnly?: boolean;
 }
-
-const killGroup = (child: ChildProcess) => {
-  try {
-    process.kill(-child.pid!, 'SIGKILL');
-  } catch {
-    // ya terminó
-  }
-};
 
 function makeAdapter(flavor: Flavor, mcpConfig: AgentAdapter['prepare'], extraEnv: string[]): AgentAdapter {
   return {
@@ -82,6 +78,7 @@ function makeAdapter(flavor: Flavor, mcpConfig: AgentAdapter['prepare'], extraEn
         let text = '';
         let pending = '';
         let sawLive = false;
+        const live = flavor.liveUsage?.();
         for await (const chunk of child.stdout!) {
           const s = String(chunk);
           text += s;
@@ -89,7 +86,7 @@ function makeAdapter(flavor: Flavor, mcpConfig: AgentAdapter['prepare'], extraEn
           const lines = pending.split('\n');
           pending = lines.pop() ?? '';
           for (const line of lines) {
-            const u = flavor.liveUsage?.(line);
+            const u = live?.(line);
             if (u) {
               sawLive = true;
               yield u;
@@ -108,7 +105,13 @@ function makeAdapter(flavor: Flavor, mcpConfig: AgentAdapter['prepare'], extraEn
           );
         }
         for (const ev of flavor.parse(text, PARSE_OPTS)) {
-          if (ev.kind === 'usage' && sawLive) continue; // ya se emitió a medida que llegaba
+          if (ev.kind === 'usage' && sawLive) {
+            // Los tokens ya se emitieron a medida que llegaban.
+            if (flavor.finalCostOnly && ev.cost_usd !== undefined) {
+              yield { kind: 'usage', input_tokens: 0, output_tokens: 0, cost_usd: ev.cost_usd };
+            }
+            continue;
+          }
           yield ev;
         }
       } finally {
@@ -149,9 +152,43 @@ export function claudeSpec(input: RunInput, extraEnv: string[] = []): ProcessSpe
   return { cmd: 'claude', args, env: { ...baseEnv(), ...pick([...CLAUDE_ENV, ...extraEnv]) } };
 }
 
+// Las líneas `assistant` del stream-json traen `message.usage`; un mismo mensaje puede repetirse
+// (una línea por bloque de contenido) y se cuenta una vez, por `message.id`.
+export function claudeLiveUsage(): (line: string) => Usage | undefined {
+  const seen = new Set<string>();
+  return (line) => {
+    if (!line.includes('"assistant"')) return undefined;
+    try {
+      const o = JSON.parse(line) as {
+        type?: string;
+        message?: { id?: unknown; usage?: Record<string, unknown> };
+      };
+      if (o.type !== 'assistant') return undefined;
+      const id = o.message?.id;
+      const u = o.message?.usage;
+      if (typeof id !== 'string' || !u || seen.has(id)) return undefined;
+      seen.add(id);
+      const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+      return {
+        kind: 'usage',
+        input_tokens: n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens),
+        output_tokens: n(u.output_tokens),
+      };
+    } catch {
+      return undefined;
+    }
+  };
+}
+
 export function claudeCodeAdapter(extraEnv: string[] = []): AgentAdapter {
   return makeAdapter(
-    { id: 'claude-code', spec: claudeSpec, parse: parseClaudeStream },
+    {
+      id: 'claude-code',
+      spec: claudeSpec,
+      parse: parseClaudeStream,
+      liveUsage: claudeLiveUsage,
+      finalCostOnly: true,
+    },
     async (caseDir, mcp) => {
       writeFileSync(
         join(caseDir, '.mcp.json'),
@@ -220,7 +257,7 @@ function opencodeLiveUsage(line: string): Usage | undefined {
 
 export function opencodeAdapter(extraEnv: string[] = []): AgentAdapter {
   return makeAdapter(
-    { id: 'opencode', spec: opencodeSpec, parse: parseOpencodeStream, liveUsage: opencodeLiveUsage },
+    { id: 'opencode', spec: opencodeSpec, parse: parseOpencodeStream, liveUsage: () => opencodeLiveUsage },
     async (caseDir, mcp) => {
       mkdirSync(caseDir, { recursive: true });
       writeFileSync(

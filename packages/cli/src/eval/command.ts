@@ -168,12 +168,44 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
   if (serverCmd === undefined) return fail('falta --server-cmd (por ejemplo "node apps/server/dist/index.js")');
 
   const catalogDir = f['--catalog-dir'] ?? 'packages/catalog';
-  const server = await (deps.startServer ?? startMemoryServer)({ cmd: serverCmd, cwd: deps.cwd }).catch(
-    (e: Error) => e,
-  );
-  if (server instanceof Error) return fail(server.message);
+
+  if (!targets.some((t) => t.required)) {
+    deps.err('sdlc eval: ningún destino es required: el código de salida será 0 pase lo que pase');
+  }
+
+  // Ctrl-C o el cancel del CI: abortar la corrida (mata al agente), parar el server y borrar los
+  // temporales antes de salir con 128 + señal. Server y agente viven en grupos de procesos propios.
+  const ctl = new AbortController();
+  let signalExit: number | undefined;
+  const onSignal = (code: number) => () => {
+    signalExit ??= code;
+    ctl.abort();
+  };
+  const onInt = onSignal(130);
+  const onTerm = onSignal(143);
+  process.on('SIGINT', onInt);
+  process.on('SIGTERM', onTerm);
   try {
-    const report = await runEval({
+    const server = await (deps.startServer ?? startMemoryServer)({
+      cmd: serverCmd,
+      cwd: deps.cwd,
+      signal: ctl.signal,
+    }).catch((e: Error) => e);
+    if (server instanceof Error) return signalExit ?? fail(server.message);
+    try {
+      const report = await runReport(server);
+      return signalExit ?? finish(report);
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    process.off('SIGINT', onInt);
+    process.off('SIGTERM', onTerm);
+  }
+
+  async function runReport(server: Awaited<ReturnType<typeof startMemoryServer>>): Promise<EvalReport> {
+    return runEval({
+      signal: ctl.signal,
       config,
       cases: selected,
       server,
@@ -193,8 +225,5 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
       catalogDir: resolve(deps.cwd, catalogDir),
       onProgress: (line) => deps.err(`… ${line}`),
     });
-    return finish(report);
-  } finally {
-    await server.stop();
   }
 }

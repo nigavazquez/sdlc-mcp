@@ -93,8 +93,13 @@ export async function runAgent(
   adapter: AgentAdapter,
   input: { caseDir: string; prompt: string; model: string; limits: RunLimits },
   pricing: EvalConfig['pricing'],
+  signal?: AbortSignal,
 ): Promise<AgentRun> {
   const ctl = new AbortController();
+  // La señal de afuera (Ctrl-C, cancel del CI) corta al agente igual que un tope.
+  const outer = () => ctl.abort();
+  signal?.addEventListener('abort', outer, { once: true });
+  if (signal?.aborted) ctl.abort();
   const events: AgentEvent[] = [];
   let inTok = 0;
   let outTok = 0;
@@ -137,6 +142,7 @@ export async function runAgent(
     }
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', outer);
     ctl.abort(); // por si el for salió antes de que el adaptador terminara
   }
 
@@ -184,6 +190,8 @@ export interface RunOptions {
   catalogDir?: string;
   fetchImpl?: typeof fetch;
   onProgress?: (line: string) => void;
+  // Cancela la corrida: mata al agente en curso y no arranca más casos.
+  signal?: AbortSignal;
 }
 
 async function attemptCase(
@@ -226,8 +234,9 @@ async function attemptCase(
       adapter,
       { caseDir, prompt: String(sub(item.case.prompt, vars)), model, limits },
       opts.config.pricing,
+      opts.signal,
     );
-    const v = await verifyEvents(item.case, run.events, caseDir);
+    const v = await verifyEvents(item.case, run.events, caseDir, opts.signal);
     return { outcome: v.outcome, results: v.results, ...(v.detail ? { detail: v.detail } : {}), run };
   } catch (e) {
     return { outcome: 'infra_error', results: [], detail: (e as Error).message };
@@ -242,6 +251,7 @@ export async function runEval(opts: RunOptions): Promise<EvalReport> {
       const adapter = opts.adapters(target);
       const cases: CaseResult[] = [];
       for (const item of opts.cases) {
+        if (opts.signal?.aborted) break;
         const hint = modelHint(item.case, opts.catalogDir);
         const model = opts.modelOverride ?? target.models[hint];
         const base = {
@@ -277,8 +287,9 @@ export async function runEval(opts: RunOptions): Promise<EvalReport> {
             outTok += last.run.output_tokens;
             if (last.run.cost_usd !== null) cost = (cost ?? 0) + last.run.cost_usd;
           }
-          if (last.outcome !== 'failed') break;
+          if (last.outcome !== 'failed' || opts.signal?.aborted) break;
         }
+        if (opts.signal?.aborted) break; // corrida cancelada: el caso a medias no cuenta
         cases.push({
           ...base,
           outcome: last!.outcome,

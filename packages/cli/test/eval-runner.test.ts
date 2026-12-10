@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEvalCase } from '../src/eval/case.js';
 import { EvalConfigError, parseEvalConfig } from '../src/eval/config.js';
-import { claudeSpec, opencodeAdapter, opencodeSpec } from '../src/eval/adapters.js';
+import { claudeCodeAdapter, claudeSpec, opencodeAdapter, opencodeSpec } from '../src/eval/adapters.js';
 import { runEvalCommand } from '../src/eval/command.js';
 import type { AgentAdapter, AgentEvent } from '../src/eval/events.js';
 import { runAgent, runEval, type SelectedCase } from '../src/eval/runner.js';
@@ -323,6 +323,21 @@ describe('--json y tabla', () => {
     expect(JSON.parse(infra.out).exit_code).toBe(2);
   });
 
+  it('avisa por stderr cuando ningún destino es required', async () => {
+    const dir = setupDir(['a']);
+    const errs: string[] = [];
+    const code = await runEvalCommand({
+      cwd: dir,
+      args: ['--dir', dir, '--server-cmd', 'x', '--target', 'gpt'],
+      log: () => {},
+      err: (l) => errs.push(l),
+      adapters: () => fake(() => of(pass)),
+      startServer: async () => ({ ...server, stop: async () => {} }),
+    });
+    expect(code).toBe(0);
+    expect(errs.join('\n')).toMatch(/ningún destino es required/);
+  });
+
   it('argumentos inválidos salen con 2', async () => {
     const dir = setupDir(['a']);
     expect((await run(['--nope'], fake(() => of(pass)), dir)).code).toBe(2);
@@ -362,6 +377,12 @@ describe('hallazgos del review de la historia 6 (verify.ts)', () => {
     const pid = Number(readFileSync(join(d, 'pid'), 'utf8'));
     await new Promise((r) => setTimeout(r, 200));
     expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  it('el tail de un comando que falla incluye su última salida', async () => {
+    const v = await verifyEvents(cmdCase('echo primera; echo ultima-linea >&2; exit 3', 10), done, mk());
+    expect(v.outcome).toBe('failed');
+    expect(v.results[0]!.reason).toMatch(/ultima-linea/);
   });
 });
 
@@ -427,6 +448,58 @@ describe('adaptadores: entorno y comando', () => {
       expect(events.at(-1)).toMatchObject({ kind: 'end', reason: 'done' });
       // el uso se emite una sola vez (en vivo), no también al final
       expect(events.filter((e) => e.kind === 'usage').length).toBeGreaterThan(0);
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  });
+
+  it('claude-code corta por max_tokens con el uso de las líneas assistant, antes del result', async () => {
+    const bin = mk();
+    const line = (id: string, text: string) =>
+      JSON.stringify({
+        type: 'assistant',
+        message: { id, content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 30 } },
+      });
+    // m1 aparece dos veces (un bloque por línea): se cuenta una sola vez. Nunca llega el `result`.
+    const lines = [line('m1', 'a'), line('m1', 'b'), line('m2', 'c'), line('m3', 'd'), line('m4', 'e')];
+    writeFileSync(join(bin, 'claude'), `#!/bin/sh\ncat <<'EOF'\n${lines.join('\n')}\nEOF\nsleep 30\n`);
+    chmodSync(join(bin, 'claude'), 0o755);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath}`;
+    try {
+      const t0 = Date.now();
+      const r = await runAgent(
+        claudeCodeAdapter(),
+        { caseDir: mk(), prompt: 'hola', model: 'claude-sonnet', limits: { timeout_s: 60, max_tokens: 100 } },
+        {},
+      );
+      expect(r.limited).toMatch(/max_tokens/);
+      expect(r.input_tokens + r.output_tokens).toBe(120); // m1..m3 (m1 una vez) = 3 x 40 supera 100
+      expect(r.events.at(-1)).toMatchObject({ kind: 'end', reason: 'limit' });
+      expect(Date.now() - t0).toBeLessThan(15_000);
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  });
+
+  it('claude-code: el costo del result se suma sin duplicar los tokens ya contados', async () => {
+    const bin = mk();
+    const lines = [
+      JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [], usage: { input_tokens: 5, output_tokens: 7 } } }),
+      JSON.stringify({ type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 5, output_tokens: 7 }, total_cost_usd: 0.02 }),
+    ];
+    writeFileSync(join(bin, 'claude'), `#!/bin/sh\ncat <<'EOF'\n${lines.join('\n')}\nEOF\n`);
+    chmodSync(join(bin, 'claude'), 0o755);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath}`;
+    try {
+      const r = await runAgent(
+        claudeCodeAdapter(),
+        { caseDir: mk(), prompt: 'hola', model: 'claude-sonnet', limits: { timeout_s: 60, max_tokens: 1000 } },
+        {},
+      );
+      expect([r.input_tokens, r.output_tokens, r.cost_usd]).toEqual([5, 7, 0.02]);
+      expect(r.events.at(-1)).toMatchObject({ kind: 'end', reason: 'done' });
     } finally {
       process.env.PATH = oldPath;
     }
