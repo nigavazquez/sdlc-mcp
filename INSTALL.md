@@ -542,7 +542,7 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.functional_qa` | `off`, `optional` o `required` | `off` |
 | `process.review.enabled`, `process.review.inline` | Activan el review nuevo y la publicación en línea del PR (`false`: todo va al resumen) | `false`, `true` |
 | `process.review.level`, `process.review.by_repo` | Profundidad del review: `quick`, `standard` o `deep`; `by_repo` pisa el nivel por repo (clave `owner/repo`, se guarda en minúsculas y no admite dos claves que difieran sólo en mayúsculas) | `standard`, `{}` |
-| `process.gate.lock_repro_tests`, `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas, sin claves que difieran sólo en mayúsculas): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `false`, `{}` (apagado) |
+| `process.gate.lock_repro_tests`, `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas; dos claves que son el mismo repo, por mayúsculas, URL o forma corta, se rechazan): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `false`, `{}` (apagado) |
 
 **Puertas del gate.** `process.gate` es opcional: sin él nada cambia. Esta versión sólo guarda
 la configuración y la lleva al repo; el gate no aplica todavía ninguna puerta nueva. `GET

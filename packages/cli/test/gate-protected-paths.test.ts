@@ -315,22 +315,22 @@ describe('benchmark del hook con 100 reglas', () => {
     reason: `regla ${i}`,
   }));
 
-  function p95(cfg: GateConfig, n = 150): number {
-    const t: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const s = performance.now();
-      edit('src/free.ts', cfg);
-      bash('git commit -m x', cfg);
-      t.push(performance.now() - s);
-    }
-    t.sort((a, b) => a - b);
-    return t[Math.floor(n * 0.95)]!;
-  }
+  const p95 = (t: number[]) => [...t].sort((a, b) => a - b)[Math.floor(t.length * 0.95)]!;
 
-  it('suma menos de 50 ms al p95 (Edit + commit) respecto de un repo sin reglas', () => {
+  it('suma menos de 50 ms al p95 (Edit + commit con -a) respecto de un repo sin reglas', () => {
     clearLease();
-    const base = p95({ ...config, protected_paths: undefined });
-    const withRules = p95({ ...config, protected_paths: many });
-    expect(withRules - base).toBeLessThan(50);
+    const off = { ...config, protected_paths: undefined };
+    const on = { ...config, protected_paths: many };
+    const t = { off: [] as number[], on: [] as number[] };
+    // Intercaladas: el ruido de la máquina (tests en paralelo) pega por igual a las dos.
+    for (let i = 0; i < 100; i++) {
+      for (const [k, cfg] of [['off', off], ['on', on]] as const) {
+        const s = performance.now();
+        edit('src/free.ts', cfg);
+        bash('git commit -a -m x', cfg);
+        t[k].push(performance.now() - s);
+      }
+    }
+    expect(p95(t.on) - p95(t.off)).toBeLessThan(50);
   });
 });
