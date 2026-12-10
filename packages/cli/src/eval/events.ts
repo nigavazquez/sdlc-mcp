@@ -23,6 +23,8 @@ export interface AgentAdapter {
     prompt: string;
     model: string;
     limits: RunLimits;
+    // El runner aborta al pasarse del tope o del tiempo; el adaptador mata su proceso.
+    signal?: AbortSignal;
   }): AsyncIterable<AgentEvent>;
 }
 

@@ -144,6 +144,8 @@ const COMPACT: Record<string, ToolProjection> = {
         idempotent: data.idempotent,
         // El hook PostToolUse del CLI lee el lease de acá: el compacto lo conserva siempre.
         gate_lease: data.gate_lease,
+        // Tests del repro (flow fix con la puerta prendida): el mismo hook los guarda en lease.json.
+        repro_files: data.repro_files,
         // Ya resueltas a refs por catalog-refs (server.ts) si el cliente declaró el catálogo;
         // el archivo de cada ref es `base_path` + `skills/{id}.md`. Va sólo si hay refs.
         skills: data.skills,

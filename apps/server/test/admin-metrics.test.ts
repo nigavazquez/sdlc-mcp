@@ -182,7 +182,7 @@ describe('GET /admin/api/workspaces/:id/metrics', () => {
   it('aísla workspaces: no aparece ningún flow, evento del gate ni corrida del otro', async () => {
     const evalsSummary = async (_t: string, ws: string) =>
       ws === 'ws-b'
-        ? [{ catalog_version: '0.23.0', runs: 9, last_pass_rate: 1, last_run_at: '2026-12-09T03:00:00Z' }]
+        ? [{ catalog_version: '0.23.0', target: 'claude', runs: 9, last_pass_rate: 1, last_run_at: '2026-12-09T03:00:00Z' }]
         : [];
     const { app, flowStore, gateStore } = await makeApp({ evalsSummary });
     await seedFlow(flowStore, 'ws-a', '2026-12-01T10:00:00Z');

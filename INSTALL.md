@@ -544,11 +544,12 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.functional_qa` | `off`, `optional` o `required` | `off` |
 | `process.review.enabled`, `process.review.inline` | Activan el review nuevo y la publicación en línea del PR (`false`: todo va al resumen) | `false`, `true` |
 | `process.review.level`, `process.review.by_repo` | Profundidad del review: `quick`, `standard` o `deep`; `by_repo` pisa el nivel por repo (clave `owner/repo`, se guarda en minúsculas y no admite dos claves que difieran sólo en mayúsculas) | `standard`, `{}` |
-| `process.gate.lock_repro_tests`, `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas, sin claves que difieran sólo en mayúsculas): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `false`, `{}` (apagado) |
+| `process.gate.lock_repro_tests` | Puerta del workspace (vale para todos sus repos): bloquea el test del repro de un flow fix una vez commiteado (ver abajo) | `false` |
+| `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas; dos claves que son el mismo repo, por mayúsculas, URL o forma corta, se rechazan): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `{}` (apagado) |
 
-**Puertas del gate.** `process.gate` es opcional: sin él nada cambia. Esta versión sólo guarda
-la configuración y la lleva al repo. Con `release`, el gate exige aprobación para los tags que
-coinciden con `tag_patterns` (ver abajo); las otras puertas todavía no se aplican. `GET
+**Puertas del gate.** `process.gate` es opcional: sin él nada cambia. El gate aplica
+`protected_paths` (edits y commits; ver el README del CLI), `lock_repro_tests` (más abajo) y
+`release` (tags; ver abajo). `GET
 /gate/repo-config` devuelve `protected_paths`, `lock_repro_tests` y los `tag_patterns` de
 `release` del repo pedido, y `sdlc init` los escribe en `.claude/sdlc/config.json` (sin puertas,
 no escribe las claves; un CLI anterior ignora los campos que no conoce). Después de cambiar
@@ -563,9 +564,18 @@ release create <tag>`. Si el tag coincide con `tag_patterns`, llama a `POST /gat
 con el commit del tag y sólo permite si hay una aprobación (`request_release_approval`) para ese
 tag y ese commit. Un push sólo de tags que coinciden no pide historia reclamada; uno que mezcla
 branch y tag pide las dos cosas. Si el server no responde, se deniega. Los eventos
-`release.allowed` y `release.blocked` quedan en el panel (migración 0021). Un tag movido a otro
+`release.allowed` y `release.blocked` quedan en el panel (migración 0022). Un tag movido a otro
 commit da `release_sha_mismatch`: hay que pedir la aprobación de nuevo. `sdlc doctor` suma un
 dry-run: un push de tag sin aprobación se deniega.
+
+**Test del repro bloqueado (`lock_repro_tests`).** Con la puerta prendida, en un flow fix cuya nota
+de cambio declara `repro_files` (hasta 20 paths relativos al repo, sólo junto a `repro`),
+`claim_story` devuelve `repro_files` y el hook los guarda en el `lease.json` de la sesión. Mientras
+el test no esté commiteado en la branch se edita normal; una vez commiteado (`git log <default>..HEAD`
+sobre el path no vacío), el gate deniega editarlo y commitear un cambio sobre él (con `-a` también
+mira lo modificado sin indexar) y registra `protected.blocked` con `rule: repro_test`. Sin la puerta,
+en un flow que no es fix o con `no_repro`, todo sigue igual. Con la puerta prendida, `sdlc doctor`
+suma un dry-run (repro de prueba commiteado, Edit → deny). Si el test está mal, lo corrige una persona.
 
 **Review.** `process.review` es opcional: sin él el default es `enabled: false` y el review
 sigue en dos ejes (estándares y spec), como antes. Con `enabled: true` el review suma un

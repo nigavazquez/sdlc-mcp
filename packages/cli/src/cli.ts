@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline/promises';
 import { runBypass } from './bypass/bypass.js';
 import { runDoctor } from './doctor/doctor.js';
 import { runUninstall } from './uninstall/uninstall.js';
+import { runEvalCommand } from './eval/command.js';
 import { runCatalogCommand } from './catalog/command.js';
 import { DEFAULT_SERVER, isUnattended, runInit, type Prompter } from './init/init.js';
 import { terminalPrompter } from './init/prompter.js';
@@ -17,6 +18,7 @@ import { runServerInit, waitHealthy } from './server/init.js';
 import { runServerCredentials, type JiraFlags } from './server/credentials.js';
 import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { runServerDoctor } from './server/doctor.js';
+import { runServerEvalToken } from './server/eval-token.js';
 import { parseIntegrationsArgs, runServerIntegrations } from './server/integrations.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
@@ -35,6 +37,11 @@ Comandos:
                          Quita el gate de este repo (--only catalog: sólo los hooks del catálogo; --only agents: sólo los subagentes)
   catalog sync [--force] [--server URL]
                          Baja y verifica el catálogo local (~/.@nigav-sdlc-mcp/catalog)
+  eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
+         [--threshold 0.9] [--max-budget-usd 0.5] [--retries 1] [--server-cmd CMD] [--json]
+         [--report [--trigger pr|schedule|manual] [--workspace W] [--server URL]]
+                         Corre las evals del catálogo contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre);
+                         --report manda la corrida al server (SDLC_EVAL_TOKEN o sesión de sdlc login; SDLC_SERVER_URL)
   eval new --from-flow FLOW_ID [--story ID] [--out FILE]
                          Esqueleto de caso de eval desde la nota de cambio o un QA fallido
   server init            Crea y levanta una instancia del server (docker compose)
@@ -47,6 +54,8 @@ Comandos:
   server integrations validate FILE | apply FILE [--yes] | export [WORKSPACE] [--out FILE] | check WORKSPACE
          [--name N] [--root DIR] [--tenant T]
                          Configuración de integraciones de los workspaces (corre dentro del contenedor del server)
+  server eval-token create|revoke --workspace W [--id TOKEN_ID | --all [--yes]] [--tenant T] [--name N] [--root DIR]
+                         Token de reporte de evals de un workspace (se muestra una vez; la base guarda el hash)
   server upgrade [X.Y.Z] --name N [--yes]
                          Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)
   server doctor --name N [--timeout S]
@@ -102,6 +111,15 @@ const noPrompts: Prompter = {
   },
   confirm: async () => true,
 };
+
+const EVAL_USAGE = `Uso: sdlc eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
+                [--threshold 0.9] [--max-budget-usd 0.5] [--retries 1] [--server-cmd CMD] [--json]
+                [--report [--trigger pr|schedule|manual] [--workspace W] [--server URL]]
+       sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]
+  eval      Corre los casos de evals/ contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre)
+  eval new  Escribe un esqueleto de caso desde la nota de cambio o un QA fallido de un flow`;
+
+const EVAL_NEW_USAGE = 'Uso: sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]';
 
 export async function main(argv: string[]): Promise<number> {
   const [command, ...args] = argv;
@@ -195,6 +213,43 @@ export async function main(argv: string[]): Promise<number> {
     });
     return exitCode;
   }
+  if (command === 'eval' && args[0] === 'new' && (args.includes('--help') || args.includes('-h'))) {
+    log(EVAL_NEW_USAGE);
+    return 0;
+  }
+  if (command === 'eval' && args[0] === 'new') {
+    const rest = args.slice(1);
+    const flowId = flag(rest, '--from-flow');
+    if (!flowId) {
+      process.stderr.write('Uso: sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]\n');
+      return 2;
+    }
+    try {
+      await runEvalNew({
+        cwd: process.cwd(),
+        flowId,
+        ...(flag(rest, '--story') ? { storyId: flag(rest, '--story')! } : {}),
+        ...(flag(rest, '--out') ? { out: flag(rest, '--out')! } : {}),
+        log,
+      });
+      return 0;
+    } catch (err) {
+      process.stderr.write(`sdlc eval new: ${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+  }
+  if (command === 'eval' && (args.includes('--help') || args.includes('-h'))) {
+    log(EVAL_USAGE);
+    return 0;
+  }
+  if (command === 'eval') {
+    return runEvalCommand({
+      cwd: process.cwd(),
+      args,
+      log,
+      err: (line) => process.stderr.write(`${line}\n`),
+    });
+  }
   if (command === 'server' && args[0] === 'init') {
     const rest = args.slice(1);
     const admins = flag(rest, '--admin');
@@ -286,6 +341,24 @@ export async function main(argv: string[]): Promise<number> {
       log,
     });
   }
+  if (command === 'server' && args[0] === 'eval-token') {
+    const rest = args.slice(1);
+    return runServerEvalToken({
+      home: homedir(),
+      name: flag(rest, '--name') ?? 'sdlc',
+      sub: rest[0] && !rest[0].startsWith('--') ? rest[0] : '',
+      ...(flag(rest, '--workspace') ? { workspace: flag(rest, '--workspace')! } : {}),
+      ...(flag(rest, '--tenant') ? { tenant: flag(rest, '--tenant')! } : {}),
+      ...(flag(rest, '--id') && !flag(rest, '--id')!.startsWith('--') ? { id: flag(rest, '--id')! } : {}),
+      idFlag: rest.includes('--id'),
+      all: rest.includes('--all'),
+      yes: rest.includes('--yes'),
+      ...(process.stdin.isTTY ? { confirm: serverTerminalPrompter().confirm } : {}),
+      ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
+      docker: systemDocker,
+      log,
+    });
+  }
   if (command === 'server' && args[0] === 'doctor') {
     const rest = args.slice(1);
     const timeout = flag(rest, '--timeout');
@@ -330,27 +403,6 @@ export async function main(argv: string[]): Promise<number> {
       return runServerUpgrade({ ...ops, ...(version ? { version } : {}) });
     }
     return runServerRollback({ ...ops, restoreDb: flag(rest, '--restore-db') });
-  }
-  if (command === 'eval' && args[0] === 'new') {
-    const rest = args.slice(1);
-    const flowId = flag(rest, '--from-flow');
-    if (!flowId) {
-      process.stderr.write('Uso: sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]\n');
-      return 2;
-    }
-    try {
-      await runEvalNew({
-        cwd: process.cwd(),
-        flowId,
-        ...(flag(rest, '--story') ? { storyId: flag(rest, '--story')! } : {}),
-        ...(flag(rest, '--out') ? { out: flag(rest, '--out')! } : {}),
-        log,
-      });
-      return 0;
-    } catch (err) {
-      process.stderr.write(`sdlc eval new: ${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
-    }
   }
   if (command === 'login') {
     await login({

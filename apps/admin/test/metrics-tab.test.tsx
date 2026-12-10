@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MetricsTables } from '../src/pages/MetricsTab';
+import type { WorkspaceMetrics } from '../src/metrics';
+
+const empty: WorkspaceMetrics = {
+  period: { from: '2026-11-10', to: '2026-12-10' },
+  flows: { started: 0, merged: 0, aborted: 0, open: 0 },
+  phases: [],
+  approvals: [],
+  first_pass: { qa: { stories: 0, passed: 0 }, review: { stories: 0, approved: 0 } },
+  rework: { qa_failed_rounds: 0, changes_requested: 0, stories_discarded: 0 },
+  gate: {
+    by_repo: [{ repo: 'org/repo', commit_allowed: 3, commit_blocked: 1, edit_blocked: 0, protected_blocked: 0, release_allowed: 0, release_blocked: 0 }],
+    by_reason: [{ reason: 'no_lease', n: 1 }],
+    bypasses: [{ user: 'a@x.com', reason: 'hotfix', created_at: '2026-12-01T00:00:00Z' }],
+  },
+  evals: [{ catalog_version: '0.23.0', target: 'claude', runs: 2, last_pass_rate: 0.9, last_run_at: '2026-12-02T00:00:00Z' }],
+};
+
+describe('MetricsTables', () => {
+  it('con 0 flows iniciados avisa en Flows/Fases/Aprobaciones/Primera pasada y muestra gate, motivos, bypass y evals', () => {
+    const html = renderToStaticMarkup(<MetricsTables m={empty} empty wsLabel="workspace" />);
+    expect(html.match(/Sin flows en el período/g)?.length).toBe(4);
+    expect(html).toContain('org/repo');
+    expect(html).toContain('no_lease');
+    expect(html).toContain('hotfix');
+    expect(html).toContain('0.23.0');
+    expect(html).toContain('no se filtran por tipo de iniciativa');
+  });
+
+  it('la barra de una fase real no se escala contra la fila total', () => {
+    const m: WorkspaceMetrics = {
+      ...empty,
+      flows: { started: 1, merged: 1, aborted: 0, open: 0 },
+      phases: [
+        { phase: 'qa', initiative_type: 'feature', n: 1, p50_s: 100, p90_s: 100 },
+        { phase: 'total', initiative_type: 'feature', n: 1, p50_s: 10000, p90_s: 10000 },
+      ],
+    };
+    const html = renderToStaticMarkup(<MetricsTables m={m} empty={false} wsLabel="workspace" />);
+    expect(html).toContain('width:100%');
+    expect(html).not.toContain('width:1%');
+  });
+});

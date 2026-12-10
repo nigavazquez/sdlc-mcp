@@ -30,6 +30,7 @@ import { registerRateLimit, resolveRateLimitConfig } from './http/rate-limit.js'
 import { registerDebugToolRoute, registerMcpTransport } from './http/mcp-transport.js';
 import { registerCatalogRoutes } from './http/catalog-routes.js';
 import { registerGateRoutes } from './gate/routes.js';
+import { createEvalStore, registerEvalRoutes } from './evals/index.js';
 import { instrumentCycleMetrics } from './metrics/cycle-otel.js';
 import { instrumentRegistry, resolveTelemetryConfig, startTelemetry } from './telemetry/tracing.js';
 import { loadFileConfig } from './config/file-config.js';
@@ -117,6 +118,7 @@ async function main() {
   const storeHandle = createFlowStore({ databaseUrl: config.databaseUrl, logger: app.log });
   const integrationConfig = createIntegrationConfigStore({ databaseUrl: config.databaseUrl });
   const gateStoreHandle = createGateStore({ databaseUrl: config.databaseUrl });
+  const evalStoreHandle = createEvalStore({ databaseUrl: config.databaseUrl });
   app.log.info({ enabled: config.gateApiEnabled, kind: gateStoreHandle.kind }, 'gate configured');
   app.log.info({ workspaces: config.approvalsRequired }, 'phase approvals required');
   app.log.info({ workspaces: config.backlogApprovalRequired }, 'backlog approval required');
@@ -198,6 +200,7 @@ async function main() {
     await storeHandle.close();
     await integrationConfig.close();
     await gateStoreHandle.close();
+    await evalStoreHandle.close();
     await catalogClaimsHandle.close();
     await adminStoreHandle.close();
     await directoryHandle.close();
@@ -244,7 +247,11 @@ async function main() {
     labels,
     gateStore: gateStoreHandle.store,
     metricsEnabled: config.adminMetricsEnabled,
+    evalsSummary: (tenant, workspace, range) => evalStoreHandle.store.summarize(tenant, workspace, range),
   });
+
+  // Reporte de corridas de `sdlc eval --report` (historia #424): Bearer del AS o token de reporte.
+  registerEvalRoutes(app, { evalStore: evalStoreHandle.store, authenticate });
 
   // SPA del panel: solo si el build existe (apps/admin/dist o ADMIN_UI_DIR).
   const adminUiDir =

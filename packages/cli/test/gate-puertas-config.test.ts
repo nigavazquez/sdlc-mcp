@@ -49,11 +49,10 @@ describe('readConfig: campos de puertas', () => {
     expect(() => readConfig(project(extra))).toThrow();
   });
 
-  it('las claves de puertas no cambian la decisión del gate (todavía no se aplican)', () => {
+  it('lock_repro_tests y release todavía no cambian la decisión del gate (protected_paths sí: gate-protected-paths.test.ts)', () => {
     const plain = BASE as unknown as GateConfig;
     const withGate = {
       ...BASE,
-      protected_paths: [{ path: 'src/**', reason: 'x' }],
       lock_repro_tests: true,
       release: { tag_patterns: ['v*'] },
     } as unknown as GateConfig;

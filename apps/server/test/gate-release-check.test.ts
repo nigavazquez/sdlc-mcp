@@ -89,7 +89,7 @@ describe('POST /gate/v1/release-check', () => {
 
 describe('eventos de release', () => {
   beforeEach(() => boot(true));
-  it('acepta release.allowed y release.blocked, y la migración 0021 los suma al CHECK', async () => {
+  it('acepta release.allowed y release.blocked, y la migración 0022 los suma al CHECK', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/gate/v1/events',
@@ -101,7 +101,7 @@ describe('eventos de release', () => {
       },
     });
     expect(res.json().data).toEqual({ stored: 2 });
-    const sql = readFileSync(join(__dirname, '../migrations/0021_gate_release_kinds.sql'), 'utf8');
+    const sql = readFileSync(join(__dirname, '../migrations/0022_gate_release_kinds.sql'), 'utf8');
     for (const k of GATE_EVENT_KINDS) expect(sql).toContain(`'${k}'`);
   });
 });

@@ -1,5 +1,5 @@
 import { branchKeyWarning } from './branch-key.js';
-import { extractBranchName, extractGateLease } from './claim-response.js';
+import { extractBranchName, extractGateLease, extractReproFiles } from './claim-response.js';
 import { gitTree, nearestExistingDir } from './git.js';
 import { clearSession, readLease, writeLease } from './session-files.js';
 
@@ -32,12 +32,14 @@ export function handlePost(event: PostToolUseEvent, projectDir: string): string 
   }
   const input = (event.tool_input ?? {}) as Record<string, unknown>;
   const branchName = extractBranchName(event.tool_response);
+  const reproFiles = extractReproFiles(event.tool_response);
   clearSession(tree.top);
   writeLease(tree.top, {
     lease_id: lease.lease_id,
     kind: 'story',
     ...(typeof input.story_id === 'string' ? { story_id: input.story_id } : {}),
     ...(branchName ? { branch_name: branchName } : {}),
+    ...(reproFiles ? { repro_files: reproFiles } : {}),
     expires_at: lease.expires_at,
     tree: tree.top,
     ...(typeof event.session_id === 'string' && event.session_id

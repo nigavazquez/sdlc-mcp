@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeServerCredential } from '../credentials.js';
 import { CONFIG_PATH } from '../gate/config.js';
+import { globToRegExp, sampleForGlob, tryGlobToRegExp } from '../gate/glob.js';
+import type { GateProtectedPath } from '../gate/repo-config-client.js';
 import { writeLease } from '../gate/session-files.js';
 
 export interface DryRunCase {
@@ -22,7 +24,13 @@ const UNREACHABLE = 'http://127.0.0.1:9';
  * de trabajo y con el server apuntando a un puerto sin nadie. Así se prueba el archivo
  * que corre de verdad en los hooks, sin tocar el repo ni la métrica del workspace.
  */
-export function dryRunGate(gatePath: string, opts: { release?: { tag_patterns: string[] } } = {}): DryRunCase[] {
+export function dryRunGate(
+  gatePath: string,
+  allProtectedPaths: GateProtectedPath[] = [],
+  opts: { lockRepro?: boolean; release?: { tag_patterns: string[] } } = {},
+): DryRunCase[] {
+  // Las reglas con glob inválido el gate las ignora: no entran al dry-run.
+  const protectedPaths = allProtectedPaths.filter((r) => tryGlobToRegExp(r.path));
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-doctor-')));
   try {
     const repo = join(base, 'repo');
@@ -50,6 +58,8 @@ export function dryRunGate(gatePath: string, opts: { release?: { tag_patterns: s
         workspace: 'doctor',
         default_branch: 'main',
         exclude: [],
+        ...(opts.lockRepro ? { lock_repro_tests: true } : {}),
+        ...(protectedPaths.length ? { protected_paths: protectedPaths } : {}),
         ...(opts.release ? { release: opts.release } : {}),
       }),
     );
@@ -88,6 +98,30 @@ export function dryRunGate(gatePath: string, opts: { release?: { tag_patterns: s
         run({ tool_name: 'Bash', tool_input: { command: 'git commit -m x' }, cwd: repo }),
       ),
     );
+    // Con una regla de rutas protegidas: un Edit en esa ruta se deniega por la regla (y no por falta de lease).
+    if (protectedPaths.length) {
+      // La primera regla de la que se puede armar una ruta que ella misma matchea; si ninguna,
+      // el dry-run falla en vez de dar OK sin haber probado nada.
+      const pick = protectedPaths
+        .map((r) => ({ r, file: sampleForGlob(r.path) }))
+        .find((c) => globToRegExp(c.r.path).test(c.file));
+      cases.push(
+        pick
+          ? check(
+              `Edit en una ruta protegida (${pick.r.path})`,
+              'deny',
+              run({ ...edit, tool_input: { file_path: join(repo, pick.file) } }),
+              /ruta protegida/,
+            )
+          : {
+              name: 'Edit en una ruta protegida',
+              expected: 'deny',
+              got: 'error',
+              reason: 'ninguna regla de protected_paths matchea una ruta de ejemplo',
+              ok: false,
+            },
+      );
+    }
     // Release (historia #431): un push de un tag que coincide, sin aprobación y sin lease, se deniega.
     const pattern = opts.release?.tag_patterns[0];
     if (pattern) {
@@ -109,10 +143,37 @@ export function dryRunGate(gatePath: string, opts: { release?: { tag_patterns: s
     });
     const offline = run(edit);
     cases.push(check('server inaccesible', 'deny', offline, /no disponible/));
+    if (opts.lockRepro) cases.push(...reproLockCases(repo, git, run));
     return cases;
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+}
+
+/**
+ * Puerta `lock_repro_tests`: con un `repro_files` de prueba, el repro sin commitear se edita (llega
+ * a pedir el server, que no contesta) y, ya commiteado, la edición se deniega por el repro.
+ */
+function reproLockCases(
+  repo: string,
+  git: (...a: string[]) => void,
+  run: (event: unknown) => { got: 'allow' | 'deny' | 'error'; reason?: string },
+): DryRunCase[] {
+  const file = 'test/doctor-repro.test.ts';
+  writeLease(repo, {
+    lease_id: 'gl_doctor_repro',
+    kind: 'story',
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    repro_files: [file],
+  });
+  const edit = { tool_name: 'Edit', tool_input: { file_path: join(repo, file) }, cwd: repo };
+  const cases = [check('repro sin commitear se puede editar', 'deny', run(edit), /no disponible/)];
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, file), 'x');
+  git('add', file);
+  git('-c', 'user.email=doctor@sdlc', '-c', 'user.name=doctor', 'commit', '-q', '-m', 'repro');
+  cases.push(check('repro commiteado (lock_repro_tests)', 'deny', run(edit), /test del repro/));
+  return cases;
 }
 
 function runGate(

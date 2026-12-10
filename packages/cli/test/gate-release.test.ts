@@ -235,7 +235,7 @@ describe('sdlc doctor: dry-run de release', () => {
   afterAll(() => undefined);
 
   it('GIVEN un repo con release THEN el dry-run informa que el push de un tag sin aprobación se deniega', () => {
-    const cases = dryRunGate(gatePath, { release });
+    const cases = dryRunGate(gatePath, [], { release });
     const c = cases.find((x) => /tag de release/.test(x.name));
     expect(c).toMatchObject({ expected: 'deny', got: 'deny', ok: true });
   });

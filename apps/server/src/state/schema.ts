@@ -1,4 +1,4 @@
-import { bigserial, boolean, jsonb, pgTable, primaryKey, smallint, text, timestamp, unique } from 'drizzle-orm/pg-core';
+import { bigserial, boolean, jsonb, numeric, pgTable, primaryKey, smallint, text, timestamp, unique } from 'drizzle-orm/pg-core';
 
 export const tenants = pgTable('tenants', {
   id: text('id').primaryKey(),
@@ -123,6 +123,36 @@ export const release_approvals = pgTable(
   },
   (t) => [unique('release_approvals_tenant_id_workspace_id_repo_tag_key').on(t.tenant_id, t.workspace_id, t.repo, t.tag)],
 );
+
+/** Corridas de `sdlc eval --report` (migración 0021): una fila por destino. */
+export const eval_runs = pgTable('eval_runs', {
+  id: text('id').primaryKey(),
+  tenant_id: text('tenant_id').notNull(),
+  workspace_id: text('workspace_id').notNull(),
+  catalog_version: text('catalog_version').notNull(),
+  catalog_digest: text('catalog_digest').notNull(),
+  git_sha: text('git_sha'),
+  trigger: text('trigger').notNull(),
+  threshold: numeric('threshold', { precision: 4, scale: 3 }).notNull(),
+  pass_rate: numeric('pass_rate', { precision: 4, scale: 3 }).notNull(),
+  target: text('target').notNull(),
+  agent: text('agent').notNull(),
+  model: text('model'),
+  cases: jsonb('cases').notNull(),
+  reported_by: text('reported_by').notNull(),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Token de reporte de evals (migración 0021): scope único `evals:report` de un workspace; sólo el hash. */
+export const eval_report_tokens = pgTable('eval_report_tokens', {
+  id: text('id').primaryKey(),
+  tenant_id: text('tenant_id').notNull(),
+  workspace_id: text('workspace_id').notNull(),
+  token_hash: text('token_hash').notNull().unique(),
+  created_by: text('created_by').notNull(),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  revoked_at: timestamp('revoked_at', { withTimezone: true }),
+});
 
 export const stories = pgTable(
   'stories',
