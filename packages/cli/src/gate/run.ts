@@ -48,10 +48,14 @@ async function main(): Promise<string> {
   const config = readConfig(projectDir);
   const decision = decidePre(event as PreToolUseEvent, projectDir, config);
   if (decision.decision === 'allow') return '';
-  const project = gitTree(projectDir);
-  if (!project) throw new Error('el proyecto no es un repo git');
+  const projectTree = () => {
+    const project = gitTree(projectDir);
+    if (!project) throw new Error('el proyecto no es un repo git');
+    return project;
+  };
   if (decision.decision === 'deny') {
     if (decision.event) {
+      const project = projectTree();
       // Registro best-effort: sin server el deny igual vale.
       await httpGateServer(config.server_url)
         .events({
@@ -63,6 +67,7 @@ async function main(): Promise<string> {
     }
     return denyOutput(decision.reason, decision.next);
   }
+  const project = projectTree();
   const outcome = await resolveLease(decision, {
     server: httpGateServer(config.server_url),
     config,

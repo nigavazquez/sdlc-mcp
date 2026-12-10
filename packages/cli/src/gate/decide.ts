@@ -191,7 +191,7 @@ function firstProtected(
 ): ProtectedHit | undefined {
   const rules = config.protected_paths;
   if (!rules?.length || !files.length) return undefined;
-  const compiled = rules.map((r) => ({ r, re: globToRegExp(r.path) }));
+  const compiled = rules.map((r) => ({ r, re: globToRegExp(r.path, CASE_INSENSITIVE_FS ? 'i' : '') }));
   for (const path of files) {
     for (const { r, re } of compiled) {
       if (re.test(path)) {
@@ -254,9 +254,17 @@ function deny(reason: string, next: string): PreDecision {
 
 /** Ruta absoluta con los symlinks resueltos (macOS: /tmp → /private/tmp), aunque no exista. */
 function canonical(abs: string): string {
-  const dir = nearestExistingDir(abs);
-  return join(realpathSync(dir), relative(dir, abs));
+  try {
+    // Si existe, también resuelve un symlink del propio archivo y la capitalización real del FS.
+    return realpathSync.native(abs);
+  } catch {
+    const dir = nearestExistingDir(abs);
+    return join(realpathSync.native(dir), relative(dir, abs));
+  }
 }
+
+/** macOS y Windows suelen ser case-insensitive: ahí `MIGRATIONS/` es la misma carpeta. */
+const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
 
 function inside(rel: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);

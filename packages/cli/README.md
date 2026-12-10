@@ -76,6 +76,19 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
      o bloqueado.
    - Si el server no responde, se rechaza y se sugiere `sdlc bypass`.
 
+**Rutas protegidas** (`process.gate.protected_paths`, opcional). Valen en edits y en commits, con
+o sin lease; sólo un bypass las levanta. Los globs aceptan `*`, `**`, `?` y clases `[0-9]`,
+`[abc]`, `[!x]`. Un commit se evalúa contra el índice, `-a`, los pathspec del commit y los
+`git add` del mismo comando; ante una forma que no se puede leer (subshell, `sh -c`, `eval`,
+`cd`, `-C` relativo, `--pathspec-from-file`, globs) cuenta todo lo modificado. En macOS y
+Windows la comparación ignora mayúsculas. Huecos conocidos, que el gate no ve porque pasan
+dentro del mismo comando antes del commit o fuera de él:
+
+- Lo que el mismo comando modifica antes del commit: `sed -i … && git commit -am`.
+- Comandos que cambian el índice sin `add`: `git mv`, `git checkout -- <ruta>`,
+  `git apply --cached`.
+- Alias de git (`git ci`) y scripts que llaman a git por dentro.
+
 Cuando `claim_story` responde `ok` (`PostToolUse`), el gate guarda el lease de esa sesión.
 Cada worktree tiene el suyo, así que se puede trabajar en varias historias a la vez.
 

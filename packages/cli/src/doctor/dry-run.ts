@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeServerCredential } from '../credentials.js';
 import { CONFIG_PATH } from '../gate/config.js';
+import { globToRegExp, sampleForGlob } from '../gate/glob.js';
 import type { GateProtectedPath } from '../gate/repo-config-client.js';
 import { writeLease } from '../gate/session-files.js';
 
@@ -93,15 +94,27 @@ export function dryRunGate(
       ),
     );
     // Con una regla de rutas protegidas: un Edit en esa ruta se deniega por la regla (y no por falta de lease).
-    const first = protectedPaths[0];
-    if (first) {
+    if (protectedPaths.length) {
+      // La primera regla de la que se puede armar una ruta que ella misma matchea; si ninguna,
+      // el dry-run falla en vez de dar OK sin haber probado nada.
+      const pick = protectedPaths
+        .map((r) => ({ r, file: sampleForGlob(r.path) }))
+        .find((c) => globToRegExp(c.r.path).test(c.file));
       cases.push(
-        check(
-          `Edit en una ruta protegida (${first.path})`,
-          'deny',
-          run({ ...edit, tool_input: { file_path: join(repo, sample(first.path)) } }),
-          /ruta protegida/,
-        ),
+        pick
+          ? check(
+              `Edit en una ruta protegida (${pick.r.path})`,
+              'deny',
+              run({ ...edit, tool_input: { file_path: join(repo, pick.file) } }),
+              /ruta protegida/,
+            )
+          : {
+              name: 'Edit en una ruta protegida',
+              expected: 'deny',
+              got: 'error',
+              reason: 'ninguna regla de protected_paths matchea una ruta de ejemplo',
+              ok: false,
+            },
       );
     }
     writeLease(repo, {
@@ -152,9 +165,4 @@ function check(
 ): DryRunCase {
   const ok = r.got === expected && (!reasonMatch || reasonMatch.test(r.reason ?? ''));
   return { name, expected, got: r.got, ...(r.reason ? { reason: r.reason } : {}), ok };
-}
-
-/** Una ruta concreta que cumple el glob. */
-function sample(glob: string): string {
-  return glob.replace(/\*\*\//g, '').replace(/\*\*/g, 'x').replace(/\*/g, 'x').replace(/\?/g, 'x');
 }

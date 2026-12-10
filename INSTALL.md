@@ -546,8 +546,9 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.review.level`, `process.review.by_repo` | Profundidad del review: `quick`, `standard` o `deep`; `by_repo` pisa el nivel por repo (clave `owner/repo`, se guarda en minúsculas y no admite dos claves que difieran sólo en mayúsculas) | `standard`, `{}` |
 | `process.gate.lock_repro_tests`, `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas; dos claves que son el mismo repo, por mayúsculas, URL o forma corta, se rechazan): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `false`, `{}` (apagado) |
 
-**Puertas del gate.** `process.gate` es opcional: sin él nada cambia. Esta versión sólo guarda
-la configuración y la lleva al repo; el gate no aplica todavía ninguna puerta nueva. `GET
+**Puertas del gate.** `process.gate` es opcional: sin él nada cambia. El gate aplica
+`protected_paths` (edits y commits; ver el README del CLI); `lock_repro_tests` y `release` todavía
+sólo se guardan y se llevan al repo. `GET
 /gate/repo-config` devuelve `protected_paths`, `lock_repro_tests` y los `tag_patterns` de
 `release` del repo pedido, y `sdlc init` los escribe en `.claude/sdlc/config.json` (sin puertas,
 no escribe las claves; un CLI anterior ignora los campos que no conoce). Después de cambiar

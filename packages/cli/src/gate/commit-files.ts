@@ -5,8 +5,13 @@ import { isAbsolute, relative, resolve } from 'node:path';
  * Archivos que llevaría un `git commit` de un comando de shell, para las rutas protegidas.
  * Suma: el índice, los modificados con `-a`, los pathspec del commit y lo que agregan los
  * `git add` que van antes en el mismo comando. Una sola llamada a git (`status`). Ante una
- * forma que no se puede resolver con certeza (globs, magic pathspec, `add -p`) toma todos
- * los modificados y no trackeados: errar hacia denegar.
+ * forma que no se puede resolver con certeza toma todos los modificados y no trackeados
+ * (errar hacia denegar): globs, magic pathspec, `add -p`, `--pathspec-from-file`, un `cd` o
+ * un `-C` relativo antes del commit, y un comando que nombra `git` y `commit` sin que se
+ * pueda leer un `git commit` (subshell anidado, `sh -c`, `bash -c`, `eval`).
+ *
+ * Interfaz: `commitFiles(top, cwd, command)` devuelve rutas relativas a `top` con `/`; tira si
+ * git falla (el llamador deniega). Lo usan las rutas protegidas (#428) y el lock del repro (#429).
  */
 
 type Token = { text: string } | { sep: true };
@@ -34,7 +39,7 @@ function shellTokens(command: string): Token[] {
     } else if (c === '\\' && i + 1 < command.length) {
       cur += command[++i];
       has = true;
-    } else if (c === ';' || c === '&' || c === '|' || c === '\n') {
+    } else if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')') {
       push();
       out.push({ sep: true });
     } else if (/\s/.test(c)) push();
@@ -51,19 +56,28 @@ function segments(command: string): string[][] {
   const segs: string[][] = [[]];
   for (const t of shellTokens(command)) {
     if ('sep' in t) segs.push([]);
-    else segs[segs.length - 1]!.push(t.text);
+    else segs[segs.length - 1]!.push(t.text.replace(/^[{!]+/, ''));
   }
-  return segs.filter((s) => s.length);
+  return segs.map((s) => s.filter((t) => t !== '')).filter((s) => s.length);
 }
 
 /** Subcomando de git y sus argumentos; undefined si el segmento no es un `git`. */
-function gitSub(seg: string[]): { sub: string; args: string[] } | undefined {
+function gitSub(
+  seg: string[],
+): { sub: string; args: string[]; dirs: string[]; redirected: boolean } | undefined {
   let i = seg.findIndex((t) => /(?:^|\/)git$/.test(t));
   if (i < 0) return undefined;
+  const dirs: string[] = [];
+  let redirected = false;
   for (i++; i < seg.length; i++) {
     const t = seg[i]!;
-    if (t === '-C' || t === '-c' || t === '--git-dir' || t === '--work-tree') i++;
-    else if (!t.startsWith('-')) return { sub: t, args: seg.slice(i + 1) };
+    if (t === '-C') dirs.push(seg[++i] ?? '');
+    else if (t === '--git-dir' || t === '--work-tree') {
+      redirected = true;
+      i++;
+    } else if (/^--(?:git-dir|work-tree)=/.test(t)) redirected = true;
+    else if (t === '-c') i++;
+    else if (!t.startsWith('-')) return { sub: t, args: seg.slice(i + 1), dirs, redirected };
   }
   return undefined;
 }
@@ -144,20 +158,32 @@ function status(top: string): Entry[] {
 
 /** Archivos que lleva el commit (relativos a la raíz del árbol). Si git falla, tira: deny. */
 export function commitFiles(top: string, cwd: string, command: string): string[] {
-  const picks: { all: boolean; paths: string[] }[] = [];
-  const adds: (string[] | null)[] = [];
+  const picks: { all: boolean; paths: string[]; base: string }[] = [];
+  const adds: { specs: string[] | null; base: string }[] = [];
+  let unsure = /--pathspec-from-file/.test(command);
   for (const seg of segments(command)) {
+    if (/^(?:cd|pushd|popd)$/.test(seg[0]!)) unsure = true;
     const g = gitSub(seg);
-    if (g?.sub === 'add') adds.push(parseAdd(g.args));
-    else if (g?.sub === 'commit') picks.push(parseCommit(g.args));
+    if (!g) continue;
+    // `-C` relativo o `--git-dir`: la base de los pathspec ya no es el cwd que conocemos.
+    if (g.redirected || g.dirs.some((d) => !isAbsolute(d))) unsure = true;
+    const base = g.dirs.length ? resolve(cwd, ...g.dirs) : cwd;
+    if (g.sub === 'add') adds.push({ specs: parseAdd(g.args), base });
+    else if (g.sub === 'commit') picks.push({ ...parseCommit(g.args), base });
   }
+  // Nombra git y commit pero ningún segmento es un `git commit` legible: forma anidada.
+  if (!picks.length && /\bgit\b/.test(command) && /\bcommit\b/.test(command)) unsure = true;
   const entries = status(top);
   const chosen = new Set<string>();
   const everything = () => entries.forEach((e) => chosen.add(e.path));
-  const bySpec = (specs: string[]) => {
+  if (unsure) {
+    everything();
+    return [...chosen];
+  }
+  const bySpec = (specs: string[], base: string) => {
     for (const spec of specs) {
       if (GLOBBY.test(spec)) return everything();
-      const rel = relative(top, isAbsolute(spec) ? spec : resolve(cwd, spec)).replace(/\\/g, '/');
+      const rel = relative(top, isAbsolute(spec) ? spec : resolve(base, spec)).replace(/\\/g, '/');
       const p = rel.replace(/\/+$/, '');
       for (const e of entries) {
         if (p === '' || e.path === p || e.path.startsWith(`${p}/`)) chosen.add(e.path);
@@ -166,10 +192,10 @@ export function commitFiles(top: string, cwd: string, command: string): string[]
   };
   entries.filter((e) => e.staged).forEach((e) => chosen.add(e.path));
   if (picks.some((p) => p.all)) entries.filter((e) => e.worktree).forEach((e) => chosen.add(e.path));
-  for (const p of picks) bySpec(p.paths);
+  for (const p of picks) bySpec(p.paths, p.base);
   for (const a of adds) {
-    if (a === null) everything();
-    else bySpec(a);
+    if (a.specs === null) everything();
+    else bySpec(a.specs, a.base);
   }
   return [...chosen];
 }
