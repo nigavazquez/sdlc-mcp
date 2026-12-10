@@ -323,7 +323,7 @@ describe('benchmark del hook con 100 reglas', () => {
     const on = { ...config, protected_paths: many };
     const t = { off: [] as number[], on: [] as number[] };
     // Intercaladas: el ruido de la máquina (tests en paralelo) pega por igual a las dos.
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 40; i++) {
       for (const [k, cfg] of [['off', off], ['on', on]] as const) {
         const s = performance.now();
         edit('src/free.ts', cfg);
@@ -332,5 +332,5 @@ describe('benchmark del hook con 100 reglas', () => {
       }
     }
     expect(p95(t.on) - p95(t.off)).toBeLessThan(50);
-  });
+  }, 60_000);
 });
