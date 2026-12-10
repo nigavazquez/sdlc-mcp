@@ -11,6 +11,7 @@ import { DEFAULT_SERVER, isUnattended, runInit, type Prompter } from './init/ini
 import { terminalPrompter } from './init/prompter.js';
 import { listWorkspaces } from './init/whoami.js';
 import { login } from './login.js';
+import { runEvalNew } from './eval/new.js';
 import { homedir } from 'node:os';
 import { runServerInit, waitHealthy } from './server/init.js';
 import { runServerCredentials, type JiraFlags } from './server/credentials.js';
@@ -34,6 +35,8 @@ Comandos:
                          Quita el gate de este repo (--only catalog: sólo los hooks del catálogo; --only agents: sólo los subagentes)
   catalog sync [--force] [--server URL]
                          Baja y verifica el catálogo local (~/.@nigav-sdlc-mcp/catalog)
+  eval new --from-flow FLOW_ID [--story ID] [--out FILE]
+                         Esqueleto de caso de eval desde la nota de cambio o un QA fallido
   server init            Crea y levanta una instancia del server (docker compose)
          [--name N] [--public-url http://localhost:PUERTO | https://DOMINIO]
          [--admin a@x.com,...] [--version X.Y.Z] [--tls-email E] [--port P] [--insecure]
@@ -327,6 +330,27 @@ export async function main(argv: string[]): Promise<number> {
       return runServerUpgrade({ ...ops, ...(version ? { version } : {}) });
     }
     return runServerRollback({ ...ops, restoreDb: flag(rest, '--restore-db') });
+  }
+  if (command === 'eval' && args[0] === 'new') {
+    const rest = args.slice(1);
+    const flowId = flag(rest, '--from-flow');
+    if (!flowId) {
+      process.stderr.write('Uso: sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]\n');
+      return 2;
+    }
+    try {
+      await runEvalNew({
+        cwd: process.cwd(),
+        flowId,
+        ...(flag(rest, '--story') ? { storyId: flag(rest, '--story')! } : {}),
+        ...(flag(rest, '--out') ? { out: flag(rest, '--out')! } : {}),
+        log,
+      });
+      return 0;
+    } catch (err) {
+      process.stderr.write(`sdlc eval new: ${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
   }
   if (command === 'login') {
     await login({
