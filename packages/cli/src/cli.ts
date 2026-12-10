@@ -54,7 +54,7 @@ Comandos:
   server integrations validate FILE | apply FILE [--yes] | export [WORKSPACE] [--out FILE] | check WORKSPACE
          [--name N] [--root DIR] [--tenant T]
                          Configuración de integraciones de los workspaces (corre dentro del contenedor del server)
-  server eval-token create|revoke --workspace W [--id TOKEN_ID] [--tenant T] [--name N] [--root DIR]
+  server eval-token create|revoke --workspace W [--id TOKEN_ID | --all [--yes]] [--tenant T] [--name N] [--root DIR]
                          Token de reporte de evals de un workspace (se muestra una vez; la base guarda el hash)
   server upgrade [X.Y.Z] --name N [--yes]
                          Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)
@@ -349,7 +349,11 @@ export async function main(argv: string[]): Promise<number> {
       sub: rest[0] && !rest[0].startsWith('--') ? rest[0] : '',
       ...(flag(rest, '--workspace') ? { workspace: flag(rest, '--workspace')! } : {}),
       ...(flag(rest, '--tenant') ? { tenant: flag(rest, '--tenant')! } : {}),
-      ...(flag(rest, '--id') ? { id: flag(rest, '--id')! } : {}),
+      ...(flag(rest, '--id') && !flag(rest, '--id')!.startsWith('--') ? { id: flag(rest, '--id')! } : {}),
+      idFlag: rest.includes('--id'),
+      all: rest.includes('--all'),
+      yes: rest.includes('--yes'),
+      ...(process.stdin.isTTY ? { confirm: serverTerminalPrompter().confirm } : {}),
       ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
       docker: systemDocker,
       log,

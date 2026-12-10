@@ -98,6 +98,8 @@ export interface EvalStore {
   findTokenByHash(hash: string): Promise<EvalReportToken | undefined>;
   /** Revoca los tokens vigentes del workspace (o sólo `id`). Devuelve cuántos revocó. */
   revokeTokens(tenantId: string, workspaceId: string, opts?: { id?: string; at?: Date }): Promise<number>;
+  /** El workspace existe en la tabla `workspaces`. */
+  workspaceExists(workspaceId: string): Promise<boolean>;
   insertRun(row: EvalRunRow): Promise<void>;
   /** Corridas del rango [from, to) agrupadas por versión del catálogo y destino. */
   summarize(tenantId: string, workspaceId: string, range: MetricsRange): Promise<EvalSummary[]>;

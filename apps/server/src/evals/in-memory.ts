@@ -6,6 +6,12 @@ import { summarizeRuns, type EvalReportToken, type EvalRunRow, type EvalStore } 
 export class InMemoryEvalStore implements EvalStore {
   readonly tokens = new Map<string, EvalReportToken>();
   readonly runs: EvalRunRow[] = [];
+  /** Workspaces que "existen" para `workspaceExists`. */
+  readonly workspaces = new Set<string>();
+
+  async workspaceExists(workspaceId: string): Promise<boolean> {
+    return this.workspaces.has(workspaceId);
+  }
 
   async insertToken(row: EvalReportToken): Promise<void> {
     this.tokens.set(row.token_hash, { ...row });

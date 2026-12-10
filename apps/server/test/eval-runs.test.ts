@@ -223,6 +223,7 @@ describe('AC4: sdlc server eval-token create|revoke (scripts/eval-token.ts)', ()
 
   it('create muestra el token una sola vez y en la base queda sólo su hash', async () => {
     const s = new InMemoryEvalStore();
+    s.workspaces.add('ws-a');
     const o = io();
     expect(await runEvalToken(['create', '--workspace', 'ws-a'], o.io, s, defaults)).toBe(0);
     const token = o.out.find((l) => l.startsWith('sdlc_eval_'))!;
@@ -251,9 +252,39 @@ describe('AC4: sdlc server eval-token create|revoke (scripts/eval-token.ts)', ()
     expect(await runEvalToken(['revoke', '--workspace', 'ws-a', '--id', a.row.id], o.io, s, defaults)).toBe(0);
     expect((await s.findTokenByHash(a.row.token_hash))!.revoked_at).not.toBeNull();
     expect((await s.findTokenByHash(b.row.token_hash))!.revoked_at).toBeNull();
-    expect(await runEvalToken(['revoke', '--workspace', 'ws-a'], o.io, s, defaults)).toBe(0);
+    expect(await runEvalToken(['revoke', '--workspace', 'ws-a', '--all', '--yes'], o.io, s, defaults)).toBe(0);
     expect((await s.findTokenByHash(b.row.token_hash))!.revoked_at).not.toBeNull();
+    expect(await runEvalToken(['revoke', '--workspace', 'ws-a', '--all', '--yes'], o.io, s, defaults)).toBe(1);
+  });
+
+  it('revoke: --id sin valor (al final o seguido de otro flag) no revoca nada', async () => {
+    const s = new InMemoryEvalStore();
+    const a = newEvalToken({ tenant_id: 't1', workspace_id: 'ws-a', created_by: 'x' });
+    await s.insertToken(a.row);
+    const o = io();
+    expect(await runEvalToken(['revoke', '--workspace', 'ws-a', '--id'], o.io, s, defaults)).toBe(1);
+    expect(await runEvalToken(['revoke', '--id', '--workspace', 'ws-a'], o.io, s, defaults)).toBe(1);
+    expect(o.err.join('\n')).toMatch(/--id necesita un valor/);
+    expect((await s.findTokenByHash(a.row.token_hash))!.revoked_at).toBeNull();
+  });
+
+  it('revoke --all sin --yes (no-TTY) falla y no revoca; sin --id ni --all también', async () => {
+    const s = new InMemoryEvalStore();
+    const a = newEvalToken({ tenant_id: 't1', workspace_id: 'ws-a', created_by: 'x' });
+    await s.insertToken(a.row);
+    const o = io();
+    expect(await runEvalToken(['revoke', '--workspace', 'ws-a', '--all'], o.io, s, defaults)).toBe(1);
+    expect(o.err.join('\n')).toMatch(/--yes/);
     expect(await runEvalToken(['revoke', '--workspace', 'ws-a'], o.io, s, defaults)).toBe(1);
+    expect((await s.findTokenByHash(a.row.token_hash))!.revoked_at).toBeNull();
+  });
+
+  it('create falla si el workspace no existe', async () => {
+    const s = new InMemoryEvalStore();
+    const o = io();
+    expect(await runEvalToken(['create', '--workspace', 'nope'], o.io, s, defaults)).toBe(1);
+    expect(o.err.join('\n')).toMatch(/no existe/);
+    expect(s.tokens.size).toBe(0);
   });
 
   it('exige subcomando y --workspace', async () => {

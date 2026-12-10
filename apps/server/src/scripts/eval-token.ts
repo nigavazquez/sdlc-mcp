@@ -3,10 +3,11 @@
  * `sdlc server …` (el CLI lo invoca con `docker compose exec`):
  *
  *   node dist/scripts/eval-token.js create --workspace W [--tenant T] [--created-by QUIEN]
- *   node dist/scripts/eval-token.js revoke --workspace W [--id TOKEN_ID] [--tenant T]
+ *   node dist/scripts/eval-token.js revoke --workspace W (--id TOKEN_ID | --all --yes) [--tenant T]
  *
  * `create` imprime el token en claro una sola vez; en la base queda sólo su hash (sha256).
- * `revoke` revoca todos los tokens vigentes del workspace, o sólo `--id`.
+ * `create` exige que el workspace exista. `revoke` revoca sólo `--id`; revocar todos los vigentes del
+ * workspace exige `--all --yes` (`--id` sin valor es un error, nunca "todos").
  */
 import { pathToFileURL } from 'node:url';
 import { PostgresEvalStore } from '../evals/postgres.js';
@@ -24,7 +25,7 @@ const flagValue = (args: string[], name: string): string | undefined => {
 };
 
 export const EVAL_TOKEN_USAGE =
-  'Uso: eval-token create --workspace W [--tenant T] [--created-by QUIEN] | revoke --workspace W [--id TOKEN_ID] [--tenant T]';
+  'Uso: eval-token create --workspace W [--tenant T] [--created-by QUIEN] | revoke --workspace W (--id TOKEN_ID | --all --yes) [--tenant T]';
 
 export async function runEvalToken(
   argv: string[],
@@ -45,6 +46,10 @@ export async function runEvalToken(
   const tenant = flagValue(rest, '--tenant') ?? defaults.tenant;
 
   if (cmd === 'create') {
+    if (!(await store.workspaceExists(workspace))) {
+      io.err(`El workspace "${workspace}" no existe: no se emite el token.`);
+      return 1;
+    }
     const { token, row } = newEvalToken({
       tenant_id: tenant,
       workspace_id: workspace,
@@ -59,6 +64,23 @@ export async function runEvalToken(
   }
 
   const id = flagValue(rest, '--id');
+  const all = rest.includes('--all');
+  if (rest.includes('--id') && id === undefined) {
+    io.err(`--id necesita un valor (el id del token). Para revocar todos usá --all --yes. ${EVAL_TOKEN_USAGE}`);
+    return 1;
+  }
+  if (id !== undefined && all) {
+    io.err(`--id y --all son excluyentes. ${EVAL_TOKEN_USAGE}`);
+    return 1;
+  }
+  if (id === undefined && !all) {
+    io.err(`Indicá qué revocar: --id TOKEN_ID, o --all --yes para todos los del workspace. ${EVAL_TOKEN_USAGE}`);
+    return 1;
+  }
+  if (all && !rest.includes('--yes')) {
+    io.err(`Revocar todos los tokens del workspace "${workspace}" exige confirmación: agregá --yes.`);
+    return 1;
+  }
   const n = await store.revokeTokens(tenant, workspace, id !== undefined ? { id } : {});
   if (n === 0) {
     io.err(`No hay tokens vigentes${id ? ` con id ${id}` : ''} en el workspace "${workspace}".`);

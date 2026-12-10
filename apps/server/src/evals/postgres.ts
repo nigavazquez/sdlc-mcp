@@ -2,7 +2,7 @@ import { and, eq, gte, isNull, lt } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 import type { EvalSummary, MetricsRange } from '../metrics/workspace.js';
-import { eval_report_tokens, eval_runs } from '../state/schema.js';
+import { eval_report_tokens, eval_runs, workspaces } from '../state/schema.js';
 import { summarizeRuns, type EvalReportToken, type EvalRunRow, type EvalStore } from './types.js';
 
 export interface PostgresEvalStoreOptions {
@@ -21,6 +21,11 @@ export class PostgresEvalStore implements EvalStore {
 
   async close(): Promise<void> {
     await this.client.end({ timeout: 5 });
+  }
+
+  async workspaceExists(workspaceId: string): Promise<boolean> {
+    const rows = await this.db.select({ id: workspaces.workspace_id }).from(workspaces).where(eq(workspaces.workspace_id, workspaceId)).limit(1);
+    return rows.length > 0;
   }
 
   async insertToken(row: EvalReportToken): Promise<void> {

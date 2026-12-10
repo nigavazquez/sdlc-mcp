@@ -10,7 +10,7 @@ import type { DockerOps } from './types.js';
  */
 
 export const EVAL_TOKEN_USAGE =
-  'Uso: sdlc server eval-token create --workspace W [--tenant T] [--name N] | revoke --workspace W [--id TOKEN_ID] [--tenant T] [--name N]';
+  'Uso: sdlc server eval-token create --workspace W [--tenant T] [--name N] | revoke --workspace W (--id TOKEN_ID | --all [--yes]) [--tenant T] [--name N]';
 
 export interface EvalTokenDeps {
   home: string;
@@ -20,6 +20,12 @@ export interface EvalTokenDeps {
   workspace?: string;
   tenant?: string;
   id?: string;
+  /** `--id` figura en la línea de comandos, con o sin valor. */
+  idFlag?: boolean;
+  all?: boolean;
+  yes?: boolean;
+  /** Pregunta sí/no en la terminal; ausente = no hay TTY. */
+  confirm?: (question: string) => Promise<boolean>;
   docker: DockerOps;
   log: (line: string) => void;
   exists?: (path: string) => boolean;
@@ -39,10 +45,36 @@ export async function runServerEvalToken(deps: EvalTokenDeps): Promise<number> {
     log(EVAL_TOKEN_USAGE);
     return 1;
   }
+  if (deps.sub === 'revoke') {
+    if ((deps.idFlag || deps.id !== undefined) && !deps.id) {
+      log('✗ --id necesita un valor (el id del token). Para revocar todos usá --all.');
+      log(EVAL_TOKEN_USAGE);
+      return 1;
+    }
+    if (deps.id && deps.all) {
+      log('✗ --id y --all son excluyentes.');
+      return 1;
+    }
+    if (!deps.id && !deps.all) {
+      log('✗ Indicá qué revocar: --id TOKEN_ID, o --all para todos los tokens del workspace.');
+      log(EVAL_TOKEN_USAGE);
+      return 1;
+    }
+  }
   const dir = join(deps.root ?? join(deps.home, '.sdlc', 'servers'), deps.name);
   if (!(deps.exists ?? existsSync)(join(dir, 'compose.yml'))) {
     log(`✗ No existe la instancia "${deps.name}" (${dir}). Creala con \`sdlc server init\`.`);
     return 1;
+  }
+  if (deps.sub === 'revoke' && deps.all && !deps.yes) {
+    if (!deps.confirm) {
+      log('✗ Revocar todos los tokens del workspace pide confirmación: corré en una terminal o agregá --yes.');
+      return 1;
+    }
+    if (!(await deps.confirm(`¿Revocar TODOS los tokens de reporte del workspace "${deps.workspace}"?`))) {
+      log('Cancelado: no se revocó nada.');
+      return 1;
+    }
   }
   const args = [
     ...EXEC,
@@ -51,6 +83,7 @@ export async function runServerEvalToken(deps: EvalTokenDeps): Promise<number> {
     deps.workspace,
     ...(deps.tenant ? ['--tenant', deps.tenant] : []),
     ...(deps.sub === 'revoke' && deps.id ? ['--id', deps.id] : []),
+    ...(deps.sub === 'revoke' && deps.all ? ['--all', '--yes'] : []),
   ];
   const r = await deps.docker.compose(dir, args);
   for (const l of r.output.replace(/\n$/, '').split('\n')) if (l !== '' || deps.sub === 'create') log(l);

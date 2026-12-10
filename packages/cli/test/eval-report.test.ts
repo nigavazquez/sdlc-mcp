@@ -135,6 +135,35 @@ describe('sdlc server eval-token', () => {
     expect(calls[0]!.slice(5)).toEqual(['revoke', '--workspace', 'ws-a', '--tenant', 't', '--id', 'evt_1']);
   });
 
+  it('revoke: --id sin valor es error y no llama al contenedor', async () => {
+    const calls: string[][] = [];
+    const lines: string[] = [];
+    const code = await runServerEvalToken({ ...base, sub: 'revoke', workspace: 'ws-a', idFlag: true, docker: docker(calls), log: (l) => lines.push(l) });
+    expect(code).toBe(1);
+    expect(lines.join('\n')).toMatch(/--id necesita un valor/);
+    expect(calls).toEqual([]);
+  });
+
+  it('revoke --all: sin --yes y sin TTY falla; con confirmación o --yes pasa --all --yes al script', async () => {
+    const calls: string[][] = [];
+    const d = docker(calls);
+    expect(await runServerEvalToken({ ...base, sub: 'revoke', workspace: 'w', all: true, docker: d, log: () => {} })).toBe(1);
+    expect(await runServerEvalToken({ ...base, sub: 'revoke', workspace: 'w', all: true, confirm: async () => false, docker: d, log: () => {} })).toBe(1);
+    expect(calls).toEqual([]);
+    expect(await runServerEvalToken({ ...base, sub: 'revoke', workspace: 'w', all: true, confirm: async () => true, docker: d, log: () => {} })).toBe(0);
+    expect(await runServerEvalToken({ ...base, sub: 'revoke', workspace: 'w', all: true, yes: true, docker: d, log: () => {} })).toBe(0);
+    expect(calls.map((c) => c.slice(5))).toEqual([
+      ['revoke', '--workspace', 'w', '--all', '--yes'],
+      ['revoke', '--workspace', 'w', '--all', '--yes'],
+    ]);
+  });
+
+  it('revoke sin --id ni --all es error', async () => {
+    const calls: string[][] = [];
+    expect(await runServerEvalToken({ ...base, sub: 'revoke', workspace: 'w', docker: docker(calls), log: () => {} })).toBe(1);
+    expect(calls).toEqual([]);
+  });
+
   it('exige subcomando válido, --workspace e instancia existente', async () => {
     const calls: string[][] = [];
     const d = docker(calls);

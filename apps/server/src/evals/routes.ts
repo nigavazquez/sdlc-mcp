@@ -10,6 +10,14 @@ import {
   type EvalRunRow,
   type EvalStore,
 } from './types.js';
+import { lazyCounter, lazyHistogram } from '../telemetry/meter.js';
+
+const runsTotal = lazyCounter('sdlc.evals.runs_total', {
+  description: 'Corridas de evals reportadas, por workspace, disparador y resultado (pass = pass_rate >= threshold)',
+});
+const passRate = lazyHistogram('sdlc.evals.pass_rate', {
+  description: 'pass_rate de cada reporte de evals, por workspace y versión del catálogo',
+});
 
 export interface EvalRoutesDeps {
   evalStore: EvalStore;
@@ -92,7 +100,8 @@ export function registerEvalRoutes(app: FastifyInstance, deps: EvalRoutesDeps): 
     await deps.evalStore.insertRun(row);
     log.info(
       {
-        evt: 'evals.run',
+        evt: 'evals.run.reported',
+        catalog_version: row.catalog_version,
         workspace_id: row.workspace_id,
         target: row.target,
         trigger: row.trigger,
@@ -102,6 +111,12 @@ export function registerEvalRoutes(app: FastifyInstance, deps: EvalRoutesDeps): 
       },
       'eval run stored',
     );
+    runsTotal.add(1, {
+      workspace: row.workspace_id,
+      trigger: row.trigger,
+      result: row.pass_rate >= row.threshold ? 'pass' : 'fail',
+    });
+    passRate.record(row.pass_rate, { workspace: row.workspace_id, catalog_version: row.catalog_version });
     return { ok: true, data: { id: row.id } };
   });
 }
