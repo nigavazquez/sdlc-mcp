@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { metrics } from '@opentelemetry/api';
+import { lazyHistogram } from '../../telemetry/meter.js';
 import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
@@ -14,7 +14,7 @@ import { issueStoryLease, type GateStore } from '../../gate/index.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import { checkTicketClaim, readTicketSpecBundle, restampConfirmation } from '../../shaping/ticket-claim.js';
 
-const claimDuration = metrics.getMeter('sdlc-mcp').createHistogram('claim_story_duration_ms', {
+const claimDuration = lazyHistogram('claim_story_duration_ms', {
   description: 'Latencia de claim_story, por resultado (ok | rejected)',
   unit: 'ms',
 });

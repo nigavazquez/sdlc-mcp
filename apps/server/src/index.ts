@@ -134,9 +134,11 @@ async function main() {
   });
   // Traces de las tool calls. Apagado por default: prendido, envuelve el registry; apagado,
   // el registry pasa tal cual y el SDK de OTEL ni se importa. Ver src/telemetry/tracing.ts.
-  const telemetry = await startTelemetry(resolveTelemetryConfig(process.env));
+  const telemetry = await startTelemetry(resolveTelemetryConfig(process.env), {
+    warn: (fields, msg) => app.log.warn(fields, msg),
+  });
   app.log.info(
-    { enabled: telemetry.enabled, endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? null },
+    { enabled: telemetry.enabled, metrics_enabled: telemetry.metricsEnabled, endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? null },
     'telemetry configured',
   );
 

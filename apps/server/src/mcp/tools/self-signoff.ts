@@ -1,4 +1,4 @@
-import { metrics } from '@opentelemetry/api';
+import { lazyCounter } from '../../telemetry/meter.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { AdminStore } from '../../admin/store.js';
 import { workspaceSelfSignoff } from '../../admin/self-signoff.js';
@@ -45,11 +45,10 @@ export interface SelfSignoffDeps {
   logger?: SignoffLogger;
 }
 
-const meter = metrics.getMeter('sdlc-mcp');
-const totalCounter = meter.createCounter('signoff.total', {
+const totalCounter = lazyCounter('signoff.total', {
   description: 'Decisiones de firma de QA/review, por tool y por si la firma es propia',
 });
-const rejectedCounter = meter.createCounter('signoff.self_rejected', {
+const rejectedCounter = lazyCounter('signoff.self_rejected', {
   description: 'Firmas propias rechazadas, por motivo',
 });
 

@@ -1,4 +1,4 @@
-import { metrics } from '@opentelemetry/api';
+import { lazyCounter } from '../telemetry/meter.js';
 import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { StoryStatus } from '@sdlc/core';
@@ -90,11 +90,10 @@ export interface GateCheckDeps {
   now?: () => Date;
 }
 
-const meter = metrics.getMeter('sdlc-mcp');
-const checkCounter = meter.createCounter('gate.check', {
+const checkCounter = lazyCounter('gate.check', {
   description: 'Checks de lease del gate, por resultado',
 });
-const eventsCounter = meter.createCounter('gate.events', {
+const eventsCounter = lazyCounter('gate.events', {
   description: 'Eventos recibidos del gate, por tipo',
 });
 

@@ -562,8 +562,10 @@ llamada.
 
 Se prende con `OTEL_TRACES_ENABLED=true` + `OTEL_EXPORTER_OTLP_ENDPOINT` (OTLP/HTTP).
 Prenderlo sin endpoint **rompe el arranque**: traces sin destino parecen andar y no exportan
-nada. Las métricas quedan afuera por ahora: las del server son las del proceso y hoy las mira
-el healthcheck.
+nada. Las métricas (contadores e histogramas del server) se exportan aparte, con
+`OTEL_METRICS_ENABLED=true` y el mismo endpoint (`/v1/metrics`, cada
+`OTEL_METRIC_EXPORT_INTERVAL` ms); apagadas no se registra ningún MeterProvider. Si el collector
+no responde, las tools siguen y se loguea `otel.metrics.export_failed`.
 
 ## Rate limiting
 
