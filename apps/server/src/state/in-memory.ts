@@ -24,7 +24,7 @@ import type {
   UpdateStoryInput,
 } from './store.js';
 import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
-import { APPROVAL_LINK_TTL_MS } from '../approvals/links.js';
+import { APPROVAL_LINK_TTL_MS } from './approval-ttl.js';
 
 export class InMemoryFlowStore implements FlowStore {
   private readonly flows = new Map<string, Flow>();

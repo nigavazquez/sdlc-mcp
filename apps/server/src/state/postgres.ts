@@ -44,7 +44,7 @@ import type {
   UpdateStoryInput,
 } from './store.js';
 import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
-import { APPROVAL_LINK_TTL_MS } from '../approvals/links.js';
+import { APPROVAL_LINK_TTL_MS } from './approval-ttl.js';
 import {
   approval_requests,
   flow_approvals,

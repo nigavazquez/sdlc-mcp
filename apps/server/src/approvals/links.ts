@@ -8,8 +8,10 @@ import {
 } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
 
+import { APPROVAL_LINK_TTL_MS } from '../state/approval-ttl.js';
+
 /** Vencimiento de un link de aprobación (RFC aprobacion-de-fases, pregunta abierta: 7 días). */
-export const APPROVAL_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export { APPROVAL_LINK_TTL_MS };
 
 /** Lo que devuelven submit_prd, submit_rfc y request_approval. El token sólo está en `url`. */
 export interface ApprovalLink {
