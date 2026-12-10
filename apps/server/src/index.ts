@@ -237,6 +237,8 @@ async function main() {
     tenantId: effective.tenantId,
     sessionSecret: adminSessionSecret,
     labels,
+    gateStore: gateStoreHandle.store,
+    metricsEnabled: config.adminMetricsEnabled,
   });
 
   // SPA del panel: solo si el build existe (apps/admin/dist o ADMIN_UI_DIR).

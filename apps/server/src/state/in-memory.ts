@@ -18,6 +18,7 @@ import type {
   FlowStatusTransition,
   FlowStatusWriteResult,
   FlowStore,
+  FlowWithEvents,
   RecordApprovalInput,
   UpdateFlowInput,
   UpdateStoryInput,
@@ -150,6 +151,31 @@ export class InMemoryFlowStore implements FlowStore {
 
   async listEvents(flowId: string): Promise<FlowEvent[]> {
     return this.events.filter((e) => e.flow_id === flowId);
+  }
+
+  async listFlowsWithEvents(
+    tenantId: string,
+    project: string,
+    range: { from: string; to: string },
+  ): Promise<FlowWithEvents[]> {
+    const from = Date.parse(range.from);
+    const to = Date.parse(range.to);
+    const byFlow = new Map<string, FlowEvent[]>();
+    for (const e of this.events) {
+      const arr = byFlow.get(e.flow_id);
+      if (arr) arr.push(e);
+      else byFlow.set(e.flow_id, [e]);
+    }
+    const out: FlowWithEvents[] = [];
+    for (const flow of this.flows.values()) {
+      if (flow.tenant_id !== tenantId || flow.project !== project) continue;
+      const events = byFlow.get(flow.flow_id) ?? [];
+      const started = events.find((e) => e.type === 'flow.started');
+      if (!started) continue;
+      const t = Date.parse(started.ts);
+      if (t >= from && t < to) out.push({ flow, events: [...events] });
+    }
+    return out;
   }
 
   async createStory(input: CreateStoryInput): Promise<Story> {
