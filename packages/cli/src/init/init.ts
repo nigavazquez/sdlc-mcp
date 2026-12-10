@@ -16,7 +16,7 @@ import { getAccessToken, LoginRequiredError } from '../token.js';
 import { homedir } from 'node:os';
 import { agentPath, planAgents, readCatalogAgents } from './agents.js';
 import { lineDiff } from './diff.js';
-import { MANAGED_PATHS, PATHS, planInstall, type FileChange } from './plan.js';
+import { MANAGED_PATHS, PATHS, planInstall, type FileChange, type InstallInput } from './plan.js';
 
 export const DEFAULT_SERVER = 'http://localhost:3100';
 
@@ -153,7 +153,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   const { agents, current: agentFiles } = agentInputs();
   for (const w of planAgents(agents, agentFiles, flags.force).warnings) deps.log(`Atención: ${w}`);
   const defaultBranch = detectDefaultBranch(root, tree.branch);
-  const protectedBranches = await resolveProtectedBranches(deps, {
+  const { protectedBranches, gate } = await resolveProtectedBranches(deps, {
     root,
     server,
     token,
@@ -167,6 +167,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     exclude,
     defaultBranch,
     ...(protectedBranches ? { protectedBranches } : {}),
+    ...(gate ? { gate } : {}),
     installedFrom: headCommit(root),
     gateSource: deps.gateSource,
     mcpName,
@@ -208,6 +209,21 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
  * error o un repo sin remote `origin` no escriben nada nuevo: se conserva lo que había
  * (sin red no se pierde una protección) y se avisa.
  */
+interface ResolvedRepoConfig {
+  protectedBranches: string[] | undefined;
+  gate: InstallInput['gate'];
+}
+
+/** Las puertas que ya tenía el config local, para conservarlas si no hay respuesta del server. */
+function gateOf(c: GateConfig | undefined): InstallInput['gate'] {
+  if (!c) return undefined;
+  return {
+    protectedPaths: c.protected_paths ?? [],
+    lockReproTests: c.lock_repro_tests === true,
+    ...(c.release ? { release: c.release } : {}),
+  };
+}
+
 async function resolveProtectedBranches(
   deps: InitDeps,
   q: {
@@ -218,9 +234,9 @@ async function resolveProtectedBranches(
     defaultBranch: string;
     previous: GateConfig | undefined;
   },
-): Promise<string[] | undefined> {
-  const kept =
-    q.previous && q.previous.workspace === q.workspace ? q.previous.protected_branches : undefined;
+): Promise<ResolvedRepoConfig> {
+  const same = q.previous && q.previous.workspace === q.workspace ? q.previous : undefined;
+  const kept: ResolvedRepoConfig = { protectedBranches: same?.protected_branches, gate: gateOf(same) };
   const repo = repoId(q.root);
   if (repo.startsWith('local:')) return kept;
   const ask =
@@ -238,11 +254,21 @@ async function resolveProtectedBranches(
     repo,
     defaultBranch: q.defaultBranch,
   });
-  if (res.kind === 'ok') return res.data.protected_branches;
+  if (res.kind === 'ok') {
+    const d = res.data;
+    return {
+      protectedBranches: d.protected_branches,
+      gate: {
+        protectedPaths: d.protected_paths,
+        lockReproTests: d.lock_repro_tests,
+        ...(d.release ? { release: d.release } : {}),
+      },
+    };
+  }
   deps.log(
     res.kind === 'not_found'
-      ? 'Atención: el server no tiene /gate/repo-config (es más viejo que este CLI): sin ramas protegidas extra.'
-      : `Atención: no se pudieron pedir las ramas protegidas (${res.detail}): sin ramas extra.`,
+      ? 'Atención: el server no tiene /gate/repo-config (es más viejo que este CLI): sin ramas protegidas extra ni puertas.'
+      : `Atención: no se pudieron pedir las ramas protegidas (${res.detail}): sin ramas extra ni puertas nuevas.`,
   );
   return kept;
 }

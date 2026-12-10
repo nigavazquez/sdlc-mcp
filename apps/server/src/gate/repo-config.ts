@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
-import type { IntegrationConfigStore } from '../integrations/types.js';
+import type { IntegrationConfigStore, ProtectedPath } from '../integrations/types.js';
 import { normalizeRemote } from '../repos/remote.js';
 import { adoRepoIdentity, githubRepoIdentity } from '../repos/identity.js';
 
@@ -35,6 +35,14 @@ export interface RepoConfig {
   origin: 'standard' | 'ticket';
   /** Quién crea las tareas por defecto (`managed` si no configuró `process`). */
   creation: 'managed' | 'external';
+  /**
+   * Puertas opcionales (`process.gate`, RFC playbook-metricas-evals-puertas). Vacías o ausentes =
+   * apagadas. El CLI las guarda en la config local del gate; esta historia no las aplica.
+   */
+  protected_paths: ProtectedPath[];
+  lock_repro_tests: boolean;
+  /** Sólo `tag_patterns`: el resto de `release` se decide en el server (release-check). */
+  release?: { tag_patterns: string[] };
 }
 
 /** Misma identidad de repo aunque uno venga como URL y el otro como `host/owner/repo`. */
@@ -68,9 +76,14 @@ export async function repoConfig(
     if (!branches.includes(target.base_branch)) branches.push(target.base_branch);
   }
   const process = await deps.integrations?.getProcessConfig(ctx.tenantId, q.workspace);
+  const gate = process?.gate;
+  const gateRepo = Object.entries(gate?.by_repo ?? {}).find(([key]) => sameRepo(key, q.repo))?.[1];
   return {
     config: {
       protected_branches: branches,
+      protected_paths: gateRepo?.protected_paths ?? [],
+      lock_repro_tests: gate?.lock_repro_tests ?? false,
+      ...(gateRepo?.release ? { release: { tag_patterns: gateRepo.release.tag_patterns } } : {}),
       in_component_map: inMap,
       origin: process?.default_origin ?? 'standard',
       creation: process?.creation.default ?? 'managed',

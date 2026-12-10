@@ -495,7 +495,14 @@ describe('sdlc init: ramas protegidas (RFC jira-y-flujo-configurable)', () => {
   const ok = (branches: string[]) => async () =>
     ({
       kind: 'ok',
-      data: { protected_branches: branches, in_component_map: true, origin: 'ticket', creation: 'external' },
+      data: {
+        protected_branches: branches,
+        in_component_map: true,
+        origin: 'ticket',
+        creation: 'external',
+        protected_paths: [],
+        lock_repro_tests: false,
+      },
     }) as const;
 
   it('escribe protected_branches del server en el config, con el repo normalizado', async () => {
@@ -535,5 +542,66 @@ describe('sdlc init: ramas protegidas (RFC jira-y-flujo-configurable)', () => {
     );
     expect(called).toBe(false);
     expect(readJson(CFG)).not.toHaveProperty('protected_branches');
+  });
+
+  it('criterio 3: escribe protected_paths, lock_repro_tests y release de process.gate', async () => {
+    const paths = [{ path: 'migrations/**', reason: 'No se editan', exception: 'Migración nueva' }];
+    await run(async () => ({
+      kind: 'ok',
+      data: {
+        protected_branches: ['main'],
+        in_component_map: true,
+        origin: 'ticket',
+        creation: 'external',
+        protected_paths: paths,
+        lock_repro_tests: true,
+        release: { tag_patterns: ['cli-v*'] },
+      },
+    }));
+    const cfg = readJson(CFG);
+    expect(cfg.protected_paths).toEqual(paths);
+    expect(cfg.lock_repro_tests).toBe(true);
+    expect(cfg.release).toEqual({ tag_patterns: ['cli-v*'] });
+  });
+
+  it('criterio 3: sin puertas en el server no escribe ninguna de las claves nuevas', async () => {
+    await run(ok(['main']));
+    const cfg = readJson(CFG);
+    for (const k of ['protected_paths', 'lock_repro_tests', 'release']) expect(cfg).not.toHaveProperty(k);
+  });
+
+  it('criterio 3: apagar la puerta en el server y volver a correr init saca las claves', async () => {
+    await run(async () => ({
+      kind: 'ok',
+      data: {
+        protected_branches: ['main'],
+        in_component_map: true,
+        origin: 'ticket',
+        creation: 'external',
+        protected_paths: [{ path: 'a/**', reason: 'x' }],
+        lock_repro_tests: true,
+      },
+    }));
+    expect(readJson(CFG)).toHaveProperty('protected_paths');
+    await run(ok(['main']));
+    expect(readJson(CFG)).not.toHaveProperty('protected_paths');
+    expect(readJson(CFG)).not.toHaveProperty('lock_repro_tests');
+  });
+
+  it('un error del server conserva las puertas que el config ya tenía', async () => {
+    await run(async () => ({
+      kind: 'ok',
+      data: {
+        protected_branches: ['main'],
+        in_component_map: true,
+        origin: 'ticket',
+        creation: 'external',
+        protected_paths: [{ path: 'a/**', reason: 'x' }],
+        lock_repro_tests: true,
+      },
+    }));
+    await run(async () => ({ kind: 'error', detail: 'sin respuesta' }));
+    expect(readJson(CFG).protected_paths).toEqual([{ path: 'a/**', reason: 'x' }]);
+    expect(readJson(CFG).lock_repro_tests).toBe(true);
   });
 });
