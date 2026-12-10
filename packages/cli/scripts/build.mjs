@@ -28,9 +28,9 @@ export async function buildCli(outfile) {
     ...common,
     entryPoints: [`${root}src/cli.ts`],
     outfile,
-    // `yaml` (lo usa `sdlc eval`) hace `require('process')`: en ESM hace falta un `require` real.
+    // `yaml` (bundleado para `sdlc eval`) hace require() de builtins: en ESM hace falta `require`.
     banner: {
-      js: "#!/usr/bin/env node\nimport { createRequire as __sdlcCreateRequire } from 'node:module';\nconst require = __sdlcCreateRequire(import.meta.url);",
+      js: "#!/usr/bin/env node\nimport { createRequire as __cr } from 'node:module';\nconst require = __cr(import.meta.url);",
     },
   });
 }
