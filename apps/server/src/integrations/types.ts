@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { RoleId } from '@sdlc/core';
+import { isValidGlob } from './glob-valid.js';
 import { repoKey } from '../repos/identity.js';
 
 /** A single integration's config: which adapter kind, which secret, and adapter-specific settings. */
@@ -57,7 +58,7 @@ export const ReviewConfig = z.object({
  */
 export const ProtectedPath = z.object({
   /** Glob relativo a la raíz del repo, ej. `apps/server/migrations/**`. */
-  path: z.string().min(1),
+  path: z.string().min(1).refine(isValidGlob, { message: 'glob inválido (¿un rango invertido en una clase `[...]`?)' }),
   reason: z.string().min(1).max(300),
   /** Cómo pedir la excepción. */
   exception: z.string().max(300).optional(),

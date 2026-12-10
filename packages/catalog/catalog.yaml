@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.24.0
+catalog_version: 0.25.0
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.24.0
-  digest: sha256:fe77cc17f86d722296b6883ad22ee339c2514ee6bd07130538037ee0cc43565e
+  sealed_version: 0.25.0
+  digest: sha256:2303d447ea12c377a2606508d56f66f163d2a43485cfee9483dd6b5506cfb470
 
 roles:
   product-manager:
@@ -202,7 +202,7 @@ skills:
     version: 0.1.1
   skill-repro-antes-del-fix:
     path: skills/skill-repro-antes-del-fix.md
-    version: 0.1.1
+    version: 0.1.2
 
 templates:
   prd-template:
@@ -223,7 +223,7 @@ templates:
     summary: Esqueleto del breakdown de un RFC — épica, historias y diagrama de dependencias
   change-note-template:
     path: templates/change-note-template.md
-    version: 0.2.1
+    version: 0.2.2
     summary: Esqueleto de la nota de cambio de un fix o mejora — qué pasa, cómo lo sé, qué cambio y cómo se verifica
 
 agents:

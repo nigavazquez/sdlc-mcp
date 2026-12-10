@@ -375,6 +375,15 @@ describe('process.gate (#427)', () => {
     expect(bad({ by_repo: { 'o/r': { protected_paths: many } } })).toEqual(['process.gate.by_repo.o/r.protected_paths']);
   });
 
+  it('rechaza un glob inválido en protected_paths (rango invertido) y acepta "]" inicial', () => {
+    const gate = (path: string) => ({ by_repo: { 'o/r': { protected_paths: [{ path, reason: 'x' }] } } });
+    const bad = (path: string) => paths({ process: { gate: gate(path) } as never });
+    expect(bad('a[z-a]')).toEqual(['process.gate.by_repo.o/r.protected_paths.0.path']);
+    expect(bad('a[a-\\]')).toEqual(['process.gate.by_repo.o/r.protected_paths.0.path']);
+    expect(bad('a[]]b')).toEqual([]);
+    expect(bad('migrations/00[0-1][0-9]_*.sql')).toEqual([]);
+  });
+
   it('rechaza claves de by_repo que difieren sólo en mayúsculas', () => {
     const errs = validateIntegrationConfig({ process: { gate: { by_repo: { 'O/R': {}, 'o/r': {} } } } as never });
     expect(errs).toHaveLength(1);

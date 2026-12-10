@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeServerCredential } from '../credentials.js';
 import { CONFIG_PATH } from '../gate/config.js';
-import { globToRegExp, sampleForGlob } from '../gate/glob.js';
+import { globToRegExp, sampleForGlob, tryGlobToRegExp } from '../gate/glob.js';
 import type { GateProtectedPath } from '../gate/repo-config-client.js';
 import { writeLease } from '../gate/session-files.js';
 
@@ -26,8 +26,11 @@ const UNREACHABLE = 'http://127.0.0.1:9';
  */
 export function dryRunGate(
   gatePath: string,
-  protectedPaths: GateProtectedPath[] = [],
+  allProtectedPaths: GateProtectedPath[] = [],
+  opts: { lockRepro?: boolean } = {},
 ): DryRunCase[] {
+  // Las reglas con glob inválido el gate las ignora: no entran al dry-run.
+  const protectedPaths = allProtectedPaths.filter((r) => tryGlobToRegExp(r.path));
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-doctor-')));
   try {
     const repo = join(base, 'repo');
@@ -55,6 +58,7 @@ export function dryRunGate(
         workspace: 'doctor',
         default_branch: 'main',
         exclude: [],
+        ...(opts.lockRepro ? { lock_repro_tests: true } : {}),
         ...(protectedPaths.length ? { protected_paths: protectedPaths } : {}),
       }),
     );
@@ -124,10 +128,37 @@ export function dryRunGate(
     });
     const offline = run(edit);
     cases.push(check('server inaccesible', 'deny', offline, /no disponible/));
+    if (opts.lockRepro) cases.push(...reproLockCases(repo, git, run));
     return cases;
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+}
+
+/**
+ * Puerta `lock_repro_tests`: con un `repro_files` de prueba, el repro sin commitear se edita (llega
+ * a pedir el server, que no contesta) y, ya commiteado, la edición se deniega por el repro.
+ */
+function reproLockCases(
+  repo: string,
+  git: (...a: string[]) => void,
+  run: (event: unknown) => { got: 'allow' | 'deny' | 'error'; reason?: string },
+): DryRunCase[] {
+  const file = 'test/doctor-repro.test.ts';
+  writeLease(repo, {
+    lease_id: 'gl_doctor_repro',
+    kind: 'story',
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    repro_files: [file],
+  });
+  const edit = { tool_name: 'Edit', tool_input: { file_path: join(repo, file) }, cwd: repo };
+  const cases = [check('repro sin commitear se puede editar', 'deny', run(edit), /no disponible/)];
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, file), 'x');
+  git('add', file);
+  git('-c', 'user.email=doctor@sdlc', '-c', 'user.name=doctor', 'commit', '-q', '-m', 'repro');
+  cases.push(check('repro commiteado (lock_repro_tests)', 'deny', run(edit), /test del repro/));
+  return cases;
 }
 
 function runGate(

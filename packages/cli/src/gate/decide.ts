@@ -1,10 +1,10 @@
 import { realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
-import { gitTree, nearestExistingDir, type GitTree } from './git.js';
+import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, sameRepo } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
-import { globToRegExp, matchesAny } from './glob.js';
+import { matchesAny, tryGlobToRegExp } from './glob.js';
 import { readLease } from './session-files.js';
 
 /**
@@ -43,8 +43,11 @@ export interface ProtectedHit {
 export interface ProtectedEvent {
   kind: 'protected.blocked';
   branch: string;
+  lease_id?: string;
   reason: string;
-  detail: { rule: 'path'; path: string; glob: string };
+  detail:
+    | { rule: 'path'; path: string; glob: string }
+    | { rule: 'repro_test'; path: string; action: 'edit' | 'commit' };
 }
 
 export interface PreToolUseEvent {
@@ -126,9 +129,16 @@ function decideBash(
     tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
   if (!tree || !same) return { decision: 'allow' };
   const base = location(tree, config, { action: 'commit' });
-  if (!config.protected_paths?.length) return base;
+  const lease = config.lock_repro_tests === true ? readLease(tree.top) : undefined;
+  const reproFiles = reproFilesOf(lease);
+  const hasProtected = !!config.protected_paths?.length;
+  // Sin repro_files ni reglas de rutas no hay nada que mirar: ni se corre git.
+  if (!reproFiles.length && !hasProtected) return base;
   // Índice, `-a`, pathspec del commit y lo que agregan los `git add` del mismo comando.
-  const hit = firstProtected(commitFiles(tree.top, dashC ?? cwd, command), config, tree.branch);
+  const files = commitFiles(tree.top, dashC ?? cwd, command);
+  const locked = reproLock(tree, config, 'commit', files, reproFiles, lease?.lease_id);
+  if (locked) return locked;
+  const hit = hasProtected ? firstProtected(files, config, tree.branch) : undefined;
   return hit ? withProtected(base, tree, hit) : base;
 }
 
@@ -150,6 +160,13 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
 
   const rel = toPosix(relative(tree.top, abs));
 
+  // 4a. Puerta opcional: los tests del repro, ya commiteados, no se tocan.
+  if (config.lock_repro_tests === true) {
+    const lease = readLease(tree.top);
+    const locked = reproLock(tree, config, 'edit', [rel], reproFilesOf(lease), lease?.lease_id);
+    if (locked) return locked;
+  }
+
   // 4b. Rutas protegidas del workspace (`process.gate.protected_paths`): valen aun en una ruta excluida.
   const hit = firstProtected([rel], config, tree.branch);
   if (hit) return withProtected(location(tree, config, { action: 'edit', path: rel }), tree, hit);
@@ -158,6 +175,44 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
   if (matchesAny(rel, [...DEFAULT_EXCLUDE, ...config.exclude])) return { decision: 'allow' };
 
   return location(tree, config, { action: 'edit', path: rel });
+}
+
+/** `repro_files` del lease de story (normalizados como los ve git: `/`, sin `./` ni `//`). */
+function reproFilesOf(lease: ReturnType<typeof readLease>): string[] {
+  const files = lease?.kind === 'story' ? lease.repro_files : undefined;
+  if (!Array.isArray(files)) return [];
+  return files.filter((f): f is string => typeof f === 'string' && f !== '').map((f) => posix.normalize(f));
+}
+
+/**
+ * `process.gate.lock_repro_tests` (RFC playbook-metricas-evals-puertas): el lease de un flow fix
+ * trae `repro_files`; uno que ya tiene commits en la branch no se edita ni se commitea de nuevo.
+ * Mientras no esté commiteado (el agente lo está escribiendo) se permite.
+ */
+function reproLock(
+  tree: GitTree,
+  config: GateConfig,
+  action: 'edit' | 'commit',
+  paths: readonly string[],
+  locked: readonly string[],
+  leaseId: string | undefined,
+): PreDecision | undefined {
+  if (!locked.length) return undefined;
+  const set = new Set(locked);
+  const hit = paths.find((p) => set.has(p) && committedOnBranch(tree.top, config.default_branch, p));
+  if (!hit) return undefined;
+  return {
+    decision: 'deny',
+    reason: `${hit} es el test del repro de este fix y ya está commiteado en la branch: no se edita`,
+    next: 'dejá el test como está y cambiá el código; si el test está mal, pedile a la persona que lo corrija desde su terminal',
+    event: {
+      kind: 'protected.blocked',
+      branch: tree.branch,
+      ...(leaseId ? { lease_id: leaseId } : {}),
+      reason: 'repro_test',
+      detail: { rule: 'repro_test', path: hit, action },
+    },
+  };
 }
 
 /**
@@ -191,7 +246,11 @@ function firstProtected(
 ): ProtectedHit | undefined {
   const rules = config.protected_paths;
   if (!rules?.length || !files.length) return undefined;
-  const compiled = rules.map((r) => ({ r, re: globToRegExp(r.path, CASE_INSENSITIVE_FS ? 'i' : '') }));
+  // Una regla con glob inválido se ignora (el doctor avisa): no tumba el gate.
+  const compiled = rules.flatMap((r) => {
+    const re = tryGlobToRegExp(r.path, CASE_INSENSITIVE_FS ? 'i' : '');
+    return re ? [{ r, re }] : [];
+  });
   for (const path of files) {
     for (const { r, re } of compiled) {
       if (re.test(path)) {

@@ -28,6 +28,15 @@ export function globToRegExp(glob: string, flags = ''): RegExp {
   return new RegExp(`^${re}$`, flags);
 }
 
+/** Como `globToRegExp`, pero `undefined` si el glob no compila (ej. el rango invertido `[z-a]`). */
+export function tryGlobToRegExp(glob: string, flags = ''): RegExp | undefined {
+  try {
+    return globToRegExp(glob, flags);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Clase de caracteres `[abc]`, `[0-9]`, `[!a-z]` (o `[^a-z]`) que empieza en `start`.
  * `undefined` si no cierra: entonces el `[` es un literal. Nunca matchea `/`.
@@ -44,7 +53,7 @@ function parseClass(glob: string, start: number): { re: string; end: number } | 
       if (body === '') return undefined;
       return { re: neg ? `[^/${body}]` : `(?!/)[${body}]`, end: i };
     }
-    body += c === '\\' || c === '[' || c === '^' ? `\\${c}` : c;
+    body += c === '\\' || c === '[' || c === ']' || c === '^' ? `\\${c}` : c;
   }
   return undefined;
 }

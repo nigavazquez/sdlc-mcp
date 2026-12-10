@@ -130,6 +130,15 @@ function parseAdd(args: string[]): string[] | null {
   return paths.length ? paths : null;
 }
 
+const NESTED = /^(?:ba|z|da|k|c|fi)?sh$|^eval$|^xargs$|^source$|^\.$/;
+const WRAPPERS = new Set(['env', 'exec', 'command', 'sudo', 'time', 'nohup', 'nice', 'builtin']);
+
+/** ¿El segmento ejecuta otro intérprete o texto (`bash -c`, `eval`, `xargs`...)? */
+function nested(seg: string[]): boolean {
+  const cmd = seg.find((t) => !/^\w+=/.test(t) && !WRAPPERS.has(t) && !t.startsWith('-'));
+  return cmd !== undefined && NESTED.test(cmd.replace(/^.*\//, ''));
+}
+
 const GLOBBY = /[*?[\]{}]|^:|^~|\$|`/;
 
 type Entry = { path: string; staged: boolean; worktree: boolean };
@@ -171,6 +180,9 @@ export function commitFiles(top: string, cwd: string, command: string): string[]
     if (g.sub === 'add') adds.push({ specs: parseAdd(g.args), base });
     else if (g.sub === 'commit') picks.push({ ...parseCommit(g.args), base });
   }
+  // Cualquier forma anidada (`bash -c`, `sh -c`, `eval`...) puede esconder un commit o un `add`
+  // que no leemos, aunque haya un `git commit` legible delante: todos los modificados.
+  if (segments(command).some(nested)) unsure = true;
   // Nombra git y commit pero ningún segmento es un `git commit` legible: forma anidada.
   if (!picks.length && /\bgit\b/.test(command) && /\bcommit\b/.test(command)) unsure = true;
   const entries = status(top);
