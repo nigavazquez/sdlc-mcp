@@ -23,7 +23,8 @@ import type {
   UpdateFlowInput,
   UpdateStoryInput,
 } from './store.js';
-import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
+import { AnchorTakenError, ReleaseApprovalConflictError, rejectStatusInFlowPatch } from './store.js';
+import { APPROVAL_LINK_TTL_MS } from './approval-ttl.js';
 
 export class InMemoryFlowStore implements FlowStore {
   private readonly flows = new Map<string, Flow>();
@@ -336,13 +337,22 @@ export class InMemoryFlowStore implements FlowStore {
   async consumeReleaseApprovalRequest(tokenHash: string, now: Date): Promise<boolean> {
     const found = this.releaseRequests.get(tokenHash);
     if (!found || found.used_at !== undefined || Date.parse(found.expires_at) <= now.getTime()) return false;
+    const vigente = this.releaseApprovals.get(releaseKey(found.tenant_id, found.workspace_id, found.repo, found.tag));
+    const pedidoEn = Date.parse(found.requested_at ?? found.expires_at) - (found.requested_at ? 0 : APPROVAL_LINK_TTL_MS);
+    if (vigente && vigente.commit_sha !== found.commit_sha && Date.parse(vigente.approved_at) >= pedidoEn) return false;
     this.releaseRequests.set(tokenHash, { ...found, used_at: now.toISOString() });
     return true;
   }
 
-  async recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval> {
+  async recordReleaseApproval(
+    input: Omit<ReleaseApproval, 'id' | 'approved_at'> & { requested_at?: string },
+  ): Promise<ReleaseApproval> {
+    const { requested_at, ...rest } = input;
+    const prev = this.releaseApprovals.get(releaseKey(input.tenant_id, input.workspace_id, input.repo, input.tag));
+    if (requested_at && prev && prev.commit_sha !== input.commit_sha && Date.parse(prev.approved_at) >= Date.parse(requested_at))
+      throw new ReleaseApprovalConflictError(input.tag);
     const approval: ReleaseApproval = {
-      ...input,
+      ...rest,
       approver_roles: [...input.approver_roles],
       id: randomUUID(),
       approved_at: new Date().toISOString(),

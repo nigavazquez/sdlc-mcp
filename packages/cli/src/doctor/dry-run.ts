@@ -27,7 +27,7 @@ const UNREACHABLE = 'http://127.0.0.1:9';
 export function dryRunGate(
   gatePath: string,
   allProtectedPaths: GateProtectedPath[] = [],
-  opts: { lockRepro?: boolean } = {},
+  opts: { lockRepro?: boolean; release?: { tag_patterns: string[] } } = {},
 ): DryRunCase[] {
   // Las reglas con glob inválido el gate las ignora: no entran al dry-run.
   const protectedPaths = allProtectedPaths.filter((r) => tryGlobToRegExp(r.path));
@@ -60,6 +60,7 @@ export function dryRunGate(
         exclude: [],
         ...(opts.lockRepro ? { lock_repro_tests: true } : {}),
         ...(protectedPaths.length ? { protected_paths: protectedPaths } : {}),
+        ...(opts.release ? { release: opts.release } : {}),
       }),
     );
     // Credencial falsa: sin ella el caso "server inaccesible" fallaría antes, por falta de login.
@@ -119,6 +120,20 @@ export function dryRunGate(
               reason: 'ninguna regla de protected_paths matchea una ruta de ejemplo',
               ok: false,
             },
+      );
+    }
+    // Release (historia #431): un push de un tag que coincide, sin aprobación y sin lease, se deniega.
+    const pattern = opts.release?.tag_patterns[0];
+    if (pattern) {
+      const tag = pattern.replace(/\*/g, '0.0.0').replace(/\?/g, '0');
+      git('tag', tag);
+      cases.push(
+        check(
+          `git push de un tag de release sin aprobación (${tag})`,
+          'deny',
+          run({ tool_name: 'Bash', tool_input: { command: `git push origin ${tag}` }, cwd: repo }),
+          /release|no disponible/,
+        ),
       );
     }
     writeLease(repo, {

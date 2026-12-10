@@ -51,6 +51,14 @@ export interface CreateFlowInput {
 }
 
 /** El ticket ancla ya es el ancla de otro flow vivo del workspace (índice único parcial). */
+/** `recordReleaseApproval`: otra aprobación de un commit distinto se registró después del pedido. */
+export class ReleaseApprovalConflictError extends Error {
+  constructor(public readonly tag: string) {
+    super(`El tag ${tag} ya tiene una aprobación más nueva para otro commit.`);
+    this.name = 'ReleaseApprovalConflictError';
+  }
+}
+
 export class AnchorTakenError extends Error {
   constructor(public readonly anchor: string) {
     super(`El ticket ${anchor} ya es el ancla de otro flow vivo.`);
@@ -244,10 +252,21 @@ export interface FlowStore {
   /** Pedidos y aprobaciones de release (#430): atados a workspace + repo + tag, sin flow. */
   createReleaseApprovalRequest(input: ReleaseApprovalRequest): Promise<ReleaseApprovalRequest>;
   getReleaseApprovalRequest(tokenHash: string): Promise<ReleaseApprovalRequest | undefined>;
-  /** Igual que `consumeApprovalRequest`: una sola escritura condicional. */
+  /**
+   * Igual que `consumeApprovalRequest`: una sola escritura condicional. Además exige que no haya una
+   * aprobación del mismo tag, para otro commit, posterior al pedido (la aprobación es una por tag):
+   * el chequeo y el consumo son un solo UPDATE. `false` = no consumió (usado, vencido o pisaría una
+   * aprobación más nueva).
+   */
   consumeReleaseApprovalRequest(tokenHash: string, now: Date): Promise<boolean>;
-  /** Guarda la aprobación; aprobar de nuevo el mismo tag (movido de commit) reemplaza la anterior. */
-  recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval>;
+  /**
+   * Guarda la aprobación; aprobar de nuevo el mismo tag (movido de commit) reemplaza la anterior.
+   * Con `requested_at`, no pisa una aprobación de otro commit hecha después de ese pedido: lanza
+   * `ReleaseApprovalConflictError`.
+   */
+  recordReleaseApproval(
+    input: Omit<ReleaseApproval, 'id' | 'approved_at'> & { requested_at?: string },
+  ): Promise<ReleaseApproval>;
   getReleaseApproval(tenantId: string, workspaceId: string, repo: string, tag: string): Promise<ReleaseApproval | undefined>;
 }
 

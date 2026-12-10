@@ -266,3 +266,71 @@ describe('tagMatches', () => {
     expect(tagMatches('v1.0', 'v1x0')).toBe(false);
   });
 });
+
+describe('link pendiente de un commit viejo (advisory historia 14)', () => {
+  it('GIVEN un link para el commit A y una aprobación más nueva para B WHEN se aprueba el link de A THEN se rechaza y la de B sigue', async () => {
+    const c = await setup({ tag_patterns: ['cli-v*'] });
+    const B = 'b'.repeat(40);
+    const linkA = tokenOf(await c.call(base));
+    const linkB = tokenOf(await c.call({ ...base, commit_sha: B }));
+    expect((await approve(c, linkB, TL)).statusCode).toBe(200);
+
+    const res = await approve(c, linkA, TL);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toContain('request_release_approval');
+    expect(await c.store.getReleaseApproval('t1', 'p1', REPO, 'cli-v1.2.0')).toMatchObject({ commit_sha: B });
+    // El link no se consumió.
+    expect((await c.store.getReleaseApprovalRequest(hashApprovalToken(linkA)))?.used_at).toBeUndefined();
+  });
+
+  it('GIVEN una aprobación de B anterior al pedido del link de A THEN aprobar A está permitido (usa la fecha real del pedido)', async () => {
+    const c = await setup({ tag_patterns: ['cli-v*'] });
+    const B = 'b'.repeat(40);
+    const linkB = tokenOf(await c.call({ ...base, commit_sha: B }));
+    expect((await approve(c, linkB, TL)).statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 10));
+    const linkA = tokenOf(await c.call(base));
+    const stored = await c.store.getReleaseApprovalRequest(hashApprovalToken(linkA));
+    expect(stored?.requested_at).toBeDefined();
+    expect((await approve(c, linkA, TL)).statusCode).toBe(200);
+    expect(await c.store.getReleaseApproval('t1', 'p1', REPO, 'cli-v1.2.0')).toMatchObject({ commit_sha: SHA });
+  });
+
+  it('el consumo es atómico: el store no consume un link que pisaría una aprobación más nueva', async () => {
+    const c = await setup({ tag_patterns: ['cli-v*'] });
+    const linkA = tokenOf(await c.call(base));
+    await c.store.recordReleaseApproval({
+      tenant_id: 't1', workspace_id: 'p1', repo: REPO, tag: 'cli-v1.2.0', commit_sha: 'b'.repeat(40),
+      approved_by: TL, approver_roles: ['tech-lead'], self_signed: false,
+    });
+    expect(await c.store.consumeReleaseApprovalRequest(hashApprovalToken(linkA), new Date())).toBe(false);
+    expect((await c.store.getReleaseApprovalRequest(hashApprovalToken(linkA)))?.used_at).toBeUndefined();
+  });
+
+  it('recordReleaseApproval con requested_at no pisa la aprobación de otro commit hecha después del pedido', async () => {
+    const c = await setup({ tag_patterns: ['cli-v*'] });
+    const pedido = new Date(Date.now() - 1000).toISOString();
+    const base2 = { tenant_id: 't1', workspace_id: 'p1', repo: REPO, tag: 'cli-v1.2.0', approved_by: TL, approver_roles: ['tech-lead'], self_signed: false };
+    await c.store.recordReleaseApproval({ ...base2, commit_sha: 'b'.repeat(40) });
+    await expect(
+      c.store.recordReleaseApproval({ ...base2, commit_sha: 'a'.repeat(40), requested_at: pedido }),
+    ).rejects.toThrow(/aprobación más nueva/);
+    expect(await c.store.getReleaseApproval('t1', 'p1', REPO, 'cli-v1.2.0')).toMatchObject({ commit_sha: 'b'.repeat(40) });
+    // Mismo commit: se puede re-aprobar.
+    await c.store.recordReleaseApproval({ ...base2, commit_sha: 'b'.repeat(40), requested_at: pedido });
+  });
+
+  it('un pedido anterior a la migración (sin requested_at) cae a expires_at - TTL', async () => {
+    const c = await setup({ tag_patterns: ['cli-v*'] });
+    const linkA = tokenOf(await c.call(base));
+    const h = hashApprovalToken(linkA);
+    const req = (await c.store.getReleaseApprovalRequest(h))!;
+    delete (req as { requested_at?: string }).requested_at;
+    await c.store.createReleaseApprovalRequest({ ...req, token_hash: 'legacy', requested_at: undefined });
+    await c.store.recordReleaseApproval({
+      tenant_id: 't1', workspace_id: 'p1', repo: REPO, tag: 'cli-v1.2.0', commit_sha: 'b'.repeat(40),
+      approved_by: TL, approver_roles: ['tech-lead'], self_signed: false,
+    });
+    expect(await c.store.consumeReleaseApprovalRequest('legacy', new Date())).toBe(false);
+  });
+});

@@ -73,6 +73,7 @@ export async function issueReleaseApprovalLink(opts: {
     commit_sha: opts.commitSha,
     ...(opts.notes ? { notes: opts.notes } : {}),
     requested_by: opts.requestedBy,
+    requested_at: now.toISOString(),
     expires_at,
   };
   await opts.store.createReleaseApprovalRequest(req);

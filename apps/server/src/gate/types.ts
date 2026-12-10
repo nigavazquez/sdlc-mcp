@@ -79,6 +79,8 @@ export const GATE_EVENT_KINDS = [
   'edit.blocked',
   'bypass.created',
   'protected.blocked',
+  'release.allowed',
+  'release.blocked',
 ] as const;
 export type GateEventKind = (typeof GATE_EVENT_KINDS)[number];
 

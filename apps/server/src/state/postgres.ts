@@ -43,7 +43,8 @@ import type {
   UpdateFlowInput,
   UpdateStoryInput,
 } from './store.js';
-import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
+import { AnchorTakenError, ReleaseApprovalConflictError, rejectStatusInFlowPatch } from './store.js';
+import { APPROVAL_LINK_TTL_MS } from './approval-ttl.js';
 import {
   approval_requests,
   flow_approvals,
@@ -459,6 +460,7 @@ export class PostgresFlowStore implements FlowStore {
         commit_sha: input.commit_sha,
         notes: input.notes ?? null,
         requested_by: input.requested_by,
+        requested_at: input.requested_at ? new Date(input.requested_at) : null,
         expires_at: new Date(input.expires_at),
         used_at: input.used_at ? new Date(input.used_at) : null,
       })
@@ -487,13 +489,28 @@ export class PostgresFlowStore implements FlowStore {
           eq(release_approval_requests.token_hash, tokenHash),
           isNull(release_approval_requests.used_at),
           gt(release_approval_requests.expires_at, now),
+          // Chequeo y consumo en un solo UPDATE: no hay una aprobación más nueva del mismo tag.
+          sql`NOT EXISTS (
+            SELECT 1 FROM ${release_approvals}
+            WHERE ${release_approvals.tenant_id} = ${release_approval_requests.tenant_id}
+              AND ${release_approvals.workspace_id} = ${release_approval_requests.workspace_id}
+              AND ${release_approvals.repo} = ${release_approval_requests.repo}
+              AND ${release_approvals.tag} = ${release_approval_requests.tag}
+              AND ${release_approvals.commit_sha} <> ${release_approval_requests.commit_sha}
+              AND ${release_approvals.approved_at} >= coalesce(
+                ${release_approval_requests.requested_at},
+                ${release_approval_requests.expires_at} - make_interval(secs => ${sql.raw(String(APPROVAL_LINK_TTL_MS / 1000))})
+              )
+          )`,
         ),
       )
       .returning({ token_hash: release_approval_requests.token_hash });
     return rows.length === 1;
   }
 
-  async recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval> {
+  async recordReleaseApproval(
+    input: Omit<ReleaseApproval, 'id' | 'approved_at'> & { requested_at?: string },
+  ): Promise<ReleaseApproval> {
     const values = {
       tenant_id: input.tenant_id,
       workspace_id: input.workspace_id,
@@ -510,10 +527,20 @@ export class PostgresFlowStore implements FlowStore {
       .onConflictDoUpdate({
         target: [release_approvals.tenant_id, release_approvals.workspace_id, release_approvals.repo, release_approvals.tag],
         set: { ...values, id: randomUUID(), approved_at: new Date() },
+        // No pisa la aprobación de otro commit hecha después del pedido (el consumo del link ya lo
+        // chequea, pero entre el consumo y este upsert puede entrar otra).
+        ...(input.requested_at
+          ? {
+              setWhere: sql`${release_approvals.commit_sha} = ${input.commit_sha} OR ${release_approvals.approved_at} < ${new Date(input.requested_at).toISOString()}::timestamptz`,
+            }
+          : {}),
       })
       .returning();
     const row = rows[0];
-    if (!row) throw new Error(`Insert returned no rows for release approval of ${input.tag}`);
+    if (!row) {
+      if (input.requested_at) throw new ReleaseApprovalConflictError(input.tag);
+      throw new Error(`Insert returned no rows for release approval of ${input.tag}`);
+    }
     return rowToReleaseApproval(row);
   }
 
@@ -545,6 +572,7 @@ function rowToReleaseRequest(row: typeof release_approval_requests.$inferSelect)
     commit_sha: row.commit_sha,
     ...(row.notes !== null ? { notes: row.notes } : {}),
     requested_by: row.requested_by,
+    ...(row.requested_at ? { requested_at: row.requested_at.toISOString() } : {}),
     expires_at: row.expires_at.toISOString(),
     ...(row.used_at ? { used_at: row.used_at.toISOString() } : {}),
   };

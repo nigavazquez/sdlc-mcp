@@ -159,6 +159,7 @@ export async function runDoctor(
   if (existsSync(gatePath)) {
     for (const c of dryRunGate(gatePath, config?.protected_paths ?? [], {
       lockRepro: config?.lock_repro_tests === true,
+      ...(config?.release ? { release: config.release } : {}),
     })) {
       add(
         `dry-run: ${c.name}`,
