@@ -23,10 +23,10 @@ describe('catalog bootstrap', () => {
     expect(dump).not.toMatch(/revenue-growth|finance-erp/);
   });
 
-  it('loads the bundled catalog and lists all 6 SDLC roles', async () => {
+  it('loads the bundled catalog and lists all 6 SDLC roles y el opcional release-manager', async () => {
     const catalog = await Catalog.load(CATALOG_ROOT);
     const ids = catalog.listRoles().map((r) => r.role).sort();
-    expect(ids).toEqual(['developer', 'pmo', 'product-manager', 'qa', 'reviewer', 'tech-lead']);
+    expect(ids).toEqual(['developer', 'pmo', 'product-manager', 'qa', 'release-manager', 'reviewer', 'tech-lead']);
   });
 
   it('declara una catalog_version', async () => {

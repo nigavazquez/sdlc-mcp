@@ -16,7 +16,7 @@ export interface CycleFlowInput {
   initiative_type?: string | undefined;
   /** `ticket` agrupa aparte: son los flows que arrancan desde un ticket externo. */
   origin?: string | undefined;
-  /** Estado del flow, si el llamador lo tiene (`merged`/`done` lo dan por cerrado). */
+  /** Estado del flow, si el llamador lo tiene: sólo `merged` lo da por cerrado. */
   status?: string | undefined;
   events: FlowEvent[];
 }
@@ -100,8 +100,8 @@ const ofType = (t: string) => (e: FlowEvent) => e.type === t;
 function flowPhases(
   events: FlowEvent[],
   opts: { ticket: boolean; closed: boolean },
-): Array<[CyclePhase, number]> {
-  const out: Array<[CyclePhase, number]> = [];
+): Array<[CyclePhase, number, FlowEvent]> {
+  const out: Array<[CyclePhase, number, FlowEvent]> = [];
   const add = (
     phase: CyclePhase,
     start: FlowEvent | undefined,
@@ -110,7 +110,7 @@ function flowPhases(
     if (!start || !end) return;
     const d = ms(end) - ms(start);
     if (Number.isNaN(d) || d < 0) return;
-    out.push([phase, d / 1000]);
+    out.push([phase, d / 1000, end]);
   };
 
   const started = events.find(ofType('flow.started'));
@@ -163,11 +163,13 @@ function flowPhases(
 }
 
 /**
- * Un flow está cerrado si su status es `merged`/`done`, o si todas sus historias (menos las
- * descartadas) tienen un review aprobado según los eventos. `total` sólo cuenta flows cerrados.
+ * Si el llamador pasa `status`, el flow está cerrado sólo si es `merged`: un `aborted` o un
+ * `impl_in_review` con historias aprobadas a medias no cuenta. Sin `status`, se infiere de los
+ * eventos: todas las historias (menos las descartadas) con un review aprobado.
+ * `total` sólo cuenta flows cerrados.
  */
 function isClosed(flow: CycleFlowInput, events: FlowEvent[]): boolean {
-  if (flow.status === 'merged' || flow.status === 'done') return true;
+  if (flow.status !== undefined) return flow.status === 'merged';
   const ids = new Set<string>();
   const discarded = new Set<string>();
   const approved = new Set<string>();
@@ -311,4 +313,25 @@ export function computeCycleMetrics(flows: CycleFlowInput[]): CycleMetrics {
     first_pass: { qa: qaPass, review: reviewPass },
     rework,
   };
+}
+
+/**
+ * Las fases que cierra un evento, con su duración en segundos. Es lo que registran los
+ * histogramas `sdlc.phase.duration_seconds`: un valor por fase cerrada, con la misma cuenta
+ * que `computeCycleMetrics`. `closing` es el evento recién guardado.
+ */
+export function phasesClosedBy(
+  flow: CycleFlowInput,
+  closing: FlowEvent,
+): Array<{ phase: CyclePhase; initiative_type: string; seconds: number }> {
+  const events = [...flow.events].sort((a, b) => ms(a) - ms(b));
+  const label = initiativeLabel(flow);
+  return flowPhases(events, { ticket: flow.origin === 'ticket', closed: isClosed(flow, events) })
+    .filter(
+      ([, , end]) =>
+        end.type === closing.type &&
+        end.ts === closing.ts &&
+        end.payload.story_id === closing.payload.story_id,
+    )
+    .map(([phase, seconds]) => ({ phase, initiative_type: label, seconds }));
 }

@@ -1,4 +1,5 @@
 import type {
+  GateAggregates,
   GateEventCounts,
   GateEventRow,
   GateLease,
@@ -72,6 +73,56 @@ export class InMemoryGateStore implements GateStore {
     this.leases.set(input.lease_hash, lease);
     this.events.push({ ...event, detail: { ...event.detail } });
     return { ...lease };
+  }
+
+  async aggregateEvents(
+    tenantId: string,
+    workspaceId: string,
+    range: { from: string; to: string },
+  ): Promise<GateAggregates> {
+    const from = Date.parse(range.from);
+    const to = Date.parse(range.to);
+    const rows = this.events.filter((e) => {
+      const t = Date.parse(e.created_at);
+      return e.tenant_id === tenantId && e.workspace_id === workspaceId && t >= from && t < to;
+    });
+    const repos = new Map<string, GateAggregates['by_repo'][number]>();
+    const reasons = new Map<string, number>();
+    const bypasses: GateAggregates['bypasses'] = [];
+    for (const e of rows) {
+      let r = repos.get(e.repo);
+      if (!r) {
+        r = {
+          repo: e.repo,
+          commit_allowed: 0,
+          commit_blocked: 0,
+          edit_blocked: 0,
+          protected_blocked: 0,
+          release_allowed: 0,
+          release_blocked: 0,
+        };
+        repos.set(e.repo, r);
+      }
+      const k = e.kind as string;
+      if (k === 'commit.allowed') r.commit_allowed += 1;
+      else if (k === 'commit.blocked') r.commit_blocked += 1;
+      else if (k === 'edit.blocked') r.edit_blocked += 1;
+      else if (k === 'protected.blocked') r.protected_blocked += 1;
+      else if (k === 'release.allowed') r.release_allowed += 1;
+      else if (k === 'release.blocked') r.release_blocked += 1;
+      if (k === 'bypass.created') {
+        bypasses.push({ user: e.user_id, reason: e.reason ?? '', created_at: e.created_at });
+      } else if (e.reason) {
+        reasons.set(e.reason, (reasons.get(e.reason) ?? 0) + 1);
+      }
+    }
+    return {
+      by_repo: [...repos.values()].sort((a, b) => a.repo.localeCompare(b.repo)),
+      by_reason: [...reasons.entries()]
+        .map(([reason, n]) => ({ reason, n }))
+        .sort((a, b) => b.n - a.n || a.reason.localeCompare(b.reason)),
+      bypasses: bypasses.sort((a, b) => a.created_at.localeCompare(b.created_at)),
+    };
   }
 
   async countEvents(

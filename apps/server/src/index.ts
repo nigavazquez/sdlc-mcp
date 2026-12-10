@@ -30,6 +30,7 @@ import { registerRateLimit, resolveRateLimitConfig } from './http/rate-limit.js'
 import { registerDebugToolRoute, registerMcpTransport } from './http/mcp-transport.js';
 import { registerCatalogRoutes } from './http/catalog-routes.js';
 import { registerGateRoutes } from './gate/routes.js';
+import { instrumentCycleMetrics } from './metrics/cycle-otel.js';
 import { instrumentRegistry, resolveTelemetryConfig, startTelemetry } from './telemetry/tracing.js';
 import { loadFileConfig } from './config/file-config.js';
 import { reconcileStructure } from './config/reconcile.js';
@@ -137,6 +138,10 @@ async function main() {
   const telemetry = await startTelemetry(resolveTelemetryConfig(process.env), {
     warn: (fields, msg) => app.log.warn(fields, msg),
   });
+  // Histogramas del ciclo: sólo con métricas prendidas se envuelve el store.
+  const flowStore = telemetry.metricsEnabled
+    ? instrumentCycleMetrics(storeHandle.store, (fields, msg) => app.log.warn(fields, msg))
+    : storeHandle.store;
   app.log.info(
     { enabled: telemetry.enabled, metrics_enabled: telemetry.metricsEnabled, endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? null },
     'telemetry configured',
@@ -145,7 +150,7 @@ async function main() {
   const registry = instrumentRegistry(
     buildToolRegistry({
       catalog,
-      store: storeHandle.store,
+      store: flowStore,
       taskSystemProvider,
       docStoreProvider,
       pullRequestProvider,
@@ -204,9 +209,10 @@ async function main() {
 
   // Página de aprobación de fases: la única puerta por la que entra una aprobación.
   registerApprovalRoutes(app, {
-    flowStore: storeHandle.store,
+    flowStore,
     directory: directoryHandle.store,
     adminStore: adminStoreHandle.store,
+    integrations: integrationConfig.store,
     sessionSecret: adminSessionSecret,
     labels,
     docStatus: { docs: docStoreProvider, resolveSecret: (ref: string) => secretResolver.resolve(ref) },
@@ -230,12 +236,14 @@ async function main() {
 
   registerAdminRoutes(app, {
     adminStore: adminStoreHandle.store,
-    flowStore: storeHandle.store,
+    flowStore,
     integrations: integrationConfig.store as IntegrationConfigStore & IntegrationConfigAdmin,
     directory: directoryHandle.store,
     tenantId: effective.tenantId,
     sessionSecret: adminSessionSecret,
     labels,
+    gateStore: gateStoreHandle.store,
+    metricsEnabled: config.adminMetricsEnabled,
   });
 
   // SPA del panel: solo si el build existe (apps/admin/dist o ADMIN_UI_DIR).
@@ -302,7 +310,7 @@ async function main() {
   // API del gate de repos habilitados (RFC sdlc-repo-onboarding). Con GATE_API_ENABLED=false
   // no se registran las rutas: claim_story tampoco emite leases, así que no hay nada que validar.
   if (config.gateApiEnabled) {
-    registerGateRoutes(app, { authenticate, gateStore: gateStoreHandle.store, flowStore: storeHandle.store, integrations: integrationConfig.store });
+    registerGateRoutes(app, { authenticate, gateStore: gateStoreHandle.store, flowStore, integrations: integrationConfig.store });
   }
 
   // Superficie de debug: un tool call con curl (resultado crudo del handler).
