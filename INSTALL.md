@@ -303,8 +303,8 @@ Programalo con cron (por ejemplo, una vez por día) y copiá los archivos a otro
 están en el mismo disco que la base. Para restaurar sobre una base vacía:
 `gunzip -c backups/sdlc-AAAA-MM-DD.sql.gz | dc exec -T postgres psql -U sdlc -d sdlc`.
 
-Opcionales de operación, todos con default razonable: traces (`OTEL_TRACES_ENABLED` +
-`OTEL_EXPORTER_OTLP_ENDPOINT`), límites (`RATE_LIMIT_*`) y de qué hosts se acepta evidencia
+Opcionales de operación, todos con default razonable: traces y métricas (`OTEL_TRACES_ENABLED`,
+`OTEL_METRICS_ENABLED` + `OTEL_EXPORTER_OTLP_ENDPOINT`), límites (`RATE_LIMIT_*`) y de qué hosts se acepta evidencia
 de QA (`QA_EVIDENCE_HOST_ALLOWLIST`). Están documentados en
 [apps/server/.env.example](apps/server/.env.example).
 

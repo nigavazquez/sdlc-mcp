@@ -1,4 +1,4 @@
-import { metrics } from '@opentelemetry/api';
+import { lazyCounter } from '../telemetry/meter.js';
 import type { TaskItem } from '@sdlc/adapters-contracts';
 import type { Flow } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
@@ -24,7 +24,7 @@ export const REJECT_REASONS = [
 ] as const;
 export type RejectReason = (typeof REJECT_REASONS)[number];
 
-const rejected = metrics.getMeter('sdlc-mcp').createCounter('ticket_registration_rejected_total', {
+const rejected = lazyCounter('ticket_registration_rejected_total', {
   description: 'Rechazos del registro de tickets externos, por motivo',
 });
 export const countRejection = (reason: RejectReason): void => rejected.add(1, { reason });

@@ -1,4 +1,4 @@
-import { metrics } from '@opentelemetry/api';
+import { lazyCounter, lazyHistogram } from '../telemetry/meter.js';
 
 /**
  * Métricas de la aprobación de fases (RFC aprobacion-de-fases, historia A6).
@@ -18,15 +18,14 @@ export interface ApprovalMetrics {
   rejectedMissingApproval(attrs: { tool: string; artifact: string; workspace: string }): void;
 }
 
-const meter = metrics.getMeter('sdlc-mcp');
-const grantedCounter = meter.createCounter('approvals.granted', {
+const grantedCounter = lazyCounter('approvals.granted', {
   description: 'Aprobaciones de fase registradas, por artefacto y firma propia',
 });
-const timeHistogram = meter.createHistogram('approvals.time_to_approve_seconds', {
+const timeHistogram = lazyHistogram('approvals.time_to_approve_seconds', {
   description: 'Segundos entre el envío del documento y su aprobación',
   unit: 's',
 });
-const rejectedCounter = meter.createCounter('transitions.rejected_missing_approval', {
+const rejectedCounter = lazyCounter('transitions.rejected_missing_approval', {
   description: 'Transiciones rechazadas por falta de una aprobación vigente, por tool y artefacto',
 });
 
