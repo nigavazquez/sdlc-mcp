@@ -167,6 +167,54 @@ describe('otras métricas del RFC', () => {
   });
 });
 
+describe('revisión ronda 2', () => {
+  it('first_pass: passed -> changes_requested -> passed cuenta una sola vez qa/first', async () => {
+    await emit('qa.results.submitted', 10, { story_id: STORY, verdict: 'passed' });
+    await emit('review.outcome.submitted', 20, { story_id: STORY, outcome: 'changes_requested' });
+    await emit('qa.results.submitted', 30, { story_id: STORY, verdict: 'passed' });
+    await emit('review.outcome.submitted', 40, { story_id: STORY, outcome: 'approved' });
+    const pts = await points('sdlc.story.first_pass_total');
+    const qa = pts.filter((p) => p.attributes.stage === 'qa');
+    expect(qa).toHaveLength(1);
+    expect(qa[0]?.attributes.result).toBe('first');
+    expect(qa[0]?.value).toBe(1);
+    const review = pts.filter((p) => p.attributes.stage === 'review');
+    expect(review[0]?.attributes.result).toBe('retry');
+    expect(review[0]?.value).toBe(1);
+  });
+
+  it('progress.reported distinto de in_review no lee eventos', async () => {
+    const spy = vi.spyOn(InMemoryFlowStore.prototype, 'listEvents');
+    await emit('progress.reported', 5, { story_id: STORY, status: 'in_progress' });
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it('phase=total: al descartar la última historia pendiente se registra una vez', async () => {
+    await emit('flow.started', 0);
+    await emit('story.claimed', 10, { story_id: 's2' });
+    await emit('review.outcome.submitted', 100, { story_id: 's1', outcome: 'approved' });
+    await emit('story.discarded', 200, { story_id: 's2' });
+    const total = (await points('sdlc.phase.duration_seconds')).filter((p) => p.attributes.phase === 'total');
+    expect(total).toHaveLength(1);
+    expect(total[0]?.value).toMatchObject({ count: 1, sum: 100 });
+  });
+
+  it('phase=total: aprobar la única historia lo registra, y un descarte posterior no lo repite', async () => {
+    await emit('flow.started', 0);
+    await emit('review.outcome.submitted', 100, { story_id: 's1', outcome: 'approved' });
+    await emit('story.discarded', 200, { story_id: 's2' });
+    const total = (await points('sdlc.phase.duration_seconds')).filter((p) => p.attributes.phase === 'total');
+    expect(total[0]?.value).toMatchObject({ count: 1, sum: 100 });
+  });
+
+  it('el Proxy deja pasar los otros métodos del store', async () => {
+    const flow = await store.getFlow(flowId);
+    expect(flow?.flow_id).toBe(flowId);
+    expect(await store.listEvents(flowId)).toEqual([]);
+  });
+});
+
 describe('sdlc.gate.events_total', () => {
   it('cuenta con workspace, kind, reason y rule vacío; sin datos de la persona', async () => {
     const ctx = testCtx({ tenantId: 't1', userId: EMAIL, roles: ['developer'], workspaces: ['demo'] });

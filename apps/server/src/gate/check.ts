@@ -212,12 +212,12 @@ export async function recordEvents(
   await deps.gateStore.insertEvents(rows);
   for (const r of rows) {
     eventsCounter.add(1, { kind: r.kind });
-    // `rule` queda vacío hasta que existan las reglas de las puertas (historias 12/13).
+    const rule = r.detail?.rule;
     gateEventsTotal.add(1, {
       workspace: req.workspace,
       kind: r.kind,
       reason: reasonLabel(r.reason),
-      rule: '',
+      rule: reasonLabel(typeof rule === 'string' ? rule : null),
     });
   }
   return { stored: rows.length };

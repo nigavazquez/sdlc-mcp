@@ -40,24 +40,43 @@ const PHASE_CLOSERS = new Set([
   'qa.results.submitted',
   'review.outcome.submitted',
   'approval.granted',
+  'story.discarded',
 ]);
+
+/** Los eventos no tienen id: se reconocen por tipo, ts e historia (igual que `phasesClosedBy`). */
+const sameEvent = (a: FlowEvent, b: FlowEvent) =>
+  a.type === b.type && a.ts === b.ts && a.payload.story_id === b.payload.story_id;
 
 async function record(store: FlowStore, event: FlowEvent): Promise<void> {
   const flow = await store.getFlow(event.flow_id);
   if (!flow) return;
   const workspace = flow.project;
   const events = await store.listEvents(event.flow_id);
+  const flowInput = (evs: FlowEvent[]) => ({
+    flow_id: flow.flow_id,
+    initiative_type: flow.initiative_type,
+    origin: flow.origin,
+    status: flow.status,
+    events: evs,
+  });
 
-  for (const p of phasesClosedBy(
-    {
-      flow_id: flow.flow_id,
-      initiative_type: flow.initiative_type,
-      origin: flow.origin,
-      status: flow.status,
-      events,
-    },
-    event,
-  )) {
+  let closed = phasesClosedBy(flowInput(events), event);
+  if (event.type === 'story.discarded') {
+    // Descartar la última historia pendiente cierra el flow: `total` termina en el último
+    // review aprobado, que ya pasó. Se registra una sola vez, si antes del descarte no estaba cerrado.
+    const lastApproved = [...events]
+      .reverse()
+      .find((e) => e.type === 'review.outcome.submitted' && e.payload.outcome === 'approved');
+    const without = events.filter((e) => !sameEvent(e, event));
+    closed = lastApproved
+      ? phasesClosedBy(flowInput(events), lastApproved).filter(
+          (p) =>
+            p.phase === 'total' &&
+            !phasesClosedBy(flowInput(without), lastApproved).some((q) => q.phase === 'total'),
+        )
+      : [];
+  }
+  for (const p of closed) {
     phaseDuration.record(p.seconds, { workspace, phase: p.phase, initiative_type: p.initiative_type });
   }
 
@@ -86,8 +105,13 @@ async function record(store: FlowStore, event: FlowEvent): Promise<void> {
     const verdicts = events.filter(
       (e) => e.type === event.type && e.payload.story_id === event.payload.story_id,
     );
-    // `first`: aprobada en el primer veredicto de la historia; `retry`: tras una ronda fallida.
-    firstPass.add(1, { workspace, stage, result: verdicts.length <= 1 ? 'first' : 'retry' });
+    const isApproved = (e: FlowEvent) =>
+      stage === 'qa' ? e.payload.verdict === 'passed' : e.payload.outcome === 'approved';
+    // Se cuenta una sola vez por historia y etapa, al primer veredicto aprobado: `first` si fue
+    // el primer veredicto de la historia, `retry` si hubo uno no aprobado antes.
+    const firstApproved = verdicts.find(isApproved);
+    if (!firstApproved || !sameEvent(firstApproved, event)) return;
+    firstPass.add(1, { workspace, stage, result: verdicts[0] && sameEvent(verdicts[0], event) ? 'first' : 'retry' });
   }
 }
 
@@ -102,7 +126,11 @@ export function instrumentCycleMetrics(store: FlowStore, log: CycleOtelLog): Flo
       if (prop !== 'appendEvent') return typeof value === 'function' ? value.bind(target) : value;
       return async (input: AppendEventInput): Promise<FlowEvent> => {
         const event = await target.appendEvent(input);
-        if (PHASE_CLOSERS.has(event.type)) {
+        // `progress.reported` sólo cierra fase (implementación) al pasar a in_review.
+        const closes =
+          PHASE_CLOSERS.has(event.type) &&
+          (event.type !== 'progress.reported' || event.payload.status === 'in_review');
+        if (closes) {
           void record(target, event).catch((err: unknown) =>
             log(
               {
