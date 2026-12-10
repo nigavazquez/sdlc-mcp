@@ -10,7 +10,13 @@ import { APPROVALS_OFF, pendingApprovalOf, type ApprovalPolicy } from '../../app
 
 export const GetFlowStateInput = z.object({
   flow_id: z.string().min(1),
+  /**
+   * Sólo para el CLI (`sdlc eval new`): devuelve en `recent_events` los eventos de estos
+   * tipos, hasta `EVENT_TYPES_LIMIT`, en vez de los últimos 10 del flow.
+   */
+  event_types: z.array(z.string().min(1)).max(10).optional(),
 });
+export const EVENT_TYPES_LIMIT = 50;
 export type GetFlowStateInput = z.infer<typeof GetFlowStateInput>;
 
 export function makeGetFlowStateTool(
@@ -35,7 +41,9 @@ export function makeGetFlowStateTool(
       const flow = resolved.flow;
 
       const allEvents = await store.listEvents(flow.flow_id);
-      const events = allEvents.slice(-10);
+      const events = input.event_types
+        ? allEvents.filter((e) => input.event_types!.includes(e.type)).slice(-EVENT_TYPES_LIMIT)
+        : allEvents.slice(-10);
       const workspace = {
         workspace_id: flow.project,
         self_signoff: await workspaceSelfSignoff(adminStore, flow.project),

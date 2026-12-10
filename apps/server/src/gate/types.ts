@@ -58,6 +58,21 @@ export interface GateEventCounts {
   bypasses: number;
 }
 
+/** Agregados de `gate_events` de un workspace en [from, to), para el panel de métricas. */
+export interface GateAggregates {
+  by_repo: Array<{
+    repo: string;
+    commit_allowed: number;
+    commit_blocked: number;
+    edit_blocked: number;
+    protected_blocked: number;
+    release_allowed: number;
+    release_blocked: number;
+  }>;
+  by_reason: Array<{ reason: string; n: number }>;
+  bypasses: Array<{ user: string; reason: string; created_at: string }>;
+}
+
 export const GATE_EVENT_KINDS = [
   'commit.allowed',
   'commit.blocked',
@@ -102,4 +117,10 @@ export interface GateStore {
   /** Guarda el lease de bypass y su evento `bypass.created` en la misma operación. */
   issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease>;
   countEvents(tenantId: string, workspaceId: string, since: string): Promise<GateEventCounts>;
+  /** Agregados del workspace en [from, to): por repo, por motivo y bypasses. Una pasada. */
+  aggregateEvents(
+    tenantId: string,
+    workspaceId: string,
+    range: { from: string; to: string },
+  ): Promise<GateAggregates>;
 }
