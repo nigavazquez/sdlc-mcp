@@ -1,6 +1,6 @@
 ---
 id: skill-repro-antes-del-fix
-version: 0.1.1
+version: 0.1.2
 description: "En un fix o un improvement: construir la señal roja antes de tocar código (el repro que declara la nota, o por qué no se pudo) y diagnosticar desde ahí, con el test de regresión escrito primero."
 ---
 
@@ -17,6 +17,19 @@ La nota declara en su frontmatter **una** de dos cosas:
   el comando que muestra el comportamiento actual: la línea base contra la que se mide la
   mejora.
 - `no_repro: <por qué>` — cuando no lo pudiste reproducir. Es una respuesta honesta y válida.
+
+Con `repro` podés sumar `repro_files`: la lista (hasta 20) de los tests de ese comando, como
+paths relativos a la raíz del repo, sin absolutos ni `..`. Sólo vale junto a `repro`. Si el
+workspace tiene la puerta `lock_repro_tests`, el gate te deja escribir esos tests, pero una vez
+commiteados en la branch no los edita ni commitea cambios sobre ellos: el arreglo va en el código,
+no en el test. Declarálos si el repro es un test que vas a escribir vos; si el test ya existía y
+sólo lo vas a correr, no lo listes.
+
+```yaml
+repro: 'pnpm --filter @sdlc/server test -- gate-release.test.ts'
+repro_files:
+  - apps/server/test/gate-release.test.ts
+```
 
 Un buen `repro`:
 

@@ -309,6 +309,22 @@ describe('dry-run del gate', () => {
     expect(cases.every((c) => c.ok)).toBe(true);
   });
 
+  it('con lock_repro_tests suma el dry-run de la puerta: el repro commiteado se deniega', () => {
+    const cases = dryRunGate(gatePath, { lockRepro: true });
+    expect(cases.slice(4).map((c) => [c.name, c.got, c.ok])).toEqual([
+      ['repro sin commitear se puede editar', 'deny', true],
+      ['repro commiteado (lock_repro_tests)', 'deny', true],
+    ]);
+    expect(dryRunGate(gatePath).length).toBe(4);
+  });
+
+  it('un gate sin la puerta falla el dry-run del repro commiteado', () => {
+    const noop = join(mkdtempSync(join(tmpdir(), 'sdlc-perm-')), 'gate.mjs');
+    writeFileSync(noop, '');
+    const failed = dryRunGate(noop, { lockRepro: true }).filter((c) => !c.ok).map((c) => c.name);
+    expect(failed).toContain('repro commiteado (lock_repro_tests)');
+  });
+
   it('un gate que deja pasar todo falla el dry-run', () => {
     const permissive = join(mkdtempSync(join(tmpdir(), 'sdlc-perm-')), 'gate.mjs');
     writeFileSync(permissive, '');

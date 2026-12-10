@@ -62,6 +62,8 @@ export interface ChangeNoteValidation extends ValidationResult {
   components?: FlowComponent[];
   /** La declaración de repro, si la nota trae una válida. */
   repro?: ReproDeclaration;
+  /** Tests del repro (paths relativos, sólo junto a `repro`): el gate los bloquea tras commitearlos. */
+  repro_files?: string[];
   /** El cuerpo sin frontmatter. */
   body: string;
 }
@@ -102,6 +104,7 @@ export function validateChangeNote(markdown: string): ChangeNoteValidation {
 
   const components = componentsDelFrontmatter(data, issues);
   const { repro, claveConfundida } = reproDelFrontmatter(data, issues);
+  const repro_files = reproFilesDelFrontmatter(data, repro, issues);
   advertenciasClavesDesconocidas(data, issues, claveConfundida);
 
   // Las secciones se validan siempre, aunque el frontmatter haya fallado: al autor le
@@ -109,7 +112,9 @@ export function validateChangeNote(markdown: string): ChangeNoteValidation {
   issues.push(...validateMarkdownSections(body, CHANGE_NOTE_RULES).issues);
 
   const ok = issues.every((i) => i.severity !== 'error');
-  return { ok, issues, body, ...(components ? { components } : {}), ...(repro ? { repro } : {}) };
+  return { ok, issues, body, ...(components ? { components } : {}), ...(repro ? { repro } : {}),
+    ...(repro_files ? { repro_files } : {}),
+  };
 }
 
 /**
@@ -277,7 +282,52 @@ function reproDelFrontmatter(data: Record<string, unknown>, issues: ValidationIs
   return { repro: { kind, value } };
 }
 
-const CLAVES_FRONTMATTER_CONOCIDAS = new Set(['repo', 'components', 'repro', 'no_repro']);
+/** Tope de `repro_files`: el gate chequea cada path en cada edit. */
+export const REPRO_FILES_MAX = 20;
+
+/**
+ * `repro_files`: lista de paths relativos al repo de los tests del repro. Sólo vale junto a
+ * `repro` (con `no_repro` no hay test que bloquear). Sin la clave, `undefined` y sin error.
+ */
+function reproFilesDelFrontmatter(
+  data: Record<string, unknown>,
+  repro: ReproDeclaration | undefined,
+  issues: ValidationIssue[],
+): string[] | undefined {
+  if (data.repro_files === undefined) return undefined;
+  if (data.no_repro !== undefined || (data.repro === undefined && !repro)) {
+    issues.push(
+      reproIssue('"repro_files" sólo vale junto a "repro": con "no_repro" (o sin repro) no hay tests que bloquear.'),
+    );
+    return undefined;
+  }
+  if (!repro) return undefined; // "repro" ya tiene su propio error
+  const raw = data.repro_files;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.some((f) => typeof f !== 'string' || f.trim() === '')) {
+    issues.push(reproIssue('"repro_files" tiene que ser una lista de paths (strings no vacíos) relativos al repo.'));
+    return undefined;
+  }
+  if (raw.length > REPRO_FILES_MAX) {
+    issues.push(reproIssue(`"repro_files" tiene ${raw.length} paths; el tope es ${REPRO_FILES_MAX}.`));
+    return undefined;
+  }
+  const files = (raw as string[]).map((f) => f.trim());
+  const absolutos = files.filter((f) => f.startsWith('/') || f.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(f));
+  if (absolutos.length > 0) {
+    issues.push(
+      reproIssue(`"repro_files" tiene paths absolutos (${absolutos.join(', ')}): tienen que ser relativos a la raíz del repo.`),
+    );
+    return undefined;
+  }
+  const afuera = files.filter((f) => f.split(/[\\/]/).includes('..'));
+  if (afuera.length > 0) {
+    issues.push(reproIssue(`"repro_files" tiene paths que salen del repo (${afuera.join(', ')}).`));
+    return undefined;
+  }
+  return [...new Set(files.map((f) => f.replace(/^\.\//, '')))];
+}
+
+const CLAVES_FRONTMATTER_CONOCIDAS = new Set(['repo', 'components', 'repro', 'no_repro', 'repro_files']);
 
 /**
  * Avisa (warning, no error) de cualquier clave del frontmatter que la nota no reconozca.

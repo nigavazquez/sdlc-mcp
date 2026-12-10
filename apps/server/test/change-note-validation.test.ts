@@ -250,3 +250,57 @@ describe('validateChangeNote — claves de frontmatter desconocidas', () => {
     expect(msgs.some((m) => /"no-repro"/.test(m))).toBe(false);
   });
 });
+
+describe('validateChangeNote — repro_files', () => {
+  const conFiles = (files: string) => conRepro(`repro: 'pnpm test'\nrepro_files:\n${files}`);
+
+  it('una lista válida de paths relativos se devuelve sin duplicados ni ./', () => {
+    const res = validateChangeNote(conFiles('  - apps/server/test/a.test.ts\n  - ./apps/server/test/a.test.ts\n  - b.test.ts'));
+    expect(res.ok).toBe(true);
+    expect(res.repro_files).toEqual(['apps/server/test/a.test.ts', 'b.test.ts']);
+  });
+
+  it('sin la clave no hay repro_files', () => {
+    expect(validateChangeNote(NOTA_OK).repro_files).toBeUndefined();
+  });
+
+  it('repro_files sin repro se rechaza', () => {
+    const res = validateChangeNote(conRepro('repro_files:\n  - a.test.ts'));
+    expect(res.ok).toBe(false);
+    expect(res.issues.map((i) => i.message).join('\n')).toMatch(/repro_files.*junto a "repro"/);
+  });
+
+  it('repro_files con no_repro se rechaza', () => {
+    const res = validateChangeNote(conRepro('no_repro: sólo en prod\nrepro_files:\n  - a.test.ts'));
+    expect(res.ok).toBe(false);
+    expect(res.issues.map((i) => i.message).join('\n')).toMatch(/repro_files.*junto a "repro"/);
+  });
+
+  it('más de 20 paths se rechaza nombrando el tope', () => {
+    const files = Array.from({ length: 21 }, (_, i) => `  - t${i}.test.ts`).join('\n');
+    const res = validateChangeNote(conFiles(files));
+    expect(res.ok).toBe(false);
+    expect(res.issues.map((i) => i.message).join('\n')).toMatch(/21 paths; el tope es 20/);
+  });
+
+  it('20 paths justos valen', () => {
+    const files = Array.from({ length: 20 }, (_, i) => `  - t${i}.test.ts`).join('\n');
+    expect(validateChangeNote(conFiles(files)).ok).toBe(true);
+  });
+
+  it.each(['/etc/passwd', 'C:\\x\\a.test.ts', '../fuera/a.test.ts'])('el path %s se rechaza', (path) => {
+    const res = validateChangeNote(conFiles(`  - '${path}'`));
+    expect(res.ok).toBe(false);
+    expect(res.issues.map((i) => i.message).join('\n')).toMatch(/repro_files/);
+  });
+
+  it('un string suelto o una lista vacía se rechazan', () => {
+    expect(validateChangeNote(conRepro("repro: 'pnpm test'\nrepro_files: a.test.ts")).ok).toBe(false);
+    expect(validateChangeNote(conRepro("repro: 'pnpm test'\nrepro_files: []")).ok).toBe(false);
+  });
+
+  it('no avisa de clave desconocida', () => {
+    const res = validateChangeNote(conFiles('  - a.test.ts'));
+    expect(res.issues.filter((i) => /no es una clave/.test(i.message))).toEqual([]);
+  });
+});

@@ -22,7 +22,7 @@ const UNREACHABLE = 'http://127.0.0.1:9';
  * de trabajo y con el server apuntando a un puerto sin nadie. Así se prueba el archivo
  * que corre de verdad en los hooks, sin tocar el repo ni la métrica del workspace.
  */
-export function dryRunGate(gatePath: string): DryRunCase[] {
+export function dryRunGate(gatePath: string, opts: { lockRepro?: boolean } = {}): DryRunCase[] {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-doctor-')));
   try {
     const repo = join(base, 'repo');
@@ -50,6 +50,7 @@ export function dryRunGate(gatePath: string): DryRunCase[] {
         workspace: 'doctor',
         default_branch: 'main',
         exclude: [],
+        ...(opts.lockRepro ? { lock_repro_tests: true } : {}),
       }),
     );
     // Credencial falsa: sin ella el caso "server inaccesible" fallaría antes, por falta de login.
@@ -94,10 +95,37 @@ export function dryRunGate(gatePath: string): DryRunCase[] {
     });
     const offline = run(edit);
     cases.push(check('server inaccesible', 'deny', offline, /no disponible/));
+    if (opts.lockRepro) cases.push(...reproLockCases(repo, git, run));
     return cases;
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+}
+
+/**
+ * Puerta `lock_repro_tests`: con un `repro_files` de prueba, el repro sin commitear se edita (llega
+ * a pedir el server, que no contesta) y, ya commiteado, la edición se deniega por el repro.
+ */
+function reproLockCases(
+  repo: string,
+  git: (...a: string[]) => void,
+  run: (event: unknown) => { got: 'allow' | 'deny' | 'error'; reason?: string },
+): DryRunCase[] {
+  const file = 'test/doctor-repro.test.ts';
+  writeLease(repo, {
+    lease_id: 'gl_doctor_repro',
+    kind: 'story',
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    repro_files: [file],
+  });
+  const edit = { tool_name: 'Edit', tool_input: { file_path: join(repo, file) }, cwd: repo };
+  const cases = [check('repro sin commitear se puede editar', 'deny', run(edit), /no disponible/)];
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, file), 'x');
+  git('add', file);
+  git('-c', 'user.email=doctor@sdlc', '-c', 'user.name=doctor', 'commit', '-q', '-m', 'repro');
+  cases.push(check('repro commiteado (lock_repro_tests)', 'deny', run(edit), /test del repro/));
+  return cases;
 }
 
 function runGate(

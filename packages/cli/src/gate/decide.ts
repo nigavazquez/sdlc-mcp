@@ -1,7 +1,8 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
-import { gitTree, nearestExistingDir, type GitTree } from './git.js';
+import { committedOnBranch, filesOfCommit, gitTree, nearestExistingDir, type GitTree } from './git.js';
+import { readLease } from './session-files.js';
 import { gitDashCDir, sameRepo } from './command-dir.js';
 import { matchesAny } from './glob.js';
 
@@ -12,7 +13,7 @@ import { matchesAny } from './glob.js';
  */
 export type PreDecision =
   | { decision: 'allow' }
-  | { decision: 'deny'; reason: string; next: string }
+  | { decision: 'deny'; reason: string; next: string; event?: BlockEvent }
   | {
       decision: 'needs_lease';
       action: 'edit' | 'commit';
@@ -22,6 +23,14 @@ export type PreDecision =
       /** Ruta relativa a `root` (sólo en edits). */
       path?: string;
     };
+
+/** Un deny de las puertas opcionales que además se registra en el server (`protected.blocked`). */
+export interface BlockEvent {
+  kind: 'protected.blocked';
+  branch: string;
+  lease_id?: string;
+  detail: { rule: 'repro_test'; path: string; action: 'edit' | 'commit' };
+}
 
 export interface PreToolUseEvent {
   tool_name?: unknown;
@@ -46,6 +55,11 @@ const PROTECTED_IN_COMMANDS = [
  */
 /** `sdlc bypass` es para personas en una terminal: el agente no puede pedirlo (RFC § Security). */
 const BYPASS_COMMAND = /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b/;
+
+const COMMIT = /\bgit\b[^;&|\n]*\bcommit\b/;
+
+/** `git commit -a`, `-am`, `--all`: también entran los archivos modificados sin indexar. */
+const COMMIT_ALL = /\bcommit\b[^;&|\n]*\s(?:--all|-[A-Za-z]*a[A-Za-z]*)(?=\s|$)/;
 
 const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
@@ -101,6 +115,11 @@ function decideBash(
   const same =
     tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
   if (!tree || !same) return { decision: 'allow' };
+  // Puerta opcional: un commit sobre un test del repro ya commiteado (cubre sed y scripts).
+  if (config.lock_repro_tests === true && COMMIT.test(command)) {
+    const locked = reproLock(tree, config, 'commit', filesOfCommit(tree.top, COMMIT_ALL.test(command)));
+    if (locked) return locked;
+  }
   return location(tree, config, { action: 'commit' });
 }
 
@@ -120,11 +139,47 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
   // 4. Fuera del repo: otro repo o ningún repo.
   if (!tree || tree.commonDir !== project.commonDir) return { decision: 'allow' };
 
-  // 5. Exclusiones.
   const rel = toPosix(relative(tree.top, abs));
+  // Puerta opcional: los tests del repro, ya commiteados, no se tocan.
+  const locked = reproLock(tree, config, 'edit', [rel]);
+  if (locked) return locked;
+
+  // 5. Exclusiones.
   if (matchesAny(rel, [...DEFAULT_EXCLUDE, ...config.exclude])) return { decision: 'allow' };
 
   return location(tree, config, { action: 'edit', path: rel });
+}
+
+/**
+ * `process.gate.lock_repro_tests` (RFC playbook-metricas-evals-puertas): el lease de un flow fix
+ * trae `repro_files`; uno que ya tiene commits en la branch no se edita ni se commitea de nuevo.
+ * Mientras no esté commiteado (el agente lo está escribiendo) se permite. Sin puerta, sin lease
+ * de story o sin `repro_files`, no hace nada: el comportamiento es el de siempre.
+ */
+function reproLock(
+  tree: GitTree,
+  config: GateConfig,
+  action: 'edit' | 'commit',
+  paths: string[],
+): PreDecision | undefined {
+  if (config.lock_repro_tests !== true || paths.length === 0) return undefined;
+  const lease = readLease(tree.top);
+  const files = lease?.kind === 'story' ? lease.repro_files : undefined;
+  if (!lease || !Array.isArray(files) || files.length === 0) return undefined;
+  const locked = new Set(files.filter((f): f is string => typeof f === 'string').map((f) => f.replace(/^\.\//, '')));
+  const hit = paths.find((p) => locked.has(p) && committedOnBranch(tree.top, config.default_branch, p));
+  if (!hit) return undefined;
+  return {
+    decision: 'deny',
+    reason: `${hit} es el test del repro de este fix y ya está commiteado en la branch: no se edita`,
+    next: 'dejá el test como está y cambiá el código; si el test está mal, pedile a la persona que lo corrija desde su terminal',
+    event: {
+      kind: 'protected.blocked',
+      branch: tree.branch,
+      lease_id: lease.lease_id,
+      detail: { rule: 'repro_test', path: hit, action },
+    },
+  };
 }
 
 /** 6. Dónde está trabajando la sesión. */

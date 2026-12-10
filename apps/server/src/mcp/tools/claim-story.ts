@@ -135,6 +135,20 @@ export function makeClaimStoryTool(
             }
           : {};
 
+      // Flow fix con la puerta del repro prendida: los tests que la nota de cambio declaró, para
+      // que el hook los guarde en lease.json. Sin puerta, sin nota o con no_repro, no hay campo.
+      const reproFields = async (): Promise<{ repro_files?: string[] }> => {
+        if (!gate?.enabled || !integrations || flow.initiative_type !== 'fix') return {};
+        const process = await integrations.getProcessConfig(ctx.tenantId, flow.project);
+        if (!process?.gate?.lock_repro_tests) return {};
+        const events = await store.listEvents(flow.flow_id);
+        const note = events.filter((e) => e.type === 'change_note.submitted').at(-1);
+        const files = (note?.payload as { repro_files?: unknown } | undefined)?.repro_files;
+        return Array.isArray(files) && files.length > 0 && files.every((f) => typeof f === 'string')
+          ? { repro_files: files as string[] }
+          : {};
+      };
+
       // Re-claim del mismo assignee: sólo reemite el lease (sesión nueva, lease vencido o
       // revocado). No toca el estado ni emite `story.claimed`. in_review/qa_passed/merged
       // quedan afuera a propósito: ahí la story ya no es del developer.
@@ -152,7 +166,7 @@ export function makeClaimStoryTool(
             : {};
         return {
           ok: true,
-          data: { ...(await buildBundle(story)), idempotent: true, ...ticketSpec, ...(await gateLease(story)) },
+          data: { ...(await buildBundle(story)), idempotent: true, ...ticketSpec, ...(await gateLease(story)), ...(await reproFields()) },
           next_actions:
             story.status === 'in_progress'
               ? ['report_progress({status:"in_review", pr_url})']
@@ -197,7 +211,7 @@ export function makeClaimStoryTool(
 
       return {
         ok: true,
-        data: { ...(await buildBundle(updated)), ...ticketSpec, ...(await gateLease(updated)) },
+        data: { ...(await buildBundle(updated)), ...ticketSpec, ...(await gateLease(updated)), ...(await reproFields()) },
         next_actions: ['report_progress({status:"in_progress"})'],
       };
     },
