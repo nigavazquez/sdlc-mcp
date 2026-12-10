@@ -3,7 +3,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, sameRepo } from './command-dir.js';
-import { execFileSync } from 'node:child_process';
+import { commitFiles } from './commit-files.js';
 import { globToRegExp, matchesAny } from './glob.js';
 import { readLease } from './session-files.js';
 
@@ -127,9 +127,8 @@ function decideBash(
   if (!tree || !same) return { decision: 'allow' };
   const base = location(tree, config, { action: 'commit' });
   if (!config.protected_paths?.length) return base;
-  // Sólo se ven los archivos ya en el índice (o con `-a`, los modificados): en
-  // `git add x && git commit` de un solo comando el `add` todavía no corrió (límite conocido).
-  const hit = firstProtected(commitFiles(tree.top, command), config, tree.branch);
+  // Índice, `-a`, pathspec del commit y lo que agregan los `git add` del mismo comando.
+  const hit = firstProtected(commitFiles(tree.top, dashC ?? cwd, command), config, tree.branch);
   return hit ? withProtected(base, tree, hit) : base;
 }
 
@@ -207,24 +206,6 @@ function firstProtected(
     }
   }
   return undefined;
-}
-
-/** `-a`, `--all` o un grupo como `-am`: el commit toma también los cambios sin stage. */
-const COMMIT_ALL = /\bcommit\b[^;&|\n]*\s(?:--all\b|-[a-zA-Z]*a[a-zA-Z]*\b)/;
-
-/** Archivos que va a llevar el commit (relativos a la raíz del árbol). Si git falla, tira: deny. */
-function commitFiles(top: string, command: string): string[] {
-  const names = (...args: string[]) =>
-    execFileSync('git', ['diff', ...args, '--name-only'], {
-      cwd: top,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
-      .split('\n')
-      .filter(Boolean);
-  const files = names('--cached');
-  if (COMMIT_ALL.test(command)) files.push(...names());
-  return files;
 }
 
 /** 6. Dónde está trabajando la sesión. */

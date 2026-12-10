@@ -143,6 +143,50 @@ describe('decidePre con protected_paths: git commit', () => {
     reset();
   });
 
+  it('deniega add + commit en el mismo comando y los pathspec del commit', () => {
+    stage('src/locked.ts', 'b', false);
+    const cmds = [
+      'git add src/locked.ts && git commit -m x',
+      'git add -A && git commit -m x',
+      'git add . && git commit -m "a && b"',
+      'git add --all; git commit -m x',
+      'git add src && git commit -m x',
+      'git commit -m x src/locked.ts',
+      'git commit -o src/locked.ts -m x',
+      'git commit -i src/locked.ts -m x',
+      'git commit -m x -- src/locked.ts',
+      'git commit -m x src',
+      'git add src/*.ts && git commit -m x',
+    ];
+    for (const cmd of cmds) {
+      const d = bash(cmd);
+      expect(d, cmd).toMatchObject({ decision: 'deny' });
+      expect((d as { reason: string }).reason, cmd).toContain('src/locked.ts');
+    }
+    reset();
+  });
+
+  it('un add o pathspec de otros archivos no deniega', () => {
+    stage('src/locked.ts', 'b', false);
+    stage('src/free.ts', 'c', false);
+    for (const cmd of [
+      'git add src/free.ts && git commit -m x',
+      'git commit -m x src/free.ts',
+      'git commit -m "toca src/locked.ts" src/free.ts',
+    ]) {
+      expect(bash(cmd), cmd).toMatchObject({ decision: 'needs_lease', action: 'commit' });
+    }
+    reset();
+  });
+
+  it('un archivo nuevo sin trackear protegido cuenta con git add -A', () => {
+    stage('migrations/0009.sql', 'n', false);
+    expect(bash('git add -A && git commit -m x')).toMatchObject({ decision: 'deny' });
+    expect(bash('git commit -m x')).toMatchObject({ decision: 'needs_lease' });
+    rmSync(join(wt, 'migrations/0009.sql'));
+    reset();
+  });
+
   it('--amend no se confunde con -a', () => {
     stage('src/locked.ts', 'b', false);
     expect(bash('git commit --amend -m x')).toMatchObject({ decision: 'needs_lease' });
