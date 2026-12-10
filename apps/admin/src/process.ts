@@ -25,6 +25,19 @@ export interface ProcessValue {
    * guardar. Ausente en el default: el server lo completa.
    */
   review?: ReviewValue;
+  /** Igual que `review`: lo escribe `integrations apply`, el panel lo conserva al guardar. */
+  gate?: GateValue;
+}
+
+export interface GateValue {
+  lock_repro_tests?: boolean;
+  by_repo?: Record<
+    string,
+    {
+      protected_paths?: Array<{ path: string; reason: string; exception?: string }>;
+      release?: { tag_patterns: string[]; approver_roles?: string[]; self_signoff?: boolean };
+    }
+  >;
 }
 
 export interface ReviewValue {
@@ -55,6 +68,7 @@ export function processFormFrom(saved: Partial<ProcessValue> | undefined | null)
     docs: { ...d.docs, ...saved?.docs },
     functional_qa: saved?.functional_qa ?? d.functional_qa,
     ...(saved?.review ? { review: structuredClone(saved.review) } : {}),
+    ...(saved?.gate ? { gate: structuredClone(saved.gate) } : {}),
   };
 }
 

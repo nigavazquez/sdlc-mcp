@@ -76,6 +76,25 @@ describe('process.review en el panel (#387)', () => {
   });
 });
 
+describe('process.gate en el panel (#427)', () => {
+  const gate = {
+    lock_repro_tests: true,
+    by_repo: { 'github.com/acme/app': { protected_paths: [{ path: 'migrations/**', reason: 'x' }], release: { tag_patterns: ['v*'] } } },
+  };
+
+  it('guardar la sección conserva process.gate aunque el form no lo edite', () => {
+    const f = { ...processFormFrom({ ...defaultProcess(), gate }), functional_qa: 'required' as const };
+    const cfg = buildIntegrationConfig(undefined, f, undefined) as { process: { gate?: unknown; functional_qa: string } };
+    expect(cfg.process.functional_qa).toBe('required');
+    expect(cfg.process.gate).toEqual(gate);
+  });
+
+  it('sin gate guardado, el form no agrega la clave', () => {
+    const cfg = buildIntegrationConfig(undefined, processFormFrom(defaultProcess()), undefined) as { process: Record<string, unknown> };
+    expect('gate' in cfg.process).toBe(false);
+  });
+});
+
 describe('destinos de documentos', () => {
   const two = () => ({
     drafts: [

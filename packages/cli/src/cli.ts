@@ -12,6 +12,7 @@ import { DEFAULT_SERVER, isUnattended, runInit, type Prompter } from './init/ini
 import { terminalPrompter } from './init/prompter.js';
 import { listWorkspaces } from './init/whoami.js';
 import { login } from './login.js';
+import { runEvalNew } from './eval/new.js';
 import { homedir } from 'node:os';
 import { runServerInit, waitHealthy } from './server/init.js';
 import { runServerCredentials, type JiraFlags } from './server/credentials.js';
@@ -38,6 +39,8 @@ Comandos:
   eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
          [--threshold 0.9] [--max-budget-usd 0.5] [--retries 1] [--server-cmd CMD] [--json]
                          Corre las evals del catálogo contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre)
+  eval new --from-flow FLOW_ID [--story ID] [--out FILE]
+                         Esqueleto de caso de eval desde la nota de cambio o un QA fallido
   server init            Crea y levanta una instancia del server (docker compose)
          [--name N] [--public-url http://localhost:PUERTO | https://DOMINIO]
          [--admin a@x.com,...] [--version X.Y.Z] [--tls-email E] [--port P] [--insecure]
@@ -103,6 +106,14 @@ const noPrompts: Prompter = {
   },
   confirm: async () => true,
 };
+
+const EVAL_USAGE = `Uso: sdlc eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
+                [--threshold 0.9] [--max-budget-usd 0.5] [--retries 1] [--server-cmd CMD] [--json]
+       sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]
+  eval      Corre los casos de evals/ contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre)
+  eval new  Escribe un esqueleto de caso desde la nota de cambio o un QA fallido de un flow`;
+
+const EVAL_NEW_USAGE = 'Uso: sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]';
 
 export async function main(argv: string[]): Promise<number> {
   const [command, ...args] = argv;
@@ -195,6 +206,35 @@ export async function main(argv: string[]): Promise<number> {
       ...(flags.only === 'agents' ? { only: 'agents' as const } : {}),
     });
     return exitCode;
+  }
+  if (command === 'eval' && args[0] === 'new' && (args.includes('--help') || args.includes('-h'))) {
+    log(EVAL_NEW_USAGE);
+    return 0;
+  }
+  if (command === 'eval' && args[0] === 'new') {
+    const rest = args.slice(1);
+    const flowId = flag(rest, '--from-flow');
+    if (!flowId) {
+      process.stderr.write('Uso: sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]\n');
+      return 2;
+    }
+    try {
+      await runEvalNew({
+        cwd: process.cwd(),
+        flowId,
+        ...(flag(rest, '--story') ? { storyId: flag(rest, '--story')! } : {}),
+        ...(flag(rest, '--out') ? { out: flag(rest, '--out')! } : {}),
+        log,
+      });
+      return 0;
+    } catch (err) {
+      process.stderr.write(`sdlc eval new: ${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+  }
+  if (command === 'eval' && (args.includes('--help') || args.includes('-h'))) {
+    log(EVAL_USAGE);
+    return 0;
   }
   if (command === 'eval') {
     return runEvalCommand({

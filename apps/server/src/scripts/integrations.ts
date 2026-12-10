@@ -29,6 +29,7 @@ import {
   exportIntegrations,
   formatDiff,
   validateConfigInput,
+  configInputWarnings,
 } from '../integrations/config-io.js';
 import { PostgresIntegrationConfigStore } from '../integrations/postgres.js';
 import { createSecretResolver, type SecretsBackend } from '../secrets/factory.js';
@@ -103,6 +104,7 @@ export async function runIntegrations(
         reportProblems(problems);
         return 1;
       }
+      for (const w of configInputWarnings(config)) io.out(`Aviso: ${w}`);
       const n = config.tenants.reduce((a, t) => a + t.projects.length, 0);
       io.out(`OK: ${n} workspace(s) válidos. No se tocó la base.`);
       return 0;
@@ -116,6 +118,7 @@ export async function runIntegrations(
         reportProblems(problems);
         return 1;
       }
+      for (const w of configInputWarnings(config)) io.out(`Aviso: ${w}`);
       const conn = openDb();
       try {
         const diffs = await diffIntegrations(conn.db, config);

@@ -21,6 +21,30 @@ describe('ejecutable sdlc', () => {
     expect(r.stderr).toMatch(/login \[--server URL\]/);
   });
 
+  // Ruteo de main(): `eval new` va al generador y `eval` sin subcomando al runner.
+  it('eval new sin --from-flow llega al generador (uso, código 2)', () => {
+    const r = spawnSync(process.execPath, [cli, 'eval', 'new'], { encoding: 'utf8' });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/Uso: sdlc eval new --from-flow/);
+    expect(r.stderr).not.toMatch(/argumento desconocido/);
+  });
+
+  it('eval sin subcomando llega al runner (falta el directorio de casos, código 2)', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'sdlc-eval-empty-'));
+    const r = spawnSync(process.execPath, [cli, 'eval'], { encoding: 'utf8', cwd });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/sdlc eval: no existe el directorio de casos/);
+  });
+
+  it('eval --help menciona eval new y eval new --help da su uso', () => {
+    const a = spawnSync(process.execPath, [cli, 'eval', '--help'], { encoding: 'utf8' });
+    expect(a.status).toBe(0);
+    expect(a.stdout).toMatch(/sdlc eval new --from-flow/);
+    const b = spawnSync(process.execPath, [cli, 'eval', 'new', '--help'], { encoding: 'utf8' });
+    expect(b.status).toBe(0);
+    expect(b.stdout).toMatch(/Uso: sdlc eval new --from-flow/);
+  });
+
   it('con un comando desconocido sale con 1', () => {
     const r = spawnSync(process.execPath, [cli, 'otro'], { encoding: 'utf8' });
     expect(r.status).toBe(1);

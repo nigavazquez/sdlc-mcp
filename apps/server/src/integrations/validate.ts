@@ -1,4 +1,5 @@
 import { validateJiraSettings } from '../adapters/jira-task-system.js';
+import { sameRepo } from '../repos/identity.js';
 import { docStoreList, ProcessConfig, type IntegrationConfig } from './types.js';
 
 /** Un error de configuración: la ruta del campo y el valor permitido, ya dentro del mensaje. */
@@ -31,7 +32,7 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
       const allowed =
         issue.code === 'invalid_enum_value'
           ? issue.options.join(' | ')
-          : issue.code === 'custom' && path.startsWith('process.review.by_repo')
+          : issue.code === 'custom' && /^process\.(review|gate)\.by_repo/.test(path)
             ? 'una sola clave por repo, sin distinguir mayúsculas'
             : 'ver el esquema de process';
       errors.push(err(path, allowed, issue.message));
@@ -94,4 +95,50 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
 /** Los errores en una sola cadena, para mensajes de tool y de CLI. */
 export function formatIntegrationConfigErrors(errors: IntegrationConfigError[]): string {
   return errors.map((e) => e.message).join(' ');
+}
+
+/**
+ * Los repos que el workspace declara: los del `component_map` y el `owner/repo` de un
+ * task_system de GitHub. Vacío si no declara ninguno (no hay contra qué comparar).
+ */
+function workspaceRepos(config: WarningsInput): string[] {
+  const s = config.task_system?.settings ?? {};
+  const repos: string[] = [];
+  const map = s['component_map'];
+  if (typeof map === 'object' && map !== null && !Array.isArray(map)) {
+    for (const t of Object.values(map as Record<string, unknown>)) {
+      const r = (t as { repo?: unknown } | null)?.repo;
+      if (typeof r === 'string' && r) repos.push(r);
+    }
+  }
+  if (typeof s['owner'] === 'string' && typeof s['repo'] === 'string' && s['owner'] && s['repo']) {
+    repos.push(`${s['owner']}/${s['repo']}`);
+  }
+  return repos;
+}
+
+/** Lo único que leen los avisos: acepta tanto el `IntegrationConfig` como el proyecto ya parseado. */
+export interface WarningsInput {
+  task_system?: { settings?: Record<string, unknown> | undefined } | undefined;
+  process?: unknown;
+}
+
+/**
+ * Avisos (no errores) de la config: una clave de `process.gate.by_repo` que no coincide con
+ * ningún repo del workspace no frena el guardado (el repo puede no estar en el `component_map`),
+ * pero casi siempre es un error de tipeo y la puerta nunca se aplicaría. Sin repos declarados no
+ * hay contra qué comparar y no avisa.
+ */
+export function integrationConfigWarnings(config: WarningsInput): string[] {
+  const parsed = ProcessConfig.safeParse(config.process ?? {});
+  if (!parsed.success) return [];
+  const keys = Object.keys(parsed.data.gate.by_repo);
+  const repos = workspaceRepos(config);
+  if (keys.length === 0 || repos.length === 0) return [];
+  return keys
+    .filter((k) => !repos.some((r) => sameRepo(k, r)))
+    .map(
+      (k) =>
+        `process.gate.by_repo.${k}: no coincide con ningún repo del workspace (${[...new Set(repos)].join(', ')}); la puerta no se aplicaría.`,
+    );
 }

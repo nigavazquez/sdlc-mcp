@@ -7,7 +7,7 @@ import type { Env } from '../credentials.js';
 import { readConfig, type GateConfig } from '../gate/config.js';
 import { gitTree } from '../gate/git.js';
 import { repoId } from '../gate/remote.js';
-import { fetchRepoConfig } from '../gate/repo-config-client.js';
+import { fetchRepoConfig, type RepoConfigData } from '../gate/repo-config-client.js';
 import {
   hookCommand,
   isCatalogHookCommand,
@@ -275,6 +275,7 @@ async function repoConfigCheck(
   const local = [...new Set([config.default_branch, ...(config.protected_branches ?? [])])];
   if (repo.startsWith('local:')) {
     add(name, true, `${local.join(', ')} (sin remote origin: no se consulta al server)`, true);
+    gatesCheck(config, undefined, add);
     return;
   }
   const res = await fetchRepoConfig(
@@ -290,10 +291,12 @@ async function repoConfigCheck(
       `el server no tiene /gate/repo-config (más viejo que este CLI): se toma como sin ramas extra (${local.join(', ')}). Origen y modo de creación del workspace: desconocidos`,
       true,
     );
+    gatesCheck(config, undefined, add);
     return;
   }
   if (res.kind === 'error') {
     add(name, false, `no se pudo consultar /gate/repo-config (${res.detail}): sin ramas extra`, true);
+    gatesCheck(config, undefined, add);
     return;
   }
   const d = res.data;
@@ -308,6 +311,50 @@ async function repoConfigCheck(
     missing.length === 0
       ? `${local.join(', ')} (${info})`
       : `el server protege ${want.join(', ')} y el config local no tiene ${missing.join(', ')}: corré \`sdlc init\` (${info})`,
+    true,
+  );
+  gatesCheck(config, d, add);
+}
+
+/** `rutas protegidas (2), tests del repro bloqueados, release cli-v*, server-v*`; vacío si no hay puertas. */
+function describeGates(g: {
+  protected_paths?: unknown[] | undefined;
+  lock_repro_tests?: boolean | undefined;
+  release?: { tag_patterns: string[] } | undefined;
+}): string[] {
+  const out: string[] = [];
+  if (g.protected_paths && g.protected_paths.length > 0) out.push(`rutas protegidas (${g.protected_paths.length})`);
+  if (g.lock_repro_tests) out.push('tests del repro bloqueados');
+  if (g.release) out.push(`release ${g.release.tag_patterns.join(', ')}`);
+  return out;
+}
+
+/**
+ * Puertas opcionales (`process.gate`, RFC playbook-metricas-evals-puertas): muestra las del config
+ * local y, si el server contestó, las compara con las suyas igual que las ramas protegidas. Sin
+ * puertas en ninguno de los dos lados no dice nada: el gate se comporta como siempre. Informativo
+ * (no frena el exit code): son opcionales y un config sin ellas es válido.
+ */
+function gatesCheck(config: GateConfig, server: RepoConfigData | undefined, add: Add): void {
+  const name = 'puertas del gate';
+  const local = describeGates(config);
+  if (!server) {
+    if (local.length > 0) add(name, true, `${local.join('; ')} (no se pudo comparar con el server)`, true);
+    return;
+  }
+  const want = describeGates(server);
+  const same =
+    JSON.stringify(config.protected_paths ?? []) === JSON.stringify(server.protected_paths) &&
+    (config.lock_repro_tests === true) === server.lock_repro_tests &&
+    JSON.stringify(config.release?.tag_patterns ?? null) === JSON.stringify(server.release?.tag_patterns ?? null);
+  if (same) {
+    if (local.length > 0) add(name, true, local.join('; '), true);
+    return;
+  }
+  add(
+    name,
+    false,
+    `el server tiene ${want.length > 0 ? want.join('; ') : 'las puertas apagadas'} y el config local tiene ${local.length > 0 ? local.join('; ') : 'las puertas apagadas'}: corré \`sdlc init\``,
     true,
   );
 }
