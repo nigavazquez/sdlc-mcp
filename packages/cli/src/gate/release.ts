@@ -1,4 +1,4 @@
-import type { PreDecision } from './decide.js';
+import type { DenyEvent, PreDecision } from './decide.js';
 import type { LeaseDeps, LeaseOutcome } from './lease.js';
 import { resolveLease } from './lease.js';
 import { releaseSha } from './release-cmd.js';
@@ -11,16 +11,21 @@ import { LoginRequiredError, ServerUnavailableError, type GateEvent } from './se
  */
 type NeedsRelease = Extract<PreDecision, { decision: 'needs_release' }>;
 
-export async function resolveRelease(d: NeedsRelease, deps: LeaseDeps): Promise<LeaseOutcome> {
+/** Como `LeaseOutcome`, con el evento que `run.ts` registra cuando se deniega (igual que `deny.event`). */
+export type ReleaseOutcome = LeaseOutcome | { allow: false; reason: string; next: string; event?: DenyEvent };
+
+export async function resolveRelease(d: NeedsRelease, deps: LeaseDeps): Promise<ReleaseOutcome> {
   const now = (deps.now ?? (() => new Date()))();
   const checked: Array<{ tag: string; sha: string; approved_by?: string }> = [];
 
   for (const op of d.ops) {
-    const sha = releaseSha(d.dir, op);
+    const sha = releaseSha(d.dir, op, deps.config.default_branch);
     if (!sha) {
       return deny(
-        `no encuentro el commit del tag ${op.tag}`,
-        `creá el tag antes de pushearlo (git tag ${op.tag}) y reintentá`,
+        `no puedo determinar el commit del release ${op.tag}`,
+        op.via === 'gh'
+          ? 'pasá `--target <sha>` a `gh release create` o creá y pusheá el tag antes (el gate necesita saber en qué commit se crea)'
+          : `creá el tag antes de pushearlo (git tag ${op.tag}) y reintentá`,
       );
     }
     let res;
@@ -43,12 +48,15 @@ export async function resolveRelease(d: NeedsRelease, deps: LeaseDeps): Promise<
       throw err;
     }
     if (!res.valid) {
-      await record(deps, d, now, {
-        kind: 'release.blocked',
-        reason: res.reason,
-        detail: { tag: op.tag, commit_sha: sha, via: op.via },
-      });
-      return deny(`el release ${op.tag} no está aprobado (${res.reason})`, res.next_step);
+      return {
+        ...deny(`el release ${op.tag} no está aprobado (${res.reason})`, res.next_step),
+        event: {
+          kind: 'release.blocked',
+          branch: d.branch,
+          reason: res.reason,
+          detail: { tag: op.tag, commit_sha: sha, via: op.via },
+        },
+      };
     }
     checked.push({ tag: op.tag, sha, ...(res.approved_by ? { approved_by: res.approved_by } : {}) });
   }
@@ -93,23 +101,6 @@ function event(
   };
 }
 
-async function record(
-  deps: LeaseDeps,
-  d: NeedsRelease,
-  now: Date,
-  e: { kind: GateEvent['kind']; reason: string; detail: Record<string, unknown> },
-): Promise<void> {
-  try {
-    await deps.server.events({
-      workspace: deps.config.workspace,
-      repo: deps.repo,
-      events: [event(d, now, e)],
-    });
-  } catch {
-    // Sin server no hay dónde registrar; el deny es lo que importa.
-  }
-}
-
-function deny(reason: string, next: string): LeaseOutcome {
+function deny(reason: string, next: string): { allow: false; reason: string; next: string } {
   return { allow: false, reason, next };
 }

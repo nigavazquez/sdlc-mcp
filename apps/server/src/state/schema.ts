@@ -102,6 +102,7 @@ export const release_approval_requests = pgTable('release_approval_requests', {
   commit_sha: text('commit_sha').notNull(),
   notes: text('notes'),
   requested_by: text('requested_by').notNull(),
+  requested_at: timestamp('requested_at', { withTimezone: true }),
   expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
   used_at: timestamp('used_at', { withTimezone: true }),
 });

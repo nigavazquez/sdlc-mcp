@@ -568,6 +568,14 @@ branch y tag pide las dos cosas. Si el server no responde, se deniega. Los event
 commit da `release_sha_mismatch`: hay que pedir la aprobación de nuevo. `sdlc doctor` suma un
 dry-run: un push de tag sin aprobación se deniega.
 
+El gate sólo ve los comandos del agente en Claude Code (no alias de git, `gh api`, `gh release edit
+--tag`, scripts, borrado de tags ni otra máquina). Para que la puerta no dependa del hook,
+recomendamos además la protección de tags del proveedor: en GitHub, un ruleset de tags sobre los
+`tag_patterns` (por ejemplo `cli-v*`) que restrinja crear, mover y borrar a un grupo chico o a la
+cuenta del pipeline de releases; en GitLab, "protected tags" con el mismo patrón; en Azure DevOps,
+permisos de "Create tag" y "Manage tags" restringidos. Detalle de lo que lee el gate y de sus
+huecos en [packages/cli/README.md](packages/cli/README.md#cómo-decide-el-gate).
+
 **Test del repro bloqueado (`lock_repro_tests`).** Con la puerta prendida, en un flow fix cuya nota
 de cambio declara `repro_files` (hasta 20 paths relativos al repo, sólo junto a `repro`),
 `claim_story` devuelve `repro_files` y el hook los guarda en el `lease.json` de la sesión. Mientras

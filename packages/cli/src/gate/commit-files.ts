@@ -52,7 +52,7 @@ function shellTokens(command: string): Token[] {
   return out;
 }
 
-function segments(command: string): string[][] {
+export function segments(command: string): string[][] {
   const segs: string[][] = [[]];
   for (const t of shellTokens(command)) {
     if ('sep' in t) segs.push([]);
@@ -130,7 +130,7 @@ function parseAdd(args: string[]): string[] | null {
   return paths.length ? paths : null;
 }
 
-const NESTED = /^(?:ba|z|da|k|c|fi)?sh$|^eval$|^xargs$|^source$|^\.$/;
+export const NESTED = /^(?:ba|z|da|k|c|fi)?sh$|^eval$|^xargs$|^source$|^\.$/;
 const WRAPPERS = new Set(['env', 'exec', 'command', 'sudo', 'time', 'nohup', 'nice', 'builtin']);
 
 /** ¿El segmento ejecuta otro intérprete o texto (`bash -c`, `eval`, `xargs`...)? */

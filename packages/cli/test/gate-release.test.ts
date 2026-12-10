@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
 import { decidePre, type PreDecision } from '../src/gate/decide.js';
 import { resolveRelease } from '../src/gate/release.js';
@@ -13,6 +13,7 @@ import {
   type GateServer,
   type ReleaseCheckResponse,
 } from '../src/gate/server.js';
+import { leasePath, writeLease } from '../src/gate/session-files.js';
 import { dryRunGate } from '../src/doctor/dry-run.js';
 import { buildGate } from '../scripts/build.mjs';
 
@@ -23,6 +24,7 @@ let repo: string;
 let wt: string;
 let shaA: string;
 let shaB: string;
+let remote: string;
 const release = { tag_patterns: ['cli-v*', 'server-v*'] };
 const withRelease: GateConfig = {
   version: 1,
@@ -57,6 +59,12 @@ beforeAll(() => {
   git(wt, 'tag', 'cli-v0.2.0'); // en B
   git(repo, 'tag', 'cli-v0.1.0', shaA);
   git(wt, 'tag', 'otro-1');
+  git(wt, 'tag', '-a', 'server-v0.5.0', '-m', 'Release 0.5.0'); // anotado, en B
+  // Un remoto con main en A: `gh release create` crea el tag ahí si no se pasa --target.
+  remote = join(dirname(repo), 'origin.git');
+  git(dirname(repo), 'init', '-q', '--bare', remote);
+  git(repo, 'remote', 'add', 'origin', remote);
+  git(repo, 'push', '-q', 'origin', 'main');
 });
 
 const bash = (command: string, config = withRelease, cwd = wt): PreDecision =>
@@ -87,8 +95,10 @@ describe('detección de releases en decideBash', () => {
     const d = bash('git push origin feat/a cli-v0.2.0');
     expect(d).toMatchObject({ decision: 'needs_release' });
     expect((d as { lease?: { decision: string } }).lease?.decision).toBe('needs_lease');
-    // --follow-tags empuja además la branch.
-    expect((bash('git push --follow-tags') as { lease?: unknown }).lease).toBeDefined();
+    // --follow-tags empuja además la branch (sin upstream: los tags anotados alcanzables que coinciden).
+    const f = bash('git push --follow-tags') as { ops?: Array<{ tag: string }>; lease?: unknown };
+    expect(f.lease).toBeDefined();
+    expect(f.ops?.map((o) => o.tag)).toEqual(['server-v0.5.0']);
   });
 
   it('push mixto en el checkout principal sobre main: deny por la branch, antes del release', () => {
@@ -127,7 +137,7 @@ describe('detección de releases en decideBash', () => {
 
   it('scanRelease: --tags junta los tags locales que coinciden y tagMatches lee globs', () => {
     const scan = scanRelease('git push --tags', wt, release.tag_patterns);
-    expect(scan.ops.map((o) => o.tag).sort()).toEqual(['cli-v0.1.0', 'cli-v0.2.0']);
+    expect(scan.ops.map((o) => o.tag).sort()).toEqual(['cli-v0.1.0', 'cli-v0.2.0', 'server-v0.5.0']);
     expect(scan.needsLease).toBe(false);
     expect(tagMatches('cli-v*', 'cli-v1')).toBe(true);
     expect(tagMatches('cli-v*', 'xcli-v1')).toBe(false);
@@ -163,8 +173,9 @@ describe('resolveRelease', () => {
     });
     const out = await resolveRelease(needsRelease(), deps(server));
     expect(out).toMatchObject({ allow: false, next: expect.stringContaining('request_release_approval') });
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
+    // El evento sale en el outcome (run.ts lo registra como cualquier deny.event), no por server.events.
+    expect(events).toHaveLength(0);
+    expect((out as { event?: unknown }).event).toMatchObject({
       kind: 'release.blocked',
       reason: 'release_not_approved',
       detail: { tag: 'cli-v0.2.0', commit_sha: shaB },
@@ -193,7 +204,8 @@ describe('resolveRelease', () => {
     });
     const out = await resolveRelease(needsRelease(), deps(server));
     expect(out).toMatchObject({ allow: false, reason: expect.stringContaining('release_sha_mismatch') });
-    expect(events[0]?.kind).toBe('release.blocked');
+    expect((out as { event?: { kind: string } }).event?.kind).toBe('release.blocked');
+    expect(events).toHaveLength(0);
   });
 
   it('GIVEN el server sin responder THEN deny (falla cerrado)', async () => {
@@ -242,5 +254,236 @@ describe('sdlc doctor: dry-run de release', () => {
 
   it('sin release no suma el caso', () => {
     expect(dryRunGate(gatePath).some((x) => /release/.test(x.name))).toBe(false);
+  });
+});
+
+// ---- Ronda 2 del review (historia #431) ----
+
+type NeedsRel = Extract<PreDecision, { decision: 'needs_release' }>;
+const seenShas = async (d: PreDecision): Promise<string[]> => {
+  const seen: string[] = [];
+  const { server } = fakeServer({ release: async (r) => (seen.push(`${r.tag}@${r.commit_sha}`), { valid: true }) });
+  await resolveRelease(d as NeedsRel, deps(server));
+  return seen;
+};
+const tagsOf = (d: PreDecision): string[] =>
+  d.decision === 'needs_release' ? d.ops.map((o) => o.tag).sort() : [];
+
+describe('comando mixto: commit/push más tag (bloqueante 1)', () => {
+  const protectedCfg: GateConfig = { ...withRelease, protected_paths: [{ path: 'b.txt', reason: 'congelado' }] };
+  it('git commit -am x && git push origin <tag> aplica rutas protegidas (deny + evento)', () => {
+    writeFileSync(join(wt, 'b.txt'), 'cambio');
+    try {
+      const d = bash('git commit -am x && git push origin cli-v0.2.0', protectedCfg);
+      expect(d).toMatchObject({ decision: 'deny', reason: expect.stringMatching(/ruta protegida: b\.txt/) });
+      expect((d as { event?: { kind: string } }).event?.kind).toBe('protected.blocked');
+      // Sin cambios en la ruta protegida: release + lease.
+      git(wt, 'checkout', '--', 'b.txt');
+      const ok = bash('git commit -am x && git push origin cli-v0.2.0', protectedCfg);
+      expect(ok).toMatchObject({ decision: 'needs_release', lease: { decision: 'needs_lease' } });
+    } finally {
+      git(wt, 'checkout', '--', 'b.txt');
+    }
+  });
+
+  it('con una ruta protegida y lease de bypass pasa a la confirmación del server (protected)', () => {
+    writeFileSync(join(wt, 'b.txt'), 'cambio');
+    writeLease(wt, { kind: 'bypass', lease_id: 'gl_x', expires_at: new Date(Date.now() + 1e6).toISOString() } as never);
+    try {
+      const d = bash('git add b.txt && git push origin feat/a cli-v0.2.0', protectedCfg) as NeedsRel;
+      expect(d.decision).toBe('needs_release');
+      expect(d.lease?.protected).toMatchObject({ path: 'b.txt' });
+    } finally {
+      rmSync(leasePath(wt), { force: true });
+      git(wt, 'checkout', '--', 'b.txt');
+    }
+  });
+
+  it('el lock del repro también aplica en el comando mixto', () => {
+    git(wt, 'checkout', '-q', '-b', 'fix/r');
+    try {
+      writeLease(wt, { kind: 'story', lease_id: 'gl_s', repro_files: ['b.txt'] } as never);
+      const cfg: GateConfig = { ...withRelease, lock_repro_tests: true };
+      writeFileSync(join(wt, 'b.txt'), 'cambio');
+      git(wt, 'commit', '-q', '-am', 'repro'); // b.txt ya commiteado en la branch
+      writeFileSync(join(wt, 'b.txt'), 'otro');
+      const d = bash('git commit -am x && git push origin cli-v0.2.0', cfg);
+      expect(d).toMatchObject({ decision: 'deny', reason: expect.stringMatching(/test del repro/) });
+    } finally {
+      rmSync(leasePath(wt), { force: true });
+      git(wt, 'checkout', '-q', '-f', 'feat/a');
+      git(wt, 'branch', '-q', '-D', 'fix/r');
+    }
+  });
+});
+
+describe('sha del refspec (bloqueante 2)', () => {
+  it.each([
+    ['git push origin HEAD:refs/tags/cli-v9.0.0', () => shaB],
+    ['git push origin SHA_A:refs/tags/cli-v0.2.0', () => shaA], // el tag local apunta a B, se publica A
+    ['git push origin SHA_A:cli-v0.2.0', () => shaA],
+  ])('%s verifica el sha de src', async (cmd, expected) => {
+    const d = bash(cmd.replace('SHA_A', shaA));
+    expect(d.decision).toBe('needs_release');
+    const seen = await seenShas(d);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.split('@')[1]).toBe(expected());
+  });
+});
+
+describe('gh release create sobre un tag inexistente (bloqueante 3)', () => {
+  it('sin --target: la punta de origin/<default>, no HEAD', async () => {
+    const d = bash('gh release create cli-v8.0.0');
+    expect(await seenShas(d)).toEqual([`cli-v8.0.0@${shaA}`]); // HEAD de wt es B
+  });
+  it('--target <sha> y --target <branch>', async () => {
+    expect(await seenShas(bash(`gh release create cli-v8.0.0 --target ${shaB}`))).toEqual([`cli-v8.0.0@${shaB}`]);
+    expect(await seenShas(bash('gh release create cli-v8.0.0 --target=main'))).toEqual([`cli-v8.0.0@${shaA}`]);
+  });
+  it('un tag que ya existe en el remoto: el sha del remoto', async () => {
+    git(wt, 'push', '-q', 'origin', 'cli-v0.2.0');
+    expect(await seenShas(bash('gh release create cli-v0.2.0'))).toEqual([`cli-v0.2.0@${shaB}`]);
+  });
+  it('sin forma de saberlo (sin remoto ni --target) falla cerrado', async () => {
+    const lone = join(dirname(repo), 'lone');
+    mkdirSync(lone);
+    git(lone, 'init', '-q', '-b', 'main');
+    const { server } = fakeServer({});
+    const out = await resolveRelease(
+      { decision: 'needs_release', ops: [{ tag: 'cli-v1.0.0', via: 'gh' }], dir: lone, branch: 'main' },
+      deps(server),
+    );
+    expect(out).toMatchObject({ allow: false, reason: expect.stringMatching(/no puedo determinar/) });
+  });
+});
+
+describe('formas que fallan cerrado (bloqueante 4)', () => {
+  it('--mirror: todos los tags locales que coinciden, más la branch', () => {
+    const d = bash('git push --mirror origin') as NeedsRel;
+    expect(tagsOf(d)).toEqual(['cli-v0.1.0', 'cli-v0.2.0', 'server-v0.5.0']);
+    expect(d.lease).toBeDefined();
+  });
+
+  it.each([
+    ['git push origin "refs/tags/*"'],
+    ['git push origin refs/tags/*:refs/tags/*'],
+    ['git push origin "refs/tags/cli-v*"'],
+    ['git push origin "cli-v*"'],
+    ['git push origin "refs/*:refs/*"'],
+  ])('refspec con glob: %s', (cmd) => {
+    const d = bash(cmd);
+    expect(d.decision).toBe('needs_release');
+    expect(tagsOf(d)).toContain('cli-v0.2.0');
+  });
+
+  it('un glob que sólo toca branches no es un release', () => {
+    expect(bash('git push origin "refs/heads/*:refs/heads/*"').decision).toBe('needs_lease');
+  });
+
+  it('push.followTags en la config del repo o en git -c', () => {
+    expect(tagsOf(bash('git -c push.followTags=true push origin feat/a'))).toEqual(['server-v0.5.0']);
+    git(repo, 'config', 'push.followTags', 'true');
+    try {
+      expect(tagsOf(bash('git push origin feat/a'))).toEqual(['server-v0.5.0']);
+      // --no-follow-tags lo apaga.
+      expect(bash('git push --no-follow-tags origin feat/a').decision).toBe('needs_lease');
+      // -c lo apaga también.
+      expect(bash('git -c push.followTags=false push origin feat/a').decision).toBe('needs_lease');
+    } finally {
+      git(repo, 'config', '--unset', 'push.followTags');
+    }
+  });
+
+  it('remote.*.push en la config o en git -c (sin refspec en el comando)', () => {
+    expect(tagsOf(bash('git -c remote.origin.push=refs/tags/cli-v0.2.0 push origin'))).toEqual(['cli-v0.2.0']);
+    git(repo, 'config', '--add', 'remote.origin.push', 'refs/tags/*');
+    try {
+      expect(tagsOf(bash('git push origin'))).toEqual(['cli-v0.1.0', 'cli-v0.2.0', 'server-v0.5.0']);
+      // Con un refspec explícito, git ignora remote.origin.push.
+      expect(bash('git push origin feat/a').decision).toBe('needs_lease');
+    } finally {
+      git(repo, 'config', '--unset-all', 'remote.origin.push');
+    }
+  });
+
+  it.each([
+    ['sh -c "git push origin cli-v0.2.0"'],
+    ["bash -c 'git tag server-v2.0.0'"],
+    ['bash -lc "git push origin cli-v0.2.0"'],
+    ['eval "git push origin cli-v0.2.0"'],
+    ['eval git push origin cli-v0.2.0'],
+    ['(git push origin cli-v0.2.0)'],
+    ['echo hola; (cd . && git push origin cli-v0.2.0)'],
+    ['command git push origin cli-v0.2.0'],
+    ['/usr/bin/git push origin cli-v0.2.0'],
+    ['env GIT_TRACE=1 /opt/homebrew/bin/git push origin cli-v0.2.0'],
+    ['sudo git push origin cli-v0.2.0'],
+    ['sh -c "bash -c \'git push origin cli-v0.2.0\'"'],
+    ['echo x | xargs git push origin cli-v0.2.0'],
+    ['command /usr/bin/git tag server-v2.0.0'],
+  ])('wrapper: %s → exige release-check', (cmd) => {
+    expect(bash(cmd).decision).toBe('needs_release');
+  });
+
+  it('un intérprete anidado con git que no se puede leer se deniega; uno legible y sin tag no', () => {
+    expect(bash('sh -c "$CMD git"')).toMatchObject({
+      decision: 'deny',
+      reason: expect.stringMatching(/no puede leerlo/),
+    });
+    expect(bash('bash -c "git status"').decision).toBe('allow');
+    expect(bash('bash -c "git commit -m x"').decision).toBe('needs_lease');
+  });
+
+  it('un comando mixto dentro de un wrapper también pasa por la rama de commit', () => {
+    const cfg: GateConfig = { ...withRelease, protected_paths: [{ path: 'b.txt', reason: 'congelado' }] };
+    writeFileSync(join(wt, 'b.txt'), 'cambio');
+    try {
+      expect(bash('bash -c "git commit -am x && git push origin cli-v0.2.0"', cfg).decision).toBe('deny');
+    } finally {
+      git(wt, 'checkout', '--', 'b.txt');
+    }
+  });
+});
+
+describe('advisories', () => {
+  it('words() respeta comillas: el mensaje de git tag -a no se toma por el commit', () => {
+    const scan = scanRelease('git tag -a server-v1.0.0 -m "Release 2.0.0"', wt, release.tag_patterns);
+    expect(scan.ops).toEqual([{ tag: 'server-v1.0.0', via: 'tag' }]);
+    expect(scanRelease("git tag -am 'Release 2.0.0' server-v1.0.0", wt, release.tag_patterns).ops).toEqual([
+      { tag: 'server-v1.0.0', via: 'tag' },
+    ]);
+    // Con un commit explícito sí es el rev.
+    expect(scanRelease('git tag -a server-v1.0.0 -m "x y" HEAD~1', wt, release.tag_patterns).ops).toEqual([
+      { tag: 'server-v1.0.0', via: 'tag', rev: 'HEAD~1' },
+    ]);
+  });
+
+  it('--follow-tags sin upstream mira los tags anotados alcanzables; con upstream, el rango', () => {
+    const scan = scanRelease('git push --follow-tags', wt, release.tag_patterns);
+    expect(scan.ops.map((o) => o.tag)).toEqual(['server-v0.5.0']); // cli-v0.2.0 es liviano: git no lo lleva
+    // Con upstream en A, B queda dentro de @{u}..HEAD y se incluyen los tags de ese rango.
+    git(wt, 'branch', '--set-upstream-to=origin/main');
+    try {
+      const withUp = scanRelease('git push --follow-tags', wt, release.tag_patterns);
+      expect(withUp.ops.map((o) => o.tag).sort()).toEqual(['cli-v0.2.0', 'server-v0.5.0']);
+    } finally {
+      git(wt, 'branch', '--unset-upstream');
+    }
+  });
+
+  it('--force-with-lease no se confunde con el remoto', () => {
+    expect(bash('git push --force-with-lease origin cli-v0.2.0').decision).toBe('needs_release');
+  });
+
+  it('un release.blocked sale como event del outcome (un solo camino con deny.event)', async () => {
+    const { server, events } = fakeServer({
+      release: async () => ({ valid: false, reason: 'release_not_approved', next_step: 'pedí' }),
+    });
+    const out = await resolveRelease(needsRelease(), deps(server));
+    expect(out).toMatchObject({
+      allow: false,
+      event: { kind: 'release.blocked', branch: 'feat/a', detail: { tag: 'cli-v0.2.0', via: 'push' } },
+    });
+    expect(events).toEqual([]);
   });
 });

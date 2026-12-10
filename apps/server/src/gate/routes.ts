@@ -10,7 +10,12 @@ import {
 } from './check.js';
 import { RepoConfigQuery, repoConfig, type RepoConfigDeps } from './repo-config.js';
 import { ReleaseCheckRequest, releaseCheck } from './release-check.js';
+import { lazyCounter } from '../telemetry/meter.js';
 import { BypassRequest, SummaryQuery, createBypass, workspaceSummary } from './bypass.js';
+
+const releaseChecks = lazyCounter('sdlc.release.checks_total', {
+  description: 'Chequeos de la puerta de release (release-check), por workspace y resultado (valid, invalid o gate_off)',
+});
 
 export interface GateRoutesDeps extends GateCheckDeps, RepoConfigDeps {
   authenticate: (req: AuthRequestLike) => Promise<TenantCtx>;
@@ -78,6 +83,10 @@ export function registerGateRoutes(app: FastifyInstance, deps: GateRoutesDeps): 
         .send({ ok: false, error: 'Invalid input', issues: parsed.error.issues });
     const out = await releaseCheck(deps, ctx, parsed.data);
     if ('error' in out) return reply.code(403).send({ ok: false, error: out.error });
+    releaseChecks.add(1, {
+      workspace: parsed.data.workspace,
+      result: !out.result.valid ? 'invalid' : 'reason' in out.result ? 'gate_off' : 'valid',
+    });
     log.info(
       {
         evt: 'gate.release_check',

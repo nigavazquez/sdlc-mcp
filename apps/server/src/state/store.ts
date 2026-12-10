@@ -244,7 +244,12 @@ export interface FlowStore {
   /** Pedidos y aprobaciones de release (#430): atados a workspace + repo + tag, sin flow. */
   createReleaseApprovalRequest(input: ReleaseApprovalRequest): Promise<ReleaseApprovalRequest>;
   getReleaseApprovalRequest(tokenHash: string): Promise<ReleaseApprovalRequest | undefined>;
-  /** Igual que `consumeApprovalRequest`: una sola escritura condicional. */
+  /**
+   * Igual que `consumeApprovalRequest`: una sola escritura condicional. Además exige que no haya una
+   * aprobación del mismo tag, para otro commit, posterior al pedido (la aprobación es una por tag):
+   * el chequeo y el consumo son un solo UPDATE. `false` = no consumió (usado, vencido o pisaría una
+   * aprobación más nueva).
+   */
   consumeReleaseApprovalRequest(tokenHash: string, now: Date): Promise<boolean>;
   /** Guarda la aprobación; aprobar de nuevo el mismo tag (movido de commit) reemplaza la anterior. */
   recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval>;

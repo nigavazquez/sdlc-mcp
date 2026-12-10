@@ -15,7 +15,7 @@ import { readLease } from './session-files.js';
  */
 export type PreDecision =
   | { decision: 'allow' }
-  | { decision: 'deny'; reason: string; next: string; event?: ProtectedEvent }
+  | { decision: 'deny'; reason: string; next: string; event?: DenyEvent }
   | {
       decision: 'needs_lease';
       action: 'edit' | 'commit';
@@ -62,6 +62,17 @@ export interface ProtectedEvent {
     | { rule: 'path'; path: string; glob: string }
     | { rule: 'repro_test'; path: string; action: 'edit' | 'commit' };
 }
+
+/** Lo que el gate de release registra cuando bloquea un tag (`release.blocked`). */
+export interface ReleaseBlockedEvent {
+  kind: 'release.blocked';
+  branch: string;
+  reason: string;
+  detail: { tag: string; commit_sha: string; via: string };
+}
+
+/** Evento que acompaña a un deny y que `run.ts` registra en el server (un solo camino). */
+export type DenyEvent = ProtectedEvent | ReleaseBlockedEvent;
 
 export interface PreToolUseEvent {
   tool_name?: unknown;
@@ -139,12 +150,20 @@ function decideBash(
     const same = t && (dashC ? sameRepo(t.commonDir, project.commonDir) : t.commonDir === project.commonDir);
     if (t && same) {
       const scan = scanRelease(command, dir, config.release.tag_patterns);
+      if (scan.unresolved) {
+        return deny(
+          `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${scan.unresolved}`,
+          'corré el comando de git directamente (sin `sh -c`/`eval`/variables) para que el gate verifique la aprobación del release',
+        );
+      }
       if (scan.ops.length > 0) {
         let lease: Extract<PreDecision, { decision: 'needs_lease' }> | undefined;
         if (scan.needsLease) {
-          const loc = location(t, config, { action: 'commit' });
-          if (loc.decision === 'deny') return loc;
-          if (loc.decision === 'needs_lease') lease = loc;
+          // Un comando mixto (`git commit -am x && git push origin <tag>`) pasa también por la rama
+          // de commit/push completa: rutas protegidas, lock del repro, bypass y lease.
+          const full = commitDecision(command, cwd, project, config);
+          if (full.decision === 'deny') return full;
+          if (full.decision === 'needs_lease') lease = full;
         }
         return {
           decision: 'needs_release',
@@ -158,7 +177,16 @@ function decideBash(
   }
   // 3. Bash que no es commit ni push.
   if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
+  return commitDecision(command, cwd, project, config);
+}
 
+/** Rama de commit/push: repo del comando, ubicación, lock del repro y rutas protegidas. */
+function commitDecision(
+  command: string,
+  cwd: string,
+  project: GitTree,
+  config: GateConfig,
+): PreDecision {
   // Única excepción al cwd de la sesión: `git -C <ruta absoluta> commit|push` en su forma exacta.
   const dashC = gitDashCDir(command);
   const tree = gitTree(nearestExistingDir(dashC ?? cwd));

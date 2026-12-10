@@ -90,6 +90,23 @@ dentro del mismo comando antes del commit o fuera de él:
   `git apply --cached`.
 - Alias de git (`git ci`) y scripts que llaman a git por dentro.
 
+**Puerta de release** (`process.gate.by_repo.<repo>.release`, opcional). El gate lee `git tag`,
+`git push` y `gh release create` y pide `POST /gate/v1/release-check` con el commit que se publica:
+el de `<src>` en un refspec (`HEAD:refs/tags/x`), el del tag remoto o, si `gh` va a crear el tag,
+`--target` o la punta de `origin/<default>`; si no se puede determinar, deniega. Lee las formas
+anidadas (`sh -c`, `bash -c`, `eval`, `xargs`, subshells, `command git`, rutas absolutas a git),
+`--mirror`, `--tags`, `--follow-tags` (con o sin upstream), refspecs con glob, `push.followTags` y
+`remote.*.push` (config o `git -c`). Un comando que además commitea o pushea una branch pasa
+también por rutas protegidas, lock del repro y lease. Un intérprete anidado que nombra git y no se
+puede leer se deniega. Huecos conocidos, que el gate no ve:
+
+- Alias de git (`git rel`) y scripts o variables que arman el comando (`sh -c "$CMD"`, `source x.sh`).
+- `gh api` (crear releases o refs por la API) y `gh release edit --tag`.
+- Borrar tags (`git tag -d`, `git push --delete`) y mover un tag ya aprobado sin pushearlo.
+- `cd` o `--git-dir` hacia otro árbol del mismo repo, y un `origin/<default>` desactualizado.
+
+Para cerrarlos, usá además la protección de tags del proveedor (ver INSTALL.md).
+
 Cuando `claim_story` responde `ok` (`PostToolUse`), el gate guarda el lease de esa sesión.
 Cada worktree tiene el suyo, así que se puede trabajar en varias historias a la vez.
 

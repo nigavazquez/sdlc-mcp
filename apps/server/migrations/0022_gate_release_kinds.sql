@@ -5,3 +5,7 @@ ALTER TABLE "gate_events" DROP CONSTRAINT IF EXISTS "gate_events_kind_check";
 ALTER TABLE "gate_events" ADD CONSTRAINT "gate_events_kind_check" CHECK ("kind" IN
   ('commit.allowed', 'commit.blocked', 'edit.blocked', 'bypass.created', 'protected.blocked',
    'release.allowed', 'release.blocked'));
+
+-- Fecha real del pedido de aprobación de un release (antes se deducía de expires_at). Nullable: los
+-- pedidos viejos no la tienen y el código cae a expires_at - TTL.
+ALTER TABLE "release_approval_requests" ADD COLUMN IF NOT EXISTS "requested_at" timestamptz;

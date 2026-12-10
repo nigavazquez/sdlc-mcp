@@ -24,6 +24,7 @@ import type {
   UpdateStoryInput,
 } from './store.js';
 import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
+import { APPROVAL_LINK_TTL_MS } from '../approvals/links.js';
 
 export class InMemoryFlowStore implements FlowStore {
   private readonly flows = new Map<string, Flow>();
@@ -336,6 +337,9 @@ export class InMemoryFlowStore implements FlowStore {
   async consumeReleaseApprovalRequest(tokenHash: string, now: Date): Promise<boolean> {
     const found = this.releaseRequests.get(tokenHash);
     if (!found || found.used_at !== undefined || Date.parse(found.expires_at) <= now.getTime()) return false;
+    const vigente = this.releaseApprovals.get(releaseKey(found.tenant_id, found.workspace_id, found.repo, found.tag));
+    const pedidoEn = Date.parse(found.requested_at ?? found.expires_at) - (found.requested_at ? 0 : APPROVAL_LINK_TTL_MS);
+    if (vigente && vigente.commit_sha !== found.commit_sha && Date.parse(vigente.approved_at) >= pedidoEn) return false;
     this.releaseRequests.set(tokenHash, { ...found, used_at: now.toISOString() });
     return true;
   }
