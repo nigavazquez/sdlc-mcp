@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { metrics } from '@opentelemetry/api';
+import { lazyCounter } from '../../telemetry/meter.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow, RoleId, Story } from '@sdlc/core';
 import { QA_ENVELOPE_SCHEMA, QaRunEnvelopeInput, StoryQaResult } from '@sdlc/core';
@@ -34,8 +34,7 @@ export const SubmitFlowQaResultsInput = z.object({
 });
 export type SubmitFlowQaResultsInput = z.infer<typeof SubmitFlowQaResultsInput>;
 
-const meter = metrics.getMeter('sdlc-mcp');
-const functionalQaCounter = meter.createCounter('flow_functional_qa_total', {
+const functionalQaCounter = lazyCounter('flow_functional_qa_total', {
   description: 'QA funcionales registrados, por veredicto',
 });
 

@@ -1,4 +1,4 @@
-import { metrics } from '@opentelemetry/api';
+import { lazyCounter } from '../telemetry/meter.js';
 import type { DocPublishInput, DocRef, DocStoreAdapter, TenantCtx } from '@sdlc/adapters-contracts';
 import type { ArtifactMirror, Flow } from '@sdlc/core';
 import { DOC_STATUS_ATTEMPTS, DOC_STATUS_BACKOFF_MS } from '../approvals/doc-status.js';
@@ -23,7 +23,7 @@ export interface DocMirrorMetrics {
   record(attrs: { store_kind: string; result: 'published' | 'failed' }): void;
 }
 
-const counter = metrics.getMeter('sdlc-mcp').createCounter('doc_mirror_total', {
+const counter = lazyCounter('doc_mirror_total', {
   description: 'Publicaciones de documentos por destino y resultado',
 });
 const otelMetrics: DocMirrorMetrics = { record: (a) => counter.add(1, a) };
