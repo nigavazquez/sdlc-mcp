@@ -59,6 +59,13 @@ export function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLa
   useEffect(() => {
     let live = true;
     setLoading(true);
+    // Si se entra con ?initiative=, las opciones salen de una consulta aparte sin ese filtro.
+    if (filters.initiative && options.length === 0) {
+      api
+        .metrics(metricsPath(workspaceId, { ...filters, initiative: '' }))
+        .then((m) => live && setOptions(initiativeOptions(m, '')))
+        .catch(() => undefined);
+    }
     api
       .metrics(metricsPath(workspaceId, filters))
       .then((m) => {
@@ -66,7 +73,7 @@ export function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLa
         setData(m);
         setError(null);
         // Las opciones salen de la respuesta sin filtrar, así no se pierden al elegir una.
-        setOptions((prev) => (filters.initiative ? prev : initiativeOptions(m, '')));
+        if (!filters.initiative) setOptions(initiativeOptions(m, ''));
       })
       .catch((err) => {
         if (!live) return;
@@ -113,30 +120,29 @@ export function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLa
           </span>
         )}
       </div>
-      {loading && !data && <p className="muted">Cargando…</p>}
-      {error && (
+      {loading && <p className="muted">Cargando…</p>}
+      {error && !loading && (
         <div className="card">
           <p className={error.disabled ? 'muted' : 'error'}>{error.text}</p>
         </div>
       )}
-      {data && isEmptyMetrics(data) && (
-        <div className="card">
-          <p className="muted">Sin flows en el período para este {wsLabel}.</p>
-        </div>
-      )}
-      {data && !isEmptyMetrics(data) && <MetricsTables m={data} />}
+      {data && <MetricsTables m={data} empty={isEmptyMetrics(data)} wsLabel={wsLabel} />}
     </>
   );
 }
 
-function MetricsTables({ m }: { m: WorkspaceMetrics }) {
-  const phaseMax = Math.max(0, ...m.phases.map((p) => p.p90_s));
+export function MetricsTables({ m, empty, wsLabel }: { m: WorkspaceMetrics; empty: boolean; wsLabel: string }) {
+  const noFlows = `Sin flows en el período para este ${wsLabel}.`;
+  // La fila "total" dura mucho más que cada fase: se escala aparte para no aplastar las demás.
+  const phaseMax = Math.max(0, ...m.phases.filter((p) => p.phase !== 'total').map((p) => p.p90_s));
+  const totalMax = Math.max(0, ...m.phases.filter((p) => p.phase === 'total').map((p) => p.p90_s));
   const apprMax = Math.max(0, ...m.approvals.map((a) => a.p90_s));
   const gateMax = Math.max(0, ...m.gate.by_repo.map((r) => r.commit_allowed + r.commit_blocked + r.edit_blocked + r.protected_blocked));
   return (
     <>
       <div className="card">
         <h2>Flows</h2>
+        {empty && <p className="muted">{noFlows}</p>}
         <p>
           <span className="badge">iniciados {m.flows.started}</span> <span className="badge">mergeados {m.flows.merged}</span>{' '}
           <span className="badge">abiertos {m.flows.open}</span> <span className="badge">abortados {m.flows.aborted}</span>
@@ -147,7 +153,7 @@ function MetricsTables({ m }: { m: WorkspaceMetrics }) {
         title="Tiempo por fase"
         head={['Fase', 'Iniciativa', 'n', 'Mediana', 'p90', '']}
         cols={6}
-        empty="Sin fases cerradas en el período."
+        empty={empty ? noFlows : "Sin fases cerradas en el período."}
       >
         {m.phases.map((p) => (
           <tr key={`${p.phase}-${p.initiative_type}`}>
@@ -159,8 +165,8 @@ function MetricsTables({ m }: { m: WorkspaceMetrics }) {
             <td>{formatDuration(p.p50_s)}</td>
             <td>{formatDuration(p.p90_s)}</td>
             <td className="bar-cell">
-              <Bar value={p.p90_s} max={phaseMax} alt />
-              <Bar value={p.p50_s} max={phaseMax} />
+              <Bar value={p.p90_s} max={p.phase === 'total' ? totalMax : phaseMax} alt />
+              <Bar value={p.p50_s} max={p.phase === 'total' ? totalMax : phaseMax} />
             </td>
           </tr>
         ))}
@@ -170,7 +176,7 @@ function MetricsTables({ m }: { m: WorkspaceMetrics }) {
         title="Esperas de aprobación"
         head={['Artefacto', 'Pedidas', 'Otorgadas', 'Invalidadas', 'Mediana', 'p90', '']}
         cols={7}
-        empty="Sin aprobaciones en el período."
+        empty={empty ? noFlows : "Sin aprobaciones en el período."}
       >
         {m.approvals.map((a) => (
           <tr key={a.artifact}>
@@ -190,6 +196,7 @@ function MetricsTables({ m }: { m: WorkspaceMetrics }) {
 
       <div className="card">
         <h2>Primera pasada y retrabajo</h2>
+        {empty && <p className="muted">{noFlows}</p>}
         <table className="table">
           <tbody>
             <tr>
@@ -221,6 +228,8 @@ function MetricsTables({ m }: { m: WorkspaceMetrics }) {
           </tbody>
         </table>
       </div>
+
+      <p className="muted">El gate, los bypass y los evals son de todo el workspace: no se filtran por tipo de iniciativa.</p>
 
       <Section
         title="Gate por repo"
