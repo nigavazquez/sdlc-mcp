@@ -93,19 +93,25 @@ dentro del mismo comando antes del commit o fuera de él:
 **Puerta de release** (`process.gate.by_repo.<repo>.release`, opcional). El gate lee `git tag`,
 `git push` y `gh release create` y pide `POST /gate/v1/release-check` con el commit que se publica:
 el de `<src>` en un refspec (`HEAD:refs/tags/x`), el del tag remoto o, si `gh` va a crear el tag,
-`--target` o la punta de `origin/<default>`; si no se puede determinar, deniega. Lee las formas
+`--target` o la punta real de la branch default en el remoto (`git ls-remote origin refs/heads/<default>`,
+no el `origin/<default>` local); si no se puede determinar, deniega. Lee las formas
 anidadas (`sh -c`, `bash -c`, `eval`, `xargs`, subshells, `command git`, rutas absolutas a git),
-`--mirror`, `--tags`, `--follow-tags` (con o sin upstream), refspecs con glob, `push.followTags` y
+`--mirror`, `--tags`, `--follow-tags` (con upstream mira los tags de `@{u}..HEAD` y los anotados que el upstream no tiene; sin upstream, todos los anotados alcanzables desde `HEAD`), refspecs con glob, `push.followTags` y
 `remote.*.push` (config o `git -c`). Un comando que además commitea o pushea una branch pasa
 también por rutas protegidas, lock del repro y lease. Un intérprete anidado que nombra git y no se
 puede leer se deniega. Huecos conocidos, que el gate no ve:
 
 - Alias de git (`git rel`) y scripts o variables que arman el comando (`sh -c "$CMD"`, `source x.sh`).
 - `gh api` (crear releases o refs por la API) y `gh release edit --tag`.
-- Borrar tags (`git tag -d`, `git push --delete`) y mover un tag ya aprobado sin pushearlo.
-- `cd` o `--git-dir` hacia otro árbol del mismo repo, y un `origin/<default>` desactualizado.
+- Borrar tags (`git tag -d`, `git push --delete <tag>`, `git push origin :refs/tags/<tag>`) y mover un tag ya aprobado sin pushearlo.
+- `cd` o `--git-dir` hacia otro árbol del mismo repo.
 
-Para cerrarlos, usá además la protección de tags del proveedor (ver INSTALL.md).
+Falso positivo aceptado: un comando que nombra `git … push` o `gh … release` y no se puede leer
+(`echo "git push"`, `grep`/`rg` con esas palabras, `vitest -t "git push"`, un heredoc de commit que las
+menciona) se deniega, porque falla cerrado. Sacá esas palabras del comando.
+
+Para cerrar los huecos, usá además la protección de tags del proveedor (ver
+[INSTALL.md](../../INSTALL.md#proceso-del-workspace-origen-documentos-y-tareas)).
 
 Cuando `claim_story` responde `ok` (`PostToolUse`), el gate guarda el lease de esa sesión.
 Cada worktree tiene el suyo, así que se puede trabajar en varias historias a la vez.

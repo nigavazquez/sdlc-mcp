@@ -97,6 +97,10 @@ Lo que el server hace cumplir en cualquier track:
 - El PR tiene que ser del repo que la historia declaró.
 - Se sube de track, no se baja: un fix que creció puede pasar a PRD; una feature no se
   degrada a nota de cambio.
+- Opcional, por workspace: rutas protegidas, test del repro bloqueado y aprobación para publicar
+  tags (`process.gate`, ver [INSTALL.md](INSTALL.md#proceso-del-workspace-origen-documentos-y-tareas)).
+- Opcional, en tu repo: evals que corren las instrucciones del catálogo con el agente y el modelo
+  que elijas ([docs/runbook-evals.md](docs/runbook-evals.md)).
 - Todo queda en el historial del flow, visible en el panel. `verify_artifact` comprueba que
   un documento publicado no se editó después del submit.
 
