@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { GateProtectedPath } from './repo-config-client.js';
 
 /** `.claude/sdlc/config.json`: lo escribe `sdlc init`, versionado y protegido. */
 export interface GateConfig {
@@ -22,6 +23,14 @@ export interface GateConfig {
    * el nombre de siempre. Lo conserva un `init` posterior sin la flag.
    */
   mcp_name?: string;
+  /**
+   * Puertas opcionales que escribe `sdlc init` desde `process.gate` (RFC
+   * playbook-metricas-evals-puertas). Sin las claves, todo apagado. Un CLI anterior ignora las
+   * claves que no conoce: no hay deny por campos nuevos.
+   */
+  protected_paths?: GateProtectedPath[];
+  lock_repro_tests?: boolean;
+  release?: { tag_patterns: string[] };
 }
 
 /** El nombre por defecto del server MCP en `.mcp.json`. */
@@ -76,6 +85,36 @@ export function readConfig(projectDir: string): GateConfig {
     (typeof raw.mcp_name !== 'string' || !MCP_NAME_PATTERN.test(raw.mcp_name))
   ) {
     throw new Error(`${CONFIG_PATH}: mcp_name tiene que ser un nombre de server MCP (letras, números, - o _)`);
+  }
+  const paths = raw.protected_paths;
+  if (
+    paths !== undefined &&
+    (!Array.isArray(paths) ||
+      paths.some(
+        (p) =>
+          typeof p !== 'object' ||
+          p === null ||
+          typeof p.path !== 'string' ||
+          !p.path ||
+          typeof p.reason !== 'string' ||
+          (p.exception !== undefined && typeof p.exception !== 'string'),
+      ))
+  ) {
+    throw new Error(`${CONFIG_PATH}: protected_paths tiene que ser una lista de { path, reason, exception? }`);
+  }
+  if (raw.lock_repro_tests !== undefined && typeof raw.lock_repro_tests !== 'boolean') {
+    throw new Error(`${CONFIG_PATH}: lock_repro_tests tiene que ser true o false`);
+  }
+  const tags = raw.release?.tag_patterns;
+  if (
+    raw.release !== undefined &&
+    (typeof raw.release !== 'object' ||
+      raw.release === null ||
+      !Array.isArray(tags) ||
+      tags.length === 0 ||
+      tags.some((t) => typeof t !== 'string' || !t))
+  ) {
+    throw new Error(`${CONFIG_PATH}: release.tag_patterns tiene que ser una lista de globs`);
   }
   return { ...(raw as GateConfig), exclude };
 }

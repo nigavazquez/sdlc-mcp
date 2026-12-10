@@ -387,3 +387,62 @@ describe('sdlc doctor: ramas protegidas (RFC jira-y-flujo-configurable)', () => 
     expect(out.exitCode).toBe(0);
   });
 });
+
+describe('sdlc doctor: puertas del gate (#427)', () => {
+  const NAME = 'puertas del gate';
+  const CFG = join('.claude', 'sdlc', 'config.json');
+  const base = { protected_branches: ['main'], in_component_map: true, origin: 'standard', creation: 'managed' };
+  const gate = {
+    protected_paths: [{ path: 'migrations/**', reason: 'No se editan' }],
+    lock_repro_tests: true,
+    release: { tag_patterns: ['cli-v*'] },
+  };
+  const answer =
+    (data: Record<string, unknown>): typeof fetch =>
+    async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname === '/catalog/current') return catalogCurrent();
+      return Response.json({ ok: true, data });
+    };
+  const setLocal = (extra: Record<string, unknown>) => {
+    const p = join(repo, CFG);
+    writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, 'utf8')), ...extra }));
+  };
+  const line = async (f: typeof fetch) => {
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/backoffice.git'], { cwd: repo });
+    const out = await runDoctor(deps({ fetch: f }));
+    return { out, check: out.checks.find((c) => c.name === NAME) };
+  };
+
+  it('sin puertas en el server ni en el config no agrega ninguna línea', async () => {
+    const { check } = await line(answer({ ...base, protected_paths: [], lock_repro_tests: false }));
+    expect(check).toBeUndefined();
+  });
+
+  it('un server viejo (sin campos de puertas) se toma como apagado', async () => {
+    const { check } = await line(answer(base));
+    expect(check).toBeUndefined();
+  });
+
+  it('muestra las puertas activas cuando el config local coincide con el server', async () => {
+    setLocal(gate);
+    const { out, check } = await line(answer({ ...base, ...gate }));
+    expect(check).toMatchObject({ ok: true, advisory: true });
+    expect(check?.detail).toBe('rutas protegidas (1); tests del repro bloqueados; release cli-v*');
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('si el server tiene puertas que el config no, avisa que corra sdlc init y no falla', async () => {
+    const { out, check } = await line(answer({ ...base, ...gate }));
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/el server tiene rutas protegidas \(1\).*config local tiene las puertas apagadas.*sdlc init/);
+    expect(out.exitCode).toBe(0);
+  });
+
+  it('si el server apagó una puerta que el config todavía tiene, también avisa', async () => {
+    setLocal(gate);
+    const { check } = await line(answer({ ...base, protected_paths: [], lock_repro_tests: false }));
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/el server tiene las puertas apagadas.*config local tiene rutas protegidas/);
+  });
+});

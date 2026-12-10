@@ -5,8 +5,9 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { InMemoryFlowStore } from '../src/state/index.js';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
 import { ProcessConfig, type IntegrationConfig, type IntegrationRef } from '../src/integrations/types.js';
-import { validateIntegrationConfig } from '../src/integrations/validate.js';
+import { integrationConfigWarnings, validateIntegrationConfig } from '../src/integrations/validate.js';
 import { parseIntegrationsConfig } from '../src/integrations/seed.js';
+import { configInputWarnings } from '../src/integrations/config-io.js';
 import { makeStartFlowTool } from '../src/mcp/tools/start-flow.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -37,6 +38,7 @@ describe('ProcessConfig', () => {
       docs: { allow_override: false },
       functional_qa: 'off',
       review: { enabled: false, inline: true, level: 'standard', by_repo: {} },
+      gate: { lock_repro_tests: false, by_repo: {} },
     });
   });
 
@@ -329,5 +331,104 @@ describe('process guardado inválido (#387)', () => {
     expect(p?.review).toEqual({ enabled: false, inline: true, level: 'standard', by_repo: {} });
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+});
+
+describe('process.gate (#427)', () => {
+  const full = {
+    lock_repro_tests: true,
+    by_repo: {
+      'GitHub.com/Acme/App': {
+        protected_paths: [{ path: 'apps/server/migrations/**', reason: 'No se editan', exception: 'Nueva migración' }],
+        release: { tag_patterns: ['cli-v*'], approver_roles: ['tech-lead', 'pmo'], self_signoff: true },
+      },
+    },
+  };
+
+  it('criterio 1: acepta el ejemplo del RFC y guarda las claves en minúsculas', () => {
+    const g = proc({ gate: full }).gate;
+    expect(g.lock_repro_tests).toBe(true);
+    expect(Object.keys(g.by_repo)).toEqual(['github.com/acme/app']);
+    expect(g.by_repo['github.com/acme/app']!.release).toEqual({
+      tag_patterns: ['cli-v*'],
+      approver_roles: ['tech-lead', 'pmo'],
+      self_signoff: true,
+    });
+  });
+
+  it('criterio 1: sin gate todo queda apagado y approver_roles default es tech-lead', () => {
+    expect(proc().gate).toEqual({ lock_repro_tests: false, by_repo: {} });
+    const g = proc({ gate: { by_repo: { 'o/r': { release: { tag_patterns: ['v*'] } } } } }).gate;
+    expect(g.by_repo['o/r']).toEqual({ protected_paths: [], release: { tag_patterns: ['v*'], approver_roles: ['tech-lead'] } });
+  });
+
+  it('rechaza roles inexistentes, reason vacío, tag_patterns vacío y más de 100 rutas', () => {
+    const bad = (gate: unknown) => paths({ process: { gate } as never });
+    expect(bad({ by_repo: { 'o/r': { release: { tag_patterns: ['v*'], approver_roles: ['release-manager'] } } } })).toEqual([
+      'process.gate.by_repo.o/r.release.approver_roles.0',
+    ]);
+    expect(bad({ by_repo: { 'o/r': { protected_paths: [{ path: 'a', reason: '' }] } } })).toEqual([
+      'process.gate.by_repo.o/r.protected_paths.0.reason',
+    ]);
+    expect(bad({ by_repo: { 'o/r': { release: { tag_patterns: [] } } } })).toEqual(['process.gate.by_repo.o/r.release.tag_patterns']);
+    const many = Array.from({ length: 101 }, (_, i) => ({ path: `p${i}`, reason: 'x' }));
+    expect(bad({ by_repo: { 'o/r': { protected_paths: many } } })).toEqual(['process.gate.by_repo.o/r.protected_paths']);
+  });
+
+  it('rechaza claves de by_repo que difieren sólo en mayúsculas', () => {
+    const errs = validateIntegrationConfig({ process: { gate: { by_repo: { 'O/R': {}, 'o/r': {} } } } as never });
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.path).toContain('process.gate.by_repo');
+    expect(errs[0]!.allowed).toBe('una sola clave por repo, sin distinguir mayúsculas');
+  });
+
+  it('rechaza `acme/app` y `github.com/acme/app` como la misma clave de repo', () => {
+    const errs = validateIntegrationConfig({
+      process: { gate: { by_repo: { 'acme/app': {}, 'https://github.com/Acme/App.git': {} } } } as never,
+    });
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.path).toContain('process.gate.by_repo');
+  });
+
+  it('el store lee un gate guardado', async () => {
+    const store = new InMemoryIntegrationConfigStore();
+    await store.upsertIntegration({ tenant_id: 't', project: 'w', config: { process: proc({ gate: full }) } });
+    expect((await store.getProcessConfig('t', 'w'))?.gate.lock_repro_tests).toBe(true);
+  });
+
+  it('criterio 6: avisa una clave de by_repo que no coincide con ningún repo del workspace, y no frena', () => {
+    const config: IntegrationConfig = {
+      task_system: jira(),
+      process: proc({ creation: { default: 'external' }, gate: { by_repo: { 'github.com/org/backoffice': {}, 'github.com/org/typo': {} } } }),
+    };
+    expect(validateIntegrationConfig(config)).toEqual([]);
+    const w = integrationConfigWarnings(config);
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatch(/process\.gate\.by_repo\.github\.com\/org\/typo.*ningún repo del workspace/);
+  });
+
+  it('criterio 6: sin repos declarados o sin gate no avisa', () => {
+    expect(integrationConfigWarnings({ process: proc({ gate: { by_repo: { 'o/r': {} } } }) })).toEqual([]);
+    expect(integrationConfigWarnings({ task_system: jira(), process: proc() })).toEqual([]);
+  });
+
+  it('criterio 6: el archivo de integraciones acepta process.gate y avisa con tenant/workspace', () => {
+    const cfg = parseIntegrationsConfig({
+      tenants: [
+        {
+          tenant_id: 't',
+          projects: [
+            {
+              project: 'w',
+              task_system: jira(),
+              process: { creation: { default: 'external' }, gate: { by_repo: { 'github.com/org/typo': { protected_paths: [{ path: 'a', reason: 'x' }] } } } },
+            },
+          ],
+        },
+      ],
+    });
+    expect(configInputWarnings(cfg)).toEqual([
+      expect.stringMatching(/^t\/w: process\.gate\.by_repo\.github\.com\/org\/typo: no coincide/),
+    ]);
   });
 });

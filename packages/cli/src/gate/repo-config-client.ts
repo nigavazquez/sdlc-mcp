@@ -4,6 +4,34 @@ export interface RepoConfigData {
   in_component_map: boolean;
   origin: string;
   creation: string;
+  /** Puertas opcionales del workspace (`process.gate`); un server viejo no las manda = apagadas. */
+  protected_paths?: GateProtectedPath[];
+  lock_repro_tests?: boolean;
+  release?: { tag_patterns: string[] };
+}
+
+export interface GateProtectedPath {
+  path: string;
+  reason: string;
+  exception?: string;
+}
+
+const isStr = (v: unknown): v is string => typeof v === 'string' && v !== '';
+
+/** Normaliza las puertas de la respuesta; lo que no tiene la forma esperada se ignora (= apagada). */
+function parseGate(d: Partial<RepoConfigData>): Pick<RepoConfigData, 'protected_paths' | 'lock_repro_tests' | 'release'> {
+  const paths: GateProtectedPath[] = [];
+  if (Array.isArray(d.protected_paths)) {
+    for (const p of d.protected_paths as unknown[]) {
+      const o = p as { path?: unknown; reason?: unknown; exception?: unknown } | null;
+      if (o && isStr(o.path) && isStr(o.reason)) {
+        paths.push({ path: o.path, reason: o.reason, ...(isStr(o.exception) ? { exception: o.exception } : {}) });
+      }
+    }
+  }
+  const tags = (d.release as { tag_patterns?: unknown } | undefined)?.tag_patterns;
+  const release = Array.isArray(tags) && tags.length > 0 && tags.every(isStr) ? { tag_patterns: tags as string[] } : undefined;
+  return { protected_paths: paths, lock_repro_tests: d.lock_repro_tests === true, ...(release ? { release } : {}) };
 }
 
 export type RepoConfigResult =
@@ -48,6 +76,7 @@ export async function fetchRepoConfig(
         in_component_map: d.in_component_map === true,
         origin: typeof d.origin === 'string' ? d.origin : 'standard',
         creation: typeof d.creation === 'string' ? d.creation : 'managed',
+        ...parseGate(d),
       },
     };
   } catch (err) {
