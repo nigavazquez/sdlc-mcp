@@ -1,0 +1,121 @@
+import type { FlowEvent } from '@sdlc/core';
+import type { AppendEventInput, FlowStore } from '../state/store.js';
+import { lazyCounter, lazyHistogram } from '../telemetry/meter.js';
+import { phasesClosedBy } from './cycle.js';
+
+/**
+ * Histogramas y contadores OTel del ciclo (RFC playbook-metricas-evals-puertas, Observability).
+ *
+ * Se enganchan envolviendo `FlowStore.appendEvent`: es el único punto por el que pasan
+ * todos los eventos, así que ninguna tool se olvida. El registro corre **después** de que
+ * el evento se guardó, fuera del camino de la respuesta (fire-and-forget): si falla,
+ * queda en el log y la tool responde igual. `listEvents` se lee sólo ante los eventos que
+ * cierran una fase, una firma de aprobación o un veredicto de QA/review.
+ *
+ * Atributos: sólo `workspace`, enums del ciclo y el tipo de artefacto. Nunca emails,
+ * títulos ni ids de historia.
+ */
+
+const phaseDuration = lazyHistogram('sdlc.phase.duration_seconds', {
+  description: 'Duración de cada fase del ciclo, en segundos',
+  unit: 's',
+});
+const approvalWait = lazyHistogram('sdlc.approval.wait_seconds', {
+  description: 'Espera entre el pedido de aprobación y la firma, en segundos',
+  unit: 's',
+});
+const firstPass = lazyCounter('sdlc.story.first_pass_total', {
+  description: 'Historias aprobadas en QA o review, a la primera o con reintento',
+});
+
+export type CycleOtelLog = (fields: Record<string, unknown>, msg: string) => void;
+
+const PHASE_CLOSERS = new Set([
+  'prd.submitted',
+  'rfc.submitted',
+  'stories.created',
+  'change_note.submitted',
+  'backlog.criteria.confirmed',
+  'progress.reported',
+  'qa.results.submitted',
+  'review.outcome.submitted',
+  'approval.granted',
+]);
+
+async function record(store: FlowStore, event: FlowEvent): Promise<void> {
+  const flow = await store.getFlow(event.flow_id);
+  if (!flow) return;
+  const workspace = flow.project;
+  const events = await store.listEvents(event.flow_id);
+
+  for (const p of phasesClosedBy(
+    {
+      flow_id: flow.flow_id,
+      initiative_type: flow.initiative_type,
+      origin: flow.origin,
+      status: flow.status,
+      events,
+    },
+    event,
+  )) {
+    phaseDuration.record(p.seconds, { workspace, phase: p.phase, initiative_type: p.initiative_type });
+  }
+
+  if (event.type === 'approval.granted') {
+    const artifact = event.payload.artifact;
+    if (typeof artifact !== 'string') return;
+    const same = (e: FlowEvent) =>
+      e.payload.artifact === artifact && e.payload.sha256 === event.payload.sha256;
+    // Sólo la primera firma de cada pedido cuenta (igual que computeCycleMetrics).
+    const firstGrant = events.find((e) => e.type === 'approval.granted' && same(e));
+    if (firstGrant?.ts !== event.ts) return;
+    const req = events.find((e) => e.type === 'approval.requested' && same(e));
+    const wait = req ? (Date.parse(event.ts) - Date.parse(req.ts)) / 1000 : Number.NaN;
+    if (Number.isNaN(wait) || wait < 0) return;
+    approvalWait.record(wait, { workspace, artifact });
+    return;
+  }
+
+  const stage =
+    event.type === 'qa.results.submitted' && event.payload.verdict === 'passed'
+      ? 'qa'
+      : event.type === 'review.outcome.submitted' && event.payload.outcome === 'approved'
+        ? 'review'
+        : undefined;
+  if (stage) {
+    const verdicts = events.filter(
+      (e) => e.type === event.type && e.payload.story_id === event.payload.story_id,
+    );
+    // `first`: aprobada en el primer veredicto de la historia; `retry`: tras una ronda fallida.
+    firstPass.add(1, { workspace, stage, result: verdicts.length <= 1 ? 'first' : 'retry' });
+  }
+}
+
+/**
+ * Devuelve un store que registra las métricas del ciclo tras cada `appendEvent`. El resto
+ * de los métodos van directo al store original.
+ */
+export function instrumentCycleMetrics(store: FlowStore, log: CycleOtelLog): FlowStore {
+  return new Proxy(store, {
+    get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (prop !== 'appendEvent') return typeof value === 'function' ? value.bind(target) : value;
+      return async (input: AppendEventInput): Promise<FlowEvent> => {
+        const event = await target.appendEvent(input);
+        if (PHASE_CLOSERS.has(event.type)) {
+          void record(target, event).catch((err: unknown) =>
+            log(
+              {
+                event: 'otel.cycle_metrics.failed',
+                type: event.type,
+                error: err instanceof Error ? err.message : String(err),
+              },
+              'no se pudo registrar la métrica del ciclo',
+            ),
+          );
+        }
+        return event;
+      };
+    },
+  });
+}
