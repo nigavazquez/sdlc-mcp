@@ -4,6 +4,7 @@ import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, sameRepo } from './command-dir.js';
 import { matchesAny } from './glob.js';
+import { scanRelease, type ReleaseOp } from './release-cmd.js';
 
 /**
  * Decisiones locales del gate en PreToolUse (historia #10): pasos 1-6 del orden de
@@ -21,6 +22,18 @@ export type PreDecision =
       branch: string;
       /** Ruta relativa a `root` (sólo en edits). */
       path?: string;
+    }
+  | {
+      /**
+       * Tag de release (`release.tag_patterns`): se valida con `/gate/v1/release-check` antes de
+       * permitir. Un push que además lleva branch o un commit exige también el lease.
+       */
+      decision: 'needs_release';
+      ops: ReleaseOp[];
+      /** Directorio del repo donde corre el comando (para resolver el sha de cada tag). */
+      dir: string;
+      branch: string;
+      lease?: Extract<PreDecision, { decision: 'needs_lease' }>;
     };
 
 export interface PreToolUseEvent {
@@ -90,6 +103,31 @@ function decideBash(
       '`sdlc bypass` no se puede correr desde el agente',
       'si hace falta un bypass, pedile a la persona que lo corra en su terminal',
     );
+  }
+  // 2b. Releases: sólo con `release` en la config; sin él, el comportamiento es el de siempre.
+  if (config.release) {
+    const dashC = gitDashCDir(command);
+    const dir = nearestExistingDir(dashC ?? cwd);
+    const t = gitTree(dir);
+    const same = t && (dashC ? sameRepo(t.commonDir, project.commonDir) : t.commonDir === project.commonDir);
+    if (t && same) {
+      const scan = scanRelease(command, dir, config.release.tag_patterns);
+      if (scan.ops.length > 0) {
+        let lease: Extract<PreDecision, { decision: 'needs_lease' }> | undefined;
+        if (scan.needsLease) {
+          const loc = location(t, config, { action: 'commit' });
+          if (loc.decision === 'deny') return loc;
+          if (loc.decision === 'needs_lease') lease = loc;
+        }
+        return {
+          decision: 'needs_release',
+          ops: scan.ops,
+          dir,
+          branch: t.branch,
+          ...(lease ? { lease } : {}),
+        };
+      }
+    }
   }
   // 3. Bash que no es commit ni push.
   if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };

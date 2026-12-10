@@ -10,7 +10,7 @@ import { realpathSync, statSync } from 'node:fs';
 
 const ABS = /^\/[A-Za-z0-9._/@+,=-]+$/;
 const WORD = /^[A-Za-z0-9._/@+,=:-]+$/;
-const HEAD = /^git -C (\S+) (commit|push)((?: [\s\S]*)?)$/;
+const HEAD = /^git -C (\S+) (commit|push|tag)((?: [\s\S]*)?)$/;
 const HEREDOC_OPEN = `-m "$(cat <<'EOF'\n`;
 
 /** El directorio (real, existente) de `git -C <ABS> commit|push …`, o `undefined` si la forma no es exacta. */

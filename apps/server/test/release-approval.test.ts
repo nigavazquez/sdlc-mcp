@@ -266,3 +266,20 @@ describe('tagMatches', () => {
     expect(tagMatches('v1.0', 'v1x0')).toBe(false);
   });
 });
+
+describe('link pendiente de un commit viejo (advisory historia 14)', () => {
+  it('GIVEN un link para el commit A y una aprobación más nueva para B WHEN se aprueba el link de A THEN se rechaza y la de B sigue', async () => {
+    const c = await setup({ tag_patterns: ['cli-v*'] });
+    const B = 'b'.repeat(40);
+    const linkA = tokenOf(await c.call(base));
+    const linkB = tokenOf(await c.call({ ...base, commit_sha: B }));
+    expect((await approve(c, linkB, TL)).statusCode).toBe(200);
+
+    const res = await approve(c, linkA, TL);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toContain('request_release_approval');
+    expect(await c.store.getReleaseApproval('t1', 'p1', REPO, 'cli-v1.2.0')).toMatchObject({ commit_sha: B });
+    // El link no se consumió.
+    expect((await c.store.getReleaseApprovalRequest(hashApprovalToken(linkA)))?.used_at).toBeUndefined();
+  });
+});

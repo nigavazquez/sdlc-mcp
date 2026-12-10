@@ -15,7 +15,7 @@ import type { AdminStore } from '../admin/store.js';
 import type { IntegrationConfigStore } from '../integrations/types.js';
 import { releaseConfigOf, releaseSelfSignoff } from './release.js';
 import { workspaceSelfSignoff } from '../admin/self-signoff.js';
-import { hashApprovalToken } from './links.js';
+import { APPROVAL_LINK_TTL_MS, hashApprovalToken } from './links.js';
 import { APPROVAL_TOKEN_RE, approverEmail, csrfOk, csrfToken } from './session.js';
 import { advanceFlowIfStatus } from '../mcp/tools/abort-flow.js';
 import type { RoleId } from '@sdlc/core';
@@ -301,6 +301,18 @@ ${notes}
     }
     if (typeof body.tag !== 'string' || body.tag.trim() !== rr.tag) {
       return send(reply, 400, 'El tag no coincide', `<p>Escribí exactamente <code>${esc(rr.tag)}</code> para confirmar.</p>`);
+    }
+    // Un link pendiente de un commit viejo no puede pisar una aprobación más nueva del mismo tag
+    // (la aprobación es una por tag): se rechaza antes de consumir el link.
+    const vigente = await deps.flowStore.getReleaseApproval(rr.tenant_id, rr.workspace_id, rr.repo, rr.tag);
+    const pedidoEn = Date.parse(rr.expires_at) - APPROVAL_LINK_TTL_MS;
+    if (vigente && vigente.commit_sha !== rr.commit_sha && Date.parse(vigente.approved_at) >= pedidoEn) {
+      return send(
+        reply,
+        409,
+        'Hay una aprobación más nueva',
+        `<p>El tag <code>${esc(rr.tag)}</code> ya se aprobó para el commit <code>${esc(vigente.commit_sha.slice(0, 12))}</code> después de que se pidió este link (commit <code>${esc(rr.commit_sha.slice(0, 12))}</code>). Aprobar este lo pisaría. Si el release es el commit de este link, pedí de nuevo con <code>request_release_approval</code>.</p>`,
+      );
     }
     if (!(await deps.flowStore.consumeReleaseApprovalRequest(c.tokenHash, now()))) {
       return send(reply, 410, 'Link vencido o ya usado', '<p>Este link ya se usó o venció.</p>');

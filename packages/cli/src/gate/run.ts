@@ -4,6 +4,7 @@ import { decidePre, type PreToolUseEvent } from './decide.js';
 import { gitTree } from './git.js';
 import { branchKeyWarning } from './branch-key.js';
 import { resolveLease } from './lease.js';
+import { resolveRelease } from './release.js';
 import { readLease } from './session-files.js';
 import { denyOutput, warnOutput } from './output.js';
 import { handlePost, postWarning, type PostToolUseEvent } from './post.js';
@@ -52,11 +53,16 @@ async function main(): Promise<string> {
 
   const project = gitTree(projectDir);
   if (!project) throw new Error('el proyecto no es un repo git');
-  const outcome = await resolveLease(decision, {
+  const deps = {
     server: httpGateServer(config.server_url),
     config,
     repo: repoId(project.mainRoot),
-  });
+  };
+  if (decision.decision === 'needs_release') {
+    const released = await resolveRelease(decision, deps);
+    return released.allow ? '' : denyOutput(released.reason, released.next);
+  }
+  const outcome = await resolveLease(decision, deps);
   if (!outcome.allow) return denyOutput(outcome.reason, outcome.next);
   // Un commit con lease de Jira en una rama sin la clave del ticket: avisa, no niega.
   if (decision.action !== 'commit') return '';

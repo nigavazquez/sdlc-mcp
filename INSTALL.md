@@ -547,7 +547,8 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.gate.lock_repro_tests`, `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas, sin claves que difieran sólo en mayúsculas): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `false`, `{}` (apagado) |
 
 **Puertas del gate.** `process.gate` es opcional: sin él nada cambia. Esta versión sólo guarda
-la configuración y la lleva al repo; el gate no aplica todavía ninguna puerta nueva. `GET
+la configuración y la lleva al repo. Con `release`, el gate exige aprobación para los tags que
+coinciden con `tag_patterns` (ver abajo); las otras puertas todavía no se aplican. `GET
 /gate/repo-config` devuelve `protected_paths`, `lock_repro_tests` y los `tag_patterns` de
 `release` del repo pedido, y `sdlc init` los escribe en `.claude/sdlc/config.json` (sin puertas,
 no escribe las claves; un CLI anterior ignora los campos que no conoce). Después de cambiar
@@ -555,6 +556,16 @@ no escribe las claves; un CLI anterior ignora los campos que no conoce). Despué
 si difieren de las del server. `sdlc server integrations validate|apply` aceptan `process.gate` y
 avisan (sin frenar) una clave de `by_repo` que no coincide con ningún repo del `component_map`
 o del task_system de GitHub del workspace. El panel conserva `process.gate` al guardar la sección Proceso.
+
+**Puerta de release.** Con `release` en el repo, el hook del gate detecta `git tag <nombre>`,
+`git push` de un tag (`refs/tags/…`, `--tags`, `--follow-tags` o un nombre que coincide) y `gh
+release create <tag>`. Si el tag coincide con `tag_patterns`, llama a `POST /gate/v1/release-check`
+con el commit del tag y sólo permite si hay una aprobación (`request_release_approval`) para ese
+tag y ese commit. Un push sólo de tags que coinciden no pide historia reclamada; uno que mezcla
+branch y tag pide las dos cosas. Si el server no responde, se deniega. Los eventos
+`release.allowed` y `release.blocked` quedan en el panel (migración 0021). Un tag movido a otro
+commit da `release_sha_mismatch`: hay que pedir la aprobación de nuevo. `sdlc doctor` suma un
+dry-run: un push de tag sin aprobación se deniega.
 
 **Review.** `process.review` es opcional: sin él el default es `enabled: false` y el review
 sigue en dos ejes (estándares y spec), como antes. Con `enabled: true` el review suma un

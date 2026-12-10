@@ -22,7 +22,7 @@ const UNREACHABLE = 'http://127.0.0.1:9';
  * de trabajo y con el server apuntando a un puerto sin nadie. Así se prueba el archivo
  * que corre de verdad en los hooks, sin tocar el repo ni la métrica del workspace.
  */
-export function dryRunGate(gatePath: string): DryRunCase[] {
+export function dryRunGate(gatePath: string, opts: { release?: { tag_patterns: string[] } } = {}): DryRunCase[] {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-doctor-')));
   try {
     const repo = join(base, 'repo');
@@ -50,6 +50,7 @@ export function dryRunGate(gatePath: string): DryRunCase[] {
         workspace: 'doctor',
         default_branch: 'main',
         exclude: [],
+        ...(opts.release ? { release: opts.release } : {}),
       }),
     );
     // Credencial falsa: sin ella el caso "server inaccesible" fallaría antes, por falta de login.
@@ -87,6 +88,20 @@ export function dryRunGate(gatePath: string): DryRunCase[] {
         run({ tool_name: 'Bash', tool_input: { command: 'git commit -m x' }, cwd: repo }),
       ),
     );
+    // Release (historia #431): un push de un tag que coincide, sin aprobación y sin lease, se deniega.
+    const pattern = opts.release?.tag_patterns[0];
+    if (pattern) {
+      const tag = pattern.replace(/\*/g, '0.0.0').replace(/\?/g, '0');
+      git('tag', tag);
+      cases.push(
+        check(
+          `git push de un tag de release sin aprobación (${tag})`,
+          'deny',
+          run({ tool_name: 'Bash', tool_input: { command: `git push origin ${tag}` }, cwd: repo }),
+          /release|no disponible/,
+        ),
+      );
+    }
     writeLease(repo, {
       lease_id: 'gl_doctor',
       kind: 'story',

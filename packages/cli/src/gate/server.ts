@@ -8,13 +8,23 @@ export type CheckResponse =
   | { valid: false; reason: string; next_step: string };
 
 export interface GateEvent {
-  kind: 'commit.allowed' | 'commit.blocked' | 'edit.blocked';
+  kind:
+    | 'commit.allowed'
+    | 'commit.blocked'
+    | 'edit.blocked'
+    | 'protected.blocked'
+    | 'release.allowed'
+    | 'release.blocked';
   branch?: string;
   lease_id?: string;
   reason?: string;
   detail?: Record<string, unknown>;
   at: string;
 }
+
+export type ReleaseCheckResponse =
+  | { valid: true; approved_by?: string; self_signed?: boolean; reason?: string }
+  | { valid: false; reason: string; next_step: string };
 
 /** Lo que el gate necesita del server; los tests lo reemplazan o apuntan a un server falso. */
 export interface GateServer {
@@ -25,6 +35,12 @@ export interface GateServer {
     branch: string;
     worktree: string;
   }): Promise<CheckResponse>;
+  releaseCheck(req: {
+    workspace: string;
+    repo: string;
+    tag: string;
+    commit_sha: string;
+  }): Promise<ReleaseCheckResponse>;
   events(req: { workspace: string; repo: string; events: GateEvent[] }): Promise<void>;
 }
 
@@ -70,6 +86,7 @@ export function httpGateServer(serverUrl: string, timeoutMs = GATE_TIMEOUT_MS): 
 
   return {
     check: (req) => post<CheckResponse>('/gate/v1/check', req),
+    releaseCheck: (req) => post<ReleaseCheckResponse>('/gate/v1/release-check', req),
     events: async (req) => {
       await post<unknown>('/gate/v1/events', req);
     },

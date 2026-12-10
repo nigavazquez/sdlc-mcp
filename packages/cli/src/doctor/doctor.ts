@@ -146,7 +146,7 @@ export async function runDoctor(
   else catalogCheck(deps, undefined, add);
 
   if (existsSync(gatePath)) {
-    for (const c of dryRunGate(gatePath)) {
+    for (const c of dryRunGate(gatePath, config?.release ? { release: config.release } : {})) {
       add(
         `dry-run: ${c.name}`,
         c.ok,
