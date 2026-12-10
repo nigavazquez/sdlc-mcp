@@ -16,8 +16,10 @@ export interface MetricsRange {
   to: string;
 }
 
+/** Corridas de evals por versión del catálogo y destino (historia #424). */
 export interface EvalSummary {
   catalog_version: string;
+  target: string;
   runs: number;
   last_pass_rate: number;
   last_run_at: string;
@@ -76,7 +78,7 @@ const EMPTY_GATE: GateAggregates = { by_repo: [], by_reason: [], bypasses: [] };
 export async function buildWorkspaceMetrics(args: {
   flowStore: FlowStore;
   gateStore: GateStore | undefined;
-  /** Punto de extensión de la historia 8 (tabla de corridas de evals). Sin él, `[]`. */
+  /** Corridas de evals (`eval_runs`, historia #424). Sin él, `[]`. */
   evalsSummary:
     | ((tenantId: string, workspaceId: string, range: MetricsRange) => Promise<EvalSummary[]>)
     | undefined;

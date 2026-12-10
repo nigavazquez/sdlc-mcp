@@ -15,7 +15,7 @@ const empty: WorkspaceMetrics = {
     by_reason: [{ reason: 'no_lease', n: 1 }],
     bypasses: [{ user: 'a@x.com', reason: 'hotfix', created_at: '2026-12-01T00:00:00Z' }],
   },
-  evals: [{ catalog_version: '0.23.0', runs: 2, last_pass_rate: 0.9, last_run_at: '2026-12-02T00:00:00Z' }],
+  evals: [{ catalog_version: '0.23.0', target: 'claude', runs: 2, last_pass_rate: 0.9, last_run_at: '2026-12-02T00:00:00Z' }],
 };
 
 describe('MetricsTables', () => {

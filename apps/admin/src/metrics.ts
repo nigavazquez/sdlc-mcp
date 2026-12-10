@@ -41,7 +41,7 @@ export interface WorkspaceMetrics {
     by_reason: Array<{ reason: string; n: number }>;
     bypasses: Array<{ user: string; reason: string; created_at: string }>;
   };
-  evals: Array<{ catalog_version: string; runs: number; last_pass_rate: number; last_run_at: string }>;
+  evals: Array<{ catalog_version: string; target: string; runs: number; last_pass_rate: number; last_run_at: string }>;
 }
 
 export const PERIOD_DAYS = [7, 30, 90] as const;

@@ -278,13 +278,14 @@ export function MetricsTables({ m, empty, wsLabel }: { m: WorkspaceMetrics; empt
 
       <Section
         title="Evals"
-        head={['Catálogo', 'Corridas', 'Última tasa de acierto', 'Última corrida']}
-        cols={4}
+        head={['Catálogo', 'Destino', 'Corridas', 'Última tasa de acierto', 'Última corrida']}
+        cols={5}
         empty="Sin corridas de evals en el período."
       >
         {m.evals.map((e) => (
-          <tr key={e.catalog_version}>
+          <tr key={`${e.catalog_version}/${e.target}`}>
             <td>{e.catalog_version}</td>
+            <td>{e.target}</td>
             <td>{e.runs}</td>
             <td>{Math.round(e.last_pass_rate * 100)}%</td>
             <td>{new Date(e.last_run_at).toLocaleString()}</td>
