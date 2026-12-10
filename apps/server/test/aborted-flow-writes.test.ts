@@ -391,6 +391,9 @@ const STATUS_WRITERS = [
   'state/in-memory.ts',
   'state/postgres.ts',
   'mcp/tools/abort-flow.ts',
+  // Decorador de métricas: delega tal cual en el store (no escribe por su cuenta) y observa
+  // la transición a `merged`.
+  'metrics/cycle-otel.ts',
 ];
 
 describe('censo de escrituras: nada pisa un flow aborted', () => {
