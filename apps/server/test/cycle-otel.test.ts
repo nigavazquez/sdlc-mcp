@@ -190,22 +190,44 @@ describe('revisión ronda 2', () => {
     spy.mockRestore();
   });
 
-  it('phase=total: al descartar la última historia pendiente se registra una vez', async () => {
+  const merge = async () => {
+    const out = await store.updateFlowStatus(flowId, { status: 'merged', current_phase: 'done' }, ['aborted']);
+    await new Promise((r) => setImmediate(r));
+    return out;
+  };
+  const totals = async () =>
+    (await points('sdlc.phase.duration_seconds')).filter((p) => p.attributes.phase === 'total');
+
+  it('phase=total: cierre por último review aprobado, una sola vez aunque se repita la transición', async () => {
+    await emit('flow.started', 0);
+    await emit('review.outcome.submitted', 100, { story_id: 's1', outcome: 'approved' });
+    await merge();
+    await merge();
+    const total = await totals();
+    expect(total).toHaveLength(1);
+    expect(total[0]?.value).toMatchObject({ count: 1, sum: 100 });
+    expect(total[0]?.attributes).toEqual({ workspace: 'demo', phase: 'total', initiative_type: 'feature' });
+  });
+
+  it('phase=total: cierre por descartar la última historia pendiente, una sola vez', async () => {
     await emit('flow.started', 0);
     await emit('story.claimed', 10, { story_id: 's2' });
     await emit('review.outcome.submitted', 100, { story_id: 's1', outcome: 'approved' });
     await emit('story.discarded', 200, { story_id: 's2' });
-    const total = (await points('sdlc.phase.duration_seconds')).filter((p) => p.attributes.phase === 'total');
+    await merge();
+    const total = await totals();
     expect(total).toHaveLength(1);
     expect(total[0]?.value).toMatchObject({ count: 1, sum: 100 });
   });
 
-  it('phase=total: aprobar la única historia lo registra, y un descarte posterior no lo repite', async () => {
+  it('phase=total: una transición bloqueada (flow aborted) no registra', async () => {
     await emit('flow.started', 0);
     await emit('review.outcome.submitted', 100, { story_id: 's1', outcome: 'approved' });
-    await emit('story.discarded', 200, { story_id: 's2' });
-    const total = (await points('sdlc.phase.duration_seconds')).filter((p) => p.attributes.phase === 'total');
-    expect(total[0]?.value).toMatchObject({ count: 1, sum: 100 });
+    await store.updateFlowStatus(flowId, { status: 'aborted' }, []);
+    const out = await store.updateFlowStatus(flowId, { status: 'merged' }, ['aborted']);
+    await new Promise((r) => setImmediate(r));
+    expect(out.applied).toBe(false);
+    expect(await totals()).toHaveLength(0);
   });
 
   it('el Proxy deja pasar los otros métodos del store', async () => {
@@ -232,6 +254,23 @@ describe('sdlc.gate.events_total', () => {
     expect(attrs).toContainEqual({ workspace: 'demo', kind: 'commit.blocked', reason: 'no_lease', rule: '' });
     expect(attrs).toContainEqual({ workspace: 'demo', kind: 'edit.blocked', reason: 'other', rule: '' });
     expect(JSON.stringify(attrs)).not.toContain(EMAIL);
+  });
+});
+
+describe('sdlc.gate.events_total: detail.rule', () => {
+  it('usa detail.rule como atributo rule; uno con formato inválido va como other', async () => {
+    const ctx = testCtx({ tenantId: 't1', userId: EMAIL, roles: ['developer'], workspaces: ['demo'] });
+    await recordEvents({ gateStore: new InMemoryGateStore(), flowStore: new InMemoryFlowStore() }, ctx, {
+      workspace: 'demo',
+      repo: 'github.com/acme/app',
+      events: [
+        { kind: 'commit.blocked', reason: 'process_gate', detail: { rule: 'rfc-aprobado' }, at: '2026-12-01T10:00:00Z' },
+        { kind: 'commit.blocked', reason: 'process_gate', detail: { rule: 'Regla con espacios' }, at: '2026-12-01T10:00:00Z' },
+      ],
+    } as never);
+    const attrs = (await points('sdlc.gate.events_total')).map((p) => p.attributes);
+    expect(attrs).toContainEqual({ workspace: 'demo', kind: 'commit.blocked', reason: 'process_gate', rule: 'rfc-aprobado' });
+    expect(attrs).toContainEqual({ workspace: 'demo', kind: 'commit.blocked', reason: 'process_gate', rule: 'other' });
   });
 });
 

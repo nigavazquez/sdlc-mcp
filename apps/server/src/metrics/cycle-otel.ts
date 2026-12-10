@@ -1,5 +1,10 @@
-import type { FlowEvent } from '@sdlc/core';
-import type { AppendEventInput, FlowStore } from '../state/store.js';
+import type { Flow, FlowEvent, FlowStatus } from '@sdlc/core';
+import type {
+  AppendEventInput,
+  FlowStatusTransition,
+  FlowStatusWriteResult,
+  FlowStore,
+} from '../state/store.js';
 import { lazyCounter, lazyHistogram } from '../telemetry/meter.js';
 import { phasesClosedBy } from './cycle.js';
 
@@ -40,7 +45,6 @@ const PHASE_CLOSERS = new Set([
   'qa.results.submitted',
   'review.outcome.submitted',
   'approval.granted',
-  'story.discarded',
 ]);
 
 /** Los eventos no tienen id: se reconocen por tipo, ts e historia (igual que `phasesClosedBy`). */
@@ -60,22 +64,9 @@ async function record(store: FlowStore, event: FlowEvent): Promise<void> {
     events: evs,
   });
 
-  let closed = phasesClosedBy(flowInput(events), event);
-  if (event.type === 'story.discarded') {
-    // Descartar la última historia pendiente cierra el flow: `total` termina en el último
-    // review aprobado, que ya pasó. Se registra una sola vez, si antes del descarte no estaba cerrado.
-    const lastApproved = [...events]
-      .reverse()
-      .find((e) => e.type === 'review.outcome.submitted' && e.payload.outcome === 'approved');
-    const without = events.filter((e) => !sameEvent(e, event));
-    closed = lastApproved
-      ? phasesClosedBy(flowInput(events), lastApproved).filter(
-          (p) =>
-            p.phase === 'total' &&
-            !phasesClosedBy(flowInput(without), lastApproved).some((q) => q.phase === 'total'),
-        )
-      : [];
-  }
+  // `total` no se registra acá: depende de que el flow pase a `merged`, y en el momento del
+  // evento todavía no pasó (ver `recordTotal`).
+  const closed = phasesClosedBy(flowInput(events), event).filter((p) => p.phase !== 'total');
   for (const p of closed) {
     phaseDuration.record(p.seconds, { workspace, phase: p.phase, initiative_type: p.initiative_type });
   }
@@ -116,6 +107,36 @@ async function record(store: FlowStore, event: FlowEvent): Promise<void> {
 }
 
 /**
+ * Registra `phase=total` cuando el flow pasa a `merged`. `total` termina en el último review
+ * aprobado, que ya pasó; lo que lo dispara (último review aprobado o descarte de la última
+ * historia pendiente) es la transición de status, no el evento.
+ */
+async function recordTotal(store: FlowStore, flow: Flow): Promise<void> {
+  const events = await store.listEvents(flow.flow_id);
+  const lastApproved = [...events]
+    .reverse()
+    .find((e) => e.type === 'review.outcome.submitted' && e.payload.outcome === 'approved');
+  if (!lastApproved) return;
+  const closed = phasesClosedBy(
+    {
+      flow_id: flow.flow_id,
+      initiative_type: flow.initiative_type,
+      origin: flow.origin,
+      status: flow.status,
+      events,
+    },
+    lastApproved,
+  ).filter((p) => p.phase === 'total');
+  for (const p of closed) {
+    phaseDuration.record(p.seconds, {
+      workspace: flow.project,
+      phase: p.phase,
+      initiative_type: p.initiative_type,
+    });
+  }
+}
+
+/**
  * Devuelve un store que registra las métricas del ciclo tras cada `appendEvent`. El resto
  * de los métodos van directo al store original.
  */
@@ -123,6 +144,31 @@ export function instrumentCycleMetrics(store: FlowStore, log: CycleOtelLog): Flo
   return new Proxy(store, {
     get(target, prop) {
       const value: unknown = Reflect.get(target, prop, target);
+      if (prop === 'updateFlowStatus') {
+        return async (
+          flowId: string,
+          transition: FlowStatusTransition,
+          blockedFrom: readonly FlowStatus[],
+        ): Promise<FlowStatusWriteResult> => {
+          const before = transition.status === 'merged' ? await target.getFlow(flowId) : undefined;
+          const out = await target.updateFlowStatus(flowId, transition, blockedFrom);
+          // Una sola vez por flow: sólo en la transición real a `merged`.
+          if (out.applied && out.flow.status === 'merged' && before && before.status !== 'merged') {
+            const flow = out.flow;
+            void recordTotal(target, flow).catch((err: unknown) =>
+              log(
+                {
+                  event: 'otel.cycle_metrics.failed',
+                  type: 'flow.merged',
+                  error: err instanceof Error ? err.message : String(err),
+                },
+                'no se pudo registrar la métrica del ciclo',
+              ),
+            );
+          }
+          return out;
+        };
+      }
       if (prop !== 'appendEvent') return typeof value === 'function' ? value.bind(target) : value;
       return async (input: AppendEventInput): Promise<FlowEvent> => {
         const event = await target.appendEvent(input);
