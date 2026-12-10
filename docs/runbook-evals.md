@@ -6,7 +6,7 @@ para enterarte de que un cambio al catálogo rompió algo antes de que lo note u
 
 Piezas: casos `sdlc.eval/v1` en `evals/`, una config `evals/config.yaml` con los destinos
 (agente + modelos), el comando `sdlc eval` y un workflow de GitHub Actions. Un ejemplo para copiar
-está en [examples/evals/](../examples/evals/README.md); el set de este repo, en `evals/`.
+está en `examples/evals/` (config, un caso y el workflow); el set de este repo, en `evals/`.
 
 ## 1. Escribir un caso
 
