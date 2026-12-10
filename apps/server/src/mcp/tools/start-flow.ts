@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { metrics } from '@opentelemetry/api';
+import { lazyCounter } from '../../telemetry/meter.js';
 import { FlowCreation, InitiativeType, trackForInitiative, type Flow, type RoleId } from '@sdlc/core';
 import type { TaskItem, TenantCtx } from '@sdlc/adapters-contracts';
 import { AnchorTakenError, slugify, type FlowStore } from '../../state/index.js';
@@ -17,7 +17,7 @@ import type { buildTicketDraft } from '../../shaping/ticket-draft.js';
 import { readAnchorDraft } from '../../shaping/ticket-read.js';
 import { storeBacklogDraft } from '../../shaping/store-draft.js';
 
-const flowsStarted = metrics.getMeter('sdlc-mcp').createCounter('flows_started_total', {
+const flowsStarted = lazyCounter('flows_started_total', {
   description: 'Flows abiertos, por origen (standard | ticket)',
 });
 

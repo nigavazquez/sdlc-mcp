@@ -1,15 +1,14 @@
-import { metrics } from '@opentelemetry/api';
+import { lazyCounter, lazyHistogram } from '../telemetry/meter.js';
 
 /** Métricas del adapter Jira (RFC jira-y-flujo-configurable, Observability). */
 export interface JiraMetrics {
   request(attrs: { op: string; status: string }, ms: number): void;
 }
 
-const meter = metrics.getMeter('sdlc-mcp');
-const requests = meter.createCounter('jira_requests_total', {
+const requests = lazyCounter('jira_requests_total', {
   description: 'Requests a Jira Cloud, por operación y status',
 });
-const duration = meter.createHistogram('jira_request_duration_ms', {
+const duration = lazyHistogram('jira_request_duration_ms', {
   description: 'Duración de cada request a Jira Cloud, por operación',
   unit: 'ms',
 });

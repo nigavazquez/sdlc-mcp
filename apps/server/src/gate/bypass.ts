@@ -1,4 +1,4 @@
-import { metrics } from '@opentelemetry/api';
+import { lazyCounter } from '../telemetry/meter.js';
 import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
@@ -54,7 +54,7 @@ export interface GateBypassDeps {
   now?: () => Date;
 }
 
-const bypassCounter = metrics.getMeter('sdlc-mcp').createCounter('gate.bypass', {
+const bypassCounter = lazyCounter('gate.bypass', {
   description: 'Bypass del gate creados, por workspace',
 });
 

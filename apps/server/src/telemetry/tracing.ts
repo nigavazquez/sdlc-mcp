@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { SpanKind, SpanStatusCode, metrics, trace } from '@opentelemetry/api';
+import { ExportResultCode } from '@opentelemetry/core';
+import type { PushMetricExporter } from '@opentelemetry/sdk-metrics';
 import type { Attributes, Span } from '@opentelemetry/api';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { ToolDef, ToolRegistry } from '../mcp/tools/index.js';
@@ -28,65 +30,182 @@ import type { ToolDef, ToolRegistry } from '../mcp/tools/index.js';
  */
 
 export interface TelemetryConfig {
+  /** Traces (`OTEL_TRACES_ENABLED`). */
   enabled: boolean;
-  /** Base OTLP/HTTP (el exporter le agrega /v1/traces). Requerido si `enabled`. */
+  /** Métricas (`OTEL_METRICS_ENABLED`). Independiente de las traces. */
+  metricsEnabled: boolean;
+  /** Cada cuánto exporta el lector periódico. Default 60 s. */
+  metricExportIntervalMs: number;
+  /** Base OTLP/HTTP (el exporter le agrega /v1/traces y /v1/metrics). Requerido si hay traces o métricas. */
   endpoint?: string;
   serviceName: string;
 }
 
 export interface TelemetryHandle {
+  /** Traces prendidas (es lo que decide si se envuelve el registry). */
   enabled: boolean;
-  /** Flushea y cierra el exporter. Seguro de llamar aunque esté apagado. */
+  metricsEnabled: boolean;
+  /** Flushea y cierra los exporters. Seguro de llamar aunque esté apagado. */
   shutdown: () => Promise<void>;
 }
 
+/** Costuras de `startTelemetry`: el logger y, para tests, el exporter de métricas. */
+export interface TelemetryDeps {
+  /** Recibe `otel.metrics.export_failed`. Default: `console.warn` (stderr). */
+  warn?: (fields: Record<string, unknown>, msg: string) => void;
+  /** Reemplaza al exporter OTLP de métricas (tests). */
+  metricExporter?: PushMetricExporter;
+  now?: () => number;
+}
+
 const TRACER_NAME = 'sdlc-mcp';
+const DEFAULT_METRIC_INTERVAL_MS = 60_000;
+/** `otel.metrics.export_failed` sale como máximo una vez por este lapso. */
+const EXPORT_FAILED_LOG_EVERY_MS = 60_000;
+
+function flag(raw: string | undefined): boolean {
+  const v = raw?.trim().toLowerCase();
+  return v === 'true' || v === '1';
+}
 
 /**
  * Lee la config del entorno. Apagado por default: la observabilidad se prende a
  * propósito, no por estar desplegado.
  *
- * `OTEL_TRACES_ENABLED=true` sin `OTEL_EXPORTER_OTLP_ENDPOINT` **rompe el arranque**:
- * prender traces y no exportarlos a ningún lado es un apagado silencioso, y el operador
- * que lo prendió va a creer que está mirando datos.
+ * `OTEL_TRACES_ENABLED=true` u `OTEL_METRICS_ENABLED=true` sin
+ * `OTEL_EXPORTER_OTLP_ENDPOINT` **rompen el arranque**: prender la señal y no exportarla
+ * a ningún lado es un apagado silencioso, y el operador que la prendió va a creer que
+ * está mirando datos.
  */
 export function resolveTelemetryConfig(env: Record<string, string | undefined>): TelemetryConfig {
-  const raw = env.OTEL_TRACES_ENABLED?.trim().toLowerCase();
-  const enabled = raw === 'true' || raw === '1';
+  const enabled = flag(env.OTEL_TRACES_ENABLED);
+  const metricsEnabled = flag(env.OTEL_METRICS_ENABLED);
   const serviceName = env.OTEL_SERVICE_NAME?.trim() || 'sdlc-mcp';
-  if (!enabled) return { enabled: false, serviceName };
+
+  let metricExportIntervalMs = DEFAULT_METRIC_INTERVAL_MS;
+  const rawInterval = env.OTEL_METRIC_EXPORT_INTERVAL?.trim();
+  if (metricsEnabled && rawInterval) {
+    const n = Number(rawInterval);
+    if (!Number.isFinite(n) || n <= 0) {
+      throw new Error(
+        `OTEL_METRIC_EXPORT_INTERVAL inválida ("${rawInterval}"): tiene que ser un número de milisegundos mayor a 0.`,
+      );
+    }
+    metricExportIntervalMs = n;
+  }
+
+  if (!enabled && !metricsEnabled) return { enabled, metricsEnabled, metricExportIntervalMs, serviceName };
 
   const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   if (!endpoint) {
+    const which = enabled ? 'OTEL_TRACES_ENABLED' : 'OTEL_METRICS_ENABLED';
     throw new Error(
-      'OTEL_TRACES_ENABLED está prendido pero falta OTEL_EXPORTER_OTLP_ENDPOINT: ' +
-        'traces sin destino es peor que traces apagados, porque parece que están andando.',
+      `${which} está prendido pero falta OTEL_EXPORTER_OTLP_ENDPOINT: ` +
+        'telemetría sin destino es peor que telemetría apagada, porque parece que está andando.',
     );
   }
-  return { enabled: true, endpoint, serviceName };
+  return { enabled, metricsEnabled, metricExportIntervalMs, endpoint, serviceName };
 }
 
 /**
- * Registra el provider global de OTEL. Apagado, no importa una sola línea del SDK.
+ * Envuelve un exporter para que un collector caído no ensucie los logs: cada fallo se
+ * traga y se avisa como warn, a lo sumo una vez por minuto. El lector periódico del SDK
+ * ya tolera el rechazo; esto agrega el log y garantiza que nada escape.
  */
-export async function startTelemetry(config: TelemetryConfig): Promise<TelemetryHandle> {
-  if (!config.enabled) return { enabled: false, shutdown: async () => {} };
+function guardExporter(
+  inner: PushMetricExporter,
+  warn: NonNullable<TelemetryDeps['warn']>,
+  now: () => number,
+): PushMetricExporter {
+  let lastWarn = Number.NEGATIVE_INFINITY;
+  const report = (reason: unknown) => {
+    const t = now();
+    if (t - lastWarn < EXPORT_FAILED_LOG_EVERY_MS) return;
+    lastWarn = t;
+    // Sólo el tipo del error: el mensaje de una excepción de red puede traer la URL completa.
+    warn(
+      { error_type: reason instanceof Error ? reason.constructor.name : typeof reason },
+      'otel.metrics.export_failed',
+    );
+  };
+  const guarded: PushMetricExporter = {
+    export: (metrics, done) => {
+      try {
+        inner.export(metrics, (result) => {
+          if (result.code !== ExportResultCode.SUCCESS) report(result.error);
+          done(result);
+        });
+      } catch (err) {
+        report(err);
+        done({ code: ExportResultCode.FAILED, error: err instanceof Error ? err : new Error(String(err)) });
+      }
+    },
+    forceFlush: () => inner.forceFlush().catch((err) => report(err)),
+    shutdown: () => inner.shutdown().catch((err) => report(err)),
+  };
+  if (inner.selectAggregationTemporality) {
+    guarded.selectAggregationTemporality = inner.selectAggregationTemporality.bind(inner);
+  }
+  if (inner.selectAggregation) guarded.selectAggregation = inner.selectAggregation.bind(inner);
+  return guarded;
+}
 
-  const [{ BasicTracerProvider, BatchSpanProcessor }, { OTLPTraceExporter }, { resourceFromAttributes }] =
-    await Promise.all([
+/**
+ * Registra los providers globales de OTEL. Apagado, no importa una sola línea del SDK.
+ *
+ * Los contadores del código salen de `telemetry/meter.ts`, que los enlaza al provider
+ * vigente al primer uso (la API de métricas no tiene proxy: uno creado antes de este
+ * registro quedaría en no-op).
+ */
+export async function startTelemetry(config: TelemetryConfig, deps: TelemetryDeps = {}): Promise<TelemetryHandle> {
+  if (!config.enabled && !config.metricsEnabled) {
+    return { enabled: false, metricsEnabled: false, shutdown: async () => {} };
+  }
+
+  const { resourceFromAttributes } = await import('@opentelemetry/resources');
+  const resource = resourceFromAttributes({ 'service.name': config.serviceName });
+  const base = config.endpoint?.replace(/\/$/, '');
+  const closers: Array<() => Promise<void>> = [];
+
+  if (config.enabled) {
+    const [{ BasicTracerProvider, BatchSpanProcessor }, { OTLPTraceExporter }] = await Promise.all([
       import('@opentelemetry/sdk-trace-base'),
       import('@opentelemetry/exporter-trace-otlp-http'),
-      import('@opentelemetry/resources'),
     ]);
+    const exporter = new OTLPTraceExporter({ url: `${base}/v1/traces` });
+    const provider = new BasicTracerProvider({
+      resource,
+      spanProcessors: [new BatchSpanProcessor(exporter)],
+    });
+    trace.setGlobalTracerProvider(provider);
+    closers.push(() => provider.shutdown());
+  }
 
-  const exporter = new OTLPTraceExporter({ url: `${config.endpoint!.replace(/\/$/, '')}/v1/traces` });
-  const provider = new BasicTracerProvider({
-    resource: resourceFromAttributes({ 'service.name': config.serviceName }),
-    spanProcessors: [new BatchSpanProcessor(exporter)],
-  });
-  trace.setGlobalTracerProvider(provider);
+  if (config.metricsEnabled) {
+    const [{ MeterProvider, PeriodicExportingMetricReader }, { OTLPMetricExporter }] = await Promise.all([
+      import('@opentelemetry/sdk-metrics'),
+      import('@opentelemetry/exporter-metrics-otlp-http'),
+    ]);
+    const warn = deps.warn ?? ((fields, msg) => console.warn(msg, fields));
+    const inner = deps.metricExporter ?? new OTLPMetricExporter({ url: `${base}/v1/metrics` });
+    const reader = new PeriodicExportingMetricReader({
+      exporter: guardExporter(inner, warn, deps.now ?? Date.now),
+      exportIntervalMillis: config.metricExportIntervalMs,
+      // Un collector colgado no puede trabar el export más que el intervalo.
+      exportTimeoutMillis: Math.min(30_000, config.metricExportIntervalMs),
+    });
+    const meterProvider = new MeterProvider({ resource, readers: [reader] });
+    metrics.setGlobalMeterProvider(meterProvider);
+    closers.push(() => meterProvider.shutdown());
+  }
 
-  return { enabled: true, shutdown: () => provider.shutdown() };
+  return {
+    enabled: config.enabled,
+    metricsEnabled: config.metricsEnabled,
+    shutdown: async () => {
+      await Promise.all(closers.map((c) => c().catch(() => {})));
+    },
+  };
 }
 
 /**
