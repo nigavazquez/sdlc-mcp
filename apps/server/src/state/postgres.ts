@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, isNull, notInArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
@@ -36,6 +36,7 @@ import type {
   FlowStatusTransition,
   FlowStatusWriteResult,
   FlowStore,
+  FlowWithEvents,
   RecordApprovalInput,
   UpdateFlowInput,
   UpdateStoryInput,
@@ -208,6 +209,49 @@ export class PostgresFlowStore implements FlowStore {
       payload: row.payload as Record<string, unknown>,
       ts: row.ts.toISOString(),
     }));
+  }
+
+  async listFlowsWithEvents(
+    tenantId: string,
+    project: string,
+    range: { from: string; to: string },
+  ): Promise<FlowWithEvents[]> {
+    // Flows del workspace cuyo flow.started cae en el rango (idx_flows_tenant_project + PK de eventos).
+    const startedIn = this.db
+      .select({ id: flow_events.flow_id })
+      .from(flow_events)
+      .innerJoin(flows, eq(flows.flow_id, flow_events.flow_id))
+      .where(
+        and(
+          eq(flows.tenant_id, tenantId),
+          eq(flows.project, project),
+          eq(flow_events.type, 'flow.started'),
+          gte(flow_events.ts, new Date(range.from)),
+          lt(flow_events.ts, new Date(range.to)),
+        ),
+      );
+    const [flowRows, eventRows] = await Promise.all([
+      this.db.select().from(flows).where(inArray(flows.flow_id, startedIn)),
+      this.db
+        .select()
+        .from(flow_events)
+        .where(inArray(flow_events.flow_id, startedIn))
+        .orderBy(asc(flow_events.flow_id), asc(flow_events.seq)),
+    ]);
+    const byFlow = new Map<string, FlowEvent[]>();
+    for (const row of eventRows) {
+      const ev: FlowEvent = {
+        flow_id: row.flow_id,
+        type: row.type as FlowEventType,
+        actor: row.actor,
+        payload: row.payload as Record<string, unknown>,
+        ts: row.ts.toISOString(),
+      };
+      const arr = byFlow.get(row.flow_id);
+      if (arr) arr.push(ev);
+      else byFlow.set(row.flow_id, [ev]);
+    }
+    return flowRows.map((r) => ({ flow: rowToFlow(r), events: byFlow.get(r.flow_id) ?? [] }));
   }
 
   async createStory(input: CreateStoryInput): Promise<Story> {

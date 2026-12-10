@@ -10,6 +10,13 @@ import { validateIntegrationConfig } from '../integrations/validate.js';
 import type { DirectoryStore } from '../oauth/directory-store.js';
 import { SESSION_COOKIE, clearSessionCookie, parseCookies, readSession } from './auth.js';
 import type { Labels } from '../config/labels.js';
+import type { GateStore } from '../gate/types.js';
+import {
+  buildWorkspaceMetrics,
+  parseMetricsQuery,
+  type EvalSummary,
+  type MetricsRange,
+} from '../metrics/workspace.js';
 
 export interface AdminRoutesDeps {
   adminStore: AdminStore;
@@ -20,6 +27,13 @@ export interface AdminRoutesDeps {
   tenantId: string;
   sessionSecret: string;
   labels: Labels;
+  /** Agregados del gate para las métricas; sin esto la parte `gate` sale vacía. */
+  gateStore?: GateStore;
+  /** `ADMIN_METRICS_ENABLED`; default true. En false el endpoint de métricas responde 404. */
+  metricsEnabled?: boolean;
+  /** Corridas de evals del workspace (historia 8); hoy no hay tabla, devuelve []. */
+  evalsSummary?: (tenantId: string, workspaceId: string, range: MetricsRange) => Promise<EvalSummary[]>;
+  now?: () => Date;
 }
 
 const CreateWorkspaceBody = z.object({
@@ -217,6 +231,37 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       })),
     };
   });
+
+  // Métricas del ciclo de un workspace (RFC playbook-metricas-evals-puertas). Apagable con
+  // ADMIN_METRICS_ENABLED=false: ahí la ruta no existe (404) y el resto del panel sigue igual.
+  if (deps.metricsEnabled !== false) {
+    app.get('/admin/api/workspaces/:id/metrics', async (req, reply) => {
+      if (!guard(req, reply)) return;
+      const { id } = req.params as { id: string };
+      const parsed = parseMetricsQuery(req.query as Record<string, unknown>, (deps.now ?? (() => new Date()))());
+      if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+      const started = performance.now();
+      const result = await buildWorkspaceMetrics({
+        flowStore: deps.flowStore,
+        gateStore: deps.gateStore,
+        evalsSummary: deps.evalsSummary,
+        tenantId,
+        workspaceId: id,
+        query: parsed.query,
+      });
+      req.log.info(
+        {
+          workspace: id,
+          from: parsed.query.from,
+          to: parsed.query.to,
+          events: result.events,
+          duration_ms: Math.round(performance.now() - started),
+        },
+        'metrics.cycle',
+      );
+      return result.metrics;
+    });
+  }
 
   app.get('/admin/api/flows/:flowId', async (req, reply) => {
     if (!guard(req, reply)) return;
