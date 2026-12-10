@@ -577,8 +577,9 @@ const SOLO_LECTURA = [
  *  - `abort_flow` es el productor del terminal y el dueño del chokepoint.
  *  - `start_flow` crea un flow nuevo, no escribe sobre uno existente — es justamente
  *    la salida que nombran todos los mensajes de la guarda.
+ *  - `request_release_approval` (#430) no toca ningún flow: un release se ata a workspace + repo + tag.
  */
-const EXENTAS = ['abort_flow', 'start_flow'];
+const EXENTAS = ['abort_flow', 'start_flow', 'request_release_approval'];
 
 describe('la tabla del terminal cubre todas las tools de escritura', () => {
   it('cada tool del registry está en la tabla, en solo-lectura, o exenta', async () => {

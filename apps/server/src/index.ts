@@ -207,6 +207,7 @@ async function main() {
     flowStore: storeHandle.store,
     directory: directoryHandle.store,
     adminStore: adminStoreHandle.store,
+    integrations: integrationConfig.store,
     sessionSecret: adminSessionSecret,
     labels,
     docStatus: { docs: docStoreProvider, resolveSecret: (ref: string) => secretResolver.resolve(ref) },

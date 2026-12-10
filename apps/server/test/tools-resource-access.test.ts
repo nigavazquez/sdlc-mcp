@@ -43,8 +43,10 @@ const POR_STORY_ID = [
  *  - `start_flow` crea un flow nuevo. Filtra que un slug ya existe, pero su guarda de
  *    rol corre antes sobre `input.project`, así que sólo se entera de flows de un
  *    workspace donde ya tenés rol: no es un oráculo cruzado.
+ *  - `request_release_approval` (#430) no resuelve ningún flow ni story: su recurso es
+ *    `input.workspace`, que valida assertWorkspaceAccess antes de leer nada.
  */
-const EXENTAS = ['whoami', 'list_roles', 'start_flow'];
+const EXENTAS = ['whoami', 'list_roles', 'start_flow', 'request_release_approval'];
 
 function makeRegistry(catalog: Catalog) {
   return buildToolRegistry({
