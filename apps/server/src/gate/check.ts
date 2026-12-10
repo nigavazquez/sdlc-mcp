@@ -96,6 +96,15 @@ const checkCounter = lazyCounter('gate.check', {
 const eventsCounter = lazyCounter('gate.events', {
   description: 'Eventos recibidos del gate, por tipo',
 });
+const gateEventsTotal = lazyCounter('sdlc.gate.events_total', {
+  description: 'Eventos del gate por workspace, tipo, motivo y regla',
+});
+
+/** `reason` llega como texto libre (hasta 500): sólo pasa un código corto, el resto es `other`. */
+function reasonLabel(reason: string | null): string {
+  if (!reason) return '';
+  return /^[a-z0-9_.:-]{1,40}$/.test(reason) ? reason : 'other';
+}
 
 function deny(reason: CheckReason): CheckResult {
   return { valid: false, reason, next_step: NEXT_STEP[reason] };
@@ -201,7 +210,16 @@ export async function recordEvents(
     });
   }
   await deps.gateStore.insertEvents(rows);
-  for (const r of rows) eventsCounter.add(1, { kind: r.kind });
+  for (const r of rows) {
+    eventsCounter.add(1, { kind: r.kind });
+    const rule = r.detail?.rule;
+    gateEventsTotal.add(1, {
+      workspace: req.workspace,
+      kind: r.kind,
+      reason: reasonLabel(r.reason),
+      rule: reasonLabel(typeof rule === 'string' ? rule : null),
+    });
+  }
   return { stored: rows.length };
 }
 

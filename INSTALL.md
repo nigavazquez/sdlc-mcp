@@ -306,7 +306,9 @@ están en el mismo disco que la base. Para restaurar sobre una base vacía:
 Opcionales de operación, todos con default razonable: traces y métricas (`OTEL_TRACES_ENABLED`,
 `OTEL_METRICS_ENABLED` + `OTEL_EXPORTER_OTLP_ENDPOINT`), límites (`RATE_LIMIT_*`) y de qué hosts se acepta evidencia
 de QA (`QA_EVIDENCE_HOST_ALLOWLIST`). Están documentados en
-[apps/server/.env.example](apps/server/.env.example).
+[apps/server/.env.example](apps/server/.env.example). Con métricas prendidas, el server exporta
+además `sdlc.phase.duration_seconds`, `sdlc.approval.wait_seconds`, `sdlc.story.first_pass_total`
+y `sdlc.gate.events_total` (sin configuración nueva).
 
 **3. Actualizar y volver atrás**
 

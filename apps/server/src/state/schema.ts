@@ -1,4 +1,4 @@
-import { bigserial, boolean, jsonb, pgTable, primaryKey, smallint, text, timestamp } from 'drizzle-orm/pg-core';
+import { bigserial, boolean, jsonb, pgTable, primaryKey, smallint, text, timestamp, unique } from 'drizzle-orm/pg-core';
 
 export const tenants = pgTable('tenants', {
   id: text('id').primaryKey(),
@@ -91,6 +91,38 @@ export const approval_requests = pgTable('approval_requests', {
   expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
   used_at: timestamp('used_at', { withTimezone: true }),
 });
+
+/** Pedidos de aprobación de release (migración 0020). Sólo el hash del token. */
+export const release_approval_requests = pgTable('release_approval_requests', {
+  token_hash: text('token_hash').primaryKey(),
+  tenant_id: text('tenant_id').notNull(),
+  workspace_id: text('workspace_id').notNull(),
+  repo: text('repo').notNull(),
+  tag: text('tag').notNull(),
+  commit_sha: text('commit_sha').notNull(),
+  notes: text('notes'),
+  requested_by: text('requested_by').notNull(),
+  expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
+  used_at: timestamp('used_at', { withTimezone: true }),
+});
+
+/** Aprobaciones de release (migración 0020): una por workspace + repo + tag. */
+export const release_approvals = pgTable(
+  'release_approvals',
+  {
+    id: text('id').primaryKey(),
+    tenant_id: text('tenant_id').notNull(),
+    workspace_id: text('workspace_id').notNull(),
+    repo: text('repo').notNull(),
+    tag: text('tag').notNull(),
+    commit_sha: text('commit_sha').notNull(),
+    approved_by: text('approved_by').notNull(),
+    approver_roles: text('approver_roles').array().notNull(),
+    self_signed: boolean('self_signed').notNull(),
+    approved_at: timestamp('approved_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique('release_approvals_tenant_id_workspace_id_repo_tag_key').on(t.tenant_id, t.workspace_id, t.repo, t.tag)],
+);
 
 export const stories = pgTable(
   'stories',

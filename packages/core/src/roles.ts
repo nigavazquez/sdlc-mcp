@@ -7,6 +7,8 @@ export const RoleId = z.enum([
   'developer',
   'qa',
   'reviewer',
+  // Opcional: aprueba releases si el repo lo lista en release.approver_roles; ningún flujo lo exige.
+  'release-manager',
 ]);
 export type RoleId = z.infer<typeof RoleId>;
 

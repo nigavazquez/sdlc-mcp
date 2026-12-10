@@ -364,7 +364,7 @@ describe('process.gate (#427)', () => {
 
   it('rechaza roles inexistentes, reason vacío, tag_patterns vacío y más de 100 rutas', () => {
     const bad = (gate: unknown) => paths({ process: { gate } as never });
-    expect(bad({ by_repo: { 'o/r': { release: { tag_patterns: ['v*'], approver_roles: ['release-manager'] } } } })).toEqual([
+    expect(bad({ by_repo: { 'o/r': { release: { tag_patterns: ['v*'], approver_roles: ['release-boss'] } } } })).toEqual([
       'process.gate.by_repo.o/r.release.approver_roles.0',
     ]);
     expect(bad({ by_repo: { 'o/r': { protected_paths: [{ path: 'a', reason: '' }] } } })).toEqual([
