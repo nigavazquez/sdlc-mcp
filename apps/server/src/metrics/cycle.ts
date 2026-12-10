@@ -100,8 +100,8 @@ const ofType = (t: string) => (e: FlowEvent) => e.type === t;
 function flowPhases(
   events: FlowEvent[],
   opts: { ticket: boolean; closed: boolean },
-): Array<[CyclePhase, number]> {
-  const out: Array<[CyclePhase, number]> = [];
+): Array<[CyclePhase, number, FlowEvent]> {
+  const out: Array<[CyclePhase, number, FlowEvent]> = [];
   const add = (
     phase: CyclePhase,
     start: FlowEvent | undefined,
@@ -110,7 +110,7 @@ function flowPhases(
     if (!start || !end) return;
     const d = ms(end) - ms(start);
     if (Number.isNaN(d) || d < 0) return;
-    out.push([phase, d / 1000]);
+    out.push([phase, d / 1000, end]);
   };
 
   const started = events.find(ofType('flow.started'));
@@ -313,4 +313,25 @@ export function computeCycleMetrics(flows: CycleFlowInput[]): CycleMetrics {
     first_pass: { qa: qaPass, review: reviewPass },
     rework,
   };
+}
+
+/**
+ * Las fases que cierra un evento, con su duración en segundos. Es lo que registran los
+ * histogramas `sdlc.phase.duration_seconds`: un valor por fase cerrada, con la misma cuenta
+ * que `computeCycleMetrics`. `closing` es el evento recién guardado.
+ */
+export function phasesClosedBy(
+  flow: CycleFlowInput,
+  closing: FlowEvent,
+): Array<{ phase: CyclePhase; initiative_type: string; seconds: number }> {
+  const events = [...flow.events].sort((a, b) => ms(a) - ms(b));
+  const label = initiativeLabel(flow);
+  return flowPhases(events, { ticket: flow.origin === 'ticket', closed: isClosed(flow, events) })
+    .filter(
+      ([, , end]) =>
+        end.type === closing.type &&
+        end.ts === closing.ts &&
+        end.payload.story_id === closing.payload.story_id,
+    )
+    .map(([phase, seconds]) => ({ phase, initiative_type: label, seconds }));
 }

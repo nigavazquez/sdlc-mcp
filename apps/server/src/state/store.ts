@@ -2,6 +2,8 @@ import type {
   Approval,
   ApprovalArtifact,
   ApprovalRequest,
+  ReleaseApproval,
+  ReleaseApprovalRequest,
   ApprovalInvalidationReason,
   ArchitectureMode,
   ArtifactRef,
@@ -239,6 +241,14 @@ export interface FlowStore {
    * Es lo que hace que un link sirva una sola vez aunque lleguen dos POST juntos.
    */
   consumeApprovalRequest(tokenHash: string, now: Date): Promise<boolean>;
+  /** Pedidos y aprobaciones de release (#430): atados a workspace + repo + tag, sin flow. */
+  createReleaseApprovalRequest(input: ReleaseApprovalRequest): Promise<ReleaseApprovalRequest>;
+  getReleaseApprovalRequest(tokenHash: string): Promise<ReleaseApprovalRequest | undefined>;
+  /** Igual que `consumeApprovalRequest`: una sola escritura condicional. */
+  consumeReleaseApprovalRequest(tokenHash: string, now: Date): Promise<boolean>;
+  /** Guarda la aprobación; aprobar de nuevo el mismo tag (movido de commit) reemplaza la anterior. */
+  recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval>;
+  getReleaseApproval(tenantId: string, workspaceId: string, repo: string, tag: string): Promise<ReleaseApproval | undefined>;
 }
 
 export interface RecordApprovalInput {
