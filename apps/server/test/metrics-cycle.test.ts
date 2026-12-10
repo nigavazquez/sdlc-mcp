@@ -59,16 +59,13 @@ describe('fases: inicio y fin de la tabla del RFC', () => {
     ],
     { initiative_type: 'fix' },
   );
-  const improvement = flow(
-    'imp',
-    [ev('flow.started', 0), ev('change_note.submitted', 90)],
-    { initiative_type: 'improvement' },
-  );
-  const ticket = flow(
-    'tk',
-    [ev('flow.started', 0), ev('backlog.criteria.confirmed', 500)],
-    { initiative_type: 'feature', origin: 'ticket' },
-  );
+  const improvement = flow('imp', [ev('flow.started', 0), ev('change_note.submitted', 90)], {
+    initiative_type: 'improvement',
+  });
+  const ticket = flow('tk', [ev('flow.started', 0), ev('backlog.criteria.confirmed', 500)], {
+    initiative_type: 'feature',
+    origin: 'ticket',
+  });
   const m = computeCycleMetrics([feature, fix, improvement, ticket]);
 
   it('flow feature: prd, rfc, shaping, implementación, qa, review y total', () => {
@@ -96,17 +93,55 @@ describe('fases: inicio y fin de la tabla del RFC', () => {
     expect(phase(m, 'spec', 'feature')).toBeUndefined();
   });
 
+  it('spec no sale en flows estándar aunque tengan backlog.criteria.confirmed', () => {
+    const feat = computeCycleMetrics([
+      flow('f2', [ev('flow.started', 0), ev('backlog.criteria.confirmed', 300)], {
+        initiative_type: 'feature',
+      }),
+    ]);
+    expect(feat.phases.filter((p) => p.phase === 'spec')).toEqual([]);
+  });
+
+  it('total sólo cuenta flows cerrados', () => {
+    const evs = [
+      ev('flow.started', 0),
+      ev('story.claimed', 10, { story_id: 's1' }),
+      ev('story.claimed', 11, { story_id: 's2' }),
+      ev('review.outcome.submitted', 100, { story_id: 's1', outcome: 'approved' }),
+    ];
+    const abierto = computeCycleMetrics([flow('a', evs, { initiative_type: 'fix' })]);
+    expect(phase(abierto, 'total', 'fix')).toBeUndefined();
+    const merged = computeCycleMetrics([
+      flow('a', evs, { initiative_type: 'fix', status: 'merged' }),
+    ]);
+    expect(phase(merged, 'total', 'fix')).toMatchObject({ n: 1, p50_s: 100 });
+    const todas = computeCycleMetrics([
+      flow(
+        'b',
+        [...evs, ev('review.outcome.submitted', 200, { story_id: 's2', outcome: 'approved' })],
+        {
+          initiative_type: 'fix',
+        },
+      ),
+    ]);
+    expect(phase(todas, 'total', 'fix')).toMatchObject({ n: 1, p50_s: 200 });
+  });
+
   it('una fase sin evento de fin no se cuenta', () => {
     expect(phase(m, 'total', 'improvement')).toBeUndefined(); // sin review aprobado
     expect(phase(m, 'total', 'ticket')).toBeUndefined();
     const sinFin = computeCycleMetrics([
-      flow('x', [
-        ev('flow.started', 0),
-        ev('story.claimed', 5, { story_id: 's1' }),
-        ev('progress.reported', 9, { story_id: 's1', status: 'in_progress' }),
-        ev('review.requested', 20, { story_id: 's1' }),
-        ev('review.outcome.submitted', 30, { story_id: 's1', outcome: 'changes_requested' }),
-      ], { initiative_type: 'fix' }),
+      flow(
+        'x',
+        [
+          ev('flow.started', 0),
+          ev('story.claimed', 5, { story_id: 's1' }),
+          ev('progress.reported', 9, { story_id: 's1', status: 'in_progress' }),
+          ev('review.requested', 20, { story_id: 's1' }),
+          ev('review.outcome.submitted', 30, { story_id: 's1', outcome: 'changes_requested' }),
+        ],
+        { initiative_type: 'fix' },
+      ),
     ]);
     expect(sinFin.phases).toEqual([]);
   });
@@ -199,7 +234,12 @@ describe('primera pasada y retrabajo', () => {
 describe('baselines con los eventos anonimizados del workspace sdlc-mcp al 2026-12-09', () => {
   const flows = JSON.parse(
     readFileSync(new URL('./fixtures/metrics-cycle-baseline.json', import.meta.url), 'utf8'),
-  ) as Array<{ flow_id: string; initiative_type?: string; origin?: string; events: Array<Omit<FlowEvent, 'flow_id' | 'actor'>> }>;
+  ) as Array<{
+    flow_id: string;
+    initiative_type?: string;
+    origin?: string;
+    events: Array<Omit<FlowEvent, 'flow_id' | 'actor'>>;
+  }>;
   const m = computeCycleMetrics(
     flows.map((f) => ({
       ...f,
@@ -213,8 +253,9 @@ describe('baselines con los eventos anonimizados del workspace sdlc-mcp al 2026-
     expect(Math.abs((rfc as { p50_s: number }).p50_s / 60 - 23.7) / 23.7).toBeLessThanOrEqual(0.01);
   });
 
-  // El PRD midió QA 157/162 y review 143/160 sobre todos los workspaces; este fixture trae
-  // sólo sdlc-mcp, así que fija lo que el cálculo da sobre ese workspace (ver el PR).
+  // El PRD midió QA 157/162 y review 143/160 con corte 2026-12-09 15:00 UTC sobre todos los
+  // workspaces. Con ese mismo corte este módulo da 158/163 y 143/160, igual que el SQL y dentro
+  // del 1 % del PRD; este fixture trae sólo sdlc-mcp y fija lo que el cálculo da ahí.
   it('primera pasada sobre sdlc-mcp', () => {
     expect(m.first_pass.qa).toEqual({ stories: 150, passed: 144 });
     expect(m.first_pass.review).toEqual({ stories: 150, approved: 132 });

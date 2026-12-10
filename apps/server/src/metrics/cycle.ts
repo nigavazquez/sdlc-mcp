@@ -4,6 +4,9 @@ import type { FlowEvent } from '@sdlc/core';
  * Métricas del ciclo calculadas desde los eventos del flow (RFC playbook-metricas-evals-puertas,
  * "Definición de las fases"). Módulo puro: sin I/O, sin reloj.
  *
+ * `spec` se calcula sólo para flows de origen ticket y `total` sólo para flows cerrados
+ * (ver `isClosed`).
+ *
  * Una fase sin evento de fin no se cuenta. Una fase con fin anterior al inicio tampoco
  * (datos incoherentes, no un tiempo negativo).
  */
@@ -13,6 +16,8 @@ export interface CycleFlowInput {
   initiative_type?: string | undefined;
   /** `ticket` agrupa aparte: son los flows que arrancan desde un ticket externo. */
   origin?: string | undefined;
+  /** Estado del flow, si el llamador lo tiene (`merged`/`done` lo dan por cerrado). */
+  status?: string | undefined;
   events: FlowEvent[];
 }
 
@@ -81,10 +86,6 @@ export function initiativeLabel(f: Pick<CycleFlowInput, 'initiative_type' | 'ori
   return f.initiative_type ?? 'unknown';
 }
 
-function first(events: FlowEvent[], pred: (e: FlowEvent) => boolean): FlowEvent | undefined {
-  return events.find(pred);
-}
-
 function last(events: FlowEvent[], pred: (e: FlowEvent) => boolean): FlowEvent | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i] as FlowEvent;
@@ -96,26 +97,34 @@ function last(events: FlowEvent[], pred: (e: FlowEvent) => boolean): FlowEvent |
 const ofType = (t: string) => (e: FlowEvent) => e.type === t;
 
 /** Duraciones en segundos de las fases de un flow y de sus historias. */
-function flowPhases(events: FlowEvent[]): Array<[CyclePhase, number]> {
+function flowPhases(
+  events: FlowEvent[],
+  opts: { ticket: boolean; closed: boolean },
+): Array<[CyclePhase, number]> {
   const out: Array<[CyclePhase, number]> = [];
-  const add = (phase: CyclePhase, start: FlowEvent | undefined, end: FlowEvent | undefined): void => {
+  const add = (
+    phase: CyclePhase,
+    start: FlowEvent | undefined,
+    end: FlowEvent | undefined,
+  ): void => {
     if (!start || !end) return;
     const d = ms(end) - ms(start);
     if (Number.isNaN(d) || d < 0) return;
     out.push([phase, d / 1000]);
   };
 
-  const started = first(events, ofType('flow.started'));
-  const prd = first(events, ofType('prd.submitted'));
-  const rfc = first(events, ofType('rfc.submitted'));
+  const started = events.find(ofType('flow.started'));
+  const prd = events.find(ofType('prd.submitted'));
+  const rfc = events.find(ofType('rfc.submitted'));
   const grantedOf = (artifact: string) =>
-    first(events, (e) => e.type === 'approval.granted' && e.payload.artifact === artifact);
+    events.find((e) => e.type === 'approval.granted' && e.payload.artifact === artifact);
 
   add('prd', started, prd);
   add('rfc', grantedOf('prd') ?? prd, rfc);
-  add('shaping', grantedOf('rfc') ?? rfc, first(events, ofType('stories.created')));
-  add('change_note', started, first(events, ofType('change_note.submitted')));
-  add('spec', started, first(events, ofType('backlog.criteria.confirmed')));
+  add('shaping', grantedOf('rfc') ?? rfc, events.find(ofType('stories.created')));
+  add('change_note', started, events.find(ofType('change_note.submitted')));
+  // `spec` sólo existe en flows de ticket; en los estándar el mismo evento sale al aprobar criterios.
+  if (opts.ticket) add('spec', started, events.find(ofType('backlog.criteria.confirmed')));
 
   const storyIds = new Set<string>();
   for (const e of events) {
@@ -124,27 +133,53 @@ function flowPhases(events: FlowEvent[]): Array<[CyclePhase, number]> {
   }
   for (const id of storyIds) {
     const mine = events.filter((e) => e.payload.story_id === id);
-    const claimed = first(mine, ofType('story.claimed'));
-    const inReview = first(mine, (e) => e.type === 'progress.reported' && e.payload.status === 'in_review');
+    const claimed = mine.find(ofType('story.claimed'));
+    const inReview = mine.find(
+      (e) => e.type === 'progress.reported' && e.payload.status === 'in_review',
+    );
     add('implementation', claimed, inReview);
     add(
       'qa',
       inReview,
-      first(mine, (e) => e.type === 'qa.results.submitted' && e.payload.verdict === 'passed'),
+      mine.find((e) => e.type === 'qa.results.submitted' && e.payload.verdict === 'passed'),
     );
     add(
       'review',
-      first(mine, ofType('review.requested')),
-      first(mine, (e) => e.type === 'review.outcome.submitted' && e.payload.outcome === 'approved'),
+      mine.find(ofType('review.requested')),
+      mine.find((e) => e.type === 'review.outcome.submitted' && e.payload.outcome === 'approved'),
     );
   }
 
-  add(
-    'total',
-    started,
-    last(events, (e) => e.type === 'review.outcome.submitted' && e.payload.outcome === 'approved'),
-  );
+  if (opts.closed)
+    add(
+      'total',
+      started,
+      last(
+        events,
+        (e) => e.type === 'review.outcome.submitted' && e.payload.outcome === 'approved',
+      ),
+    );
   return out;
+}
+
+/**
+ * Un flow está cerrado si su status es `merged`/`done`, o si todas sus historias (menos las
+ * descartadas) tienen un review aprobado según los eventos. `total` sólo cuenta flows cerrados.
+ */
+function isClosed(flow: CycleFlowInput, events: FlowEvent[]): boolean {
+  if (flow.status === 'merged' || flow.status === 'done') return true;
+  const ids = new Set<string>();
+  const discarded = new Set<string>();
+  const approved = new Set<string>();
+  for (const e of events) {
+    const id = str(e.payload.story_id);
+    if (!id) continue;
+    ids.add(id);
+    if (e.type === 'story.discarded') discarded.add(id);
+    if (e.type === 'review.outcome.submitted' && e.payload.outcome === 'approved') approved.add(id);
+  }
+  const open = [...ids].filter((id) => !discarded.has(id));
+  return open.length > 0 && open.every((id) => approved.has(id));
 }
 
 const PHASE_ORDER: CyclePhase[] = [
@@ -161,7 +196,10 @@ const PHASE_ORDER: CyclePhase[] = [
 
 export function computeCycleMetrics(flows: CycleFlowInput[]): CycleMetrics {
   const phaseValues = new Map<string, number[]>();
-  const approvals = new Map<string, { requested: number; granted: number; invalidated: number; waits: number[] }>();
+  const approvals = new Map<
+    string,
+    { requested: number; granted: number; invalidated: number; waits: number[] }
+  >();
   const approvalOf = (artifact: string) => {
     let a = approvals.get(artifact);
     if (!a) {
@@ -178,7 +216,10 @@ export function computeCycleMetrics(flows: CycleFlowInput[]): CycleMetrics {
     const events = [...flow.events].sort((a, b) => ms(a) - ms(b));
     const label = initiativeLabel(flow);
 
-    for (const [phase, secs] of flowPhases(events)) {
+    for (const [phase, secs] of flowPhases(events, {
+      ticket: flow.origin === 'ticket',
+      closed: isClosed(flow, events),
+    })) {
       const key = `${phase}\u0000${label}`;
       const arr = phaseValues.get(key) ?? [];
       arr.push(secs);
@@ -264,5 +305,10 @@ export function computeCycleMetrics(flows: CycleFlowInput[]): CycleMetrics {
     })
     .sort((a, b) => a.artifact.localeCompare(b.artifact));
 
-  return { phases, approvals: approvalStats, first_pass: { qa: qaPass, review: reviewPass }, rework };
+  return {
+    phases,
+    approvals: approvalStats,
+    first_pass: { qa: qaPass, review: reviewPass },
+    rework,
+  };
 }
