@@ -361,7 +361,6 @@ describe('sdlc doctor: ramas protegidas (RFC jira-y-flujo-configurable)', () => 
       expect(String(u)).toBe(`${serverUrl}/catalog/current`);
       return catalogCurrent();
     });
-    if (!check) console.log('DBG', JSON.stringify(out.checks.map((c) => [c.name, c.ok, c.detail])));
     expect(check).toMatchObject({ ok: true, advisory: true });
     expect(out.exitCode).toBe(0);
   });
