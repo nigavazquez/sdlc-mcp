@@ -201,3 +201,28 @@ form.inline {
   max-width: 340px;
   margin: 15vh auto;
 }
+
+.bar-cell {
+  min-width: 160px;
+}
+
+.bar {
+  display: block;
+  height: 8px;
+  margin-bottom: 2px;
+  border-radius: 4px;
+  background: #2456d6;
+  min-width: 2px;
+}
+
+.bar.alt {
+  background: #9db4ee;
+}
+
+.filters {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 16px;
+}

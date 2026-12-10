@@ -1,3 +1,4 @@
+import type { WorkspaceMetrics } from './metrics';
 import type { ProcessValue } from './process';
 
 export class ApiError extends Error {
@@ -136,5 +137,6 @@ export const api = {
     request(`/admin/api/workspaces/${s}/integration`, { method: 'PUT', body: JSON.stringify(config) }),
   deleteIntegration: (s: string) => request(`/admin/api/workspaces/${s}/integration`, { method: 'DELETE' }),
   flows: (s: string) => request<{ flows: FlowSummary[] }>(`/admin/api/workspaces/${s}/flows`),
+  metrics: (path: string) => request<WorkspaceMetrics>(path),
   flow: (id: string) => request<FlowDetail>(`/admin/api/flows/${encodeURIComponent(id)}`),
 };
