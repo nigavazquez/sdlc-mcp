@@ -41,7 +41,7 @@ function repoKeyed<T extends z.ZodTypeAny>(value: T) {
 /**
  * Configuración del review del workspace (RFC reviewer-busca-bugs). Las claves de `by_repo` son la
  * identidad del repo (`owner/repo`, `org/project/repo`) y se guardan en minúsculas, igual que la
- * comparación de repos/identity.ts; dos claves que difieren sólo en mayúsculas se rechazan.
+ * comparación de repos/identity.ts; dos claves que son el mismo repo (mayúsculas, URL o forma corta) se rechazan.
  */
 export const ReviewConfig = z.object({
   enabled: z.boolean().default(false),

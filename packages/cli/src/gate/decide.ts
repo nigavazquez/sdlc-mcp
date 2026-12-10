@@ -3,7 +3,9 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, sameRepo } from './command-dir.js';
-import { matchesAny } from './glob.js';
+import { commitFiles } from './commit-files.js';
+import { globToRegExp, matchesAny } from './glob.js';
+import { readLease } from './session-files.js';
 
 /**
  * Decisiones locales del gate en PreToolUse (historia #10): pasos 1-6 del orden de
@@ -12,7 +14,7 @@ import { matchesAny } from './glob.js';
  */
 export type PreDecision =
   | { decision: 'allow' }
-  | { decision: 'deny'; reason: string; next: string }
+  | { decision: 'deny'; reason: string; next: string; event?: ProtectedEvent }
   | {
       decision: 'needs_lease';
       action: 'edit' | 'commit';
@@ -21,7 +23,29 @@ export type PreDecision =
       branch: string;
       /** Ruta relativa a `root` (sólo en edits). */
       path?: string;
+      /**
+       * Toca una ruta protegida y la sesión tiene un lease de bypass: el server tiene que
+       * confirmar que es de verdad un bypass (un lease de historia no alcanza).
+       */
+      protected?: ProtectedHit;
     };
+
+/** Una ruta que coincidió con una regla de `protected_paths`. */
+export interface ProtectedHit {
+  path: string;
+  glob: string;
+  reason: string;
+  exception?: string;
+  branch: string;
+}
+
+/** Lo que el gate registra en el server cuando una ruta protegida bloquea (`protected.blocked`). */
+export interface ProtectedEvent {
+  kind: 'protected.blocked';
+  branch: string;
+  reason: string;
+  detail: { rule: 'path'; path: string; glob: string };
+}
 
 export interface PreToolUseEvent {
   tool_name?: unknown;
@@ -101,7 +125,11 @@ function decideBash(
   const same =
     tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
   if (!tree || !same) return { decision: 'allow' };
-  return location(tree, config, { action: 'commit' });
+  const base = location(tree, config, { action: 'commit' });
+  if (!config.protected_paths?.length) return base;
+  // Índice, `-a`, pathspec del commit y lo que agregan los `git add` del mismo comando.
+  const hit = firstProtected(commitFiles(tree.top, dashC ?? cwd, command), config, tree.branch);
+  return hit ? withProtected(base, tree, hit) : base;
 }
 
 function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConfig): PreDecision {
@@ -120,11 +148,64 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
   // 4. Fuera del repo: otro repo o ningún repo.
   if (!tree || tree.commonDir !== project.commonDir) return { decision: 'allow' };
 
-  // 5. Exclusiones.
   const rel = toPosix(relative(tree.top, abs));
+
+  // 4b. Rutas protegidas del workspace (`process.gate.protected_paths`): valen aun en una ruta excluida.
+  const hit = firstProtected([rel], config, tree.branch);
+  if (hit) return withProtected(location(tree, config, { action: 'edit', path: rel }), tree, hit);
+
+  // 5. Exclusiones.
   if (matchesAny(rel, [...DEFAULT_EXCLUDE, ...config.exclude])) return { decision: 'allow' };
 
   return location(tree, config, { action: 'edit', path: rel });
+}
+
+/**
+ * Con lease de bypass sigue a la validación online (que tiene que devolver `bypass`); sin él,
+ * deny con el motivo, cómo pedir la excepción y el evento `protected.blocked`.
+ */
+function withProtected(base: PreDecision, tree: GitTree, hit: ProtectedHit): PreDecision {
+  if (base.decision !== 'needs_lease') return base;
+  if (readLease(tree.top)?.kind === 'bypass') return { ...base, protected: hit };
+  return {
+    decision: 'deny',
+    reason: `ruta protegida: ${hit.path} (${hit.reason})`,
+    next: hit.exception ?? PROTECTED_NEXT,
+    event: {
+      kind: 'protected.blocked',
+      branch: hit.branch,
+      reason: hit.reason,
+      detail: { rule: 'path', path: hit.path, glob: hit.glob },
+    },
+  };
+}
+
+export const PROTECTED_NEXT =
+  'pedile a la persona un bypass (lo crea ella desde su terminal) o que cambie `process.gate.protected_paths`';
+
+/** La primera ruta que coincide con una regla de `protected_paths`. */
+function firstProtected(
+  files: readonly string[],
+  config: GateConfig,
+  branch: string,
+): ProtectedHit | undefined {
+  const rules = config.protected_paths;
+  if (!rules?.length || !files.length) return undefined;
+  const compiled = rules.map((r) => ({ r, re: globToRegExp(r.path, CASE_INSENSITIVE_FS ? 'i' : '') }));
+  for (const path of files) {
+    for (const { r, re } of compiled) {
+      if (re.test(path)) {
+        return {
+          path,
+          glob: r.path,
+          reason: r.reason,
+          ...(r.exception ? { exception: r.exception } : {}),
+          branch,
+        };
+      }
+    }
+  }
+  return undefined;
 }
 
 /** 6. Dónde está trabajando la sesión. */
@@ -173,9 +254,17 @@ function deny(reason: string, next: string): PreDecision {
 
 /** Ruta absoluta con los symlinks resueltos (macOS: /tmp → /private/tmp), aunque no exista. */
 function canonical(abs: string): string {
-  const dir = nearestExistingDir(abs);
-  return join(realpathSync(dir), relative(dir, abs));
+  try {
+    // Si existe, también resuelve un symlink del propio archivo y la capitalización real del FS.
+    return realpathSync.native(abs);
+  } catch {
+    const dir = nearestExistingDir(abs);
+    return join(realpathSync.native(dir), relative(dir, abs));
+  }
 }
+
+/** macOS y Windows suelen ser case-insensitive: ahí `MIGRATIONS/` es la misma carpeta. */
+const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
 
 function inside(rel: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);

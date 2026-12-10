@@ -8,7 +8,7 @@ export type CheckResponse =
   | { valid: false; reason: string; next_step: string };
 
 export interface GateEvent {
-  kind: 'commit.allowed' | 'commit.blocked' | 'edit.blocked';
+  kind: 'commit.allowed' | 'commit.blocked' | 'edit.blocked' | 'protected.blocked';
   branch?: string;
   lease_id?: string;
   reason?: string;

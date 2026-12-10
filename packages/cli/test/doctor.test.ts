@@ -432,6 +432,19 @@ describe('sdlc doctor: puertas del gate (#427)', () => {
     expect(out.exitCode).toBe(0);
   });
 
+  it('con protected_paths en el config suma el dry-run "Edit en una ruta protegida → deny"', async () => {
+    setLocal(gate);
+    const { out } = await line(answer({ ...base, ...gate }));
+    const dry = out.checks.find((c) => c.name.startsWith('dry-run: Edit en una ruta protegida'));
+    expect(dry).toMatchObject({ ok: true });
+    expect(dry?.name).toContain('migrations/**');
+  });
+
+  it('sin protected_paths no hay dry-run de ruta protegida', async () => {
+    const { out } = await line(answer({ ...base, protected_paths: [], lock_repro_tests: false }));
+    expect(out.checks.some((c) => c.name.includes('ruta protegida'))).toBe(false);
+  });
+
   it('si el server tiene puertas que el config no, avisa que corra sdlc init y no falla', async () => {
     const { out, check } = await line(answer({ ...base, ...gate }));
     expect(check).toMatchObject({ ok: false, advisory: true });
