@@ -6,6 +6,8 @@ import type {
   Approval,
   ApprovalArtifact,
   ApprovalRequest,
+  ReleaseApproval,
+  ReleaseApprovalRequest,
   ApprovalInvalidationReason,
   ArchitectureMode,
   BacklogDraft,
@@ -42,7 +44,15 @@ import type {
   UpdateStoryInput,
 } from './store.js';
 import { AnchorTakenError, rejectStatusInFlowPatch } from './store.js';
-import { approval_requests, flow_approvals, flow_events, flows, stories } from './schema.js';
+import {
+  approval_requests,
+  flow_approvals,
+  flow_events,
+  flows,
+  release_approval_requests,
+  release_approvals,
+  stories,
+} from './schema.js';
 
 export interface PostgresFlowStoreOptions {
   databaseUrl: string;
@@ -436,6 +446,123 @@ export class PostgresFlowStore implements FlowStore {
     const row = rows[0];
     return row ? rowToApprovalRequest(row) : undefined;
   }
+
+  async createReleaseApprovalRequest(input: ReleaseApprovalRequest): Promise<ReleaseApprovalRequest> {
+    const rows = await this.db
+      .insert(release_approval_requests)
+      .values({
+        token_hash: input.token_hash,
+        tenant_id: input.tenant_id,
+        workspace_id: input.workspace_id,
+        repo: input.repo,
+        tag: input.tag,
+        commit_sha: input.commit_sha,
+        notes: input.notes ?? null,
+        requested_by: input.requested_by,
+        expires_at: new Date(input.expires_at),
+        used_at: input.used_at ? new Date(input.used_at) : null,
+      })
+      .returning();
+    const row = rows[0];
+    if (!row) throw new Error(`Insert returned no rows for release approval request of ${input.tag}`);
+    return rowToReleaseRequest(row);
+  }
+
+  async getReleaseApprovalRequest(tokenHash: string): Promise<ReleaseApprovalRequest | undefined> {
+    const rows = await this.db
+      .select()
+      .from(release_approval_requests)
+      .where(eq(release_approval_requests.token_hash, tokenHash))
+      .limit(1);
+    const row = rows[0];
+    return row ? rowToReleaseRequest(row) : undefined;
+  }
+
+  async consumeReleaseApprovalRequest(tokenHash: string, now: Date): Promise<boolean> {
+    const rows = await this.db
+      .update(release_approval_requests)
+      .set({ used_at: now })
+      .where(
+        and(
+          eq(release_approval_requests.token_hash, tokenHash),
+          isNull(release_approval_requests.used_at),
+          gt(release_approval_requests.expires_at, now),
+        ),
+      )
+      .returning({ token_hash: release_approval_requests.token_hash });
+    return rows.length === 1;
+  }
+
+  async recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval> {
+    const values = {
+      tenant_id: input.tenant_id,
+      workspace_id: input.workspace_id,
+      repo: input.repo,
+      tag: input.tag,
+      commit_sha: input.commit_sha,
+      approved_by: input.approved_by,
+      approver_roles: input.approver_roles,
+      self_signed: input.self_signed,
+    };
+    const rows = await this.db
+      .insert(release_approvals)
+      .values({ id: randomUUID(), ...values })
+      .onConflictDoUpdate({
+        target: [release_approvals.tenant_id, release_approvals.workspace_id, release_approvals.repo, release_approvals.tag],
+        set: { ...values, id: randomUUID(), approved_at: new Date() },
+      })
+      .returning();
+    const row = rows[0];
+    if (!row) throw new Error(`Insert returned no rows for release approval of ${input.tag}`);
+    return rowToReleaseApproval(row);
+  }
+
+  async getReleaseApproval(tenantId: string, workspaceId: string, repo: string, tag: string): Promise<ReleaseApproval | undefined> {
+    const rows = await this.db
+      .select()
+      .from(release_approvals)
+      .where(
+        and(
+          eq(release_approvals.tenant_id, tenantId),
+          eq(release_approvals.workspace_id, workspaceId),
+          eq(release_approvals.repo, repo),
+          eq(release_approvals.tag, tag),
+        ),
+      )
+      .limit(1);
+    const row = rows[0];
+    return row ? rowToReleaseApproval(row) : undefined;
+  }
+}
+
+function rowToReleaseRequest(row: typeof release_approval_requests.$inferSelect): ReleaseApprovalRequest {
+  return {
+    token_hash: row.token_hash,
+    tenant_id: row.tenant_id,
+    workspace_id: row.workspace_id,
+    repo: row.repo,
+    tag: row.tag,
+    commit_sha: row.commit_sha,
+    ...(row.notes !== null ? { notes: row.notes } : {}),
+    requested_by: row.requested_by,
+    expires_at: row.expires_at.toISOString(),
+    ...(row.used_at ? { used_at: row.used_at.toISOString() } : {}),
+  };
+}
+
+function rowToReleaseApproval(row: typeof release_approvals.$inferSelect): ReleaseApproval {
+  return {
+    id: row.id,
+    tenant_id: row.tenant_id,
+    workspace_id: row.workspace_id,
+    repo: row.repo,
+    tag: row.tag,
+    commit_sha: row.commit_sha,
+    approved_by: row.approved_by,
+    approver_roles: row.approver_roles,
+    self_signed: row.self_signed,
+    approved_at: row.approved_at.toISOString(),
+  };
 }
 
 function rowToApprovalRequest(row: typeof approval_requests.$inferSelect): ApprovalRequest {

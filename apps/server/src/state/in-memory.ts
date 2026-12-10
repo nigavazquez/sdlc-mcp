@@ -3,6 +3,8 @@ import type {
   Approval,
   ApprovalArtifact,
   ApprovalRequest,
+  ReleaseApproval,
+  ReleaseApprovalRequest,
   ApprovalInvalidationReason,
   Flow,
   FlowEvent,
@@ -29,6 +31,8 @@ export class InMemoryFlowStore implements FlowStore {
   private readonly stories = new Map<string, Story>();
   private readonly approvals: Approval[] = [];
   private readonly approvalRequests = new Map<string, ApprovalRequest>();
+  private readonly releaseRequests = new Map<string, ReleaseApprovalRequest>();
+  private readonly releaseApprovals = new Map<string, ReleaseApproval>();
 
   async createFlow(input: CreateFlowInput): Promise<Flow> {
     const flow_id = `${input.tenant_id}:${input.project}:${input.slug}`;
@@ -317,6 +321,44 @@ export class InMemoryFlowStore implements FlowStore {
     const found = this.approvalRequests.get(tokenHash);
     return found ? { ...found } : undefined;
   }
+
+  async createReleaseApprovalRequest(input: ReleaseApprovalRequest): Promise<ReleaseApprovalRequest> {
+    if (this.releaseRequests.has(input.token_hash)) throw new Error('release approval request already exists');
+    this.releaseRequests.set(input.token_hash, { ...input });
+    return { ...input };
+  }
+
+  async getReleaseApprovalRequest(tokenHash: string): Promise<ReleaseApprovalRequest | undefined> {
+    const found = this.releaseRequests.get(tokenHash);
+    return found ? { ...found } : undefined;
+  }
+
+  async consumeReleaseApprovalRequest(tokenHash: string, now: Date): Promise<boolean> {
+    const found = this.releaseRequests.get(tokenHash);
+    if (!found || found.used_at !== undefined || Date.parse(found.expires_at) <= now.getTime()) return false;
+    this.releaseRequests.set(tokenHash, { ...found, used_at: now.toISOString() });
+    return true;
+  }
+
+  async recordReleaseApproval(input: Omit<ReleaseApproval, 'id' | 'approved_at'>): Promise<ReleaseApproval> {
+    const approval: ReleaseApproval = {
+      ...input,
+      approver_roles: [...input.approver_roles],
+      id: randomUUID(),
+      approved_at: new Date().toISOString(),
+    };
+    this.releaseApprovals.set(releaseKey(input.tenant_id, input.workspace_id, input.repo, input.tag), approval);
+    return { ...approval, approver_roles: [...approval.approver_roles] };
+  }
+
+  async getReleaseApproval(tenantId: string, workspaceId: string, repo: string, tag: string): Promise<ReleaseApproval | undefined> {
+    const found = this.releaseApprovals.get(releaseKey(tenantId, workspaceId, repo, tag));
+    return found ? { ...found, approver_roles: [...found.approver_roles] } : undefined;
+  }
+}
+
+function releaseKey(tenantId: string, workspaceId: string, repo: string, tag: string): string {
+  return JSON.stringify([tenantId, workspaceId, repo, tag]);
 }
 
 export function slugify(input: string): string {
