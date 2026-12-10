@@ -127,6 +127,32 @@ describe('fases: inicio y fin de la tabla del RFC', () => {
     expect(phase(todas, 'total', 'fix')).toMatchObject({ n: 1, p50_s: 200 });
   });
 
+  it('con status, sólo merged cierra: 1 de 3 historias aprobadas en impl_in_review o aborted no cuenta total', () => {
+    const evs = [
+      ev('flow.started', 0),
+      ev('story.claimed', 10, { story_id: 's1' }),
+      ev('story.claimed', 11, { story_id: 's2' }),
+      ev('story.claimed', 12, { story_id: 's3' }),
+      ev('review.outcome.submitted', 100, { story_id: 's1', outcome: 'approved' }),
+    ];
+    for (const status of ['impl_in_review', 'aborted']) {
+      const m = computeCycleMetrics([flow('a', evs, { initiative_type: 'fix', status })]);
+      expect(phase(m, 'total', 'fix')).toBeUndefined();
+    }
+    // Con status que no es merged no se infiere de los eventos, aunque todas estén aprobadas.
+    const todas = [
+      ...evs,
+      ev('review.outcome.submitted', 200, { story_id: 's2', outcome: 'approved' }),
+      ev('review.outcome.submitted', 300, { story_id: 's3', outcome: 'approved' }),
+    ];
+    const enRevision = computeCycleMetrics([
+      flow('b', todas, { initiative_type: 'fix', status: 'impl_in_review' }),
+    ]);
+    expect(phase(enRevision, 'total', 'fix')).toBeUndefined();
+    const sinStatus = computeCycleMetrics([flow('c', todas, { initiative_type: 'fix' })]);
+    expect(phase(sinStatus, 'total', 'fix')).toMatchObject({ n: 1, p50_s: 300 });
+  });
+
   it('una fase sin evento de fin no se cuenta', () => {
     expect(phase(m, 'total', 'improvement')).toBeUndefined(); // sin review aprobado
     expect(phase(m, 'total', 'ticket')).toBeUndefined();

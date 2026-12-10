@@ -57,6 +57,8 @@ const ConfigSchema = z.object({
    * interruptor del rollback del lado del server.
    */
   gateApiEnabled: z.boolean().default(true),
+  /** `ADMIN_METRICS_ENABLED=false` apaga GET /admin/api/workspaces/:id/metrics (404). */
+  adminMetricsEnabled: z.boolean().default(true),
   /**
    * Workspaces que exigen la aprobación humana de PRD, RFC y criterios (RFC
    * aprobacion-de-fases). `APPROVALS_REQUIRED` es una lista separada por comas, `*`
@@ -154,6 +156,7 @@ export function loadConfig(): Config {
     sdlcConfigPath: process.env.SDLC_CONFIG,
     allowUnscopedCtx: allowsUnscopedCtx(),
     gateApiEnabled: !isFalseEnv(process.env.GATE_API_ENABLED),
+    adminMetricsEnabled: !isFalseEnv(process.env.ADMIN_METRICS_ENABLED),
     approvalsRequired: parseApprovalsRequired(process.env.APPROVALS_REQUIRED),
     backlogApprovalRequired: parseBacklogApprovalRequired(process.env.BACKLOG_APPROVAL_REQUIRED),
     verboseResponses: parseApprovalsRequired(process.env.VERBOSE_RESPONSES),
