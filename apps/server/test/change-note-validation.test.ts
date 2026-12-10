@@ -260,6 +260,15 @@ describe('validateChangeNote — repro_files', () => {
     expect(res.repro_files).toEqual(['apps/server/test/a.test.ts', 'b.test.ts']);
   });
 
+  it('normaliza // y /./ como los ve el gate y rechaza las barras invertidas', () => {
+    const ok = validateChangeNote(conFiles('  - a//b/./c.test.ts\n  - a/b/c.test.ts'));
+    expect(ok.ok).toBe(true);
+    expect(ok.repro_files).toEqual(['a/b/c.test.ts']);
+    const bad = validateChangeNote(conFiles("  - 'a\\b.test.ts'"));
+    expect(bad.ok).toBe(false);
+    expect(bad.issues.map((i) => i.message).join('\n')).toMatch(/"\\"/);
+  });
+
   it('sin la clave no hay repro_files', () => {
     expect(validateChangeNote(NOTA_OK).repro_files).toBeUndefined();
   });

@@ -1,5 +1,5 @@
 import type { GateConfig } from './config.js';
-import type { PreDecision } from './decide.js';
+import { PROTECTED_NEXT, type PreDecision } from './decide.js';
 import {
   LoginRequiredError,
   ServerUnavailableError,
@@ -43,7 +43,8 @@ export async function resolveLease(d: NeedsLease, deps: LeaseDeps): Promise<Leas
   }
 
   const hash = hashLease(lease.lease_id);
-  if (d.action === 'edit') {
+  // Una ruta protegida nunca usa la caché: el lease tiene que ser un bypass vigente, confirmado ahora.
+  if (d.action === 'edit' && !d.protected) {
     const cache = readCache(d.root);
     if (cache && cache.lease_hash === hash && Date.parse(cache.valid_until) > now.getTime()) {
       return { allow: true };
@@ -71,6 +72,18 @@ export async function resolveLease(d: NeedsLease, deps: LeaseDeps): Promise<Leas
       lease_id: lease.lease_id,
     });
     return deny(`el lease no es válido (${res.reason})`, res.next_step);
+  }
+
+  if (d.protected && res.kind !== 'bypass') {
+    await record(deps, d, now, {
+      kind: 'protected.blocked',
+      reason: d.protected.reason,
+      lease_id: lease.lease_id,
+    });
+    return deny(
+      `ruta protegida: ${d.protected.path} (${d.protected.reason})`,
+      d.protected.exception ?? PROTECTED_NEXT,
+    );
   }
 
   if (d.action === 'edit') {
@@ -108,7 +121,9 @@ function event(
     branch: d.branch,
     ...(e.lease_id ? { lease_id: e.lease_id } : {}),
     ...(e.reason ? { reason: e.reason } : {}),
-    detail: { action: d.action, ...(d.path ? { path: d.path } : {}) },
+    detail: d.protected
+      ? { rule: 'path', path: d.protected.path, glob: d.protected.glob }
+      : { action: d.action, ...(d.path ? { path: d.path } : {}) },
     at: now.toISOString(),
   };
 }

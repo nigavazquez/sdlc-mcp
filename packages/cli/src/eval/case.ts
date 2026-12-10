@@ -307,8 +307,10 @@ export function loadEvalCases(dir: string): Array<{ file: string; case: EvalCase
   const walk = (d: string) => {
     for (const name of readdirSync(d).sort()) {
       const p = join(d, name);
-      if (statSync(p).isDirectory()) walk(p);
-      else if (/\.ya?ml$/.test(name)) files.push(p);
+      if (statSync(p).isDirectory()) {
+        // Los fixtures son repos de ejemplo: sus YAML no son casos.
+        if (name !== 'fixtures') walk(p);
+      } else if (/\.ya?ml$/.test(name) && !/^config\.ya?ml$/.test(name)) files.push(p);
     }
   };
   walk(dir);

@@ -1,4 +1,5 @@
 import matter from 'gray-matter';
+import { posix } from 'node:path';
 import type { FlowComponent, ValidationIssue, ValidationResult } from '@sdlc/core';
 import { validateMarkdownSections, type SectionRule } from './markdown-sections.js';
 import { componentNameFromRepo, parseComponents, repoIssue } from './rfc-frontmatter.js';
@@ -319,12 +320,19 @@ function reproFilesDelFrontmatter(
     );
     return undefined;
   }
-  const afuera = files.filter((f) => f.split(/[\\/]/).includes('..'));
-  if (afuera.length > 0) {
-    issues.push(reproIssue(`"repro_files" tiene paths que salen del repo (${afuera.join(', ')}).`));
+  const barras = files.filter((f) => f.includes('\\'));
+  if (barras.length > 0) {
+    issues.push(reproIssue(`"repro_files" tiene paths con "\\" (${barras.join(', ')}): separá con "/".`));
     return undefined;
   }
-  return [...new Set(files.map((f) => f.replace(/^\.\//, '')))];
+  // Misma forma que ve el gate (`git status`): sin `//`, sin `./` en el medio.
+  const normalizados = files.map((f) => posix.normalize(f));
+  const afuera = normalizados.filter((f) => f.split('/').includes('..') || f === '.' || f.endsWith('/'));
+  if (afuera.length > 0) {
+    issues.push(reproIssue(`"repro_files" tiene paths que salen del repo o no son un archivo (${afuera.join(', ')}).`));
+    return undefined;
+  }
+  return [...new Set(normalizados)];
 }
 
 const CLAVES_FRONTMATTER_CONOCIDAS = new Set(['repo', 'components', 'repro', 'no_repro', 'repro_files']);

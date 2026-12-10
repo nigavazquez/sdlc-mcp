@@ -310,7 +310,7 @@ describe('dry-run del gate', () => {
   });
 
   it('con lock_repro_tests suma el dry-run de la puerta: el repro commiteado se deniega', () => {
-    const cases = dryRunGate(gatePath, { lockRepro: true });
+    const cases = dryRunGate(gatePath, [], { lockRepro: true });
     expect(cases.slice(4).map((c) => [c.name, c.got, c.ok])).toEqual([
       ['repro sin commitear se puede editar', 'deny', true],
       ['repro commiteado (lock_repro_tests)', 'deny', true],
@@ -321,7 +321,7 @@ describe('dry-run del gate', () => {
   it('un gate sin la puerta falla el dry-run del repro commiteado', () => {
     const noop = join(mkdtempSync(join(tmpdir(), 'sdlc-perm-')), 'gate.mjs');
     writeFileSync(noop, '');
-    const failed = dryRunGate(noop, { lockRepro: true }).filter((c) => !c.ok).map((c) => c.name);
+    const failed = dryRunGate(noop, [], { lockRepro: true }).filter((c) => !c.ok).map((c) => c.name);
     expect(failed).toContain('repro commiteado (lock_repro_tests)');
   });
 
@@ -446,6 +446,30 @@ describe('sdlc doctor: puertas del gate (#427)', () => {
     expect(check).toMatchObject({ ok: true, advisory: true });
     expect(check?.detail).toBe('rutas protegidas (1); tests del repro bloqueados; release cli-v*');
     expect(out.exitCode).toBe(0);
+  });
+
+  it('con protected_paths en el config suma el dry-run "Edit en una ruta protegida → deny"', async () => {
+    setLocal(gate);
+    const { out } = await line(answer({ ...base, ...gate }));
+    const dry = out.checks.find((c) => c.name.startsWith('dry-run: Edit en una ruta protegida'));
+    expect(dry).toMatchObject({ ok: true });
+    expect(dry?.name).toContain('migrations/**');
+  });
+
+  it('una regla con glob inválido se avisa, no tumba el doctor y no entra al dry-run', async () => {
+    const bad = { ...gate, protected_paths: [{ path: 'a[z-a]', reason: 'x' }, ...gate.protected_paths] };
+    setLocal(bad);
+    const { out } = await line(answer({ ...base, ...bad }));
+    const warn = out.checks.find((c) => c.name === 'protected_paths');
+    expect(warn).toMatchObject({ ok: false, advisory: true });
+    expect(warn?.detail).toMatch(/regla inválida.*a\[z-a\]/);
+    expect(out.checks.some((c) => c.name.includes('a[z-a]'))).toBe(false);
+    expect(out.checks.find((c) => c.name.startsWith('dry-run: Edit en una ruta protegida'))).toMatchObject({ ok: true });
+  });
+
+  it('sin protected_paths no hay dry-run de ruta protegida', async () => {
+    const { out } = await line(answer({ ...base, protected_paths: [], lock_repro_tests: false }));
+    expect(out.checks.some((c) => c.name.includes('ruta protegida'))).toBe(false);
   });
 
   it('si el server tiene puertas que el config no, avisa que corra sdlc init y no falla', async () => {

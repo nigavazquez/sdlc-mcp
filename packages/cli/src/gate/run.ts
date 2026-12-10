@@ -48,33 +48,26 @@ async function main(): Promise<string> {
   const config = readConfig(projectDir);
   const decision = decidePre(event as PreToolUseEvent, projectDir, config);
   if (decision.decision === 'allow') return '';
-  const project = gitTree(projectDir);
-  if (!project) throw new Error('el proyecto no es un repo git');
+  const projectTree = () => {
+    const project = gitTree(projectDir);
+    if (!project) throw new Error('el proyecto no es un repo git');
+    return project;
+  };
   if (decision.decision === 'deny') {
-    // Los bloqueos de las puertas opcionales también se registran (best effort: el deny vale igual).
     if (decision.event) {
-      const { kind, branch, lease_id, detail } = decision.event;
-      try {
-        await httpGateServer(config.server_url).events({
+      const project = projectTree();
+      // Registro best-effort: sin server el deny igual vale.
+      await httpGateServer(config.server_url)
+        .events({
           workspace: config.workspace,
           repo: repoId(project.mainRoot),
-          events: [
-            {
-              kind,
-              branch,
-              ...(lease_id ? { lease_id } : {}),
-              reason: detail.rule,
-              detail,
-              at: new Date().toISOString(),
-            },
-          ],
-        });
-      } catch {
-        // Sin server no hay dónde registrar.
-      }
+          events: [{ ...decision.event, at: new Date().toISOString() }],
+        })
+        .catch(() => undefined);
     }
     return denyOutput(decision.reason, decision.next);
   }
+  const project = projectTree();
   const outcome = await resolveLease(decision, {
     server: httpGateServer(config.server_url),
     config,

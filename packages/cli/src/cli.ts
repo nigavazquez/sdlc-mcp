@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline/promises';
 import { runBypass } from './bypass/bypass.js';
 import { runDoctor } from './doctor/doctor.js';
 import { runUninstall } from './uninstall/uninstall.js';
+import { runEvalCommand } from './eval/command.js';
 import { runCatalogCommand } from './catalog/command.js';
 import { DEFAULT_SERVER, isUnattended, runInit, type Prompter } from './init/init.js';
 import { terminalPrompter } from './init/prompter.js';
@@ -35,6 +36,9 @@ Comandos:
                          Quita el gate de este repo (--only catalog: sólo los hooks del catálogo; --only agents: sólo los subagentes)
   catalog sync [--force] [--server URL]
                          Baja y verifica el catálogo local (~/.@nigav-sdlc-mcp/catalog)
+  eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
+         [--threshold 0.9] [--max-budget-usd 0.5] [--retries 1] [--server-cmd CMD] [--json]
+                         Corre las evals del catálogo contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre)
   eval new --from-flow FLOW_ID [--story ID] [--out FILE]
                          Esqueleto de caso de eval desde la nota de cambio o un QA fallido
   server init            Crea y levanta una instancia del server (docker compose)
@@ -102,6 +106,14 @@ const noPrompts: Prompter = {
   },
   confirm: async () => true,
 };
+
+const EVAL_USAGE = `Uso: sdlc eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
+                [--threshold 0.9] [--max-budget-usd 0.5] [--retries 1] [--server-cmd CMD] [--json]
+       sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]
+  eval      Corre los casos de evals/ contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre)
+  eval new  Escribe un esqueleto de caso desde la nota de cambio o un QA fallido de un flow`;
+
+const EVAL_NEW_USAGE = 'Uso: sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]';
 
 export async function main(argv: string[]): Promise<number> {
   const [command, ...args] = argv;
@@ -194,6 +206,43 @@ export async function main(argv: string[]): Promise<number> {
       ...(flags.only === 'agents' ? { only: 'agents' as const } : {}),
     });
     return exitCode;
+  }
+  if (command === 'eval' && args[0] === 'new' && (args.includes('--help') || args.includes('-h'))) {
+    log(EVAL_NEW_USAGE);
+    return 0;
+  }
+  if (command === 'eval' && args[0] === 'new') {
+    const rest = args.slice(1);
+    const flowId = flag(rest, '--from-flow');
+    if (!flowId) {
+      process.stderr.write('Uso: sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]\n');
+      return 2;
+    }
+    try {
+      await runEvalNew({
+        cwd: process.cwd(),
+        flowId,
+        ...(flag(rest, '--story') ? { storyId: flag(rest, '--story')! } : {}),
+        ...(flag(rest, '--out') ? { out: flag(rest, '--out')! } : {}),
+        log,
+      });
+      return 0;
+    } catch (err) {
+      process.stderr.write(`sdlc eval new: ${err instanceof Error ? err.message : String(err)}\n`);
+      return 1;
+    }
+  }
+  if (command === 'eval' && (args.includes('--help') || args.includes('-h'))) {
+    log(EVAL_USAGE);
+    return 0;
+  }
+  if (command === 'eval') {
+    return runEvalCommand({
+      cwd: process.cwd(),
+      args,
+      log,
+      err: (line) => process.stderr.write(`${line}\n`),
+    });
   }
   if (command === 'server' && args[0] === 'init') {
     const rest = args.slice(1);
@@ -330,27 +379,6 @@ export async function main(argv: string[]): Promise<number> {
       return runServerUpgrade({ ...ops, ...(version ? { version } : {}) });
     }
     return runServerRollback({ ...ops, restoreDb: flag(rest, '--restore-db') });
-  }
-  if (command === 'eval' && args[0] === 'new') {
-    const rest = args.slice(1);
-    const flowId = flag(rest, '--from-flow');
-    if (!flowId) {
-      process.stderr.write('Uso: sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]\n');
-      return 2;
-    }
-    try {
-      await runEvalNew({
-        cwd: process.cwd(),
-        flowId,
-        ...(flag(rest, '--story') ? { storyId: flag(rest, '--story')! } : {}),
-        ...(flag(rest, '--out') ? { out: flag(rest, '--out')! } : {}),
-        log,
-      });
-      return 0;
-    } catch (err) {
-      process.stderr.write(`sdlc eval new: ${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
-    }
   }
   if (command === 'login') {
     await login({

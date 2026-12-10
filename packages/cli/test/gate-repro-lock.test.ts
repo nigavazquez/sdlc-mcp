@@ -90,6 +90,7 @@ describe('decideEdit con lock_repro_tests', () => {
       kind: 'protected.blocked',
       branch: 'fix/a',
       lease_id: 'gl_x',
+      reason: 'repro_test',
       detail: { rule: 'repro_test', path: REPRO, action: 'edit' },
     });
   });
@@ -165,6 +166,47 @@ describe('decideBash git commit con lock_repro_tests', () => {
     writeFileSync(join(wt, REPRO), 'v2');
     git(wt, 'add', REPRO);
     expect(bash('git commit -m x', config({ lock_repro_tests: false })).decision).toBe('needs_lease');
+  });
+});
+
+describe('decideBash: formas que el índice solo no ve (#429 r2)', () => {
+  const dirty = () => {
+    lease([REPRO]);
+    commitRepro();
+    writeFileSync(join(wt, REPRO), 'editado');
+  };
+  const denies = (cmd: string) => expect(bash(cmd).decision, cmd).toBe('deny');
+
+  it('git add f && git commit', () => {
+    dirty();
+    denies(`git add ${REPRO} && git commit -m x`);
+  });
+  it('git add -A && git commit', () => {
+    dirty();
+    denies('git add -A && git commit -m x');
+  });
+  it('git commit -m x <pathspec>', () => {
+    dirty();
+    denies(`git commit -m x ${REPRO}`);
+  });
+  it('git commit -o / -i con path', () => {
+    dirty();
+    denies(`git commit -o ${REPRO} -m x`);
+    denies(`git commit -i ${REPRO} -m x`);
+  });
+  it('un commit de otro archivo no se bloquea', () => {
+    dirty();
+    writeFileSync(join(wt, 'fix.ts'), 'x');
+    expect(bash('git commit -m x fix.ts').decision).toBe('needs_lease');
+  });
+  it('bash -c / eval después de un commit legible usan todos los modificados', () => {
+    dirty();
+    denies('git commit -m x --allow-empty; bash -c "git commit -am y"');
+    denies('git commit -m x --allow-empty && eval "git commit -am y"');
+  });
+  it('sin repro_files ni reglas no corre git: un repo ilegible igual pasa a la validación', () => {
+    lease();
+    expect(bash('git commit -m x').decision).toBe('needs_lease');
   });
 });
 

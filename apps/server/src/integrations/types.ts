@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { RoleId } from '@sdlc/core';
+import { isValidGlob } from './glob-valid.js';
 import { repoKey } from '../repos/identity.js';
 
 /** A single integration's config: which adapter kind, which secret, and adapter-specific settings. */
@@ -41,7 +42,7 @@ function repoKeyed<T extends z.ZodTypeAny>(value: T) {
 /**
  * Configuración del review del workspace (RFC reviewer-busca-bugs). Las claves de `by_repo` son la
  * identidad del repo (`owner/repo`, `org/project/repo`) y se guardan en minúsculas, igual que la
- * comparación de repos/identity.ts; dos claves que difieren sólo en mayúsculas se rechazan.
+ * comparación de repos/identity.ts; dos claves que son el mismo repo (mayúsculas, URL o forma corta) se rechazan.
  */
 export const ReviewConfig = z.object({
   enabled: z.boolean().default(false),
@@ -57,7 +58,7 @@ export const ReviewConfig = z.object({
  */
 export const ProtectedPath = z.object({
   /** Glob relativo a la raíz del repo, ej. `apps/server/migrations/**`. */
-  path: z.string().min(1),
+  path: z.string().min(1).refine(isValidGlob, { message: 'glob inválido (¿un rango invertido en una clase `[...]`?)' }),
   reason: z.string().min(1).max(300),
   /** Cómo pedir la excepción. */
   exception: z.string().max(300).optional(),

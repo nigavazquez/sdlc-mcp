@@ -81,9 +81,3 @@ export function committedOnBranch(top: string, defaultBranch: string, path: stri
   const range = base ? [`${base}..HEAD`] : ['HEAD'];
   return git(top, ['log', '-n1', '--format=%H', ...range, '--', path]).trim() !== '';
 }
-
-/** Archivos de un `git commit`: lo indexado y, con `-a`, también lo modificado sin indexar. */
-export function filesOfCommit(top: string, all: boolean): string[] {
-  const names = (args: string[]) => git(top, [...args, '--name-only', '-z']).split('\0').filter(Boolean);
-  return [...new Set([...names(['diff', '--cached']), ...(all ? names(['diff']) : [])])];
-}

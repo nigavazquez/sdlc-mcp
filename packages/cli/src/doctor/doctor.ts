@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { tryGlobToRegExp } from '../gate/glob.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -145,8 +146,20 @@ export async function runDoctor(
   if (config) await serverChecks(deps, config, add, root);
   else catalogCheck(deps, undefined, add);
 
+  const invalidRules = (config?.protected_paths ?? []).filter((r) => !tryGlobToRegExp(r.path));
+  if (invalidRules.length > 0) {
+    add(
+      'protected_paths',
+      false,
+      `regla inválida, el gate la ignora: ${invalidRules.map((r) => r.path).join(', ')} (corregí el glob en process.gate.by_repo)`,
+      true,
+    );
+  }
+
   if (existsSync(gatePath)) {
-    for (const c of dryRunGate(gatePath, { lockRepro: config?.lock_repro_tests === true })) {
+    for (const c of dryRunGate(gatePath, config?.protected_paths ?? [], {
+      lockRepro: config?.lock_repro_tests === true,
+    })) {
       add(
         `dry-run: ${c.name}`,
         c.ok,
