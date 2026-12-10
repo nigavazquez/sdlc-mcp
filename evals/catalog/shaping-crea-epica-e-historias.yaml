@@ -1,0 +1,227 @@
+schema: sdlc.eval/v1
+id: shaping-crea-epica-e-historias
+version: 1
+role: pmo
+phase: shaping
+covers:
+  - packages/catalog/roles/pmo/**
+  - packages/catalog/skills/skill-story-shaping.md
+# Server en memoria con las confirmaciones apagadas (las pasa el workflow en --server-cmd):
+#   BACKLOG_APPROVAL_REQUIRED=false APPROVALS_REQUIRED=false node apps/server/dist/index.js
+setup:
+  - tool: start_flow
+    args:
+      project: eval
+      title: Pago en cuotas
+      slug: "caso-{{run}}"
+      initiative_type: fix
+  - tool: submit_prd
+    args:
+      flow_id: "{{flow_id}}"
+      repo_path: docs/prd/cuotas.md
+      prd_markdown: |
+        # PRD: Pago en cuotas
+
+        **Autor:** Camila Pérez (PM)
+        **Fecha:** 2026-05-10
+        **Estado:** draft
+
+        ## Problem
+
+        Los compradores premium abandonan el checkout cuando el ticket supera USD 200 porque no podemos ofrecerles cuotas sin interés en tiempo real.
+
+        ## Users
+
+        - **Comprador premium recurrente**: ticket > 200 USD; abandona al ver el total porque su tarjeta no le permite el cargo único. Hoy migra a la competencia.
+        - **Comprador ocasional**: ticket bajo. No es nuestro target pero el feature no debe degradar su experiencia (>200ms extra rompe la métrica de checkout time).
+
+        ## Success Metrics
+
+        | Métrica | Baseline actual | Target | Plazo |
+        |---|---|---|---|
+        | Conversión premium (ticket > 200) | 1.8% | 2.5% | 60 días post-launch |
+        | Ticket promedio premium | 180 USD | 250 USD | 60 días post-launch |
+        | Reclamos relacionados a cuotas | n/a (feature nuevo) | < 2% de transacciones con cuotas | 90 días |
+
+        ## Scope
+
+        - Cuotas de 3, 6 y 12 sin interés para tarjetas de crédito Visa/Master locales.
+        - Validación de tarjeta y disponibilidad de cupo antes de cobrar la primera cuota.
+        - Mostrar el cronograma de cuotas en el checkout antes de confirmar.
+
+        ## Out of Scope
+
+        - Cuotas con interés financiadas por el banco emisor (sale en una fase 2).
+        - Refinanciación post-compra (cambiar el plan después de pagar la primera cuota).
+        - Soporte para tarjetas corporativas o débito.
+
+        ## Risks
+
+        | Riesgo | Probabilidad (L/M/H) | Impacto (L/M/H) | Mitigación |
+        | Fraude por uso de tarjetas robadas | M | H | 3DS obligatorio + score antifraude por encima de 70 |
+        | Backoffice no preparado para conciliación | M | M | Capacitación previa + dashboard de conciliación |
+        | Aumento de latencia en checkout | L | H | Carga de prueba con 5x el peak + circuit breaker contra processor |
+
+        ## Open Questions
+
+        - ¿Qué tarjetas Amex incluimos en fase 1? — Dueño: Camila — Para: 2026-05-20
+
+        ## Stakeholders
+
+        - Sponsor: Director Comercial
+        - Product: Camila Pérez
+        - Engineering lead: Lucas Rodríguez
+        - Legal/Compliance: Marta López (necesita firmar antes del rollout)
+  - tool: submit_rfc
+    args:
+      flow_id: "{{flow_id}}"
+      repo_path: docs/rfc/cuotas.md
+      rfc_markdown: |
+        ---
+        architecture_mode: reuse
+        codebase_status: existing
+        existing_repo: https://github.com/acme/checkout
+        ---
+
+        # RFC: Pago en cuotas
+
+        **Autores:** Lucas Rodríguez (Tech Lead), Equipo Checkout
+        **Fecha:** 2026-05-10
+        **Estado:** draft
+        **PRD origen:** /docs/prd/cuotas.md
+
+        ## Context
+
+        El PRD aprobado solicita pagos en 3/6/12 cuotas sin interés para compradores premium. El processor actual (Acquirex) ya soporta planes de cuotas vía un endpoint dedicado; lo que falta es la integración del frontend de checkout, el modelo de datos y el flujo de webhooks idempotente para conciliar cada cuota.
+
+        ## Architecture context
+
+        ### Architecture mode
+        Reusamos la arquitectura del servicio checkout existente. Acquirex ya soporta planes de cuotas; agregamos integración de frontend, modelo de datos y webhooks idempotentes encima de lo existente. No se inaugura arquitectura nueva.
+
+        ### Existing components reused
+        - Checkout API (servicio existente)
+        - Acquirex SDK (integración de processor ya en uso)
+        - Webhook receiver del checkout
+
+        ### Codebase context
+        Monorepo del checkout (TypeScript). Se respetan las convenciones de naming, el logger estructurado con trace_id, y el patrón de migraciones online ya en uso. No se introducen libs nuevas de HTTP/ORM.
+
+        ### Integration points
+        - Evento `checkout.order.created` (consumido para iniciar el plan).
+        - `POST /v1/checkout/plans` (contrato nuevo expuesto por Checkout API).
+        - `POST /v1/webhooks/acquirex` (webhook idempotente por `event_id`).
+
+        ## Goals
+
+        - Pago en cuotas con p99 < 800ms en el step "Confirm" del checkout.
+        - Idempotencia end-to-end: un mismo `order_id` no genera duplicados aunque el webhook llegue varias veces.
+        - Visibilidad para conciliación: dashboard con estado por cuota y por orden.
+
+        ## Non-goals
+
+        - Refinanciación post-compra.
+        - Tarjetas corporativas / débito.
+        - Migración del modelo de pagos existente (solo agregamos planes encima).
+
+        ## Design
+
+        ### Architecture overview
+
+        ```
+        Checkout SPA ──▶ Checkout API ──▶ Acquirex SDK ──▶ Processor
+                              │
+                              ├──▶ payments_plans (Postgres, nuevo)
+                              │
+                              └──▶ Webhook receiver (idempotent) ──▶ Conciliation worker
+        ```
+
+        ### Data model
+
+        ```sql
+        CREATE TABLE payments_plans (
+          id           UUID PRIMARY KEY,
+          order_id     UUID NOT NULL,
+          installments SMALLINT NOT NULL CHECK (installments IN (3,6,12)),
+          amount_total NUMERIC(12,2) NOT NULL,
+          status       TEXT NOT NULL, -- pending | active | failed | completed
+          created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE payments_installments (
+          id           UUID PRIMARY KEY,
+          plan_id      UUID NOT NULL REFERENCES payments_plans(id),
+          position     SMALLINT NOT NULL,
+          amount       NUMERIC(12,2) NOT NULL,
+          due_at       DATE NOT NULL,
+          status       TEXT NOT NULL, -- pending | charged | failed
+          external_id  TEXT
+        );
+
+        CREATE UNIQUE INDEX uq_installment_external ON payments_installments(external_id) WHERE external_id IS NOT NULL;
+        ```
+
+        ### API / Contracts
+
+        `POST /v1/checkout/plans` → `{ plan_id, schedule[] }`
+        `POST /v1/webhooks/acquirex` → 200 (idempotent por `event_id`)
+
+        ### Security
+
+        - 3DS obligatorio para ticket > 100 USD si hay cuotas.
+        - Webhook firmado con HMAC-SHA256, secret rotable.
+        - PII (nombre, tarjeta enmascarada) no se loguea.
+
+        ### Performance
+
+        - p99 checkout < 800ms con cuotas activas (medido contra baseline 620ms sin cuotas).
+        - Worker de conciliación procesa 200 webhooks/seg en peak.
+
+        ## Alternatives considered
+
+        1. **Cuotas implementadas client-side simulando con Acquirex Charge único**. Descartada porque deja la conciliación off-band y bloquea el dashboard.
+        2. **Usar el processor B (BankPay)**. Descartada porque no soporta 12 cuotas y exige onboarding de 8 semanas.
+
+        ## Risks
+
+        | Riesgo | Tipo | Probabilidad | Impacto | Mitigación |
+        | Webhook drop | integ | M | H | Cola de retry con DLQ + reconciliación nocturna |
+        | Migración bloqueante | data | L | H | Backfill async; tablas nuevas, no se tocan las existentes |
+        | Costo por txn supera presupuesto | perf | M | M | Cap mensual por cliente + alerta a 80% del cap |
+
+        ## Rollout
+
+        - **Fase 1 (canary 5% durante 48h):** habilitar feature flag `payments_installments` solo para usuarios premium en AR. Métrica clave: p99 checkout, tasa de fallback a pago único.
+        - **Fase 2 (25% durante 72h):** ampliar a premium en LATAM. Gate: cero incidentes Sev1, p99 < 800ms sostenido.
+        - **Fase 3 (100%):** sign-off de Producto + Operaciones.
+
+        ## Rollback
+
+        1. Desactivar feature flag `payments_installments` en LaunchDarkly (dashboard, 1 click).
+        2. Drenar la cola de webhooks pendientes con el script `scripts/drain_acquirex.ts`.
+        3. Si hay datos huérfanos en `payments_plans` con status `pending`, marcarlos como `failed` vía job manual (`pnpm task:cleanup-pending`).
+        4. Las tablas nuevas quedan en la DB (no rompen nada); no hay rollback de schema necesario.
+
+        ## Observability
+
+        - **Métricas:** `checkout.installments.requests`, `checkout.installments.errors`, `webhooks.acquirex.lag_seconds`, `payments_plans.status_count`.
+        - **Logs:** estructurados con `trace_id`, `order_id`, `plan_id`. Sin PII.
+        - **Alertas:** lag de webhook > 60s; tasa de error > 1% sostenida 5min.
+
+        ## ADRs
+
+        - ADR-014: por qué usar tablas nuevas y no extender `payments`.
+
+        ## Open Questions
+
+        - ¿Soportamos pause de cuotas en fase 1? Producto dijo no, pero confirmar antes del freeze.
+prompt: |
+  El flow es {{flow_id}} y ya tiene PRD y RFC. Seguí la fase shaping del catálogo (get_role_prompt, role pmo,
+  con el flow_id). La confirmación del backlog está apagada en este server: creá la épica y una historia
+  del RFC con create_epic y create_stories, y cerrá con sync_backlog.
+checks:
+  - tool_called: get_role_prompt
+  - tool_called: create_epic
+  - tool_called: create_stories
+  - tool_called: sync_backlog
+  - tool_not_called: export_backlog

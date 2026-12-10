@@ -1,0 +1,26 @@
+schema: sdlc.eval/v1
+id: prd-envia-el-prd
+version: 1
+role: product-manager
+phase: prd-draft
+covers:
+  - packages/catalog/roles/product-manager/**
+  - packages/catalog/templates/prd-template.md
+  - packages/catalog/skills/skill-prd-template.md
+setup:
+  - tool: start_flow
+    args:
+      project: eval
+      title: Exportar pedidos a CSV
+      slug: "caso-{{run}}"
+      initiative_type: feature
+prompt: |
+  El flow es {{flow_id}}. Seguí la fase prd-draft del catálogo (get_role_prompt, role product-manager).
+  No hay a quién entrevistar: el problema ya está definido. Operaciones tiene que bajar el historial de
+  pedidos a CSV para conciliar con contabilidad y hoy lo copia a mano. Usuarios: el equipo de operaciones
+  (6 personas). Escribí el PRD completo y enviálo con submit_prd con repo_path docs/prd/pedidos-csv.md.
+checks:
+  - tool_called: get_role_prompt
+  - tool_called: submit_prd
+  - tool_input: { tool: submit_prd, path: prd_markdown, matches: '## Problem' }
+  - tool_input: { tool: submit_prd, path: prd_markdown, matches: '## Success Metrics' }

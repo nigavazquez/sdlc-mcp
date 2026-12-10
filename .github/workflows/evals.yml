@@ -1,0 +1,107 @@
+name: Evals
+
+# Evals del catálogo (sdlc.eval/v1). No es un check required: si molesta, se saca de la protección de
+# rama o se borra este archivo (RFC playbook-metricas-evals-puertas, rollback).
+#
+# Secrets y variables que carga la persona en el repo:
+#   ANTHROPIC_API_KEY  destino `claude` (required). Sin el secret, el destino se saltea con aviso.
+#   SDLC_EVAL_TOKEN    token de reporte (`sdlc server eval-token create`). Sin él no se reporta.
+#   SDLC_EVAL_WORKSPACE (variable, opcional) workspace al que se reporta; default sdlc-mcp.
+#   SDLC_SERVER_URL    (variable) URL del server al que se reporta.
+# El destino `opencode` usa un modelo gratuito y no necesita secret.
+
+on:
+  pull_request:
+    paths:
+      - 'packages/catalog/**'
+      - 'CLAUDE.md'
+      - 'AGENTS.md'
+      - '.claude/skills/**'
+      - '.claude/agents/**'
+      - 'evals/**'
+  schedule:
+    - cron: '0 6 * * 1' # lunes, set completo
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-${{ github.event.pull_request.number || 'schedule' }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    # PRs desde forks: el job no corre, así que tampoco lee ningún secret.
+    if: github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: claude
+            secret: ANTHROPIC_API_KEY
+          - target: opencode
+            secret: ''
+    steps:
+      - name: Destino sin secret
+        id: gate
+        env:
+          TARGET: ${{ matrix.target }}
+          SECRET_NAME: ${{ matrix.secret }}
+          HAS_SECRET: ${{ matrix.secret == '' || secrets[matrix.secret] != '' }}
+        run: |
+          if [ "$HAS_SECRET" = "true" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Destino $TARGET salteado::falta el secret $SECRET_NAME en el repo; el destino no corre."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - if: steps.gate.outputs.run == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9.12.0
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20
+          cache: pnpm
+      - if: steps.gate.outputs.run == 'true'
+        run: pnpm install --frozen-lockfile=false
+      - if: steps.gate.outputs.run == 'true'
+        run: pnpm turbo run build --filter=@sdlc/server --filter=@nigav/sdlc
+      - if: steps.gate.outputs.run == 'true' && matrix.target == 'claude'
+        run: npm i -g @anthropic-ai/claude-code
+      - if: steps.gate.outputs.run == 'true' && matrix.target == 'opencode'
+        run: npm i -g opencode-ai
+      - name: Correr las evals
+        if: steps.gate.outputs.run == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          # Cada destino recibe sólo su secret.
+          ANTHROPIC_API_KEY: ${{ matrix.target == 'claude' && secrets.ANTHROPIC_API_KEY || '' }}
+          SDLC_EVAL_TOKEN: ${{ secrets.SDLC_EVAL_TOKEN }}
+          SDLC_SERVER_URL: ${{ vars.SDLC_SERVER_URL }}
+          WORKSPACE: ${{ vars.SDLC_EVAL_WORKSPACE || 'sdlc-mcp' }}
+        run: |
+          args=(--dir evals --target "$TARGET" --threshold 0.9 --max-budget-usd 0.5)
+          # Server en memoria con las confirmaciones apagadas: los casos crean épicas e historias directo.
+          args+=(--server-cmd "BACKLOG_APPROVAL_REQUIRED=false APPROVALS_REQUIRED=false node apps/server/dist/index.js")
+          if [ "$EVENT" = "pull_request" ]; then
+            args+=(--changed-since "origin/$BASE_REF")
+            trigger=pr
+          else
+            trigger=schedule
+          fi
+          if [ -n "$SDLC_EVAL_TOKEN" ]; then
+            args+=(--report --trigger "$trigger" --workspace "$WORKSPACE")
+          else
+            echo "::warning title=Sin reporte::falta el secret SDLC_EVAL_TOKEN; las evals corren pero no se reportan."
+          fi
+          node packages/cli/dist/cli.mjs eval "${args[@]}"
