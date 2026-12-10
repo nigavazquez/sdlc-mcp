@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { MetricsTab } from './MetricsTab';
 import { api, ApiError, cap, ROLE_IDS, type FlowSummary, type IntegrationRef, type IntegrationRow, type MemberRecord, type Labels } from '../api';
 import {
   addDocDraft,
@@ -25,11 +26,24 @@ import {
 } from '../process';
 import { selfSignoffOf, selfSignoffCopy, toggleSelfSignoff } from '../self-signoff';
 
-type Tab = 'integration' | 'members' | 'flows';
+type Tab = 'integration' | 'members' | 'flows' | 'metrics';
+const TABS: Tab[] = ['integration', 'members', 'flows', 'metrics'];
 
 export function WorkspaceDetail({ labels }: { labels: Labels }) {
   const { id } = useParams<{ id: string }>();
-  const [tab, setTab] = useState<Tab>('integration');
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = TABS.find((t) => t === params.get('tab')) ?? 'integration';
+  const setTab = (t: Tab) =>
+    setParams(
+      (p) => {
+        const next = new URLSearchParams();
+        if (t !== 'integration') next.set('tab', t);
+        // Los filtros de métricas sólo viven en su tab.
+        if (t === 'metrics') for (const k of ['days', 'initiative']) if (p.get(k)) next.set(k, p.get(k) as string);
+        return next;
+      },
+      { replace: true },
+    );
   if (!id) return null;
   return (
     <>
@@ -47,10 +61,14 @@ export function WorkspaceDetail({ labels }: { labels: Labels }) {
         <button className={tab === 'flows' ? 'active' : ''} onClick={() => setTab('flows')}>
           {cap(labels.flow.plural)}
         </button>
+        <button className={tab === 'metrics' ? 'active' : ''} onClick={() => setTab('metrics')}>
+          Métricas
+        </button>
       </div>
       {tab === 'integration' && <IntegrationTab workspaceId={id} wsLabel={labels.workspace.singular} flowLabel={labels.flow} />}
       {tab === 'members' && <MembersTab workspaceId={id} wsLabel={labels.workspace.singular} />}
       {tab === 'flows' && <FlowsTab workspaceId={id} wsLabel={labels.workspace.singular} flowPlural={labels.flow.plural} />}
+      {tab === 'metrics' && <MetricsTab workspaceId={id} wsLabel={labels.workspace.singular} />}
     </>
   );
 }
