@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { RoleId } from '@sdlc/core';
+import { repoKey } from '../repos/identity.js';
 
 /** A single integration's config: which adapter kind, which secret, and adapter-specific settings. */
 export interface IntegrationRef {
@@ -11,6 +13,32 @@ export const ReviewLevel = z.enum(['quick', 'standard', 'deep']);
 export type ReviewLevel = z.infer<typeof ReviewLevel>;
 
 /**
+ * Un `record` cuyas claves son repos: se guardan en minúsculas y dos claves que son el mismo repo
+ * (mayúsculas, `acme/app` y `github.com/acme/app`) se rechazan (mismo criterio para `review.by_repo` y `gate.by_repo`).
+ */
+function repoKeyed<T extends z.ZodTypeAny>(value: T) {
+  return z
+    .record(z.string(), value)
+    .default({})
+    .superRefine((rec, ctx) => {
+      const seen = new Map<string, string>();
+      for (const key of Object.keys(rec)) {
+        const canonical = repoKey(key);
+        const prev = seen.get(canonical);
+        if (prev !== undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `las claves "${prev}" y "${key}" son el mismo repo (mayúsculas, URL o forma corta); usá una sola`,
+          });
+        }
+        seen.set(canonical, key);
+      }
+    })
+    .transform((rec) => Object.fromEntries(Object.entries(rec).map(([k, v]) => [k.toLowerCase(), v])) as Record<string, z.output<T>>);
+}
+
+/**
  * Configuración del review del workspace (RFC reviewer-busca-bugs). Las claves de `by_repo` son la
  * identidad del repo (`owner/repo`, `org/project/repo`) y se guardan en minúsculas, igual que la
  * comparación de repos/identity.ts; dos claves que difieren sólo en mayúsculas se rechazan.
@@ -19,26 +47,44 @@ export const ReviewConfig = z.object({
   enabled: z.boolean().default(false),
   inline: z.boolean().default(true),
   level: ReviewLevel.default('standard'),
-  by_repo: z
-    .record(z.string(), ReviewLevel)
-    .default({})
-    .superRefine((rec, ctx) => {
-      const seen = new Map<string, string>();
-      for (const key of Object.keys(rec)) {
-        const lower = key.toLowerCase();
-        const prev = seen.get(lower);
-        if (prev !== undefined) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [key],
-            message: `las claves "${prev}" y "${key}" difieren sólo en mayúsculas; usá una sola`,
-          });
-        }
-        seen.set(lower, key);
-      }
-    })
-    .transform((rec) => Object.fromEntries(Object.entries(rec).map(([k, v]) => [k.toLowerCase(), v]))),
+  by_repo: repoKeyed(ReviewLevel),
 });
+
+/**
+ * Puertas opcionales del gate (RFC playbook-metricas-evals-puertas). Todo apagado por defecto:
+ * `process.gate` vacío es el comportamiento de siempre. Esta historia sólo define la config y su
+ * transporte; las puertas las aplica el hook del CLI (historias 12, 13 y 15).
+ */
+export const ProtectedPath = z.object({
+  /** Glob relativo a la raíz del repo, ej. `apps/server/migrations/**`. */
+  path: z.string().min(1),
+  reason: z.string().min(1).max(300),
+  /** Cómo pedir la excepción. */
+  exception: z.string().max(300).optional(),
+});
+export type ProtectedPath = z.infer<typeof ProtectedPath>;
+
+export const ReleaseGate = z.object({
+  /** Globs de tags: `cli-v*`, `server-v*`. */
+  tag_patterns: z.array(z.string().min(1)).min(1),
+  approver_roles: z.array(RoleId).min(1).default(['tech-lead']),
+  /** Sin valor, rige el `self_signoff` del workspace. */
+  self_signoff: z.boolean().optional(),
+});
+export type ReleaseGate = z.infer<typeof ReleaseGate>;
+
+export const GateRepo = z.object({
+  protected_paths: z.array(ProtectedPath).max(100).default([]),
+  release: ReleaseGate.optional(),
+});
+export type GateRepo = z.infer<typeof GateRepo>;
+
+export const GateProcess = z.object({
+  lock_repro_tests: z.boolean().default(false),
+  /** Clave = repo normalizado (minúsculas), igual que `review.by_repo`. */
+  by_repo: repoKeyed(GateRepo),
+});
+export type GateProcess = z.infer<typeof GateProcess>;
 
 /**
  * Los tres ejes del proceso de un workspace (RFC jira-y-flujo-configurable). Nula/ausente es el
@@ -56,6 +102,7 @@ export const ProcessConfig = z.object({
   docs: z.object({ allow_override: z.boolean().default(false) }).default({}),
   functional_qa: z.enum(['off', 'optional', 'required']).default('off'),
   review: ReviewConfig.default({}),
+  gate: GateProcess.default({}),
 });
 export type ProcessConfig = z.infer<typeof ProcessConfig>;
 

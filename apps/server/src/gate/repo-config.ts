@@ -1,9 +1,8 @@
 import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
-import type { IntegrationConfigStore } from '../integrations/types.js';
-import { normalizeRemote } from '../repos/remote.js';
-import { adoRepoIdentity, githubRepoIdentity } from '../repos/identity.js';
+import type { IntegrationConfigStore, ProtectedPath } from '../integrations/types.js';
+import { sameRepo } from '../repos/identity.js';
 
 /**
  * `GET /gate/repo-config?workspace=…&repo=…` (RFC jira-y-flujo-configurable, "Repo
@@ -35,15 +34,14 @@ export interface RepoConfig {
   origin: 'standard' | 'ticket';
   /** Quién crea las tareas por defecto (`managed` si no configuró `process`). */
   creation: 'managed' | 'external';
-}
-
-/** Misma identidad de repo aunque uno venga como URL y el otro como `host/owner/repo`. */
-export function sameRepo(a: string, b: string): boolean {
-  const ia = [githubRepoIdentity(a), adoRepoIdentity(a)];
-  const ib = [githubRepoIdentity(b), adoRepoIdentity(b)];
-  if (ia.some((x, i) => x !== null && x === ib[i])) return true;
-  // Otros hosts (GitLab, Gitea, ssh con puerto, forma scp): misma normalización que el CLI.
-  return normalizeRemote(a).toLowerCase() === normalizeRemote(b).toLowerCase();
+  /**
+   * Puertas opcionales (`process.gate`, RFC playbook-metricas-evals-puertas). Ausentes = apagadas:
+   * sin `process.gate` la respuesta no trae ninguna. El CLI las guarda en la config local del gate.
+   */
+  protected_paths?: ProtectedPath[];
+  lock_repro_tests?: boolean;
+  /** Sólo `tag_patterns`: el resto de `release` se decide en el server (release-check). */
+  release?: { tag_patterns: string[] };
 }
 
 export async function repoConfig(
@@ -68,9 +66,14 @@ export async function repoConfig(
     if (!branches.includes(target.base_branch)) branches.push(target.base_branch);
   }
   const process = await deps.integrations?.getProcessConfig(ctx.tenantId, q.workspace);
+  const gate = process?.gate;
+  const gateRepo = Object.entries(gate?.by_repo ?? {}).find(([key]) => sameRepo(key, q.repo))?.[1];
   return {
     config: {
       protected_branches: branches,
+      ...(gateRepo?.protected_paths?.length ? { protected_paths: gateRepo.protected_paths } : {}),
+      ...(gate?.lock_repro_tests ? { lock_repro_tests: true } : {}),
+      ...(gateRepo?.release ? { release: { tag_patterns: gateRepo.release.tag_patterns } } : {}),
       in_component_map: inMap,
       origin: process?.default_origin ?? 'standard',
       creation: process?.creation.default ?? 'managed',

@@ -24,6 +24,7 @@ import type {
   FlowStatusTransition,
   FlowStatusWriteResult,
   FlowStore,
+  FlowWithEvents,
   RecordApprovalInput,
   UpdateFlowInput,
   UpdateStoryInput,
@@ -145,6 +146,14 @@ class LatentFlowStore implements FlowStore {
   async listEvents(flowId: string): Promise<FlowEvent[]> {
     await this.latencia('listEvents');
     return this.inner.listEvents(flowId);
+  }
+  async listFlowsWithEvents(
+    tenantId: string,
+    project: string,
+    range: { from: string; to: string },
+  ): Promise<FlowWithEvents[]> {
+    await this.latencia('listEvents');
+    return this.inner.listFlowsWithEvents(tenantId, project, range);
   }
   async createStory(input: CreateStoryInput): Promise<Story> {
     await this.latencia('createStory');

@@ -16,7 +16,7 @@ export interface CycleFlowInput {
   initiative_type?: string | undefined;
   /** `ticket` agrupa aparte: son los flows que arrancan desde un ticket externo. */
   origin?: string | undefined;
-  /** Estado del flow, si el llamador lo tiene (`merged`/`done` lo dan por cerrado). */
+  /** Estado del flow, si el llamador lo tiene: sólo `merged` lo da por cerrado. */
   status?: string | undefined;
   events: FlowEvent[];
 }
@@ -163,11 +163,13 @@ function flowPhases(
 }
 
 /**
- * Un flow está cerrado si su status es `merged`/`done`, o si todas sus historias (menos las
- * descartadas) tienen un review aprobado según los eventos. `total` sólo cuenta flows cerrados.
+ * Si el llamador pasa `status`, el flow está cerrado sólo si es `merged`: un `aborted` o un
+ * `impl_in_review` con historias aprobadas a medias no cuenta. Sin `status`, se infiere de los
+ * eventos: todas las historias (menos las descartadas) con un review aprobado.
+ * `total` sólo cuenta flows cerrados.
  */
 function isClosed(flow: CycleFlowInput, events: FlowEvent[]): boolean {
-  if (flow.status === 'merged' || flow.status === 'done') return true;
+  if (flow.status !== undefined) return flow.status === 'merged';
   const ids = new Set<string>();
   const discarded = new Set<string>();
   const approved = new Set<string>();

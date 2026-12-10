@@ -153,6 +153,12 @@ export function rejectStatusInFlowPatch(flowId: string, patch: UpdateFlowInput):
   );
 }
 
+export interface FlowWithEvents {
+  flow: Flow;
+  /** Orden de emisión (seq en Postgres). */
+  events: FlowEvent[];
+}
+
 export interface AppendEventInput {
   flow_id: string;
   type: FlowEventType;
@@ -197,6 +203,15 @@ export interface FlowStore {
   listFlows(tenantId: string, project?: string): Promise<Flow[]>;
   appendEvent(input: AppendEventInput): Promise<FlowEvent>;
   listEvents(flowId: string): Promise<FlowEvent[]>;
+  /**
+   * Flows de un workspace con `flow.started` en [from, to) y todos sus eventos, en una
+   * pasada (sin una consulta por flow). Alimenta las métricas del panel.
+   */
+  listFlowsWithEvents(
+    tenantId: string,
+    project: string,
+    range: { from: string; to: string },
+  ): Promise<FlowWithEvents[]>;
   createStory(input: CreateStoryInput): Promise<Story>;
   getStory(storyId: string): Promise<Story | undefined>;
   listStoriesByFlow(flowId: string): Promise<Story[]>;

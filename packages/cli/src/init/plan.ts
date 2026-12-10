@@ -1,5 +1,6 @@
 import { CONFIG_PATH, DEFAULT_EXCLUDE, DEFAULT_MCP_NAME } from '../gate/config.js';
 import { hookCommand, sessionStartCommand } from '../hooks.js';
+import type { GateProtectedPath } from '../gate/repo-config-client.js';
 import { planAgents, type CatalogAgent } from './agents.js';
 
 /**
@@ -16,6 +17,8 @@ export interface InstallInput {
   defaultBranch: string;
   /** Ramas protegidas que informó el server; sin ellas el config no lleva la clave. */
   protectedBranches?: string[];
+  /** Puertas de `process.gate` para este repo; sin ellas (o vacías) el config no lleva las claves. */
+  gate?: { protectedPaths: GateProtectedPath[]; lockReproTests: boolean; release?: { tag_patterns: string[] } };
   /** Commit desde el que se instaló: el Rollback del RFC lo usa para volver atrás. */
   installedFrom: string;
   /** Contenido de `sdlc-gate.mjs` (el bundle). */
@@ -169,6 +172,9 @@ function configJson(input: InstallInput, before: string | undefined): string {
     default_branch: input.defaultBranch,
     ...(input.protectedBranches ? { protected_branches: input.protectedBranches } : {}),
     exclude: input.exclude,
+    ...(input.gate && input.gate.protectedPaths.length > 0 ? { protected_paths: input.gate.protectedPaths } : {}),
+    ...(input.gate?.lockReproTests ? { lock_repro_tests: true } : {}),
+    ...(input.gate?.release ? { release: input.gate.release } : {}),
     installed_from: installedFrom,
     ...(input.installedWith ? { installed_with: input.installedWith } : {}),
     ...(input.mcpName && input.mcpName !== DEFAULT_MCP_NAME ? { mcp_name: input.mcpName } : {}),

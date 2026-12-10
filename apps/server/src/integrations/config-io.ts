@@ -1,6 +1,7 @@
 import { asc } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { tenant_integrations } from '../state/schema.js';
+import { integrationConfigWarnings } from './validate.js';
 import { IntegrationsConfigSchema, seedIntegrations, type IntegrationsConfig, type SeedResult } from './seed.js';
 
 /**
@@ -136,4 +137,16 @@ export function formatDiff(diffs: WorkspaceDiff[]): string[] {
 /** El mismo camino de escritura que `seed:integrations`. */
 export async function applyIntegrations(db: PostgresJsDatabase, config: IntegrationsConfig): Promise<SeedResult> {
   return seedIntegrations(db, config);
+}
+
+/** Avisos del archivo entero (no frenan nada): `tenant/workspace: mensaje`. */
+export function configInputWarnings(config: IntegrationsConfig): string[] {
+  return config.tenants.flatMap((t) =>
+    t.projects.flatMap((p) =>
+      integrationConfigWarnings({
+        ...(p.task_system ? { task_system: p.task_system } : {}),
+        ...(p.process ? { process: p.process } : {}),
+      }).map((w) => `${t.tenant_id}/${p.project}: ${w}`),
+    ),
+  );
 }

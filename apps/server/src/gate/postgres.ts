@@ -1,8 +1,9 @@
-import { and, eq, gte, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 import { gate_events, gate_leases } from '../state/schema.js';
 import type {
+  GateAggregates,
   GateEventCounts,
   GateEventRow,
   GateLease,
@@ -120,6 +121,61 @@ export class PostgresGateStore implements GateStore {
       return inserted[0]!;
     });
     return toLease(row);
+  }
+
+  async aggregateEvents(
+    tenantId: string,
+    workspaceId: string,
+    range: { from: string; to: string },
+  ): Promise<GateAggregates> {
+    const inRange = and(
+      eq(gate_events.tenant_id, tenantId),
+      eq(gate_events.workspace_id, workspaceId),
+      gte(gate_events.created_at, new Date(range.from)),
+      lt(gate_events.created_at, new Date(range.to)),
+    );
+    const n = (kind: string) =>
+      sql<number>`count(*) filter (where ${gate_events.kind} = ${kind})::int`;
+    const [repoRows, reasonRows, bypassRows] = await Promise.all([
+      this.db
+        .select({
+          repo: gate_events.repo,
+          commit_allowed: n('commit.allowed'),
+          commit_blocked: n('commit.blocked'),
+          edit_blocked: n('edit.blocked'),
+          protected_blocked: n('protected.blocked'),
+          release_allowed: n('release.allowed'),
+          release_blocked: n('release.blocked'),
+        })
+        .from(gate_events)
+        .where(inRange)
+        .groupBy(gate_events.repo)
+        .orderBy(gate_events.repo),
+      this.db
+        .select({ reason: gate_events.reason, n: sql<number>`count(*)::int` })
+        .from(gate_events)
+        .where(and(inRange, isNotNull(gate_events.reason), ne(gate_events.kind, 'bypass.created')))
+        .groupBy(gate_events.reason)
+        .orderBy(sql`count(*) desc`, gate_events.reason),
+      this.db
+        .select({
+          user: gate_events.user_id,
+          reason: gate_events.reason,
+          created_at: gate_events.created_at,
+        })
+        .from(gate_events)
+        .where(and(inRange, eq(gate_events.kind, 'bypass.created')))
+        .orderBy(asc(gate_events.created_at)),
+    ]);
+    return {
+      by_repo: repoRows,
+      by_reason: reasonRows.map((r) => ({ reason: r.reason as string, n: r.n })),
+      bypasses: bypassRows.map((r) => ({
+        user: r.user,
+        reason: r.reason ?? '',
+        created_at: r.created_at.toISOString(),
+      })),
+    };
   }
 
   async countEvents(
