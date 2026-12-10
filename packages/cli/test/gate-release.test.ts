@@ -529,7 +529,7 @@ describe('ronda 3: formas no resueltas, mirror, gh y follow-tags', () => {
     const stale = git(repo, 'rev-parse', 'refs/remotes/origin/main');
     // Avanza el remoto por otro camino: el tracking local queda viejo.
     const other = join(dirname(repo), 'otro');
-    git(dirname(repo), 'clone', '-q', remote, other);
+    git(dirname(repo), 'clone', '-q', '-b', 'main', remote, other);
     git(other, 'config', 'user.email', 't@example.org');
     git(other, 'config', 'user.name', 'T');
     writeFileSync(join(other, 'n.txt'), 'n');
