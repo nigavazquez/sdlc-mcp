@@ -31,7 +31,7 @@ export interface AdminRoutesDeps {
   gateStore?: GateStore;
   /** `ADMIN_METRICS_ENABLED`; default true. En false el endpoint de métricas responde 404. */
   metricsEnabled?: boolean;
-  /** Corridas de evals del workspace (historia 8); hoy no hay tabla, devuelve []. */
+  /** Corridas de evals del workspace por versión del catálogo y destino (`EvalStore.summarize`). */
   evalsSummary?: (tenantId: string, workspaceId: string, range: MetricsRange) => Promise<EvalSummary[]>;
   now?: () => Date;
 }

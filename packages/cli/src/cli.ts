@@ -18,6 +18,7 @@ import { runServerInit, waitHealthy } from './server/init.js';
 import { runServerCredentials, type JiraFlags } from './server/credentials.js';
 import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { runServerDoctor } from './server/doctor.js';
+import { runServerEvalToken } from './server/eval-token.js';
 import { parseIntegrationsArgs, runServerIntegrations } from './server/integrations.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
@@ -38,7 +39,9 @@ Comandos:
                          Baja y verifica el catálogo local (~/.@nigav-sdlc-mcp/catalog)
   eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
          [--threshold 0.9] [--max-budget-usd 0.5] [--retries 1] [--server-cmd CMD] [--json]
-                         Corre las evals del catálogo contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre)
+         [--report [--trigger pr|schedule|manual] [--workspace W] [--server URL]]
+                         Corre las evals del catálogo contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre);
+                         --report manda la corrida al server (SDLC_EVAL_TOKEN o sesión de sdlc login; SDLC_SERVER_URL)
   eval new --from-flow FLOW_ID [--story ID] [--out FILE]
                          Esqueleto de caso de eval desde la nota de cambio o un QA fallido
   server init            Crea y levanta una instancia del server (docker compose)
@@ -51,6 +54,8 @@ Comandos:
   server integrations validate FILE | apply FILE [--yes] | export [WORKSPACE] [--out FILE] | check WORKSPACE
          [--name N] [--root DIR] [--tenant T]
                          Configuración de integraciones de los workspaces (corre dentro del contenedor del server)
+  server eval-token create|revoke --workspace W [--id TOKEN_ID] [--tenant T] [--name N] [--root DIR]
+                         Token de reporte de evals de un workspace (se muestra una vez; la base guarda el hash)
   server upgrade [X.Y.Z] --name N [--yes]
                          Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)
   server doctor --name N [--timeout S]
@@ -109,6 +114,7 @@ const noPrompts: Prompter = {
 
 const EVAL_USAGE = `Uso: sdlc eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
                 [--threshold 0.9] [--max-budget-usd 0.5] [--retries 1] [--server-cmd CMD] [--json]
+                [--report [--trigger pr|schedule|manual] [--workspace W] [--server URL]]
        sdlc eval new --from-flow FLOW_ID [--story ID] [--out FILE]
   eval      Corre los casos de evals/ contra un server en memoria (sale 1 bajo el umbral, 2 si un caso no corre)
   eval new  Escribe un esqueleto de caso desde la nota de cambio o un QA fallido de un flow`;
@@ -332,6 +338,20 @@ export async function main(argv: string[]): Promise<number> {
             secret: async () => '',
             confirm: async () => yes,
           },
+      log,
+    });
+  }
+  if (command === 'server' && args[0] === 'eval-token') {
+    const rest = args.slice(1);
+    return runServerEvalToken({
+      home: homedir(),
+      name: flag(rest, '--name') ?? 'sdlc',
+      sub: rest[0] && !rest[0].startsWith('--') ? rest[0] : '',
+      ...(flag(rest, '--workspace') ? { workspace: flag(rest, '--workspace')! } : {}),
+      ...(flag(rest, '--tenant') ? { tenant: flag(rest, '--tenant')! } : {}),
+      ...(flag(rest, '--id') ? { id: flag(rest, '--id')! } : {}),
+      ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
+      docker: systemDocker,
       log,
     });
   }

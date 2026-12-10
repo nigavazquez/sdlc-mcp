@@ -4,21 +4,23 @@ import { createAdapter } from './adapters.js';
 import { EvalCaseError, loadEvalCases } from './case.js';
 import type { AgentAdapter } from './events.js';
 import { EvalConfigError, loadEvalConfig, type EvalConfig } from './config.js';
+import { EVAL_TRIGGERS, reportRuns, type EvalTrigger } from './report.js';
 import { runEval, type EvalReport } from './runner.js';
 import { changedFiles, selectCases } from './select.js';
 import { startMemoryServer } from './server.js';
 
 // `sdlc eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
 //   [--threshold 0.9] [--max-budget-usd 0.5] [--timeout-s N] [--max-tokens N] [--retries 1]
-//   [--server-cmd CMD] [--json]`
+//   [--server-cmd CMD] [--json] [--report [--trigger pr|schedule|manual] [--workspace W] [--server URL]]`
 // Sale con 0 si pasa, 1 si la tasa de los destinos required baja del umbral, 2 si un caso no se
 // pudo correr (error de infraestructura) o los argumentos son inválidos.
 
 const VALUE_FLAGS = [
   '--dir', '--config', '--changed-since', '--case', '--target', '--model', '--threshold',
   '--max-budget-usd', '--timeout-s', '--max-tokens', '--retries', '--server-cmd', '--catalog-dir',
+  '--trigger', '--workspace', '--server',
 ];
-const BOOL_FLAGS = ['--json'];
+const BOOL_FLAGS = ['--json', '--report'];
 
 export interface EvalCommandDeps {
   cwd: string;
@@ -28,15 +30,20 @@ export interface EvalCommandDeps {
   // Inyectables para los tests.
   adapters?: (agent: string, env: string[]) => AgentAdapter | undefined;
   startServer?: typeof startMemoryServer;
+  reportRuns?: typeof reportRuns;
 }
 
-function parseFlags(args: string[]): { values: Record<string, string>; json: boolean } | string {
+function parseFlags(
+  args: string[],
+): { values: Record<string, string>; json: boolean; report: boolean } | string {
   const values: Record<string, string> = {};
   let json = false;
+  let report = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (BOOL_FLAGS.includes(a)) {
-      json = true;
+      if (a === '--json') json = true;
+      else report = true;
     } else if (VALUE_FLAGS.includes(a)) {
       const v = args[i + 1];
       if (v === undefined || v.startsWith('--')) return `${a} espera un valor`;
@@ -46,7 +53,7 @@ function parseFlags(args: string[]): { values: Record<string, string>; json: boo
       return `argumento desconocido: ${a}`;
     }
   }
-  return { values, json };
+  return { values, json, report };
 }
 
 const num = (v: string | undefined, name: string): number | undefined | string => {
@@ -94,7 +101,14 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
   };
   const parsed = parseFlags(deps.args);
   if (typeof parsed === 'string') return fail(parsed);
-  const { values: f, json } = parsed;
+  const { values: f, json, report: wantReport } = parsed;
+  const trigger = f['--trigger'] ?? 'manual';
+  if (!(EVAL_TRIGGERS as readonly string[]).includes(trigger)) {
+    return fail(`--trigger espera pr, schedule o manual, no "${trigger}"`);
+  }
+  if (!wantReport && (f['--trigger'] !== undefined || f['--workspace'] !== undefined || f['--server'] !== undefined)) {
+    return fail('--trigger, --workspace y --server sólo valen junto con --report');
+  }
 
   const dir = resolve(deps.cwd, f['--dir'] ?? 'evals');
   const configFile = resolve(deps.cwd, f['--config'] ?? join(dir, 'config.yaml'));
@@ -194,6 +208,19 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
     if (server instanceof Error) return signalExit ?? fail(server.message);
     try {
       const report = await runReport(server);
+      if (wantReport && signalExit === undefined) {
+        // Un reporte fallido no cambia el código de salida: el resultado de las evals es el del runner.
+        const problem = await (deps.reportRuns ?? reportRuns)({
+          cwd: deps.cwd,
+          report,
+          trigger: trigger as EvalTrigger,
+          ...(f['--workspace'] !== undefined ? { workspace: f['--workspace'] } : {}),
+          ...(f['--server'] !== undefined ? { server: f['--server'] } : {}),
+          memory: server,
+          log: (line) => deps.err(line),
+        });
+        if (problem) deps.err(`sdlc eval --report: no se reportó la corrida: ${problem}`);
+      }
       return signalExit ?? finish(report);
     } finally {
       await server.stop();
