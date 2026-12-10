@@ -125,3 +125,38 @@ export const ApprovalRequest = z.object({
   used_at: z.string().optional(),
 });
 export type ApprovalRequest = z.infer<typeof ApprovalRequest>;
+
+/**
+ * Pedido de aprobación de un release (RFC playbook-metricas-evals-puertas). Un release no
+ * pertenece a un flow: se ata a workspace + repo + tag + commit. Como el link de un flow,
+ * guarda sólo el hash del token, vence y se usa una vez.
+ */
+export const ReleaseApprovalRequest = z.object({
+  token_hash: z.string(),
+  tenant_id: z.string(),
+  workspace_id: z.string(),
+  repo: z.string(),
+  tag: z.string(),
+  commit_sha: z.string(),
+  /** `git log` que mandó el agente, para que quien aprueba vea qué sale (máx. 4000). */
+  notes: z.string().optional(),
+  requested_by: z.string(),
+  expires_at: z.string(),
+  used_at: z.string().optional(),
+});
+export type ReleaseApprovalRequest = z.infer<typeof ReleaseApprovalRequest>;
+
+/** Aprobación de un release: una por (workspace, repo, tag); aprobar de nuevo la reemplaza. */
+export const ReleaseApproval = z.object({
+  id: z.string(),
+  tenant_id: z.string(),
+  workspace_id: z.string(),
+  repo: z.string(),
+  tag: z.string(),
+  commit_sha: z.string(),
+  approved_by: z.string(),
+  approver_roles: z.array(z.string()),
+  self_signed: z.boolean(),
+  approved_at: z.string(),
+});
+export type ReleaseApproval = z.infer<typeof ReleaseApproval>;

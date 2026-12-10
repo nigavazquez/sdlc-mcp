@@ -160,7 +160,7 @@ node apps/server/dist/mcp-stdio.js
 
 El tercer renglón es el aviso de alcance de A.0, no un error: el server levantó bien. Nombra las tools que van a fallar y qué configurar para que dejen de fallar.
 
-Dentro de una sesión con el cliente, pedir explícitamente: *"llamá la tool `list-roles` del MCP sdlc"*. Debe devolver los 6 roles del catálogo.
+Dentro de una sesión con el cliente, pedir explícitamente: *"llamá la tool `list-roles` del MCP sdlc"*. Debe devolver los roles del catálogo (los 6 del SDLC y el opcional `release-manager`).
 
 ### A.5. Desarrollo con hot reload
 

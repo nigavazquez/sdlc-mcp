@@ -7,10 +7,13 @@ import {
   type ApprovalArtifact,
   type ApprovalRequest,
   type Flow,
+  type ReleaseApprovalRequest,
 } from '@sdlc/core';
 import type { FlowStore } from '../state/index.js';
 import type { DirectoryStore } from '../oauth/directory-store.js';
 import type { AdminStore } from '../admin/store.js';
+import type { IntegrationConfigStore } from '../integrations/types.js';
+import { releaseConfigOf, releaseSelfSignoff } from './release.js';
 import { workspaceSelfSignoff } from '../admin/self-signoff.js';
 import { hashApprovalToken } from './links.js';
 import { APPROVAL_TOKEN_RE, approverEmail, csrfOk, csrfToken } from './session.js';
@@ -38,6 +41,8 @@ export interface ApprovalRoutesDeps {
   directory: DirectoryStore;
   /** Para la firma propia del workspace. Sin esto vale el default (permitida). */
   adminStore?: AdminStore;
+  /** Para los `approver_roles` y `self_signoff` del release del repo. Sin esto no hay release que aprobar. */
+  integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>;
   sessionSecret: string;
   now?: () => Date;
   /** Nombres visibles de flow/story (`labels` del config). Default: flow/story. */
@@ -198,8 +203,144 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
     return { req: ar, flow, email, roles, selfSigned, docUrl: ref?.url, tokenHash, submittedAt: submission?.ts };
   }
 
+  // ---- Rama release: el token vive en release_approval_requests, no atado a un flow. ----
+
+  async function releaseRequestOf(token: string): Promise<ReleaseApprovalRequest | undefined> {
+    if (!APPROVAL_TOKEN_RE.test(token)) return undefined;
+    return deps.flowStore.getReleaseApprovalRequest(hashApprovalToken(token));
+  }
+
+  interface ReleaseChecked {
+    req: ReleaseApprovalRequest;
+    email: string;
+    roles: string[];
+    selfSigned: boolean;
+    tokenHash: string;
+  }
+
+  async function checkRelease(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    token: string,
+    rr: ReleaseApprovalRequest,
+  ): Promise<ReleaseChecked | null> {
+    if (rr.used_at !== undefined || Date.parse(rr.expires_at) <= now().getTime()) {
+      send(
+        reply,
+        410,
+        'Link vencido o ya usado',
+        '<p>Este link ya se usó o venció. Pedí uno nuevo (la tool <code>request_release_approval</code> lo genera).</p>',
+      );
+      return null;
+    }
+    const email = approverEmail(deps.sessionSecret, req.headers.cookie);
+    if (!email) {
+      void reply.redirect(`/oauth/authorize?mode=approve&token=${encodeURIComponent(token)}`);
+      return null;
+    }
+    // La config se lee ahora, no al pedir el link: si el repo dejó de exigir release o cambió
+    // los roles, vale lo vigente.
+    const process = await deps.integrations?.getProcessConfig(rr.tenant_id, rr.workspace_id);
+    const release = releaseConfigOf(process?.gate, rr.repo);
+    if (!release) {
+      send(reply, 410, 'Link no disponible', '<p>Este repo ya no tiene release configurado en el workspace. Pedí uno nuevo si corresponde.</p>');
+      return null;
+    }
+    const memberships = await deps.directory.listMemberships(email);
+    const roles = memberships.find((m) => m.workspace_id === rr.workspace_id)?.roles ?? [];
+    if (!release.approver_roles.some((r) => roles.includes(r))) {
+      send(
+        reply,
+        403,
+        'Sin permiso para aprobar',
+        `<p>${esc(email)} no tiene ninguno de los roles que aprueban releases de <b>${esc(rr.repo)}</b> (${esc(release.approver_roles.join(', '))}) en el workspace <b>${esc(rr.workspace_id)}</b>.</p>`,
+      );
+      return null;
+    }
+    const selfSigned = rr.requested_by === email;
+    if (selfSigned && !(await releaseSelfSignoff(release, deps.adminStore, rr.workspace_id))) {
+      send(
+        reply,
+        403,
+        'No podés aprobar lo que pediste',
+        `<p>Pediste esta aprobación y la firma propia no está permitida para releases de <b>${esc(rr.repo)}</b>. Tiene que aprobarla otra persona con rol ${esc(release.approver_roles.join(' o '))}.</p>`,
+      );
+      return null;
+    }
+    return { req: rr, email, roles, selfSigned, tokenHash: hashApprovalToken(token) };
+  }
+
+  async function releaseGet(req: FastifyRequest, reply: FastifyReply, token: string, rr: ReleaseApprovalRequest) {
+    const c = await checkRelease(req, reply, token, rr);
+    if (!c) return reply;
+    const csrf = csrfToken(deps.sessionSecret, c.tokenHash, c.email);
+    const notes = rr.notes ? `<p>Cambios incluidos:</p><pre style="white-space:pre-wrap;background:#f4f6f8;padding:8px;max-height:320px;overflow:auto">${esc(rr.notes)}</pre>` : '';
+    return send(
+      reply,
+      200,
+      `Aprobar release ${rr.tag}`,
+      `<p>Repo <b>${esc(rr.repo)}</b>, workspace <b>${esc(rr.workspace_id)}</b>.<br>
+Tag <code>${esc(rr.tag)}</code> en el commit <code>${esc(rr.commit_sha)}</code>, pedido por ${esc(rr.requested_by)}.<br>
+Aprobás como <b>${esc(c.email)}</b>${c.selfSigned ? ', con <b>firma propia</b>' : ''}.</p>
+${notes}
+<form method="post" action="/approve/${esc(token)}">
+<input type="hidden" name="csrf" value="${esc(csrf)}">
+<label>Para confirmar, escribí el tag (<code>${esc(rr.tag)}</code>):<br>
+<input name="tag" autocomplete="off" required style="width:100%;padding:6px;margin:8px 0"></label>
+<button type="submit" style="padding:8px 16px">Aprobar</button>
+</form>`,
+    );
+  }
+
+  async function releasePost(req: FastifyRequest, reply: FastifyReply, token: string, rr: ReleaseApprovalRequest) {
+    const c = await checkRelease(req, reply, token, rr);
+    if (!c) return reply;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!csrfOk(deps.sessionSecret, c.tokenHash, c.email, body.csrf)) {
+      return send(reply, 403, 'Formulario inválido', '<p>El formulario venció o no es de esta página. Volvé a abrir el link.</p>');
+    }
+    if (typeof body.tag !== 'string' || body.tag.trim() !== rr.tag) {
+      return send(reply, 400, 'El tag no coincide', `<p>Escribí exactamente <code>${esc(rr.tag)}</code> para confirmar.</p>`);
+    }
+    if (!(await deps.flowStore.consumeReleaseApprovalRequest(c.tokenHash, now()))) {
+      return send(reply, 410, 'Link vencido o ya usado', '<p>Este link ya se usó o venció.</p>');
+    }
+    const approval = await deps.flowStore.recordReleaseApproval({
+      tenant_id: rr.tenant_id,
+      workspace_id: rr.workspace_id,
+      repo: rr.repo,
+      tag: rr.tag,
+      commit_sha: rr.commit_sha,
+      approved_by: c.email,
+      approver_roles: c.roles,
+      self_signed: c.selfSigned,
+    });
+    req.log.info(
+      {
+        evt: 'release.approval.granted',
+        tenant_id: rr.tenant_id,
+        workspace: rr.workspace_id,
+        repo: rr.repo,
+        tag: rr.tag,
+        commit_sha: rr.commit_sha,
+        approved_by: approval.approved_by,
+        self_signed: approval.self_signed,
+        user_agent: String(req.headers['user-agent'] ?? '').slice(0, 200),
+      },
+      'release approval granted',
+    );
+    return send(
+      reply,
+      200,
+      `Release ${rr.tag} aprobado`,
+      `<p>Quedó registrada la aprobación de <b>${esc(c.email)}</b> para <code>${esc(rr.tag)}</code> en el commit <code>${esc(rr.commit_sha.slice(0, 12))}</code>${approval.self_signed ? ' (firma propia)' : ''}. Ya podés cerrar esta pestaña.</p>`,
+    );
+  }
+
   app.get('/approve/:token', async (req, reply) => {
     const { token } = req.params as { token: string };
+    const rr = await releaseRequestOf(token);
+    if (rr) return releaseGet(req, reply, token, rr);
     const c = await check(req, reply, token);
     if (!c) return reply;
     const csrf = csrfToken(deps.sessionSecret, c.tokenHash, c.email);
@@ -223,6 +364,8 @@ Aprobás como <b>${esc(c.email)}</b> (rol ${esc(ownerRolesFor(c.flow, c.req.arti
 
   app.post('/approve/:token', async (req, reply) => {
     const { token } = req.params as { token: string };
+    const rr = await releaseRequestOf(token);
+    if (rr) return releasePost(req, reply, token, rr);
     const c = await check(req, reply, token);
     if (!c) return reply;
     const body = (req.body ?? {}) as Record<string, unknown>;
