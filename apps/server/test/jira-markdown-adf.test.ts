@@ -192,4 +192,34 @@ describe('markdownToAdf', () => {
   it('// queda como texto', () => {
     expect(para('[x](//evil.io/a)')).toEqual([t('[x](//evil.io/a)')]);
   });
+
+  it('corrida larga de backticks: tiempo lineal', () => {
+    const start = Date.now();
+    para('`'.repeat(50_000));
+    expect(Date.now() - start).toBeLessThan(200);
+  });
+
+  it('el código no arranca a mitad de una corrida de backticks', () => {
+    const out = para('use `` and x `` `');
+    expect(out).toEqual([t('use '), t('and x', [{ type: 'code' }]), t(' `')]);
+  });
+
+  it('captura con alt vacío ![](url): link con la URL como texto', () => {
+    expect(para('![](https://x.io/a.png)')).toEqual([link('https://x.io/a.png', 'https://x.io/a.png')]);
+  });
+
+  it('comando con dos backticks seguidos: markdown y ADF con el comando completo', () => {
+    const md = renderSelfSignoffComment({
+      kind: 'qa',
+      signer: 'a@b.c',
+      story: { story_id: 's', external_id: '1', title: 'T', acceptance_criteria: [] },
+      flow_id: 'f',
+      signed_at: '2026-11-24T15:00:00Z',
+      envelope: { test_command: 'echo a``b `c`', test_exit_code: 0, test_output_hash: 'sha256:aa' },
+      results: [],
+    } as any);
+    expect(md).toContain('``` echo a``b `c` ```');
+    const adf = JSON.stringify(markdownToAdf(md));
+    expect(adf).toContain('"text":"echo a``b `c`","marks":[{"type":"code"}]');
+  });
 });
