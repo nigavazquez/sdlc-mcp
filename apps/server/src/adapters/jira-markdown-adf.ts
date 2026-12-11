@@ -21,7 +21,7 @@ const ALLOWED_HREF_RE = /^(https?:\/\/|mailto:)\S+$/i;
 // Link, negrita o código en línea; el primero que aparezca.
 // Incluye la captura `![alt](url)` (el `!` se descarta) y el código con N backticks.
 const INLINE_RE =
-  /(!?)\[([^\]\n]*)\]\(([^()\s]+)\)|\*\*([^*\n]+)\*\*|(?<!`)(`+)(?!`)([^\n]*?[^`\n])\5(?!`)/g;
+  /(!?)\[([^[\]\n]*)\]\(([^()\s]+)\)|\*\*([^*\n]+)\*\*|(?<!`)(`+)(?!`)([^\n]*?[^`\n])\5(?!`)/g;
 
 type Mark = NonNullable<AdfOut['marks']>[number];
 

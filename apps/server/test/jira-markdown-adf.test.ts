@@ -199,6 +199,22 @@ describe('markdownToAdf', () => {
     expect(Date.now() - start).toBeLessThan(200);
   });
 
+  it('muchos "![" sin cerrar: tiempo lineal', () => {
+    const start = Date.now();
+    para('!['.repeat(32768));
+    expect(Date.now() - start).toBeLessThan(200);
+  });
+
+  it('muchos "[" sin cerrar: tiempo lineal', () => {
+    const start = Date.now();
+    para('['.repeat(65536));
+    expect(Date.now() - start).toBeLessThan(200);
+  });
+
+  it('"[a [b](url)": texto y link sólo para b, como CommonMark', () => {
+    expect(para('[a [b](https://x.io/u)')).toEqual([t('[a '), link('b', 'https://x.io/u')]);
+  });
+
   it('el código no arranca a mitad de una corrida de backticks', () => {
     const out = para('use `` and x `` `');
     expect(out).toEqual([t('use '), t('and x', [{ type: 'code' }]), t(' `')]);
