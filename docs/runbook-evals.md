@@ -4,6 +4,11 @@ Las evals corren las instrucciones de tu catálogo (`CLAUDE.md`, skills, subagen
 contra un agente real y chequean, sin un modelo de juez, qué tools llamó y qué escribió. Sirven
 para enterarte de que un cambio al catálogo rompió algo antes de que lo note un flow.
 
+Requiere `@nigav/sdlc` 0.2.0 o posterior (`eval`, `eval new`, `server eval-token`; la 0.1.3 no los
+trae). Hasta que salga, usá el CLI compilado del repo: `node packages/cli/dist/cli.mjs` en lugar de
+`npx @nigav/sdlc` en los comandos de abajo. Fuera de este repo, `--target` con un server propio
+necesita igual `--server-cmd` (o la imagen del server).
+
 Piezas: casos `sdlc.eval/v1` en `evals/`, una config `evals/config.yaml` con los destinos
 (agente + modelos), el comando `sdlc eval` y un workflow de GitHub Actions. Un ejemplo para copiar
 está en `examples/evals/` (config, un caso y el workflow); el set de este repo, en `evals/`.
@@ -52,12 +57,13 @@ que corra sólo cuando cambia lo que prueba.
 
 ```bash
 pnpm turbo run build --filter=@sdlc/server --filter=@nigav/sdlc
-npx @nigav/sdlc eval --dir evals --target claude --server-cmd "node apps/server/dist/index.js"
+node packages/cli/dist/cli.mjs eval --dir evals --target claude \
+  --server-cmd "BACKLOG_APPROVAL_REQUIRED=false APPROVALS_REQUIRED=false node apps/server/dist/index.js"
 ```
 
 `sdlc eval` levanta un server en memoria (sin config, en `127.0.0.1`, con un secreto efímero) y
-corre cada caso con el agente del destino. Los casos del catálogo de este repo asumen un server
-con `BACKLOG_APPROVAL_REQUIRED=false` y `APPROVALS_REQUIRED=false` (se pasan en `--server-cmd`).
+corre cada caso con el agente del destino. Los casos de este repo asumen un server con
+`BACKLOG_APPROVAL_REQUIRED=false` y `APPROVALS_REQUIRED=false`, por eso van en `--server-cmd`.
 
 | Opción | Para qué |
 |---|---|
@@ -86,6 +92,7 @@ targets:
   - id: claude
     agent: claude-code            # claude -p
     required: true                # su tasa decide el código de salida
+    env: [MI_VARIABLE]            # opcional: variables extra que recibe el agente (ver abajo)
     models: { opus: opus, sonnet: sonnet, haiku: haiku }
   - id: openai
     agent: opencode               # un solo agente cubre varios proveedores
@@ -94,6 +101,10 @@ targets:
 pricing:                          # opcional, USD por millón de tokens
   "openai/<modelo>": { input: 0.25, output: 2 }
 ```
+
+`env` (opcional) es una lista de nombres de variable en mayúsculas que el agente del destino recibe
+además de `PATH`, `HOME`, `TMPDIR`, `LANG`, `CI` y su API key habitual; el runner nunca le pasa el
+resto del entorno. Sirve, por ejemplo, para el endpoint de un proveedor propio.
 
 Hay dos agentes: `claude-code` (Anthropic) y `opencode`, que corre OpenAI, Google (Gemini), xAI
 (Grok), OpenRouter y modelos de peso abierto con el nombre `proveedor/modelo`. Los nombres de

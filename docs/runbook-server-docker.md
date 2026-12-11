@@ -169,6 +169,10 @@ npx @nigav/sdlc server upgrade 0.0.3 --name nigav     # sin versión: la última
 4. Recrea `server` (y `diagrams`, si la instancia lo usa) y espera hasta 90 s a que respondan healthy con la versión nueva.
 5. Si no llegan, ofrece el rollback en el momento y sale con **3**.
 
+Antes de actualizar, con `process.gate` en algún workspace: el server valida los globs al leer la config
+guardada, y un glob inválido descarta todo `process` del workspace. Bajá las configs con
+`sdlc server integrations export --name {n}` y pasalas por `integrations validate`.
+
 `upgrade` y `rollback` nunca regeneran `compose.yml`: sólo cambian las imágenes del `.env`. Por eso el montaje del `sdlc.config.yaml` y el YAML de la instancia se conservan.
 
 Medido entre 0.0.1 y 0.0.2: 51 s con el pull y unos 5 s con las imágenes ya bajadas.
@@ -199,5 +203,4 @@ npx @nigav/sdlc server rollback --name nigav --restore-db latest        # o el a
 - **`init` dice que ya existe el volumen `sdlc-{nombre}_pg-data`:** quedó de una instancia anterior con ese nombre (el directorio se borró pero el volumen no) y tiene otra contraseña de Postgres. `init` sale antes de escribir nada. Para seguir: `docker volume rm sdlc-{nombre}_pg-data` (borra esos datos de forma permanente: sólo si no los necesitás) o elegí otro `--name`. Si Docker no responde a la consulta del volumen, `init` sigue como siempre.
 - **Las migraciones fallan con `28P01` (`password authentication failed`):** la `POSTGRES_PASSWORD` del `.env` no coincide con la del volumen, que viene de una instancia anterior. `init` ya escribió el directorio de la instancia, así que un `init` nuevo con el mismo nombre se niega ("ya existe"). Sin datos que conservar: `docker compose -p sdlc-{nombre} down -v && rm -rf ~/.sdlc/servers/{nombre}` y volvé a correr `init` (borra el volumen y sus datos). Con datos que conservar: poné en el `.env` la `POSTGRES_PASSWORD` original y seguí en ese directorio con `docker compose -p sdlc-{nombre} --profile migrate run --rm migrate && docker compose -p sdlc-{nombre} up -d`.
 - **El paso de Drive usa el puerto 8765 del host:** si está ocupado, el paso se saltea.
-- **Antes de actualizar con `process.gate`:** el server valida los globs de `process.gate` al leer la config guardada, y un glob inválido descarta todo `process` del workspace. Antes de `server upgrade`, bajá las configs con `sdlc server integrations export --name {n}` y pasalas por `integrations validate`.
 - **Métricas:** con `OTEL_METRICS_ENABLED=true` y `OTEL_EXPORTER_OTLP_ENDPOINT` el server exporta por OTLP/HTTP (`/v1/metrics`) todos sus contadores e histogramas, cada `OTEL_METRIC_EXPORT_INTERVAL` ms (default 60000). Sin la variable no se registra ningún MeterProvider y el server se comporta como siempre. Prendida sin endpoint, el arranque falla. Si el collector no responde, las tools siguen y el log trae `otel.metrics.export_failed` (warn, a lo sumo una vez por minuto). Para apagarlo: sacar `OTEL_METRICS_ENABLED` del `.env` y recrear el server. Sin exporter, las fuentes siguen siendo los eventos de los flows y los logs (`docker compose -p sdlc-{n} logs server`).

@@ -98,9 +98,7 @@ Lo que el server hace cumplir en cualquier track:
 - Se sube de track, no se baja: un fix que creció puede pasar a PRD; una feature no se
   degrada a nota de cambio.
 - Opcional, por workspace: rutas protegidas, test del repro bloqueado y aprobación para publicar
-  tags (`process.gate`, ver [INSTALL.md](INSTALL.md#proceso-del-workspace-origen-documentos-y-tareas)).
-- Opcional, en tu repo: evals que corren las instrucciones del catálogo con el agente y el modelo
-  que elijas ([docs/runbook-evals.md](docs/runbook-evals.md)).
+  tags (`process.gate`, ver [INSTALL.md](INSTALL.md#puertas-del-gate)).
 - Todo queda en el historial del flow, visible en el panel. `verify_artifact` comprueba que
   un documento publicado no se editó después del submit.
 
@@ -169,6 +167,7 @@ producción documentado es AWS (EC2 + compose + Terraform).
 | [docs/PROMPT_AUTHORING.md](docs/PROMPT_AUTHORING.md) | Para escribir o adaptar el catálogo de prompts |
 | [docs/runbook-credenciales.md](docs/runbook-credenciales.md) | Para sacar las credenciales de Google, Drive, GitHub y Jira |
 | [docs/runbook-review.md](docs/runbook-review.md) | Para operar el review: niveles, consultas de salud y métricas, rollback |
+| [docs/runbook-evals.md](docs/runbook-evals.md) | Para probar las instrucciones del catálogo con un agente real (evals; el server no las hace cumplir) |
 | [docs/runbook-organizacion.md](docs/runbook-organizacion.md) | Para repartir una empresa en workspaces, roles y groups (un workspace por backlog, no por repo) |
 | [docs/runbook-google-sso.md](docs/runbook-google-sso.md) | Para el login con Google en el deploy con AWS |
 | [docs/runbook-deploy-prod.md](docs/runbook-deploy-prod.md) | Para el deploy en AWS |
