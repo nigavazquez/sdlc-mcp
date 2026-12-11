@@ -9,7 +9,7 @@ import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import { abortFlowAsCompensation } from './abort-flow.js';
-import { ticketSourceFor } from '../../adapters/ticket-source.js';
+import { ticketSourceFor } from '../../adapters/task-system-provider.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { Labels } from '../../config/labels.js';
 import { APPROVALS_OFF, type ApprovalPolicy } from '../../approvals/policy.js';

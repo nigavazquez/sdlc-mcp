@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowComponent, RoleId, StoryInput } from '@sdlc/core';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
-import { ticketSourceFor } from '../../adapters/ticket-source.js';
+import { ticketSourceFor } from '../../adapters/task-system-provider.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { Labels } from '../../config/labels.js';

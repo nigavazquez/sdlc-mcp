@@ -1,7 +1,7 @@
 import type { ExternalRef, TaskItem, TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow, StoryInput } from '@sdlc/core';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
-import { ticketSourceFor } from '../../adapters/ticket-source.js';
+import { ticketSourceFor } from '../../adapters/task-system-provider.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { FlowStore } from '../../state/index.js';
 import {
