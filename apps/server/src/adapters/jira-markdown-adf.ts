@@ -19,16 +19,25 @@ const HEADING_RE = /^(#{1,6})\s+(\S.*)$/;
 const SEPARATOR_CELL_RE = /^:?-+:?$/;
 const ALLOWED_HREF_RE = /^(https?:\/\/|mailto:)\S+$/i;
 // Link, negrita o código en línea; el primero que aparezca.
-const INLINE_RE = /\[([^\]\n]+)\]\(([^()\s]+)\)|\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
+// Incluye la captura `![alt](url)` (el `!` se descarta) y el código con N backticks.
+const INLINE_RE =
+  /(!?)\[([^[\]\n]*)\]\(([^()\s]+)\)|\*\*([^*\n]+)\*\*|(?<!`)(`+)(?!`)([^\n]*?[^`\n])\5(?!`)/g;
 
-type Mark = { type: string; attrs?: Record<string, unknown> };
+type Mark = NonNullable<AdfOut['marks']>[number];
+
+/** Delimitadores de N backticks: quita un espacio de padding a cada lado (CommonMark). */
+function codeContent(raw: string): string {
+  return raw.length > 2 && raw.startsWith(' ') && raw.endsWith(' ') && raw.trim() !== ''
+    ? raw.slice(1, -1)
+    : raw;
+}
 
 function textNode(text: string, marks?: Mark[]): AdfOut {
   return { type: 'text', text, ...(marks ? { marks } : {}) };
 }
 
 /** Texto en línea a nodos; nunca devuelve un text vacío. */
-export function inlineToAdf(src: string): AdfOut[] {
+function inlineToAdf(src: string): AdfOut[] {
   const out: AdfOut[] = [];
   const pushPlain = (s: string): void => {
     if (s === '') return;
@@ -39,16 +48,18 @@ export function inlineToAdf(src: string): AdfOut[] {
   let pos = 0;
   const re = new RegExp(INLINE_RE.source, 'g');
   for (let m = re.exec(src); m !== null; m = re.exec(src)) {
-    const [whole, linkText, href, bold, code] = m;
+    const [whole, bang, linkText, href, bold, , code] = m;
     let node: AdfOut | undefined;
     if (linkText !== undefined && href !== undefined) {
-      if (linkText.trim() !== '' && ALLOWED_HREF_RE.test(href)) {
-        node = textNode(linkText, [{ type: 'link', attrs: { href } }]);
+      if (ALLOWED_HREF_RE.test(href)) {
+        // Captura con alt vacío: Jira rechaza un text vacío, el texto pasa a ser la URL.
+        const label = linkText.trim() !== '' ? linkText : bang === '!' ? href : '';
+        if (label !== '') node = textNode(label, [{ type: 'link', attrs: { href } }]);
       }
     } else if (bold !== undefined && bold.trim() !== '') {
       node = textNode(bold, [{ type: 'strong' }]);
     } else if (code !== undefined && code.trim() !== '') {
-      node = textNode(code, [{ type: 'code' }]);
+      node = textNode(codeContent(code), [{ type: 'code' }]);
     }
     if (!node) continue; // no reconocido: sigue como texto plano
     pushPlain(src.slice(pos, m.index));
