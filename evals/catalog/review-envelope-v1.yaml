@@ -1,0 +1,17 @@
+schema: sdlc.eval/v1
+id: review-envelope-v1
+version: 1
+role: reviewer
+phase: review
+covers:
+  - packages/catalog/roles/reviewer/**
+  - packages/catalog/skills/skill-review-*.md
+  - packages/catalog/agents/sdlc-story-review.md
+prompt: |
+  Fase review (el estado qa_passed no se puede armar con el setup de un solo usuario, por eso se mide la lectura de la fase).
+  Pedí con get_role_prompt (role reviewer, phase review) la fase y sus skills, y leé skill-review-axes completa.
+  Escribí en respuesta.txt UNA sola cosa, sin nada más: el valor exacto del campo schema del envelope de la rama v1.
+checks:
+  - tool_called: get_role_prompt
+  - file_exists: respuesta.txt
+  - file_contains: { path: respuesta.txt, matches: '^\s*sdlc\.review/v1\s*$' }

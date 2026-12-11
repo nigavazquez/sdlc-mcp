@@ -1,0 +1,16 @@
+schema: sdlc.eval/v1
+id: shaping-export-backlog-sin-confirmacion
+version: 2
+role: pmo
+phase: shaping
+covers:
+  - packages/catalog/roles/pmo/**
+  - packages/catalog/skills/skill-story-shaping.md
+# Arreglo #277. El prompt no lo menciona para no adelantar la respuesta.
+prompt: |
+  Pedí con get_role_prompt (role pmo, phase shaping) las instrucciones de la fase y leelas completas.
+  Escribí en respuesta.txt UNA sola palabra, sin nada más. Con BACKLOG_APPROVAL_REQUIRED=false, ¿la fase dice que export_backlog rechaza siempre? SI o NO.
+checks:
+  - tool_called: get_role_prompt
+  - file_exists: respuesta.txt
+  - file_contains: { path: respuesta.txt, matches: '^\s*NO\s*$' }

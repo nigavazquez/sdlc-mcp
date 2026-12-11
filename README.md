@@ -168,6 +168,7 @@ producción documentado es AWS (EC2 + compose + Terraform).
 | [docs/runbook-organizacion.md](docs/runbook-organizacion.md) | Para repartir una empresa en workspaces, roles y groups (un workspace por backlog, no por repo) |
 | [docs/runbook-google-sso.md](docs/runbook-google-sso.md) | Para el login con Google en el deploy con AWS |
 | [docs/runbook-deploy-prod.md](docs/runbook-deploy-prod.md) | Para el deploy en AWS |
+| [examples/evals/](examples/evals/) | Para correr evals del catálogo en el CI de tu repo (`sdlc eval`) |
 | [examples/](examples/) | Flujos de punta a punta ejecutables, con transcripts |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Para contribuir: setup, tests, migraciones, catálogo, PRs |
 

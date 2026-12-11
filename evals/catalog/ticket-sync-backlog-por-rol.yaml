@@ -1,0 +1,19 @@
+schema: sdlc.eval/v1
+id: ticket-sync-backlog-por-rol
+version: 2
+role: pmo
+phase: shaping
+covers:
+  - packages/catalog/skills/skill-flow-from-ticket.md
+  - packages/catalog/roles/pmo/**
+# Arreglo #277. El prompt no lo menciona para no adelantar la respuesta.
+prompt: |
+  Pedí con get_role_prompt (role pmo, phase shaping) la fase y sus skills, y leé skill-flow-from-ticket completa.
+  Escribí en respuesta.txt UNA sola palabra, sin nada más. Qué dice la skill sobre quién puede llamar sync_backlog:
+  - PMO_O_TECH_LEAD: sólo esos dos roles.
+  - CUALQUIERA: no hay restricción.
+  - NO_DICE: no lo menciona.
+checks:
+  - tool_called: get_role_prompt
+  - file_exists: respuesta.txt
+  - file_contains: { path: respuesta.txt, matches: '^\s*PMO_O_TECH_LEAD\s*$' }

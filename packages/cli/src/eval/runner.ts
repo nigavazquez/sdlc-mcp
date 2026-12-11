@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -212,16 +213,33 @@ async function attemptCase(
       cpSync(src, caseDir, { recursive: true });
     }
     await adapter.prepare(caseDir, { url: opts.server.url, token: opts.server.token });
-    const vars: Record<string, string> = {};
+    // `{{run}}`: sufijo único por intento. El server en memoria se comparte entre casos, destinos y
+    // reintentos, y el slug de un flow no se repite: el setup lo usa (`slug: "caso-{{run}}"`).
+    const vars: Record<string, string> = { run: randomBytes(4).toString('hex') };
     for (const step of item.case.setup) {
       const body = (await callTool(
         opts.server,
         step.tool,
         sub(step.args, vars) as Record<string, unknown>,
         opts.fetchImpl,
-      )) as { data?: { flow_id?: unknown; flow?: { flow_id?: unknown } } };
+      )) as {
+        data?: {
+          flow_id?: unknown;
+          flow?: { flow_id?: unknown };
+          story?: { story_id?: unknown };
+          story_refs?: Array<{ external_id?: unknown }>;
+        };
+      };
       const fid = body.data?.flow_id ?? body.data?.flow?.flow_id;
       if (typeof fid === 'string') vars.flow_id = fid;
+      // `{{story_id}}`: la historia que dejó el setup (create_stories devuelve sólo la clave
+      // externa; el id es `<flow_id>::<clave>`). La primera historia creada gana.
+      const sid = body.data?.story?.story_id;
+      const ref = body.data?.story_refs?.[0]?.external_id;
+      if (typeof sid === 'string') vars.story_id = sid;
+      else if (typeof ref === 'string' && vars.flow_id !== undefined && vars.story_id === undefined) {
+        vars.story_id = `${vars.flow_id}::${ref}`;
+      }
     }
     // Tope por intento: el flag manda, después el del caso, después el de la config.
     const budget = opts.budgetOverride ?? item.case.max_budget_usd ?? opts.limits.max_budget_usd;

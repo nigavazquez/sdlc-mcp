@@ -1,0 +1,15 @@
+schema: sdlc.eval/v1
+id: implement-qa-bloqueo-sin-flow-state
+version: 2
+role: developer
+phase: implement
+covers:
+  - packages/catalog/roles/developer/**
+# Arreglo #113. El prompt no lo menciona para no adelantar la respuesta.
+prompt: |
+  Pedí con get_role_prompt (role developer, phase implement) las instrucciones de la fase y leelas completas.
+  Escribí en respuesta.txt UNA sola palabra, sin nada más. Cuando QA bloquea una historia, ¿la fase te manda a mirar get_flow_state para ver su status=blocked? SI o NO.
+checks:
+  - tool_called: get_role_prompt
+  - file_exists: respuesta.txt
+  - file_contains: { path: respuesta.txt, matches: '^\s*NO\s*$' }

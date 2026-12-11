@@ -579,3 +579,41 @@ http.createServer((q, r) => { r.setHeader('content-type', 'application/json'); r
     await expect(fetch(`${s.url}/health`)).rejects.toThrow();
   }, 60_000);
 });
+
+describe('setup: variables {{flow_id}} y {{story_id}}', () => {
+  it('create_stories deja {{story_id}} como <flow_id>::<clave>', async () => {
+    const calls: string[] = [];
+    const respond: Record<string, unknown> = {
+      start_flow: { ok: true, data: { flow_id: 'default:eval:f' } },
+      create_stories: { ok: true, data: { story_refs: [{ external_id: 'ADO-2' }, { external_id: 'ADO-3' }] } },
+    };
+    const bodies: string[] = [];
+    const fetchImpl = (async (url: string, init?: { body?: string }) => {
+      bodies.push(String(init?.body));
+      const tool = String(url).split('/').pop()!;
+      calls.push(tool);
+      return new Response(JSON.stringify(respond[tool] ?? { ok: true, data: {} }), { status: 200 });
+    }) as typeof fetch;
+    const prompts: string[] = [];
+    const adapter: AgentAdapter = {
+      id: 'fake',
+      prepare: async () => {},
+      run: (input) => {
+        prompts.push(input.prompt);
+        return of(pass);
+      },
+    };
+    const c = parseEvalCase(
+      caseYaml(
+        'vars',
+        [],
+        'setup:\n  - tool: start_flow\n    args: { slug: "c-{{run}}" }\n  - tool: create_stories\n    args: { flow_id: "{{flow_id}}" }\n',
+      ).replace('prompt: hacelo', 'prompt: "historia {{story_id}} del flow {{flow_id}}"'),
+      'vars.yaml',
+    );
+    await runEval(base(adapter, [{ file: '/x/vars.yaml', case: c }], { fetchImpl, retries: 0 }));
+    expect(calls).toEqual(['start_flow', 'create_stories']);
+    expect(JSON.parse(bodies[0]!).slug).toMatch(/^c-[0-9a-f]{8}$/);
+    expect(prompts[0]).toBe('historia default:eval:f::ADO-2 del flow default:eval:f');
+  });
+});
