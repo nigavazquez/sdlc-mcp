@@ -169,6 +169,10 @@ npx @nigav/sdlc server upgrade 0.0.3 --name nigav     # sin versión: la última
 4. Recrea `server` (y `diagrams`, si la instancia lo usa) y espera hasta 90 s a que respondan healthy con la versión nueva.
 5. Si no llegan, ofrece el rollback en el momento y sale con **3**.
 
+Antes de actualizar, con `process.gate` en algún workspace: el server valida los globs al leer la config
+guardada, y un glob inválido descarta todo `process` del workspace. Bajá las configs con
+`sdlc server integrations export --name {n}` y pasalas por `integrations validate`.
+
 `upgrade` y `rollback` nunca regeneran `compose.yml`: sólo cambian las imágenes del `.env`. Por eso el montaje del `sdlc.config.yaml` y el YAML de la instancia se conservan.
 
 Medido entre 0.0.1 y 0.0.2: 51 s con el pull y unos 5 s con las imágenes ya bajadas.

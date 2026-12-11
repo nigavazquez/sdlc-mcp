@@ -304,11 +304,23 @@ están en el mismo disco que la base. Para restaurar sobre una base vacía:
 `gunzip -c backups/sdlc-AAAA-MM-DD.sql.gz | dc exec -T postgres psql -U sdlc -d sdlc`.
 
 Opcionales de operación, todos con default razonable: traces y métricas (`OTEL_TRACES_ENABLED`,
-`OTEL_METRICS_ENABLED` + `OTEL_EXPORTER_OTLP_ENDPOINT`), límites (`RATE_LIMIT_*`) y de qué hosts se acepta evidencia
+`OTEL_METRICS_ENABLED` + `OTEL_EXPORTER_OTLP_ENDPOINT` + `OTEL_METRIC_EXPORT_INTERVAL`, en ms, default
+60000), la tab Métricas del panel (`ADMIN_METRICS_ENABLED`, default `true`; con `false` el endpoint
+responde 404), límites (`RATE_LIMIT_*`) y de qué hosts se acepta evidencia
 de QA (`QA_EVIDENCE_HOST_ALLOWLIST`). Están documentados en
 [apps/server/.env.example](apps/server/.env.example). Con métricas prendidas, el server exporta
 además `sdlc.phase.duration_seconds`, `sdlc.approval.wait_seconds`, `sdlc.story.first_pass_total`
-y `sdlc.gate.events_total` (sin configuración nueva).
+y `sdlc.gate.events_total` (sin configuración nueva). Para exportarlas a tu propio collector (`otel-collector` es el nombre de
+ejemplo de su contenedor; este repo no trae uno), en `infra/.env.local`:
+
+```bash
+OTEL_METRICS_ENABLED=true
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+OTEL_METRIC_EXPORT_INTERVAL=60000
+```
+
+Después recreá el server (`up -d server`). Prendida sin endpoint, el arranque falla; para apagarla,
+sacá la variable. Más en [docs/runbook-server-docker.md](docs/runbook-server-docker.md#problemas-conocidos).
 
 **3. Actualizar y volver atrás**
 
@@ -326,6 +338,10 @@ Para volver atrás: `docker tag sdlc-mcp:pre-<algo> sdlc-mcp:local && dc up -d s
 Si en el medio corrió una migración, revisala antes en `apps/server/migrations/`: la mayoría
 sólo agrega, pero algunas renombran o borran, y ahí la imagen anterior no anda contra la
 base nueva. Para esos casos, un `pg_dump` antes de migrar.
+
+Si algún workspace usa `process.gate`: el server valida los globs al leer la config guardada, y un
+glob inválido descarta todo `process` del workspace (no sólo la puerta). Antes de actualizar, bajá
+las configs con `sdlc server integrations export` y pasalas por `sdlc server integrations validate`.
 
 ## Configurar la organización: `sdlc.config.yaml`
 
@@ -547,16 +563,50 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.gate.lock_repro_tests` | Puerta del workspace (vale para todos sus repos): bloquea el test del repro de un flow fix una vez commiteado (ver abajo) | `false` |
 | `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas; dos claves que son el mismo repo, por mayúsculas, URL o forma corta, se rechazan): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `{}` (apagado) |
 
-**Puertas del gate.** `process.gate` es opcional: sin él nada cambia. El gate aplica
+### Puertas del gate
+
+`process.gate` es opcional: sin él nada cambia. El gate aplica
 `protected_paths` (edits y commits; ver el README del CLI), `lock_repro_tests` (más abajo) y
 `release` (tags; ver abajo). `GET
 /gate/repo-config` devuelve `protected_paths`, `lock_repro_tests` y los `tag_patterns` de
 `release` del repo pedido, y `sdlc init` los escribe en `.claude/sdlc/config.json` (sin puertas,
 no escribe las claves; un CLI anterior ignora los campos que no conoce). Después de cambiar
-`process.gate` corré `sdlc init` en el repo: `sdlc doctor` muestra las puertas del config y avisa
-si difieren de las del server. `sdlc server integrations validate|apply` aceptan `process.gate` y
+`process.gate`, volvé a correr `sdlc init` en cada repo (ver [E](#e-habilitar-un-repo-con-el-cli)). `sdlc server integrations validate|apply` aceptan `process.gate` y
 avisan (sin frenar) una clave de `by_repo` que no coincide con ningún repo del `component_map`
 o del task_system de GitHub del workspace. El panel conserva `process.gate` al guardar la sección Proceso.
+
+Ejemplo con las dos puertas de repo y el lock del repro (se aplica con
+`sdlc server integrations apply`):
+
+```json
+{
+  "workspace": "mi-workspace",
+  "process": {
+    "functional_qa": "off",
+    "gate": {
+      "lock_repro_tests": true,
+      "by_repo": {
+        "github.com/org/repo": {
+          "protected_paths": [
+            { "path": "apps/server/migrations/00[0-1][0-9]_*.sql", "reason": "Las migraciones aplicadas no se editan", "exception": "Creá una migración nueva o pedí un bypass" }
+          ],
+          "release": { "tag_patterns": ["cli-v*", "server-v*"], "approver_roles": ["tech-lead"], "self_signoff": true }
+        }
+      }
+    }
+  }
+}
+```
+
+Y la nota de cambio de un fix con repro, que declara el test que el gate va a bloquear:
+
+```yaml
+---
+repro: "pnpm --filter @sdlc/server test -- gate-release.test.ts"
+repro_files:
+  - apps/server/test/gate-release.test.ts
+---
+```
 
 **Puerta de release.** Con `release` en el repo, el hook del gate detecta `git tag <nombre>`,
 `git push` de un tag (`refs/tags/…`, `--tags`, `--follow-tags` o un nombre que coincide) y `gh
@@ -567,6 +617,12 @@ branch y tag pide las dos cosas. Si el server no responde, se deniega. Los event
 `release.allowed` y `release.blocked` quedan en el panel (migración 0022). Un tag movido a otro
 commit da `release_sha_mismatch`: hay que pedir la aprobación de nuevo. `sdlc doctor` suma un
 dry-run: un push de tag sin aprobación se deniega.
+
+Falso positivo aceptado: si el comando nombra `git … push` o `gh … release` y el gate no lo puede
+leer, falla cerrado y lo deniega aunque no publique nada. Pasa con `echo "git push"`, `grep` o `rg`
+con esas palabras, `vitest -t "git push"` o un heredoc de commit que las menciona. Para evitarlo,
+no pongas esas palabras en el comando: buscá con otro patrón, corré el test por archivo en vez de
+`-t`, o escribí el mensaje del commit en un archivo y usá `-F`.
 
 El gate sólo ve los comandos del agente en Claude Code (no alias de git, `gh api`, `gh release edit
 --tag`, scripts, borrado de tags ni otra máquina). Para que la puerta no dependa del hook,
@@ -585,7 +641,9 @@ mira lo modificado sin indexar) y registra `protected.blocked` con `rule: repro_
 en un flow que no es fix o con `no_repro`, todo sigue igual. Con la puerta prendida, `sdlc doctor`
 suma un dry-run (repro de prueba commiteado, Edit → deny). Si el test está mal, lo corrige una persona.
 
-**Review.** `process.review` es opcional: sin él el default es `enabled: false` y el review
+### Review
+
+`process.review` es opcional: sin él el default es `enabled: false` y el review
 sigue en dos ejes (estándares y spec), como antes. Con `enabled: true` el review suma un
 tercer eje de bugs con hallazgos verificados y publica comentarios en las líneas del PR (con
 `inline: false` todo va al resumen). El nivel se resuelve en `request_code_review`:
@@ -594,7 +652,9 @@ copia al flow, así que cambiarlo en el workspace vale desde el próximo review.
 `enabled` también vuelve atrás sin tocar los repos. Operación, consultas y rollback:
 [docs/runbook-review.md](docs/runbook-review.md).
 
-**Override por flow.** Lo que el workspace decide se puede cambiar flow por flow sólo si el
+### Override por flow
+
+Lo que el workspace decide se puede cambiar flow por flow sólo si el
 workspace lo permite: `process.creation.allow_override` deja que `start_flow` reciba
 `creation` y `process.docs.allow_override` deja que reciba `doc_stores` (un subconjunto de los
 destinos del workspace). Con `false` (el default) `start_flow` rechaza el campo, y lo que se
@@ -654,6 +714,10 @@ igual que con la default. Un server sin ese endpoint, o un config sin la clave, 
 (sólo la default) y `sdlc doctor` lo avisa junto con el origen y el modo de creación del workspace.
 Si el claim trae `branch_name` (tickets de Jira) y la rama no empieza con la clave, el gate avisa sin negar.
 
+Si el workspace tiene [puertas del gate](#puertas-del-gate) (`process.gate`), `init` las trae del
+server a `config.json`. Cuando las cambies, volvé a correr `npx @nigav/sdlc init` en cada repo; `sdlc doctor` muestra las puertas del config (rutas
+protegidas, lock del repro, tags de release) y avisa si difieren de las del server.
+
 Desde ahí, el agente no edita código ni commitea sin una historia reclamada con
 `claim_story` (salvo `CLAUDE.md`, `AGENTS.md`, `docs/**/*.md` y las skills, commands y agents de
 `.claude/`). Si el server está caído, `sdlc bypass --reason "…"` da un permiso temporal
@@ -704,6 +768,11 @@ RFC.
 Con `process.review.enabled`, el review deja comentarios en las líneas del PR y un resumen
 por eje.
 
+La tab Métricas del panel muestra el ciclo del workspace: tiempo por fase, esperas de aprobación,
+primera pasada y retrabajo, gate por repo con sus motivos de bloqueo y bypass, y las corridas de
+evals ([docs/runbook-evals.md](docs/runbook-evals.md)). Es sólo lectura y se apaga con
+`ADMIN_METRICS_ENABLED=false`.
+
 ## Si algo falla
 
 | Síntoma | Causa y salida |
@@ -722,3 +791,4 @@ por eje.
 | `claim_story` bloqueado por `PROPUESTO` o por `is blocked by` | El ticket ancla todavía tiene puntos marcados `PROPUESTO` (se resuelven en Jira), o la historia está bloqueada por un ticket que no está terminado. Resolvelo en Jira y reintentá. |
 | La confirmación del borrador quedó invalidada | Cambió la descripción del ticket ancla o del ticket de la historia después de confirmar. Corré `sync_ticket_spec` y pedí la confirmación de nuevo. |
 | El evento `doc.mirror.failed` en el historial del flow | Falló la copia a un destino secundario de documentos (credencial, repo o rama). El principal ya quedó publicado; el evento sale al agotar los reintentos y no trae el motivo: el motivo de cada intento está en el log del server (`evt: doc.mirror`, campo `error`). Revisá el destino con `sdlc server integrations check {workspace}`. |
+| El gate bloquea una ruta, el test de un repro o un tag | Leé el mensaje: dice la regla (`protected_paths`, `repro_test` o `release`), la `reason` y la salida que definió el equipo. Rutas: seguí la `exception` (por ejemplo, una migración nueva). Test del repro: lo corrige una persona. Tag: pedí la aprobación (`request_release_approval`) para ese tag y ese commit; un tag movido da `release_sha_mismatch` y hay que pedirla de nuevo. Si hace falta saltearlo, una persona corre `sdlc bypass --reason "…"` en su terminal (queda registrado). Para apagar la puerta, sacá la clave de `process.gate` (`protected_paths`, `lock_repro_tests` o `release`), aplicá la config con `sdlc server integrations apply` y corré `sdlc init` en cada repo. |
