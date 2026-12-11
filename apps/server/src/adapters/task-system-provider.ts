@@ -6,6 +6,7 @@ import { AzureDevOpsTaskSystemAdapter } from './azure-devops-task-system.js';
 import { LinearTaskSystemAdapter } from './linear-task-system.js';
 import { JiraSettings, JiraTaskSystemAdapter } from './jira-task-system.js';
 export { JIRA_KEY_RE, JiraSettings } from './jira-task-system.js';
+export { ticketSourceFor } from './ticket-source.js';
 import {
   GitHubIssuesTaskSystemAdapter,
   type GitHubIssueState,
