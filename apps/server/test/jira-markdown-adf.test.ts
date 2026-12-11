@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { markdownToAdf } from '../src/adapters/jira-markdown-adf.js';
+import { renderSelfSignoffComment, safeUrl } from '../src/signoff/self-signoff-comment.js';
 
 const t = (text: string, marks?: unknown[]) => ({ type: 'text', text, ...(marks ? { marks } : {}) });
 const p = (...content: unknown[]) => ({ type: 'paragraph', content });
@@ -125,5 +126,70 @@ describe('markdownToAdf', () => {
     expect(d.content.map((n: any) => n.type)).toEqual(['heading', 'paragraph', 'table']);
     expect(d.content[1].content).toEqual([t('Ambiente: staging'), { type: 'hardBreak' }, t('Módulo: server')]);
     expect(hasEmptyText(d)).toBe(false);
+  });
+
+  const para = (md: string): any[] => (markdownToAdf(md).content[0] as any).content;
+  const link = (text: string, href: string) => t(text, [{ type: 'link', attrs: { href } }]);
+
+  it('safeUrl codifica paréntesis, espacios y ángulos', () => {
+    expect(safeUrl('https://x.io/a (1)/<b>')).toBe('https://x.io/a%20%281%29/%3Cb%3E');
+  });
+
+  it('URL con paréntesis de punta a punta: link con %28/%29, sin markdown crudo', () => {
+    const md = renderSelfSignoffComment({
+      kind: 'qa',
+      signer: 'a@b.c',
+      story: { story_id: 's', external_id: '1', title: 'T', acceptance_criteria: [] },
+      flow_id: 'f',
+      signed_at: '2026-11-24T15:00:00Z',
+      envelope: { test_command: 'echo `x`', test_exit_code: 0, test_output_hash: 'sha256:aa' },
+      results: [
+        {
+          case_id: 'AC-1',
+          status: 'passed',
+          evidence_url: 'https://x.io/run (1)/a(b)',
+          screenshots: ['https://x.io/img (2).png'],
+        },
+      ],
+    } as any);
+    const adf = JSON.stringify(markdownToAdf(md));
+    expect(adf).toContain('"href":"https://x.io/run%20%281%29/a%28b%29"');
+    expect(adf).toContain('"href":"https://x.io/img%20%282%29.png"');
+    expect(adf).not.toContain('](');
+    expect(adf).not.toContain('![');
+    // el comando con backticks sale como code con el texto completo
+    expect(adf).toContain('"text":"echo `x`","marks":[{"type":"code"}]');
+    expect(hasEmptyText(JSON.parse(adf))).toBe(false);
+  });
+
+  it('código con delimitador de N backticks: nodo code con el comando completo', () => {
+    expect(para('Comando: `` echo `x` `` fin')).toEqual([
+      t('Comando: '),
+      t('echo `x`', [{ type: 'code' }]),
+      t(' fin'),
+    ]);
+    expect(para('`a`')).toEqual([t('a', [{ type: 'code' }])]);
+  });
+
+  it('captura ![alt](url): link con el alt y sin "!" suelto', () => {
+    expect(para('![AC-1](https://x.io/a.png)')).toEqual([link('AC-1', 'https://x.io/a.png')]);
+  });
+
+  it('captura sin alt: el texto es la URL, nunca vacío', () => {
+    const out = para('![ ](https://x.io/a.png)');
+    expect(out).toEqual([link('https://x.io/a.png', 'https://x.io/a.png')]);
+  });
+
+  it('mailto: y HTTPS:// son link', () => {
+    expect(para('[m](mailto:a@b.c)')).toEqual([link('m', 'mailto:a@b.c')]);
+    expect(para('[u](HTTPS://x.io/a)')).toEqual([link('u', 'HTTPS://x.io/a')]);
+  });
+
+  it('data: queda como texto', () => {
+    expect(para('[x](data:text/html,hola)')).toEqual([t('[x](data:text/html,hola)')]);
+  });
+
+  it('// queda como texto', () => {
+    expect(para('[x](//evil.io/a)')).toEqual([t('[x](//evil.io/a)')]);
   });
 });

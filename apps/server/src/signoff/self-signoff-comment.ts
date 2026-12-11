@@ -147,5 +147,7 @@ function altText(s: string): string {
 
 /** Codifica los caracteres que cerrarían el link o la imagen antes de tiempo. */
 export function safeUrl(url: string): string {
-  return url.trim().replace(/[\s()<>]/g, (c) => encodeURIComponent(c));
+  return url.trim().replace(/[\s()<>]/g, (c) =>
+    c === '(' ? '%28' : c === ')' ? '%29' : encodeURIComponent(c),
+  );
 }
