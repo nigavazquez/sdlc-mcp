@@ -60,7 +60,7 @@ export interface DoctorDeps {
   nodeVersion?: string;
   /** Para los tests: el HOME del catálogo local. */
   home?: string;
-  /** Para los tests: sólo el `GET /catalog/current` (el resto de los chequeos usa `fetch`). */
+  /** Para los tests: reemplaza a `fetch` en las consultas al server (well-known, catálogo y repo-config). */
   fetch?: typeof fetch;
   /** Para los tests: la versión de Claude Code (`undefined` = no se pudo averiguar). */
   claudeVersion?: () => string | undefined;
@@ -232,7 +232,7 @@ type Add = (name: string, ok: boolean, detail: string, advisory?: boolean) => vo
 
 async function serverChecks(deps: DoctorDeps, config: GateConfig, add: Add, root: string) {
   try {
-    const res = await fetch(`${config.server_url}/.well-known/oauth-authorization-server`, {
+    const res = await (deps.fetch ?? fetch)(`${config.server_url}/.well-known/oauth-authorization-server`, {
       signal: AbortSignal.timeout(3000),
     });
     add(
@@ -240,10 +240,14 @@ async function serverChecks(deps: DoctorDeps, config: GateConfig, add: Add, root
       res.ok,
       res.ok ? `${config.server_url} responde` : `${config.server_url} respondió ${res.status}`,
     );
-    if (!res.ok) return;
+    if (!res.ok) {
+      repoConfigSkipped(config, root, `el server respondió ${res.status}`, add);
+      return;
+    }
   } catch {
     add('server', false, `${config.server_url} no responde`);
     catalogCheck(deps, undefined, add);
+    repoConfigSkipped(config, root, 'el server no responde', add);
     return;
   }
   let token: string;
@@ -253,6 +257,7 @@ async function serverChecks(deps: DoctorDeps, config: GateConfig, add: Add, root
   } catch (err) {
     add('token', false, (err as Error).message);
     catalogCheck(deps, undefined, add);
+    repoConfigSkipped(config, root, 'sin sesión vigente', add);
     return;
   }
   catalogCheck(deps, await serverCatalogDigest(deps, config.server_url, token), add);
@@ -270,6 +275,24 @@ async function serverChecks(deps: DoctorDeps, config: GateConfig, add: Add, root
     add('membresía', false, (err as Error).message);
   }
   await repoConfigCheck(deps, config, token, root, add);
+}
+
+/**
+ * Un chequeo no desaparece porque un paso previo falló o tardó: si no se pudo consultar al
+ * server, `ramas protegidas` y `puertas del gate` salen igual, como aviso con el motivo.
+ */
+function repoConfigSkipped(config: GateConfig, root: string, why: string, add: Add): void {
+  const local = [...new Set([config.default_branch, ...(config.protected_branches ?? [])])];
+  const sinOrigin = repoId(root).startsWith('local:');
+  add(
+    'ramas protegidas',
+    sinOrigin,
+    sinOrigin
+      ? `${local.join(', ')} (sin remote origin: no se consulta al server)`
+      : `no se consultó /gate/repo-config (${why}): sin ramas extra (${local.join(', ')})`,
+    true,
+  );
+  gatesCheck(config, undefined, add);
 }
 
 /**
