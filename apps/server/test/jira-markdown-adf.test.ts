@@ -216,7 +216,7 @@ describe('markdownToAdf', () => {
       flow_id: 'f',
       signed_at: '2026-11-24T15:00:00Z',
       envelope: { test_command: 'echo a``b `c`', test_exit_code: 0, test_output_hash: 'sha256:aa' },
-      results: [],
+      results: [{ case_id: 'AC-1', status: 'passed' }],
     } as any);
     expect(md).toContain('``` echo a``b `c` ```');
     const adf = JSON.stringify(markdownToAdf(md));
