@@ -3,6 +3,7 @@ import type { Flow } from '@sdlc/core';
 import { ConfigBackedDocStoreProvider, type DocStoreProvider, isNoOpDocStoreAdapter } from '../adapters/doc-store-provider.js';
 import { ConfigBackedTaskSystemProvider, type TaskSystemProvider } from '../adapters/task-system-provider.js';
 import { InMemoryTaskSystemAdapter } from '../adapters/in-memory-task-system.js';
+import { isTicketSourceKind } from '../adapters/ticket-source.js';
 import { adoRepoIdentity, githubRepoIdentity } from '../repos/identity.js';
 import type { IntegrationConfigStore } from './types.js';
 
@@ -87,7 +88,7 @@ export async function checkWorkspace(tenantId: string, workspace: string, deps: 
 
   // -- component_map vs PR provider -----------------------------------------
   const map = (taskCfg.settings as { component_map?: Record<string, { repo: string }> }).component_map;
-  if (taskCfg.kind === 'jira' && map && Object.keys(map).length > 0) {
+  if (isTicketSourceKind(taskCfg.kind) && map && Object.keys(map).length > 0) {
     const pr = await deps.configStore.getPrProviderConfig(tenantId, workspace);
     let token: string | undefined;
     let tokenError: string | undefined;

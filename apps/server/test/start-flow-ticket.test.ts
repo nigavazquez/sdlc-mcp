@@ -435,6 +435,38 @@ describe('start_flow con external_ref: errores de Jira', () => {
   });
 });
 
+describe('start_flow con external_ref: config del origen ticket (TicketSource)', () => {
+  const github = { kind: 'github', secret_ref: 'aws-sm://gh', settings: { owner: 'org', repo: 'tasks' } };
+  const ticketProcess = ProcessConfig.parse({ flow_origins: ['ticket', 'standard'] });
+  const badJira = { ...jiraCfg, settings: { ...jiraCfg.settings, site: 'no es un site' } };
+
+  it('un task_system que no es origen ticket da el error de siempre, sin leer nada', async () => {
+    const { tool, jira } = setup(anchorWithSubs(), { cfg: { task_system: github, process: ticketProcess } as never });
+    const r = await start(tool);
+    expect(r.ok).toBe(false);
+    expect(r.error).toBe(
+      'external_ref: el workspace no tiene Jira como task_system, así que no hay de dónde leer el ticket ancla.',
+    );
+    expect(jira.calls).toEqual([]);
+  });
+
+  it('con settings de Jira inválidos apunta a sdlc server integrations validate, sin leer nada', async () => {
+    const { tool, jira } = setup(anchorWithSubs(), { cfg: { task_system: badJira, process: ticketProcess } as never });
+    const r = await start(tool);
+    expect(r.ok).toBe(false);
+    expect(r.error).toBe(
+      'external_ref: la config de Jira del workspace es inválida; corregila con sdlc server integrations validate.',
+    );
+    expect(jira.calls).toEqual([]);
+  });
+
+  it('una clave mal formada se rechaza antes que la config inválida', async () => {
+    const { tool } = setup(anchorWithSubs(), { cfg: { task_system: badJira, process: ticketProcess } as never });
+    const r = await start(tool, { external_ref: 'prj-101' });
+    expect(r.error).toBe('external_ref: "prj-101" no es una clave de Jira (PRJ-101).');
+  });
+});
+
 describe('start_flow: métrica y regresión del flow estándar', () => {
   it('un flow estándar se abre como siempre', async () => {
     const { tool, store } = setup([]);

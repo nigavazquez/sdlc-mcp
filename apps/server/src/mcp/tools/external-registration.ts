@@ -1,7 +1,7 @@
 import type { ExternalRef, TaskItem, TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow, StoryInput } from '@sdlc/core';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
-import { JiraSettings } from '../../adapters/task-system-provider.js';
+import { ticketSourceFor } from '../../adapters/ticket-source.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { FlowStore } from '../../state/index.js';
 import {
@@ -39,14 +39,14 @@ export async function readAndVerify(
 ): Promise<Verified> {
   const keys = [...new Set(checks.map((c) => c.key))];
   const cfg = await deps.integrations?.getTaskSystemConfig(ctx.tenantId, flow.project);
-  const jira = cfg?.kind === 'jira' ? JiraSettings.safeParse(cfg.settings) : undefined;
-  if (jira && !jira.success) {
+  const source = ticketSourceFor(cfg);
+  if (!source.ok && source.reason === 'invalid') {
     return {
       ok: false,
       error: `No se registró nada: la config de Jira del workspace es inválida; corregila con sdlc server integrations validate.`,
     };
   }
-  const settings = jira?.success ? jira.data : undefined;
+  const settings = source.ok ? source.source.settings : undefined;
 
   let found: TaskItem[];
   try {

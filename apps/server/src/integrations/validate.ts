@@ -1,4 +1,5 @@
 import { validateJiraSettings } from '../adapters/jira-task-system.js';
+import { isTicketSourceKind } from '../adapters/ticket-source.js';
 import { sameRepo } from '../repos/identity.js';
 import { docStoreList, ProcessConfig, type IntegrationConfig } from './types.js';
 
@@ -46,7 +47,7 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
   if (isJira) errors.push(...validateJiraSettings(taskSystem?.settings ?? {}));
 
   if (process.flow_origins.includes('ticket')) {
-    if (!isJira) {
+    if (!isTicketSourceKind(taskSystem?.kind)) {
       errors.push(
         err('process.flow_origins', 'standard (ticket exige task_system.kind = "jira")', 'ticket sin Jira como task_system'),
       );
