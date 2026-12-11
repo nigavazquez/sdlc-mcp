@@ -83,8 +83,21 @@ beforeEach(async () => {
   ];
 });
 
+/**
+ * El stub HTTP vive en el proceso del test: bajo carga (CI, spawns sincrónicos del dry-run)
+ * no contesta a tiempo y el doctor ve "server no responde". Por eso el well-known se
+ * contesta acá, sin red, y el resto va al fetch del test.
+ */
+const withWellKnown =
+  (inner: typeof fetch): typeof fetch =>
+  async (url, init) =>
+    new URL(String(url)).pathname === '/.well-known/oauth-authorization-server'
+      ? Response.json({})
+      : inner(url, init);
+
 function deps(extra: Partial<DoctorDeps> = {}): DoctorDeps & { lines: string[] } {
   const lines: string[] = [];
+  const { fetch: extraFetch, ...rest } = extra;
   return {
     cwd: repo,
     log: (l) => lines.push(l),
@@ -93,12 +106,15 @@ function deps(extra: Partial<DoctorDeps> = {}): DoctorDeps & { lines: string[] }
     env: { XDG_CONFIG_HOME: xdg },
     sources,
     home,
-    fetch: async (url) => {
-      expect(String(url)).toBe(`${serverUrl}/catalog/current`);
-      return catalogCurrent();
-    },
+    fetch: withWellKnown(
+      extraFetch ??
+        (async (url) => {
+          expect(String(url)).toBe(`${serverUrl}/catalog/current`);
+          return catalogCurrent();
+        }),
+    ),
     lines,
-    ...extra,
+    ...rest,
   };
 }
 
@@ -395,6 +411,46 @@ describe('sdlc doctor: ramas protegidas (RFC jira-y-flujo-configurable)', () => 
     expect(out.exitCode).toBe(0);
   });
 
+  it('si el server no responde, el check sigue ahí como aviso con el motivo (no desaparece)', async () => {
+    withOrigin();
+    const out = await runDoctor({
+      ...deps(),
+      fetch: async (url) => {
+        if (new URL(String(url)).pathname === '/.well-known/oauth-authorization-server') {
+          throw new Error('timeout');
+        }
+        return catalogCurrent();
+      },
+    });
+    expect(out.checks.find((c) => c.name === 'server')).toMatchObject({ ok: false });
+    const check = out.checks.find((c) => c.name === NAME);
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/no se consultó \/gate\/repo-config \(el server no responde\)/);
+  });
+
+  it('si el well-known responde 500, el check sigue ahí como aviso', async () => {
+    withOrigin();
+    const out = await runDoctor({
+      ...deps(),
+      fetch: async (url) =>
+        new URL(String(url)).pathname === '/.well-known/oauth-authorization-server'
+          ? new Response('x', { status: 500 })
+          : catalogCurrent(),
+    });
+    const check = out.checks.find((c) => c.name === NAME);
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/respondió 500/);
+  });
+
+  it('sin sesión vigente (token) el check sigue ahí como aviso', async () => {
+    withOrigin();
+    const out = await runDoctor(deps({ env: { XDG_CONFIG_HOME: join(repo, 'sin-credenciales') } }));
+    expect(out.checks.find((c) => c.name === 'token')).toMatchObject({ ok: false });
+    const check = out.checks.find((c) => c.name === NAME);
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/sin sesión vigente/);
+  });
+
   it('un 404 del endpoint se toma como sin ramas extra: avisa y no falla', async () => {
     withOrigin();
     const { out, check } = await line(repoConfigFetch(() => new Response('nope', { status: 404 })));
@@ -446,6 +502,22 @@ describe('sdlc doctor: puertas del gate (#427)', () => {
     expect(check).toMatchObject({ ok: true, advisory: true });
     expect(check?.detail).toBe('rutas protegidas (1); tests del repro bloqueados; release cli-v*');
     expect(out.exitCode).toBe(0);
+  });
+
+  it('con el server caído las puertas del config siguen saliendo como aviso', async () => {
+    setLocal(gate);
+    const out = await runDoctor({
+      ...deps(),
+      fetch: async (url) => {
+        if (new URL(String(url)).pathname === '/.well-known/oauth-authorization-server') {
+          throw new Error('timeout');
+        }
+        return catalogCurrent();
+      },
+    });
+    const check = out.checks.find((c) => c.name === NAME);
+    expect(check).toMatchObject({ ok: true, advisory: true });
+    expect(check?.detail).toMatch(/no se pudo comparar con el server/);
   });
 
   it('con protected_paths en el config suma el dry-run "Edit en una ruta protegida → deny"', async () => {
