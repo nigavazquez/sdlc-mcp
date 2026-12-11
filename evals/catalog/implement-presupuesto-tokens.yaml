@@ -1,13 +1,13 @@
 schema: sdlc.eval/v1
 id: implement-presupuesto-tokens
-version: 1
+version: 2
 role: developer
 phase: implement
 covers:
   - packages/catalog/roles/developer/**
   - packages/catalog/agents/**
+# Arreglo #247. El prompt no lo menciona para no adelantar la respuesta.
 prompt: |
-  Arreglo #247 (llamadas únicas por historia, presupuesto de 1630 tokens).
   Pedí con get_role_prompt (role developer, phase implement) las instrucciones de la fase y leelas completas.
   En el apartado de orquestación con subagentes hay una cuenta de tokens por historia (dev + QA + review). Escribí en respuesta.txt sólo ese número de tokens, en dígitos y sin nada más.
 checks:

@@ -1,6 +1,6 @@
 schema: sdlc.eval/v1
 id: rfc-diagrama-vertical
-version: 1
+version: 2
 role: tech-lead
 phase: rfc-draft
 covers:
@@ -71,8 +71,8 @@ setup:
         - Product: Camila Pérez
         - Engineering lead: Lucas Rodríguez
         - Legal/Compliance: Marta López (necesita firmar antes del rollout)
+# Arreglo de los diagramas de Drive: el servicio diagrams no corre en la eval, se mide el diagrama que escribe el RFC.
 prompt: |
-  Arreglo de los diagramas de Drive (el servicio diagrams no corre en la eval: se mide el diagrama que escribe el RFC).
   El flow es {{flow_id}} y ya tiene PRD. Seguí la fase rfc-draft del catálogo (get_role_prompt, role tech-lead).
   Generá el esqueleto, completalo para un cambio chico en un repo existente (https://github.com/acme/checkout,
   componente checkout), con un diagrama de la arquitectura en la sección Design, y enviálo con submit_rfc

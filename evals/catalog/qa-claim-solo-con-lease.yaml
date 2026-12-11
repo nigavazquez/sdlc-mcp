@@ -1,13 +1,13 @@
 schema: sdlc.eval/v1
 id: qa-claim-solo-con-lease
-version: 1
+version: 2
 role: qa
 phase: qa
 covers:
   - packages/catalog/roles/qa/**
   - packages/catalog/agents/sdlc-story-qa.md
+# Arreglo #156. El prompt no lo menciona para no adelantar la respuesta.
 prompt: |
-  Arreglo #156 (QA no reclama la historia por defecto).
   Pedí con get_role_prompt (role qa, phase qa) las instrucciones de la fase de QA y leelas completas.
   Escribí en el archivo respuesta.txt UNA sola palabra, sin nada más. Qué dice la fase sobre cuándo QA llama a claim_story:
   - SOLO_CON_LEASE: sólo si una tool pide lease.
