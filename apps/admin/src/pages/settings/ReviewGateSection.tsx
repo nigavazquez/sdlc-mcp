@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { reviewLevel } from '../../copy';
 import type { GateValue, ReviewValue, ServerIssue } from '../../process';
-import { buildReviewPatch, diffSection, hasChanges, untouchedKeys } from '../../settings/patch';
+import { buildReviewPatch, diffSection, mergeReviewFromServer, hasChanges, untouchedKeys } from '../../settings/patch';
 import { Button, Card, Field, Notice } from '../../ui';
-import { Actions, DiffView, IssueList, sendPatch, type SectionProps } from './shared';
+import { Actions, DiffView, IssueList, readFreshConfig, sendPatch, type SectionProps } from './shared';
 
 export const REVIEW_LEVELS = ['quick', 'standard', 'deep'] as const;
 
@@ -35,7 +35,15 @@ export function ReviewSection({ workspaceId, config, onSaved }: SectionProps) {
 
   const save = async () => {
     setBusy(true);
-    const r = await sendPatch(workspaceId, buildReviewPatch(review));
+    const fresh = await readFreshConfig(workspaceId);
+    if (!fresh.ok) {
+      setBusy(false);
+      setIssues([]);
+      setMessage(fresh.message);
+      return;
+    }
+    const current = (fresh.config.process as { review?: ReviewValue } | undefined)?.review;
+    const r = await sendPatch(workspaceId, buildReviewPatch(mergeReviewFromServer(current, form)));
     setBusy(false);
     if (r.ok) {
       setIssues([]);

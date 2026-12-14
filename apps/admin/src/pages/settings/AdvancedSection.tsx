@@ -3,7 +3,7 @@ import { api, ApiError } from '../../api';
 import { normalizeIssues, type ServerIssue } from '../../process';
 import { diffConfig, hasChanges } from '../../settings/patch';
 import { Button, Card, ConfirmDialog, Field, Notice } from '../../ui';
-import { Actions, DiffView, IssueList, type Config } from './shared';
+import { Actions, DiffView, IssueList, readFreshConfig, type Config } from './shared';
 
 export type ParsedJson = { ok: true; value: Record<string, unknown> } | { ok: false; error: string };
 
@@ -33,11 +33,30 @@ export function AdvancedSection({
   const [issues, setIssues] = useState<ServerIssue[]>([]);
   const [message, setMessage] = useState('');
   const [confirmPut, setConfirmPut] = useState(false);
+  // La config vigente releída al pedir el reemplazo: el diff del diálogo es contra esta, no contra la de la carga.
+  const [fresh, setFresh] = useState<{ config: Config; hasRow: boolean } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const parsed = text.trim() ? parseConfigJson(text) : null;
   const diff = parsed?.ok ? diffConfig(hasRow ? config : {}, parsed.value) : null;
+  const confirmDiff = parsed?.ok && fresh ? diffConfig(fresh.hasRow ? fresh.config : {}, parsed.value) : null;
+
+  const askPut = async () => {
+    if (!parsed?.ok) return;
+    setBusy(true);
+    const r = await readFreshConfig(workspaceId);
+    setBusy(false);
+    if (!r.ok) {
+      setIssues([]);
+      setMessage(r.message);
+      return;
+    }
+    setMessage('');
+    setIssues([]);
+    setFresh({ config: r.config, hasRow: r.hasRow });
+    setConfirmPut(true);
+  };
 
   const fail = (err: unknown) => {
     if (err instanceof ApiError) {
@@ -84,7 +103,7 @@ export function AdvancedSection({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (parsed?.ok) setConfirmPut(true);
+          void askPut();
         }}
       >
         <Field
@@ -118,8 +137,9 @@ export function AdvancedSection({
         onCancel={() => setConfirmPut(false)}
       >
         <p>
-          El PUT reemplaza lo guardado por este JSON: {diff?.changes.length ?? 0} cambios. Lo que no esté en el JSON se pierde.
+          El PUT reemplaza lo guardado por este JSON: {confirmDiff?.changes.length ?? 0} cambios contra lo que hay guardado ahora. Lo que no esté en el JSON se pierde.
         </p>
+        {confirmDiff && <DiffView diff={confirmDiff} />}
       </ConfirmDialog>
       <ConfirmDialog
         open={confirmDelete}
