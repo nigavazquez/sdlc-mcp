@@ -1,11 +1,15 @@
-/** Forma de un hallazgo candidato (el schema zod vive en la tool que los recibe). */
-export interface CandidateFinding {
-  file: string;
-  line?: number | undefined;
-  line_end?: number | undefined;
-  severity: 'important' | 'nit' | 'pre_existing';
-  why: string;
-}
+import { z } from 'zod';
+import { FindingSeverity } from '@sdlc/core';
+
+/** Un hallazgo candidato: el schema lo usa la tool que los recibe y el tipo, quien los lee. */
+export const CandidateFinding = z.object({
+  file: z.string().min(1),
+  line: z.number().int().positive().optional(),
+  line_end: z.number().int().positive().optional(),
+  severity: FindingSeverity,
+  why: z.string().min(1).max(2000),
+});
+export type CandidateFinding = z.infer<typeof CandidateFinding>;
 
 interface CandidatesEvent {
   type: string;

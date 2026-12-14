@@ -28,6 +28,8 @@ export interface V2Publication {
   comments: FindingComment[];
   /** Hallazgos que no van en línea. */
   inSummary: number;
+  /** Hallazgos en línea que ya estaban abiertos en la ronda anterior: su hilo existe y no se republica. */
+  carried: number;
 }
 
 /**
@@ -57,6 +59,7 @@ export function buildV2Publication(args: {
       for (const f of args.previous[a].findings) if (!done.has(f.id)) previousIds.add(f.id);
   }
   const stillOpen: string[] = [];
+  let carried = 0;
 
   const where = (f: ReviewFindingV2) =>
     `\`${f.file}${f.line !== undefined ? `:${f.line}${f.line_end ? `-${f.line_end}` : ''}` : ''}\``;
@@ -69,6 +72,7 @@ export function buildV2Publication(args: {
         f.severity === 'important' &&
         commentable(args.changed, f.file, f.line);
       if (inline) {
+        if (previousIds.has(f.id)) carried++;
         const endOk =
           f.line_end !== undefined &&
           f.line_end > (f.line as number) &&
@@ -106,5 +110,5 @@ export function buildV2Publication(args: {
     lines.push('', `Descartados tras verificar: ${env.discarded.length}.`);
   if (args.extra?.trim()) lines.push('', args.extra.trim());
 
-  return { body: lines.join('\n'), comments, inSummary: summary.length };
+  return { body: lines.join('\n'), comments, inSummary: summary.length, carried };
 }
