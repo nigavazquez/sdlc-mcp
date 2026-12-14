@@ -134,6 +134,9 @@ describe('submit_review_candidates (#390)', () => {
     const out = await send({ axis: 'correctness', pass: 'logic', findings: [] });
     expect(out.ok).toBe(false);
     expect(out.error).toMatch(/request_code_review/);
+    // AC6 (#403): una sola tool siguiente, sin repetir el cómo pedirlo.
+    expect(out.error).not.toMatch(/submit_review_outcome/);
+    expect(out.error!.match(/request_code_review/g)).toHaveLength(1);
   });
 
   it('AC3: workspace sin review.enabled -> rechaza y no registra', async () => {

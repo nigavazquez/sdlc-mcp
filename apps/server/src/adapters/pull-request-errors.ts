@@ -5,7 +5,10 @@
 
 /** Thrown on HTTP 401 or 403 (auth / permission failures). */
 export class PrAuthError extends Error {
-  constructor(msg: string) {
+  constructor(
+    msg: string,
+    public readonly status?: number,
+  ) {
     super(msg);
     this.name = 'PrAuthError';
   }

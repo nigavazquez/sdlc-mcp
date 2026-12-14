@@ -68,28 +68,93 @@ export const MISSING_PERMISSION_HINT =
   'el token del pr_provider necesita permiso de lectura de contenidos del repo ' +
   '(GitHub: Contents: read; Azure DevOps: Code (Read))';
 
+/** Tope de cada lectura de instrucciones: si vence, se sigue sin ese archivo y con aviso. */
+export const INSTRUCTION_READ_TIMEOUT_MS = 4000;
+
+/** Lo que `readInstructionFiles` necesita de un logger (la forma de pino). */
+export interface ReviewLogger {
+  info(obj: Record<string, unknown>, msg?: string): void;
+  warn?(obj: Record<string, unknown>, msg?: string): void;
+}
+
+export interface ReadInstructionOptions {
+  logger?: ReviewLogger | undefined;
+  storyId?: string | undefined;
+  timeoutMs?: number | undefined;
+}
+
+type ReadFailure = { status: number | 'timeout' | 'unknown'; detail: string };
+
+class InstructionTimeout extends Error {}
+
+function classifyReadError(err: unknown): ReadFailure {
+  if (err instanceof InstructionTimeout) return { status: 'timeout', detail: err.message };
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === 'number') return { status, detail: msg.slice(0, 120) };
+  return { status: 'unknown', detail: msg.slice(0, 120) };
+}
+
 /**
- * Lee REVIEW.md, CLAUDE.md y AGENTS.md de la raíz en `gitRef`. Nunca tira: un archivo que no
- * existe se omite, y un error del provider (típicamente permisos) queda en `warnings`.
+ * Lee REVIEW.md, CLAUDE.md y AGENTS.md de la raíz en `gitRef`, los tres en paralelo y con
+ * `timeoutMs` (4 s) cada uno. Nunca tira: un archivo que no existe se omite; un error o un
+ * vencimiento queda en `warnings` (403 distinto de timeout/5xx) y en el log
+ * `review.instructions_unavailable {story_id, path, status}`.
  */
 export async function readInstructionFiles(
   adapter: PullRequestAdapter,
   prRef: PullRequestRef,
   gitRef: string,
   ctx: TenantCtx,
+  opts: ReadInstructionOptions = {},
 ): Promise<{ files: InstructionFile[]; warnings: string[] }> {
+  const timeoutMs = opts.timeoutMs ?? INSTRUCTION_READ_TIMEOUT_MS;
+  const results = await Promise.all(
+    REVIEW_INSTRUCTION_PATHS.map(async (path) => {
+      const controller = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new InstructionTimeout(`no respondió en ${timeoutMs / 1000} s`));
+        }, timeoutMs);
+      });
+      try {
+        const read = adapter.getFileAtRef(prRef, path, gitRef, ctx, { signal: controller.signal });
+        read.catch(() => undefined); // si gana el timeout, el rechazo tardío no queda sin atender
+        const content = await Promise.race([read, timeout]);
+        return { path, content, failure: undefined as ReadFailure | undefined };
+      } catch (err) {
+        return { path, content: null, failure: classifyReadError(err) };
+      } finally {
+        clearTimeout(timer);
+      }
+    }),
+  );
   const files: InstructionFile[] = [];
   const warnings: string[] = [];
-  for (const path of REVIEW_INSTRUCTION_PATHS) {
-    try {
-      const content = await adapter.getFileAtRef(prRef, path, gitRef, ctx);
-      if (content !== null) files.push({ path, content });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      warnings.push(`no se pudo leer ${path} de la base (${msg.slice(0, 120)}): ${MISSING_PERMISSION_HINT}`);
-      // Un error de permisos se repite en los demás archivos: un solo aviso alcanza.
-      break;
-    }
+  const denied: string[] = [];
+  for (const r of results) {
+    if (r.failure) {
+      const log = opts.logger?.warn ?? opts.logger?.info;
+      log?.call(opts.logger, {
+        evt: 'review.instructions_unavailable',
+        story_id: opts.storyId,
+        path: r.path,
+        status: r.failure.status,
+      });
+      if (r.failure.status === 401 || r.failure.status === 403) denied.push(r.path);
+      else if (r.failure.status === 'timeout') {
+        warnings.push(`${r.path} de la base no respondió en ${timeoutMs / 1000} s: el review sigue sin ese archivo`);
+      } else {
+        warnings.push(
+          `no se pudo leer ${r.path} de la base (${r.failure.status}: ${r.failure.detail}): el review sigue sin ese archivo`,
+        );
+      }
+    } else if (r.content !== null) files.push({ path: r.path, content: r.content });
+  }
+  if (denied.length > 0) {
+    warnings.unshift(`no se pudo leer ${denied.join(', ')} de la base (permiso denegado): ${MISSING_PERMISSION_HINT}`);
   }
   return { files, warnings };
 }

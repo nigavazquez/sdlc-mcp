@@ -12,6 +12,7 @@ import { makeRequestCodeReviewTool } from '../src/mcp/tools/request-code-review.
 import { makeGetImplementationContextTool } from '../src/mcp/tools/get-implementation-context.js';
 import { ConfigBackedTaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { reviewConfigOf, resolveReviewLevel } from '../src/review/plan.js';
+import { PrApiError, PrAuthError } from '../src/adapters/pull-request-errors.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -27,17 +28,20 @@ const reviewer = (): TenantCtx =>
 /** Adapter de GitHub real en el parseo del PR; el resto, controlado por el test. */
 class FakeAdapter extends GitHubPullRequestAdapter {
   reads: Array<{ path: string; ref: string }> = [];
+  prCalls = 0;
   constructor(
     private readonly opts: {
       files?: Record<string, string>;
       baseSha?: string | undefined;
       readError?: Error;
+      hang?: boolean;
       changed?: string[];
     },
   ) {
     super({ resolveSecret: async () => 'tok' } as never);
   }
   override async getPullRequest() {
+    this.prCalls++;
     return {
       pr_id: '7', url: PR_URL, title: 't', status: 'open', created_by: 'alice',
       base_ref: 'main', head_ref: 'f', head_sha: 'a'.repeat(40),
@@ -47,6 +51,7 @@ class FakeAdapter extends GitHubPullRequestAdapter {
   override async requestReview() {}
   override async getFileAtRef(_r: PullRequestRef, path: string, ref: string): Promise<string | null> {
     this.reads.push({ path, ref });
+    if (this.opts.hang) return new Promise<string | null>(() => undefined);
     if (this.opts.readError) throw this.opts.readError;
     return this.opts.files?.[path] ?? null;
   }
@@ -58,6 +63,7 @@ class FakeAdapter extends GitHubPullRequestAdapter {
 async function setup(opts: {
   process?: unknown;
   adapter: FakeAdapter;
+  logger?: { info: (o: Record<string, unknown>) => void };
 }) {
   const store = new InMemoryFlowStore();
   const configs = new InMemoryIntegrationConfigStore();
@@ -76,7 +82,7 @@ async function setup(opts: {
     acceptance_criteria: ['a'], target_repo: 'https://github.com/owner/repo',
   });
   await store.updateStory(story.story_id, { status: 'qa_passed', pr_url: PR_URL });
-  const request = makeRequestCodeReviewTool(store, provider, {}, configs);
+  const request = makeRequestCodeReviewTool(store, provider, {}, configs, opts.logger);
   const catalog = await Catalog.load(resolve(__dirname, '../../../packages/catalog'));
   const context = makeGetImplementationContextTool(store, catalog, {
     taskSystemProvider: new ConfigBackedTaskSystemProvider({
@@ -84,6 +90,7 @@ async function setup(opts: {
     }),
     integrations: configs,
     pullRequestProvider: provider,
+    ...(opts.logger ? { logger: opts.logger } : {}),
   });
   return { store, flow, story, request, context };
 }
@@ -130,7 +137,7 @@ describe('request_code_review resuelve nivel, ronda e instrucciones (#389)', () 
   });
 
   it('AC5: token sin permiso -> no falla, instrucciones vacías y aviso con el permiso', async () => {
-    const adapter = new FakeAdapter({ baseSha: BASE_SHA, readError: new Error('403 Resource not accessible') });
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA, readError: new PrAuthError('GitHub auth failed (HTTP 403)', 403) });
     const { store, flow, story, request } = await setup({ process: ENABLED, adapter });
     const out = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
     expect(out.ok).toBe(true);
@@ -217,5 +224,62 @@ describe('get_implementation_context for:review / review_plan (#389)', () => {
     const out = (await context.handler({ story_id: story.story_id, for: 'review_plan' }, reviewer())) as Out;
     expect(out.ok).toBe(false);
     expect(out.error).toMatch(/request_code_review/);
+  });
+});
+
+describe('instrucciones de la base en paralelo con timeout (#403)', () => {
+  it('AC1: con un provider que no responde, request_code_review termina en < 6 s con un aviso por archivo', async () => {
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA, hang: true });
+    const { story, request } = await setup({ process: ENABLED, adapter });
+    const t0 = Date.now();
+    const out = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(Date.now() - t0).toBeLessThan(6000);
+    expect(out.ok).toBe(true);
+    // Los tres a la vez: en serie serían 12 s.
+    expect(adapter.reads.map((r) => r.path)).toEqual(['REVIEW.md', 'CLAUDE.md', 'AGENTS.md']);
+    expect(out.data.warnings).toHaveLength(3);
+    for (const p of ['REVIEW.md', 'CLAUDE.md', 'AGENTS.md']) {
+      expect(out.data.warnings.join(' ')).toContain(`${p} de la base no respondió en 4 s`);
+    }
+    expect(out.data.warnings.join(' ')).not.toMatch(/Contents: read/);
+  }, 10_000);
+
+  it('AC2: 403 avisa Contents: read y loguea review.instructions_unavailable con story_id, path y status', async () => {
+    const logs: Record<string, unknown>[] = [];
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA, readError: new PrAuthError('GitHub auth failed (HTTP 403)', 403) });
+    const { story, request } = await setup({ process: ENABLED, adapter, logger: { info: (o) => logs.push(o) } });
+    const out = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(out.data.warnings.join(' ')).toMatch(/Contents: read/);
+    expect(logs).toContainEqual({
+      evt: 'review.instructions_unavailable', story_id: story.story_id, path: 'REVIEW.md', status: 403,
+    });
+    expect(logs.filter((l) => l['evt'] === 'review.instructions_unavailable')).toHaveLength(3);
+  });
+
+  it('AC2: un 5xx no culpa al permiso y el log lleva el status', async () => {
+    const logs: Record<string, unknown>[] = [];
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA, readError: new PrApiError(503, 'GitHub API error 503: x') });
+    const { story, request } = await setup({ process: ENABLED, adapter, logger: { info: (o) => logs.push(o) } });
+    const out = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(out.ok).toBe(true);
+    expect(out.data.warnings.join(' ')).toMatch(/503/);
+    expect(out.data.warnings.join(' ')).not.toMatch(/Contents: read/);
+    expect(logs[0]).toMatchObject({ evt: 'review.instructions_unavailable', path: 'REVIEW.md', status: 503 });
+  });
+
+  it('AC3: un PR que agrega un REVIEW.md que la base no tenía queda con instructions_changed_in_pr', async () => {
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA, files: {}, changed: ['REVIEW.md'] });
+    const { story, request, context } = await setup({ process: ENABLED, adapter });
+    await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa());
+    const out = (await context.handler({ story_id: story.story_id, for: 'review' }, reviewer())) as Out;
+    expect(out.data.review.instructions).toEqual([]);
+    expect(out.data.review.instructions_changed_in_pr).toEqual(['REVIEW.md']);
+  });
+
+  it('AC5: request_code_review le pide el PR al provider una sola vez', async () => {
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA });
+    const { story, request } = await setup({ process: ENABLED, adapter });
+    await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa());
+    expect(adapter.prCalls).toBe(1);
   });
 });
