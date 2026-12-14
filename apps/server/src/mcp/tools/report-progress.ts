@@ -64,7 +64,8 @@ export function makeReportProgressTool(store: FlowStore, taskSystemProvider: Tas
         return { ok: false, error: 'pr_url is required when status=in_review' };
       }
       const target: StoryStatus = input.status;
-      if (!canTransition(story.status, target)) {
+      // in_review → in_progress existe en la tabla sólo para el re-claim (claim_story, con lease nuevo).
+      if (!canTransition(story.status, target) || (story.status === 'in_review' && target === 'in_progress')) {
         return { ok: false, error: `invalid transition ${story.status}→${target}` };
       }
 

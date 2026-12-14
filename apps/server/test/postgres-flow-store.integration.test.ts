@@ -109,6 +109,26 @@ describeIfDb('PostgresFlowStore (integration)', () => {
     expect(aP1.map((f) => f.title)).toEqual(['A1']);
   });
 
+  it('listLiveStoriesByExternalId no devuelve historias de flows abortados (#523)', async () => {
+    const mk = async (slug: string) => {
+      const f = await store.createFlow({ tenant_id: 'acme', project: 'checkout', slug, title: slug });
+      const st = await store.createStory({
+        flow_id: f.flow_id,
+        external_id: 'KAN-9',
+        external_url: 'http://x/9',
+        title: 'S',
+        acceptance_criteria: ['ac1'],
+        target_repo: 'https://github.com/acme/app',
+      });
+      return { f, st };
+    };
+    const live = await mk('vivo');
+    const dead = await mk('abortado');
+    await seedFlowStatus(store, dead.f.flow_id, { status: 'aborted' } as never);
+    const found = await store.listLiveStoriesByExternalId('acme', 'KAN-9');
+    expect(found.map((x) => x.story_id)).toEqual([live.st.story_id]);
+  });
+
   it('assigns monotonic per-flow seq', async () => {
     const flow = await store.createFlow({
       tenant_id: 'acme',

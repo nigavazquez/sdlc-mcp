@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import {
@@ -7,6 +7,7 @@ import {
   buildToolPatch,
   diffConfig,
   diffSection,
+  mergeReviewFromServer,
   untouchedKeys,
 } from '../src/settings/patch';
 import {
@@ -19,9 +20,9 @@ import {
   toolFormFrom,
 } from '../src/settings/providers';
 import { processFormFrom } from '../src/process';
-import { DEFAULT_LABELS } from '../src/api';
+import { api, ApiError, DEFAULT_LABELS } from '../src/api';
 import { AdvancedSection, parseConfigJson } from '../src/pages/settings/AdvancedSection';
-import { DiffView, ToolFields } from '../src/pages/settings/shared';
+import { DiffView, readFreshConfig, ToolFields } from '../src/pages/settings/shared';
 import { buildDocItems, docItemsFrom, DocsSection, ToolSection } from '../src/pages/settings/ToolSection';
 import { buildReview, GateSection, ReviewSection, reviewFormFrom } from '../src/pages/settings/ReviewGateSection';
 import { ProcessSection } from '../src/pages/settings/ProcessSection';
@@ -287,5 +288,42 @@ describe('secciones y rutas', () => {
     const out = html(<DocsSection workspaceId="w" config={{}} onSaved={noop} />);
     expect(out).toContain('Sin destino de documentos');
     expect(out).toContain('Agregar destino');
+  });
+});
+
+describe('relectura antes de guardar (#531)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('Review parte del review vigente del server y conserva su by_repo, no el de la carga', () => {
+    const loaded = { enabled: false, level: 'standard' as const, inline: true, by_repo: { 'acme/app': 'quick' as const } };
+    const server = { enabled: false, level: 'standard' as const, inline: true, by_repo: { 'acme/app': 'deep' as const, 'acme/api': 'quick' as const } };
+    const body = buildReviewPatch(mergeReviewFromServer(server, { enabled: true, level: 'deep', inline: false }));
+    expect(body.process.review).toEqual({ enabled: true, level: 'deep', inline: false, by_repo: server.by_repo });
+    expect(body.process.review.by_repo).not.toEqual(loaded.by_repo);
+  });
+
+  it('sin review en el server, manda sólo los campos editados', () => {
+    expect(mergeReviewFromServer(undefined, { enabled: true, level: 'quick', inline: true })).toEqual({
+      enabled: true,
+      level: 'quick',
+      inline: true,
+    });
+  });
+
+  it('readFreshConfig devuelve la config vigente', async () => {
+    vi.spyOn(api, 'integration').mockResolvedValue({ integration: { config: { process: { review: { enabled: true } } } } } as never);
+    expect(await readFreshConfig('w')).toEqual({ ok: true, config: { process: { review: { enabled: true } } }, hasRow: true });
+    vi.spyOn(api, 'integration').mockResolvedValue({ integration: null });
+    expect(await readFreshConfig('w')).toEqual({ ok: true, config: {}, hasRow: false });
+  });
+
+  it('si la relectura falla no hay config y el mensaje dice qué hacer', async () => {
+    vi.spyOn(api, 'integration').mockRejectedValue(new ApiError('boom', 500));
+    const r = await readFreshConfig('w');
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.message).toMatch(/no se guardó/i);
+      expect(r.message).toMatch(/probá de nuevo/);
+    }
   });
 });

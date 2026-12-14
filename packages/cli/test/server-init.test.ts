@@ -143,10 +143,21 @@ describe('sdlc server init: volumen de Postgres de una instancia anterior (#312)
     expect(out).toContain('POSTGRES_PASSWORD');
     expect(out).toContain('sdlc-nigav_pg-data');
     expect(out).toContain('down -v');
-    expect(out).toContain(`rm -rf ${dir()}`);
+    expect(out).toContain(`rm -rf '${dir()}'`);
     expect(out).toContain('--profile migrate run --rm migrate');
-    expect(out).toContain(`cd ${dir()} && docker compose -p`);
+    expect(out).toContain(`cd '${dir()}' && docker compose -p`);
     expect(out).toContain('Aplicando migraciones falló');
+  });
+
+  it('GIVEN un --root con espacios WHEN falla 28P01 THEN rm -rf y cd llevan la ruta entre comillas y el directorio se dice una vez', async () => {
+    const docker = new PgAuthDocker('error: password authentication failed for user "sdlc" (28P01)');
+    const root = join(home, 'mi carpeta');
+    expect(await runServerInit(deps({ docker, flags: { ...deps().flags, root } }))).toBe(1);
+    const out = lines.join('\n');
+    const d = join(root, 'nigav');
+    expect(out).toContain(`rm -rf '${d}'`);
+    expect(out).toContain(`cd '${d}' && docker compose -p`);
+    expect(out).not.toContain('desde ');
   });
 
   it('GIVEN migraciones que fallan por otra causa WHEN init THEN el mensaje no cambia', async () => {

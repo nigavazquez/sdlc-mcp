@@ -50,6 +50,11 @@ describe('story FSM', () => {
     expect(canTransition('discarded', 'merged')).toBe(false);
   });
 
+  it('allows in_review → in_progress (re-claim del assignee antes del QA)', () => {
+    expect(canTransition('in_review', 'in_progress')).toBe(true);
+    expect(listAllowedTargets('in_review')).toContain('in_progress');
+  });
+
   it('allows qa_passed → merged', () => {
     expect(canTransition('qa_passed', 'merged')).toBe(true);
   });

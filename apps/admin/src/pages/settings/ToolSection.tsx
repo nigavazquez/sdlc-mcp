@@ -8,6 +8,7 @@ import {
   DiffView,
   IssueList,
   leftover,
+  readFreshConfig,
   sendPatch,
   toolIssueMap,
   ToolFields,
@@ -74,7 +75,19 @@ export function ToolSection({
       return;
     }
     setLocal({});
-    await send(buildToolPatch(section, built.value));
+    // Se releen los settings vigentes: los que el formulario no muestra se conservan tal como están ahora.
+    const fresh = await readFreshConfig(workspaceId);
+    if (!fresh.ok) {
+      setIssues([]);
+      setMessage(fresh.message);
+      return;
+    }
+    const again = buildTool(section, form, (fresh.config[section] as ToolRef | undefined) ?? null);
+    if (!again.ok) {
+      setLocal(again.errors);
+      return;
+    }
+    await send(buildToolPatch(section, again.value));
   };
 
   const remove = async () => {
@@ -220,7 +233,18 @@ export function DocsSection({ workspaceId, config, onSaved }: SectionProps) {
       return;
     }
     setLocal({});
-    await send(buildToolPatch('doc_store', built.value));
+    const fresh = await readFreshConfig(workspaceId);
+    if (!fresh.ok) {
+      setIssues([]);
+      setMessage(fresh.message);
+      return;
+    }
+    const again = buildDocItems(items, (fresh.config.doc_store as ToolRef | ToolRef[] | undefined) ?? null);
+    if (!again.ok) {
+      setLocal(again.errors);
+      return;
+    }
+    await send(buildToolPatch('doc_store', again.value));
   };
 
   const removeAt = (i: number) => {

@@ -45,6 +45,22 @@ export async function sendPatch(workspaceId: string, body: unknown): Promise<Sen
   }
 }
 
+export type FreshConfig = { ok: true; config: Config; hasRow: boolean } | { ok: false; message: string };
+
+/** Relee la integración del server justo antes de guardar: lo que se manda parte de lo vigente, no de lo cargado con la página. */
+export async function readFreshConfig(workspaceId: string): Promise<FreshConfig> {
+  try {
+    const r = await api.integration(workspaceId);
+    return { ok: true, config: (r.integration?.config as Config | undefined) ?? {}, hasRow: r.integration !== null };
+  } catch {
+    return {
+      ok: false,
+      message:
+        'No se pudo leer la configuración actual, así que no se guardó nada. Revisá la conexión y probá de nuevo; si sigue, recargá la página.',
+    };
+  }
+}
+
 /** Issues del server que caen en un campo del formulario de una herramienta. */
 export function toolIssueMap(issues: ServerIssue[], base: string): Record<string, string> {
   const out: Record<string, string> = {};

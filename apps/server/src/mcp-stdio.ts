@@ -100,7 +100,9 @@ export function stdioLocalModeNotice(env: NodeJS.ProcessEnv = process.env): stri
     `siempre (a propósito: el no-op no verifica nada y aprobaría un PR inexistente).\n` +
     `  Aprobaciones: en este modo no hay quién sirva el link /approve (el token vive en este proceso), así que ` +
     `sin BACKLOG_APPROVAL_REQUIRED ni APPROVALS_REQUIRED definidos quedan apagadas; si definís alguna, rige como en HTTP ` +
-    `y el flujo se corta en el link de aprobación.\n` +
+    `y el flujo se corta en el link de aprobación. ` +
+    `En un flow de origen ticket el borrador aprobado se exige siempre, así que el flujo se corta en create_stories ` +
+    `aunque no definas la variable.\n` +
     `  Llega hasta acá: start_flow → submit_prd → submit_rfc → propose_breakdown → create_stories → ` +
     `claim_story → report_progress. La story queda en review y no se puede cerrar.\n` +
     `  Para cerrar el ciclo: usá el transport HTTP contra Postgres (pnpm --filter @sdlc/server dev, ` +

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { RoleId } from '@sdlc/core';
 import { isValidGlob } from './glob-valid.js';
-import { repoKey } from '../repos/identity.js';
+import { adoRepoIdentity, githubRepoIdentity, repoKey } from '../repos/identity.js';
 
 /** A single integration's config: which adapter kind, which secret, and adapter-specific settings. */
 export interface IntegrationRef {
@@ -14,10 +14,22 @@ export const ReviewLevel = z.enum(['quick', 'standard', 'deep']);
 export type ReviewLevel = z.infer<typeof ReviewLevel>;
 
 /**
+ * Identidad owner/repo (GitHub) u org/project/repo (Azure DevOps) de una clave de `review.by_repo`, la
+ * misma que usa el server para comparar contra el PR (`prRepoIdentity`). Acepta la URL del repo, la
+ * forma corta `owner/repo` y `org/project/repo`; `null` si no se puede interpretar.
+ */
+export function reviewRepoKey(raw: string): string | null {
+  const id = githubRepoIdentity(raw) ?? adoRepoIdentity(raw);
+  if (id) return id;
+  const plain = raw.trim().replace(/\/+$/, '');
+  return /^[^/\s:@.]+\/[^/\s:@]+\/[^/\s:@]+$/.test(plain) ? plain.toLowerCase() : null;
+}
+
+/**
  * Un `record` cuyas claves son repos: se guardan en minúsculas y dos claves que son el mismo repo
  * (mayúsculas, `acme/app` y `github.com/acme/app`) se rechazan (mismo criterio para `review.by_repo` y `gate.by_repo`).
  */
-function repoKeyed<T extends z.ZodTypeAny>(value: T) {
+function repoKeyed<T extends z.ZodTypeAny>(value: T, normalize: (key: string) => string = (k) => k.toLowerCase()) {
   return z
     .record(z.string(), value)
     .default({})
@@ -36,7 +48,7 @@ function repoKeyed<T extends z.ZodTypeAny>(value: T) {
         seen.set(canonical, key);
       }
     })
-    .transform((rec) => Object.fromEntries(Object.entries(rec).map(([k, v]) => [k.toLowerCase(), v])) as Record<string, z.output<T>>);
+    .transform((rec) => Object.fromEntries(Object.entries(rec).map(([k, v]) => [normalize(k), v])) as Record<string, z.output<T>>);
 }
 
 /**
@@ -48,7 +60,9 @@ export const ReviewConfig = z.object({
   enabled: z.boolean().default(false),
   inline: z.boolean().default(true),
   level: ReviewLevel.default('standard'),
-  by_repo: repoKeyed(ReviewLevel),
+  // Al leer no se rechaza nada: una clave que no se puede interpretar queda en minúsculas, para que un
+  // `process` ya guardado no se descarte entero. El rechazo es de validateIntegrationConfig, al guardar.
+  by_repo: repoKeyed(ReviewLevel, (k) => reviewRepoKey(k) ?? k.toLowerCase()),
 });
 
 /**
