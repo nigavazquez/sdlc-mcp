@@ -214,10 +214,11 @@ describe('sdlc server doctor: process.review (#387)', () => {
   it('muestra el nivel del workspace y el override del repo', async () => {
     instance();
     const r = await runServerDoctor(
-      deps([{ project: 'prj', process: { review: { enabled: true, level: 'standard', by_repo: { 'org/core': 'deep' } } } }]),
+      deps([{ project: 'prj', flow_repos: ['org/core'], process: { review: { enabled: true, level: 'standard', by_repo: { 'org/core': 'deep' } } } }]),
     );
     expect(r.exitCode, out()).toBe(0);
     expect(out()).toContain('workspace prj: review: standard (deep en org/core)');
+    expect(out()).not.toContain('by_repo');
   });
 
   it('con enabled=false muestra off', async () => {
@@ -227,5 +228,55 @@ describe('sdlc server doctor: process.review (#387)', () => {
     );
     expect(r.exitCode, out()).toBe(0);
     expect(out()).toContain('workspace prj: review: off');
+  });
+});
+
+describe('sdlc server doctor: salud del review (#472, cierra #399 y #414)', () => {
+  const review = (by_repo: Record<string, string> = {}) => ({ review: { enabled: true, level: 'standard', by_repo } });
+
+  it('avisa la clave de by_repo que no coincide con ningún repo de los flows', async () => {
+    instance();
+    await runServerDoctor(deps([{ project: 'prj', flow_repos: ['org/core'], process: review({ 'org/inexistente': 'deep', 'Org/Core': 'quick' }) }]));
+    expect(out()).toMatch(/^! workspace prj: review by_repo: .*org\/inexistente/m);
+    expect(out().match(/review by_repo/g)).toHaveLength(1);
+  });
+
+  it('muestra por workspace la tasa de publish_failed, el p95 por nivel y descartados sobre candidatos', async () => {
+    instance();
+    await runServerDoctor(
+      deps([
+        {
+          project: 'prj',
+          process: review(),
+          review_day: {
+            publish_failed: 1,
+            firmas: 20,
+            by_level: [
+              { level: 'deep', reviews: 3, p95_ms: 1200000 },
+              { level: 'standard', reviews: 17, p95_ms: 540000 },
+            ],
+            candidates: 40,
+            discarded: 10,
+          },
+        },
+      ]),
+    );
+    expect(out()).toContain('workspace prj: review último día');
+    expect(out()).toContain('publish_failed 1/20 (5 %)');
+    expect(out()).toContain('deep 20 min (3), standard 9 min (17)');
+    expect(out()).toContain('descartados 10/40 (25 %)');
+  });
+
+  it('sin eventos de review no falla y dice que no hay datos del último día', async () => {
+    instance();
+    const r = await runServerDoctor(deps([{ project: 'prj', flow_repos: [], process: review(), review_day: null }]));
+    expect(r.exitCode, out()).toBe(0);
+    expect(out()).toContain('sin datos del último día');
+  });
+
+  it('con review apagado no suma el resumen', async () => {
+    instance();
+    await runServerDoctor(deps([{ project: 'prj', process: { review: { enabled: false } } }]));
+    expect(out()).not.toContain('último día');
   });
 });

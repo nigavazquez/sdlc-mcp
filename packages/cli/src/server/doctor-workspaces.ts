@@ -30,10 +30,33 @@ export interface WorkspaceRow {
   task_system?: Ref | null;
   doc_store?: Ref | Ref[] | null;
   process?: { flow_origins?: string[]; review?: { enabled?: boolean; level?: string; by_repo?: Record<string, string> } } | null;
+  /** Repos (en minúsculas) de los componentes de los flows del workspace. */
+  flow_repos?: string[] | null;
+  /** Review del último día; null/ausente = sin eventos de review. */
+  review_day?: ReviewDay | null;
+}
+export interface ReviewDay {
+  publish_failed: number;
+  firmas: number;
+  by_level: { level: string | null; reviews: number; p95_ms: number | null }[];
+  candidates: number;
+  discarded: number;
 }
 
+// Las mismas consultas que docs/runbook-review.md, acotadas al último día y al workspace.
+const REVIEW_EVENTS =
+  "from flow_events e join flows f on f.flow_id = e.flow_id where f.tenant_id = t.tenant_id and f.project = t.project and e.ts > now() - interval '1 day'";
 const SQL =
-  "select coalesce(json_agg(json_build_object('tenant_id',tenant_id,'project',project,'task_system',task_system,'doc_store',doc_store,'process',process) order by tenant_id, project),'[]'::json) from tenant_integrations";
+  "select coalesce(json_agg(json_build_object('tenant_id',tenant_id,'project',project,'task_system',task_system,'doc_store',doc_store,'process',process," +
+  "'flow_repos',(select coalesce(json_agg(distinct lower(c->>'repo')),'[]'::json) from flows f, jsonb_array_elements(f.components) c where f.tenant_id = t.tenant_id and f.project = t.project and c->>'repo' is not null)," +
+  "'review_day',(select case when count(*) = 0 then null else json_build_object(" +
+  `'publish_failed',count(*) filter (where e.type = 'review.publish_failed'),` +
+  `'firmas',count(*) filter (where e.type = 'review.outcome.submitted' and e.payload ? 'round'),` +
+  `'by_level',(select coalesce(json_agg(json_build_object('level',l.level,'reviews',l.n,'p95_ms',l.p95) order by l.level),'[]'::json) from (select e2.payload->>'level' as level, count(*) as n, percentile_cont(0.95) within group (order by (e2.payload->>'duration_ms')::numeric) as p95 from flow_events e2 join flows f2 on f2.flow_id = e2.flow_id where f2.tenant_id = t.tenant_id and f2.project = t.project and e2.type = 'review.outcome.submitted' and e2.payload ? 'duration_ms' and e2.ts > now() - interval '1 day' group by 1) l),` +
+  `'candidates',coalesce(sum((select coalesce(sum(v::int),0) from json_each_text((e.payload->'stats'->'candidates')::json) j(k,v))) filter (where e.type = 'review.outcome.submitted' and e.payload ? 'stats'),0),` +
+  `'discarded',coalesce(sum((select coalesce(sum(v::int),0) from json_each_text((e.payload->'stats'->'discarded')::json) j(k,v))) filter (where e.type = 'review.outcome.submitted' and e.payload ? 'stats'),0)` +
+  `) end ${REVIEW_EVENTS} and e.type in ('review.publish_failed','review.outcome.submitted')))` +
+  " order by tenant_id, project),'[]'::json) from tenant_integrations t";
 
 export async function readWorkspaces(docker: DockerOps, dir: string): Promise<WorkspaceRow[]> {
   try {
@@ -157,6 +180,39 @@ export function reviewLine(w: WorkspaceRow): string | undefined {
   return `${r.level ?? 'standard'}${overrides.length > 0 ? ` (${overrides.join(', ')})` : ''}`;
 }
 
+const repoKey = (r: string) => r.trim().toLowerCase();
+
+/** Un aviso por clave de process.review.by_repo que no coincide con ningún repo de los flows del workspace. */
+export function byRepoWarnings(w: WorkspaceRow): CheckResult[] {
+  const keys = Object.keys(w.process?.review?.by_repo ?? {});
+  if (keys.length === 0) return [];
+  const repos = new Set((w.flow_repos ?? []).map(repoKey));
+  return keys
+    .filter((k) => !repos.has(repoKey(k)))
+    .map((k) => ({
+      name: `${label(w)}: review by_repo`,
+      status: 'warn' as const,
+      detail: `process.review.by_repo "${k}": ningún flow del workspace tiene componentes en ese repo (¿typo?).`,
+    }));
+}
+
+/** Resumen del último día del review del workspace; undefined si el review no está prendido. */
+export function reviewDayCheck(w: WorkspaceRow): CheckResult | undefined {
+  if (!w.process?.review || w.process.review.enabled === false) return undefined;
+  const name = `${label(w)}: review último día`;
+  const d = w.review_day;
+  if (!d) return { name, status: 'ok', detail: 'sin datos del último día (no hubo eventos de review)' };
+  const pct = (a: number, b: number) => (b > 0 ? `${Math.round((1000 * a) / b) / 10} %` : 'sin datos');
+  const failed = `publish_failed ${d.publish_failed}/${d.firmas} (${pct(d.publish_failed, d.firmas)})`;
+  const levels =
+    d.by_level.length === 0
+      ? 'p95 sin datos'
+      : 'p95 ' + d.by_level.map((l) => `${l.level ?? '?'} ${l.p95_ms == null ? 'sin datos' : `${Math.round(l.p95_ms / 6000) / 10} min`} (${l.reviews})`).join(', ');
+  const disc = `descartados ${d.discarded}/${d.candidates} (${pct(d.discarded, d.candidates)})`;
+  const high = d.firmas > 0 && d.publish_failed / d.firmas > 0.01;
+  return { name, status: high ? 'warn' : 'ok', detail: `${failed}; ${levels}; ${disc}` };
+}
+
 export async function checkWorkspaces(rows: WorkspaceRow[], ctx: WorkspaceCheckCtx): Promise<CheckResult[]> {
   const out: CheckResult[] = [];
   for (const w of rows.filter(hasNewConfig)) {
@@ -180,6 +236,9 @@ export async function checkWorkspaces(rows: WorkspaceRow[], ctx: WorkspaceCheckC
 
     const review = reviewLine(w);
     if (review) out.push({ name: `${label(w)}: review`, status: 'ok', detail: review });
+    out.push(...byRepoWarnings(w));
+    const day = reviewDayCheck(w);
+    if (day) out.push(day);
 
     const docs = docList(w.doc_store);
     docs.forEach((ref, i) => {
