@@ -246,7 +246,7 @@ describe('report_progress', () => {
     const report = registry.get('report_progress')!;
     await report.handler({ story_id: story.story_id, status: 'in_progress' }, ctx());
     await report.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     // in_review → in_progress is not in the FSM (in_review only allows qa_passed/blocked)
@@ -375,7 +375,7 @@ describe('generate_qa_plan', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     const out = (await registry.get('generate_qa_plan')!.handler(
@@ -402,7 +402,7 @@ describe('generate_qa_plan', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     const tool = registry.get('generate_qa_plan')!;
@@ -436,7 +436,7 @@ describe('submit_qa_results', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler(
@@ -550,7 +550,7 @@ describe('submit_qa_results', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     const out = (await registry.get('submit_qa_results')!.handler(
@@ -704,7 +704,7 @@ describe('submit_qa_results', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/2' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/2' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler(
@@ -753,7 +753,7 @@ describe('submit_qa_results: gate de evidencia y roles', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler({ story_id: story.story_id }, qaCtx());
@@ -1037,7 +1037,7 @@ describe('submit_qa_results: envelope de la corrida', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler({ story_id: story.story_id }, qaCtx());
@@ -1244,7 +1244,7 @@ describe('submit_qa_results: envelope de la corrida', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/2' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/2' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler({ story_id: story.story_id }, qaCtx());
@@ -1372,7 +1372,7 @@ describe('submit_qa_results: envelope de la corrida', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/2' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/2' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler({ story_id: story.story_id }, qaCtx());
@@ -1438,7 +1438,7 @@ describe('block_story', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     return { store, taskSystem, registry, story };
@@ -1493,7 +1493,7 @@ describe('integration: dev↔QA loop', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler(
@@ -1525,7 +1525,7 @@ describe('integration: dev↔QA loop', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/2' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/2' },
       ctx(),
     );
     // QA regenerates plan and passes
