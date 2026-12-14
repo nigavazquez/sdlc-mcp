@@ -48,8 +48,10 @@ git -C <ABS> commit|push [args…]
 - Para `push`, los args no pueden empezar con `/`, `.` ni `~`, ni contener `:` ni `.git`, ni
   llevar `-m`, y las únicas opciones son `-u`, `--set-upstream`, `--force-with-lease`, `--tags`
   y `--dry-run` (otra que empiece con `-`, como `--repo=`, `--receive-pack=` o `--exec=`, cae al
-  cwd). Hacia otro repo, un remote (o `pushurl`) que resuelve a una ruta local, o un nombre que es
-  una ruta existente, también cae al cwd. Si falla el stat con el que `sameRepo` compara los repos,
+  cwd). Hacia otro repo, el remote (primer arg sin `-`) tiene que estar configurado como `remote.<r>` en
+  ese repo, con todos sus `url` y `pushurl` de red (no `file:`, rutas ni nombres), y el repo no
+  puede tener ningún `url.*.insteadOf` ni `pushInsteadOf`; si no (ruta, URL suelta, `<nombre>.git`,
+  symlink, remote sin configurar, falla de git), cae al cwd. Si falla el stat con el que `sameRepo` compara los repos,
   se decide por el cwd en vez de allow.
 - Sin `;`, `&`, `|`, `<`, `>`, `(`, `)`, `{`, `}`, `#`, saltos de línea, `$`, backticks ni `\`
   fuera del valor del mensaje.

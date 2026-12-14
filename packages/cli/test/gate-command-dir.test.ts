@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
@@ -14,6 +14,19 @@ import type { GateConfig } from '../src/gate/config.js';
 import { decidePre, type PreDecision } from '../src/gate/decide.js';
 import { sameRepo } from '../src/gate/command-dir.js';
 
+// Permite simular que falla el stat con el que `sameRepo` compara los repos (criterio 4).
+const statFail = vi.hoisted(() => ({ on: false }));
+vi.mock('node:fs', async (orig) => {
+  const actual = await orig<typeof import('node:fs')>();
+  return {
+    ...actual,
+    statSync: ((...a: Parameters<typeof actual.statSync>) => {
+      if (statFail.on && (a[1] as { bigint?: boolean } | undefined)?.bigint) throw new Error('stat');
+      return actual.statSync(...a);
+    }) as typeof actual.statSync,
+  };
+});
+
 // Issue #349 (parte de #252). Única excepción al cwd de la sesión: `git -C <ruta absoluta>
 // commit|push` en su forma exacta. Todo lo demás se decide por el cwd de la sesión.
 
@@ -23,6 +36,7 @@ let wtA: string;
 let repoB: string;
 let wtB: string;
 let outWt: string;
+let repoC: string;
 const config: GateConfig = {
   version: 1,
   server_url: 'http://localhost:3100',
@@ -60,6 +74,15 @@ beforeAll(() => {
   // Remotes del otro repo (B) que apuntan a A, y un worktree de A fuera de .claude/worktrees.
   git(repoB, 'remote', 'add', 'rel', '../a');
   git(repoB, 'remote', 'add', 'abs', repoA);
+  git(repoB, 'remote', 'add', 'origin', 'https://example.org/x/y');
+  git(repoB, 'remote', 'add', 'fileurl', `file://${repoA}`);
+  git(repoB, 'remote', 'add', 'multi', 'https://example.org/x/y');
+  git(repoB, 'config', '--add', 'remote.multi.url', repoA);
+  symlinkSync(join(repoA, '.git'), join(repoB, 'zz.git'));
+  repoC = join(base, 'c');
+  initRepo(repoC);
+  git(repoC, 'remote', 'add', 'p', 'https://example.org/x/y');
+  git(repoC, 'config', `url.${repoA}.pushInsteadOf`, 'https://example.org/x/');
   git(repoB, 'remote', 'add', 'web', 'https://example.org/x/y');
   git(repoB, 'config', 'remote.pushonly.url', 'https://example.org/x/y');
   git(repoB, 'config', 'remote.pushonly.pushurl', repoA);
@@ -131,6 +154,16 @@ describe('git -C <ruta absoluta> commit|push: se evalúa el destino de -C', () =
     expect(sameRepo(join(repoA, '.git'), join(base, 'no-existe'))).toBeUndefined();
     expect(sameRepo(join(repoA, '.git'), join(repoA, '.git'))).toBe(true);
     expect(sameRepo(join(repoA, '.git'), join(repoB, '.git'))).toBe(false);
+  });
+  it('si el stat de sameRepo falla dentro de decidePre, cae al cwd (main: deny) y no da allow', () => {
+    expect(bash(`git -C ${wtB} commit -m x`)).toEqual({ decision: 'allow' });
+    statFail.on = true;
+    try {
+      expect(bash(`git -C ${wtB} commit -m x`).decision).toBe('deny');
+      expect(bash(`git -C ${wtB} push origin feat/b`).decision).toBe('deny');
+    } finally {
+      statFail.on = false;
+    }
   });
   it('un symlink hacia el propio repo se resuelve y se niega como main', () => {
     expect(bash(`git -C ${base}/link-a commit -m x`).decision).toBe('deny');
@@ -216,6 +249,12 @@ describe('evasiones y formas no exactas: se decide por el cwd de la sesión', ()
     ['push a un remote relativo del otro repo', () => `git -C ${wtB} push rel feat/b`],
     ['push a un remote con ruta absoluta del otro repo', () => `git -C ${wtB} push abs feat/b`],
     ['push a un remote con pushurl hacia este repo', () => `git -C ${wtB} push pushonly feat/b`],
+    ['push a un remote file:// hacia este repo', () => `git -C ${wtB} push fileurl feat/b`],
+    ['push a un remote con un segundo url local', () => `git -C ${wtB} push multi feat/b`],
+    ['push a un remote reescrito por pushInsteadOf', () => `git -C ${repoC} push p HEAD`],
+    ['push a <nombre> que git resuelve como <nombre>.git (symlink)', () => `git -C ${repoB} push zz HEAD`],
+    ['push a un symlink con .. (join no lo sigue)', () => `git -C ${repoB} push sneaky/../a HEAD`],
+    ['push a un remote sin configurar', () => `git -C ${wtB} push nada feat/b`],
     ['push a un symlink del otro repo hacia este', () => `git -C ${repoB} push sneaky HEAD`],
     [
       'heredoc con EOF en el medio y comandos después',

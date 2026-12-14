@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
 
 /**
  * Issue #349 (parte de #252). Única forma de comando de Bash cuyo directorio se toma del
@@ -99,43 +98,41 @@ function heredocEnd(afterOpen: string): boolean {
 }
 
 /**
- * El remote (primer argumento sin `-`) de un `push` apunta a un repo local, o es una ruta que
- * existe: con eso un push desde otro repo escribiría refs de éste. Un nombre que no es remote ni
- * ruta (git falla solo) o un remote con URL de red no cuenta. Ante cualquier falla, es local.
+ * Un `push` por `git -C <otro repo>` puede escribir refs de éste si el remote del otro repo
+ * apunta acá. Conservador: sólo se acepta un remote configurado como `remote.<r>` en ese repo,
+ * con todos sus `url` y `pushurl` de red (no `file:`, ni rutas), y sin ningún `url.*.insteadOf`
+ * ni `pushInsteadOf` en la config. Todo lo demás (ruta, URL suelta, `<nombre>.git`, symlink,
+ * cualquier falla de git) devuelve `true` y el que llama decide por el cwd.
  */
 export function pushRemoteIsLocal(command: string, dir: string): boolean {
   const m = COMMAND_HEAD.exec(command.trim());
   if (m?.[2] !== 'push') return false;
-  const rest = m[3] ?? '';
-  const remote = rest.split(' ').find((w) => w !== '' && !w.startsWith('-'));
+  const remote = (m[3] ?? '').split(' ').find((w) => w !== '' && !w.startsWith('-'));
   if (remote === undefined) return false; // `git push` sin remote: el del upstream del otro repo (límite conocido)
-  try {
-    const urls = [remote, ...pushUrls(dir, remote)].map((n) =>
-      execFileSync('git', ['ls-remote', '--get-url', n], {
-        cwd: dir,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim(),
-    );
-    return urls.some((u) => !NETWORK_URL.test(u) && (u !== remote || existsSync(join(dir, u))));
-  } catch {
-    return true;
-  }
+  const url = configValues(dir, `remote.${remote}.url`);
+  const pushurl = configValues(dir, `remote.${remote}.pushurl`);
+  if (!url || !pushurl || url.length === 0) return true;
+  const urls = [...url, ...pushurl];
+  const rewrites = configValues(dir, '^url\\..*\\.(insteadof|pushinsteadof)$', true);
+  if (!rewrites || rewrites.length > 0) return true;
+  return !urls.every((u) => NETWORK_URL.test(u));
 }
 
-const NETWORK_URL = /^(?:[a-z][a-z0-9+.-]*:\/\/(?!file:)|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:)/;
+// El `(?!file:)` va al principio: `file:///x` tiene `://` pero es local.
+const NETWORK_URL = /^(?!file:)(?:[a-z][a-z0-9+.-]*:\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:)/;
 
-function pushUrls(dir: string, remote: string): string[] {
+/** Valores de una clave (o de un regex de claves) de la config efectiva; `[]` si no hay, `undefined` si git falla. */
+function configValues(dir: string, key: string, regexp = false): string[] | undefined {
   try {
-    return execFileSync('git', ['config', '--get-all', `remote.${remote}.pushurl`], {
+    return execFileSync('git', ['config', regexp ? '--get-regexp' : '--get-all', key], {
       cwd: dir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     })
       .split('\n')
       .filter(Boolean);
-  } catch {
-    return []; // sin pushurl sale con 1
+  } catch (err) {
+    return (err as { status?: number }).status === 1 ? [] : undefined;
   }
 }
 
