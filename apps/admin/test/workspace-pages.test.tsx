@@ -197,6 +197,27 @@ describe('recorte del detalle y errores de alta', () => {
     expect(flowsToDetail(many.slice(0, 3)).truncated).toBe(false);
   });
 
+  it('un flow backlog_ready se consulta y sus historias en revisión se cuentan', () => {
+    const fl = [
+      flow({ flow_id: 'bk', status: 'backlog_ready' }),
+      flow({ flow_id: 'dr', status: 'draft' }),
+    ];
+    expect(flowsToDetail(fl).ids).toEqual(['bk']);
+    const stories = {
+      bk: [{ story_id: 's', title: 't', status: 'in_review', component: null, pr_url: null }],
+    };
+    expect(countInReview(stories)).toBe(1);
+    const state: SummaryState = {
+      kind: 'ready',
+      data: { info: ws({}), flows: fl, stories },
+    };
+    const out = html(
+      <SummaryView state={state} labels={L} base="/workspaces/proj" onRetry={noop} />,
+    );
+    expect(out).toContain('>1</b><span>Stories en revisión');
+    expect(out).toContain('Falta que alguien tome la primera historia');
+  });
+
   it('avisa del recorte junto a la cifra y usa el hint si no hay detalle', () => {
     const state: SummaryState = {
       kind: 'ready',

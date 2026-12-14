@@ -74,18 +74,20 @@ export function createErrors(
   return out;
 }
 
+export const DETAIL_STATUSES = ['backlog_ready', 'impl_in_review'];
+
 export const FLOW_DETAIL_CAP = 20;
 
 /**
  * De qué flows pedir el detalle (para contar historias en revisión): sólo los activos en
- * impl_in_review, los `cap` más recientes. `truncated` avisa si quedaron flows afuera.
+ * backlog_ready o impl_in_review (backlog_ready ya puede tener historias en revisión), los `cap` más recientes. `truncated` avisa si quedaron flows afuera.
  */
 export function flowsToDetail(
   flows: FlowSummary[],
   cap = FLOW_DETAIL_CAP,
 ): { ids: string[]; truncated: boolean } {
   const impl = flows
-    .filter((f) => f.status === 'impl_in_review')
+    .filter((f) => DETAIL_STATUSES.includes(f.status))
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   return { ids: impl.slice(0, cap).map((f) => f.flow_id), truncated: impl.length > cap };
 }

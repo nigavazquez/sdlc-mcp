@@ -14,7 +14,13 @@ import { Page } from '../shell/Page';
 import { useWorkspace } from '../shell/workspace';
 import { Card, EmptyState, ErrorState, Loading, Notice, Table, Td } from '../ui';
 import { StatusTag } from './WorkspaceFlows';
-import { FLOW_DETAIL_CAP, flowsToDetail, isActive, missingNames } from './workspaces-view';
+import {
+  DETAIL_STATUSES,
+  FLOW_DETAIL_CAP,
+  flowsToDetail,
+  isActive,
+  missingNames,
+} from './workspaces-view';
 import './workspaces.css';
 
 export interface SummaryData {
@@ -119,7 +125,9 @@ export function SummaryView({
                 <Td label="Fase">{phase(f.current_phase).label}</Td>
                 <Td label="En qué anda">
                   <StatusTag status={f.status} />{' '}
-                  {stories[f.flow_id] ? nextStep(f, stories[f.flow_id]) : flowStatus(f.status).hint}
+                  {!stories[f.flow_id] && DETAIL_STATUSES.includes(f.status)
+                    ? flowStatus(f.status).hint
+                    : nextStep(f, stories[f.flow_id] ?? [])}
                 </Td>
               </tr>
             ))}
