@@ -4,7 +4,8 @@
  * El doc store de Drive sube el markdown y deja que Drive lo convierta a Google Doc. Ese
  * import no dibuja mermaid: el bloque queda como código. Pero sí conserva una imagen
  * embebida como data URI (spike del 2026-11-26), así que alcanza con reemplazar cada
- * bloque por su PNG antes de subir la versión Doc. El `.md` sigue llevando el fuente.
+ * bloque por su PNG antes de subir la versión Doc, con el fuente debajo como bloque `text`. El `.md`
+ * publicado no se toca y sigue llevando el bloque mermaid original.
  *
  * El render lo hace el servicio de diagramas (`infra/diagrams/server.mjs`, mermaid sobre
  * Chromium headless), en su propio contenedor. Sin `DIAGRAMS_URL` no hay renderer y el documento
@@ -48,7 +49,7 @@ export async function embedMermaidDiagrams(
   if (blocks.length === 0) return { markdown, rendered: 0, failed: [] };
 
   const failed: EmbedResult['failed'] = [];
-  const images: (string | null)[] = [];
+  const replacements: (string | null)[] = [];
   // En serie: cada render levanta un Chromium; en paralelo se come la memoria del contenedor.
   for (const [i, block] of blocks.entries()) {
     try {
@@ -59,20 +60,19 @@ export async function embedMermaidDiagrams(
           `el diagrama mide ${width} px y la página ${DOC_PAGE_WIDTH_PX}: simplificalo o hacelo vertical`,
         );
       }
-      // La fuente va debajo, como código `text` (no mermaid): quien revisa la lee y la copia.
-      const source = block[1] ?? '';
-      images.push(
-        `![Diagrama ${i + 1}](data:image/png;base64,${png.toString('base64')})\n\n\`\`\`text\n${source}\n\`\`\``,
+      // El fuente va debajo, como código `text` (no mermaid, para que Drive no lo trate como diagrama).
+      replacements.push(
+        `![Diagrama ${i + 1}](data:image/png;base64,${png.toString('base64')})\n\n\`\`\`text\n${block[1] ?? ''}\n\`\`\``,
       );
     } catch (err) {
-      images.push(null);
+      replacements.push(null);
       failed.push({ index: i + 1, error: (err as Error).message });
     }
   }
 
   let i = 0;
-  const out = markdown.replace(MERMAID_BLOCK, (whole) => images[i++] ?? whole);
-  return { markdown: out, rendered: images.filter(Boolean).length, failed };
+  const out = markdown.replace(MERMAID_BLOCK, (whole) => replacements[i++] ?? whole);
+  return { markdown: out, rendered: replacements.filter(Boolean).length, failed };
 }
 
 export interface HttpRendererOptions {
