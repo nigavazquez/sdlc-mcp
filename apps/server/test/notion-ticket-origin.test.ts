@@ -450,4 +450,11 @@ describe('integrations check con Notion', () => {
     expect(line(await run({ status: 404 }), 'notion base')!.detail).toContain('no está compartida');
     expect(line(await run({ status: 401 }), 'notion base')!.detail).toContain('rechazó el token');
   });
+
+  it('un 403 en la base son capabilities que faltan, no un token rechazado', async () => {
+    const detail = line(await run({ status: 403 }), 'notion base')!.detail;
+    expect(detail).toContain('capabilities');
+    expect(detail).toContain('Read content');
+    expect(detail).not.toContain('rechazó el token');
+  });
 });

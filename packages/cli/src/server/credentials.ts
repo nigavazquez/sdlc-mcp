@@ -8,11 +8,11 @@ import type { Docker, ServerPrompter } from './types.js';
 /**
  * Pasos guiados de las credenciales externas (RFC cli-sdlc-server, historia C4): el
  * login con Google, Drive y GitHub. Los usa `init` (cada uno se puede saltear) y
- * `sdlc server credentials google|drive|github|jira`, que lo re-ejecuta sobre una instancia.
+ * `sdlc server credentials google|drive|github|jira|notion`, que lo re-ejecuta sobre una instancia.
  */
 
-export type CredentialKind = 'google' | 'drive' | 'github' | 'jira';
-export const CREDENTIAL_KINDS: readonly CredentialKind[] = ['google', 'drive', 'github', 'jira'];
+export type CredentialKind = 'google' | 'drive' | 'github' | 'jira' | 'notion';
+export const CREDENTIAL_KINDS: readonly CredentialKind[] = ['google', 'drive', 'github', 'jira', 'notion'];
 
 /** Puerto fijo del redirect de Drive: el navegador corre en el host y el script en el contenedor. */
 export const DRIVE_AUTH_PORT = 8765;
@@ -26,6 +26,8 @@ export interface StepContext {
   log: (line: string) => void;
   /** Respuestas de Jira por flag (modo sin preguntas). */
   jira?: JiraFlags;
+  /** Respuestas de Notion por flag (modo sin preguntas). */
+  notion?: NotionFlags;
 }
 
 /** Un paso que no puede seguir: el comando sale con error y no escribe nada. */
@@ -235,11 +237,93 @@ export async function jiraStep(ctx: StepContext): Promise<StepResult> {
   return { [jiraSecretKey(workspace)]: `${email}:${token}` };
 }
 
+export interface NotionFlags {
+  workspace?: string;
+  /** Id de la base (data source): si se pasa, se confirma que está compartida con la integración. */
+  dataSource?: string;
+  /** El token de la integración, leído de stdin con `--token-stdin`. */
+  token?: string;
+}
+
+/** Versión de la API de Notion que usa el server (apps/server/src/adapters/notion-task-system.ts). */
+export const NOTION_VERSION = '2026-12-01';
+const NOTION_ID_RE = /^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** El `secret_ref` que va en el panel: `prj` → `aws-sm://notion-prj`. */
+export function notionSecretRef(workspace: string): string {
+  return `aws-sm://notion-${workspace.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+}
+
+/** Nombre de la variable del `.env` de un workspace: `prj` → `SECRET_NOTION_PRJ`. */
+export function notionSecretKey(workspace: string): string {
+  return secretEnvName(notionSecretRef(workspace));
+}
+
+/**
+ * Notion: valida el token con `GET /v1/users/me` (responde con una integración sin la capability
+ * de información de usuarios) y, si se pasa `--data-source`, que la base esté compartida con la
+ * integración. No guarda nada si algo falla. El token no se imprime.
+ */
+export async function notionStep(ctx: StepContext): Promise<StepResult> {
+  const { log, prompter } = ctx;
+  const flags = ctx.notion ?? {};
+  log('');
+  log('Notion (backlog y tickets como origen de los flows):');
+  log('  1. https://www.notion.so/profile/integrations → + New connection → Authentication method "API token".');
+  log('  2. Pestaña Configuration: copiá el API token. Capabilities: Read, Update e Insert content; Read e Insert comments; "No user information".');
+  log('  3. Pestaña Content access → Edit access: marcá sólo la base del backlog → Save.');
+  const workspace = (flags.workspace ?? (await prompter.ask('Workspace de sdlc-mcp', ''))).trim();
+  if (!workspace) throw new StepFailed('Falta el workspace (--workspace).');
+  const dataSource = (flags.dataSource ?? '').trim();
+  if (dataSource && !NOTION_ID_RE.test(dataSource)) {
+    throw new StepFailed('--data-source: tiene que ser el id de la base (32 hex o UUID).');
+  }
+  const token = (flags.token ?? (await prompter.secret('Token de la integración de Notion'))).trim();
+  if (!token) throw new StepFailed('Falta el token (por --token-stdin o en el prompt).');
+
+  const headers = { authorization: `Bearer ${token}`, 'notion-version': NOTION_VERSION, accept: 'application/json', 'user-agent': 'sdlc-cli' };
+  const get = async (path: string): Promise<Response> => {
+    try {
+      return await ctx.fetch(`https://api.notion.com${path}`, { headers });
+    } catch {
+      throw new StepFailed('No pude conectar con Notion. Revisá la red.');
+    }
+  };
+
+  const me = await get('/v1/users/me');
+  if (me.status === 401) {
+    throw new StepFailed('Notion rechazó el token (401). Copiá el token de la integración interna (pestaña Configuración) y reintentá.');
+  }
+  if (!me.ok) throw new StepFailed(`Notion respondió ${me.status} en /v1/users/me.`);
+  const who = ((await me.json().catch(() => ({}))) as { name?: string }).name ?? 'la integración';
+  log(`  ✓ Token de ${who} (${maskSecret(token)}).`);
+
+  if (dataSource) {
+    const ds = await get(`/v1/data_sources/${encodeURIComponent(dataSource)}`);
+    if (ds.status === 404) {
+      throw new StepFailed(
+        `La base ${dataSource} no está compartida con la integración, o el id está mal. En la conexión de Notion: Content access → Edit access → marcá la base. El id es el de la fuente de datos (Manage data sources → Copy data source ID), no el de la URL.`,
+      );
+    }
+    if (ds.status === 403) {
+      throw new StepFailed(`La integración no puede leer la base ${dataSource} (403): activá la capability "Read content" en la integración.`);
+    }
+    if (!ds.ok) throw new StepFailed(`Notion respondió ${ds.status} en /v1/data_sources/${dataSource}.`);
+    log(`  ✓ La base ${dataSource} está compartida con la integración.`);
+  } else {
+    log('  Sin --data-source: no se verificó que la base esté compartida (doctor lo chequea después).');
+  }
+  log(`  En el panel, el backlog notion de "${workspace}" va con secret_ref ${notionSecretRef(workspace)}`);
+  log('  y settings.data_source_id (ver docs/runbook-credenciales.md § Notion).');
+  return { [notionSecretKey(workspace)]: token };
+}
+
 export const STEPS: Record<CredentialKind, (ctx: StepContext) => Promise<StepResult>> = {
   google: googleStep,
   drive: driveStep,
   github: githubStep,
   jira: jiraStep,
+  notion: notionStep,
 };
 
 function envLine(key: string, value: string): string {
@@ -267,11 +351,11 @@ export interface CredentialsDeps extends Omit<StepContext, 'dir' | 'publicUrl'> 
   waitHealthy: (dir: string) => Promise<boolean>;
 }
 
-/** `sdlc server credentials google|drive|github|jira --name N`. */
+/** `sdlc server credentials google|drive|github|jira|notion --name N`. */
 export async function runServerCredentials(deps: CredentialsDeps): Promise<number> {
   const { log } = deps;
   if (!(CREDENTIAL_KINDS as readonly string[]).includes(deps.kind)) {
-    log(`✗ Credencial desconocida "${deps.kind}": google, drive, github o jira.`);
+    log(`✗ Credencial desconocida "${deps.kind}": google, drive, github, jira o notion.`);
     return 1;
   }
   const dir = join(deps.root ?? join(deps.home, '.sdlc', 'servers'), deps.name);
