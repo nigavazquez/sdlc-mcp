@@ -165,7 +165,7 @@ async function buildReviewContext(
     candidates: [],
   };
   if (!enabled) return { ok: true, review };
-  // El recorte a 40 KB lo aplica el handler sobre la respuesta completa (ver `fitCandidates`).
+  // El recorte a 40 KB lo aplica el handler sobre la respuesta completa (ver `fitReviewResponse`).
   review.candidates = currentCandidates(events, story.story_id, base.round, base.plan);
 
   const warnings: string[] = [];
@@ -221,7 +221,8 @@ async function buildReviewContext(
 function fitReviewResponse(data: Record<string, unknown>, review: ReviewContext): void {
   const limit = REVIEW_RESPONSE_MAX_BYTES - WARNING_RESERVE_BYTES;
   const size = () => Buffer.byteLength(JSON.stringify({ ok: true, data, next_actions: ['generate_qa_plan'] }), 'utf8');
-  if (size() <= limit) return;
+  // Lo que entra en 40 KB no se toca: la reserva es para el aviso, no un tope más bajo.
+  if (size() <= REVIEW_RESPONSE_MAX_BYTES) return;
 
   const all = review.candidates ?? [];
   let omitted = 0;
@@ -272,6 +273,13 @@ function fitReviewResponse(data: Record<string, unknown>, review: ReviewContext)
     review.warnings = [
       ...(review.warnings ?? []),
       `respuesta recortada para no pasar de ${REVIEW_RESPONSE_MAX_BYTES / 1024} KB: ${parts.join(' e ')}`,
+    ];
+  }
+  // Con candidatos e instrucciones vaciados puede seguir arriba: lo que pesa es la story o el review_envelope.
+  if (size() > REVIEW_RESPONSE_MAX_BYTES) {
+    review.warnings = [
+      ...(review.warnings ?? []),
+      `la respuesta sigue arriba de ${REVIEW_RESPONSE_MAX_BYTES / 1024} KB aunque se vació lo recortable (candidatos e instrucciones): la story o el review_envelope de la ronda anterior son demasiado grandes`,
     ];
   }
 }
