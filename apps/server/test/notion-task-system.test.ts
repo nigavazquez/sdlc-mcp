@@ -247,7 +247,7 @@ describe('getItem', () => {
     let max = 0;
     const base = notionHandler();
     fakeFetch(async (c) => {
-      if (/^\/v1\/pages\/[0-9a-f]{32}$/.test(c.path)) {
+      if (/^\/v1\/pages\/[0-9a-f]{32}(\/markdown)?$/.test(c.path)) {
         inFlight++;
         max = Math.max(max, inFlight);
         await new Promise((r) => setTimeout(r, 5));
@@ -258,8 +258,8 @@ describe('getItem', () => {
     const ids = Array.from({ length: 9 }, (_, i) => id(10 + i));
     const items = await build({}).getItems(ids, ctx);
     expect(items.map((i) => i.external_id)).toEqual(ids);
-    expect(max).toBeLessThanOrEqual(3);
-    expect(max).toBeGreaterThan(1);
+    expect(max).toBeLessThanOrEqual(3); // página y markdown cuentan juntos: nunca 6 en vuelo
+    expect(max).toBe(3);
 
     fakeFetch((c) =>
       c.path.startsWith(`/v1/pages/${id(99)}`)
@@ -267,6 +267,34 @@ describe('getItem', () => {
         : notionHandler()(c),
     );
     await expect(build({}).getItems([id(10), id(99)], ctx)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('si un ítem falla, no pide los que faltan', async () => {
+    const calls = fakeFetch((c) =>
+      c.path.startsWith(`/v1/pages/${id(10)}`)
+        ? json({ code: 'object_not_found' }, 404)
+        : notionHandler()(c),
+    );
+    const ids = Array.from({ length: 30 }, (_, i) => id(10 + i));
+    await expect(build({}).getItems(ids, ctx)).rejects.toMatchObject({ status: 404 });
+    // Esquema + los pocos que ya estaban en vuelo; no los 60 requests.
+    expect(calls.filter((c) => c.path.startsWith('/v1/pages/')).length).toBeLessThanOrEqual(6);
+  });
+
+  it('un id que devuelve Notion y no es un id da un error de respuesta, no de input', async () => {
+    fakeFetch(
+      notionHandler((c) =>
+        c.path === `/v1/pages/${id(2)}`
+          ? json({ ...page(2), id: 'no-es-un-id', properties: {} })
+          : undefined,
+      ),
+    );
+    const err = await build({})
+      .getItem(id(2), ctx)
+      .catch((e) => e);
+    expect(err.name).toBe('NotionResponseError');
+    expect(err.message).toContain('Notion devolvió');
+    expect(err.message).not.toContain('ningún request');
   });
 
   it('los hijos de varios ítems salen de una sola query', async () => {
@@ -309,6 +337,8 @@ describe('search', () => {
     // La búsqueda no baja descripciones ni hijos.
     expect(items[0]!.description).toBe('');
     expect(items[0]!.children).toBeUndefined();
+    // Sin `links`: `[]` se leería como "sin bloqueos".
+    expect(items[0]).not.toHaveProperty('links');
     expect(calls.some((c) => c.path.includes('markdown'))).toBe(false);
   });
 
@@ -445,6 +475,28 @@ describe('reintento y errores', () => {
     expect(err.message).not.toContain(DESC);
   });
 
+  it('el log refleja un timeout durante la lectura del body, no el status de los headers', async () => {
+    const logs: NotionLogRecord[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = new ReadableStream({
+          start(ctrl) {
+            ctrl.enqueue(new TextEncoder().encode('{"a":'));
+            init.signal!.addEventListener('abort', () => ctrl.error(init.signal!.reason));
+          },
+        });
+        return new Response(body, { status: 200 });
+      }),
+    );
+    const err = await build({ logs, timeoutMs: 20 })
+      .getItem(id(2), ctx)
+      .catch((e) => e);
+    expect(err).toMatchObject({ status: 'timeout', retryable: true });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]!.status).toBe('timeout');
+  });
+
   it('un request que tarda más del timeout corta con status timeout', async () => {
     expect(NOTION_TIMEOUT_MS).toBe(4000);
     vi.stubGlobal(
@@ -464,8 +516,9 @@ describe('reintento y errores', () => {
 });
 
 describe('capacidades y settings', () => {
-  it('hoy sólo declara read; las escrituras tiran CapabilityNotSupportedError', async () => {
-    const a = build({});
+  it('declara las capacidades de settings; sin ellas las escrituras tiran CapabilityNotSupportedError', async () => {
+    expect([...build({}).capabilities]).toEqual(['read', 'create', 'transition', 'comment']);
+    const a = build({ settings: { capabilities: ['read'] } });
     expect([...a.capabilities]).toEqual(['read']);
     await expect(
       a.createEpic({ project_key: 'x', title: 't', description: 'd' }, ctx),
@@ -473,7 +526,7 @@ describe('capacidades y settings', () => {
     await expect(a.transition(id(1), 'Listo', ctx)).rejects.toBeInstanceOf(
       CapabilityNotSupportedError,
     );
-    await expect(a.annotate(id(1), { body: 'x' } as never, ctx)).rejects.toBeInstanceOf(
+    await expect(a.annotate(id(1), { labels: [], body: 'x' }, ctx)).rejects.toBeInstanceOf(
       CapabilityNotSupportedError,
     );
   });

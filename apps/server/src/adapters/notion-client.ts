@@ -40,6 +40,14 @@ export class NotionUnavailableError extends Error {
   }
 }
 
+/** Notion devolvió algo que el adapter no entiende (por ejemplo un id de página que no es un id). */
+export class NotionResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotionResponseError';
+  }
+}
+
 /** Un id que no pasa la validación: se rechaza antes de hacer el request. */
 export class NotionInvalidInputError extends Error {
   constructor(message: string) {
@@ -118,12 +126,22 @@ export class NotionClient {
         this.record(op, status, started, key);
         throw new NotionUnavailableError(status, op);
       }
+      // El log se escribe después de leer el body: si el timeout vence a mitad de la lectura, el
+      // registro dice `timeout` y no el status de los headers.
+      let text: string;
+      try {
+        text = await res.text();
+      } catch (err) {
+        const status = isTimeout(err) ? 'timeout' : 'network_error';
+        this.record(op, status, started, key);
+        throw new NotionUnavailableError(status, op);
+      }
       this.record(op, String(res.status), started, key);
       if (res.ok) {
         try {
-          return (await res.json()) as T;
-        } catch (err) {
-          throw new NotionUnavailableError(isTimeout(err) ? 'timeout' : 'network_error', op);
+          return JSON.parse(text) as T;
+        } catch {
+          throw new NotionUnavailableError('network_error', op);
         }
       }
       if (res.status === 429 || res.status === 529) {
@@ -142,7 +160,7 @@ export class NotionClient {
           retryAfterS: Number.isFinite(wait) ? wait : undefined,
         });
       }
-      throw new NotionUnavailableError(res.status, op, { code: await errorCode(res) });
+      throw new NotionUnavailableError(res.status, op, { code: errorCode(text) });
     }
   }
 
@@ -158,9 +176,9 @@ function isTimeout(err: unknown): boolean {
 }
 
 /** El `code` de un error de Notion (`validation_error`...), sólo si tiene la forma esperada. */
-async function errorCode(res: Response): Promise<string | undefined> {
+function errorCode(text: string): string | undefined {
   try {
-    const code = ((await res.json()) as { code?: unknown }).code;
+    const code = (JSON.parse(text) as { code?: unknown }).code;
     return typeof code === 'string' && /^[a-z_]{1,64}$/.test(code) ? code : undefined;
   } catch {
     return undefined;
