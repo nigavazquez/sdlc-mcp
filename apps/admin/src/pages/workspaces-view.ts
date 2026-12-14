@@ -47,3 +47,45 @@ export function sortFlows(flows: FlowSummary[]): FlowSummary[] {
     (a, b) => Number(isActive(b)) - Number(isActive(a)) || b.updated_at.localeCompare(a.updated_at),
   );
 }
+
+export interface CreateErrors {
+  id?: string;
+  name?: string;
+  general?: string;
+}
+
+/** Errores del alta de workspace: 409 e issues van junto al campo; el resto, un mensaje general. */
+export function createErrors(
+  err: { status: number; message: string; issues?: unknown } | null,
+  singular = 'workspace',
+): CreateErrors {
+  if (!err) return { general: 'No se pudo crear. Revisá la conexión y probá de nuevo.' };
+  if (err.status === 409)
+    return { id: `Ya existe un ${singular} con ese identificador. Probá con otro.` };
+  const out: CreateErrors = {};
+  if (Array.isArray(err.issues)) {
+    for (const i of err.issues as Array<{ path?: unknown[]; message?: string }>) {
+      const key = i.path?.[0];
+      if (key === 'workspace_id') out.id ??= i.message ?? 'Identificador no válido.';
+      else if (key === 'name') out.name ??= i.message ?? 'Nombre no válido.';
+    }
+  }
+  if (!out.id && !out.name) out.general = err.message;
+  return out;
+}
+
+export const FLOW_DETAIL_CAP = 20;
+
+/**
+ * De qué flows pedir el detalle (para contar historias en revisión): sólo los activos en
+ * impl_in_review, los `cap` más recientes. `truncated` avisa si quedaron flows afuera.
+ */
+export function flowsToDetail(
+  flows: FlowSummary[],
+  cap = FLOW_DETAIL_CAP,
+): { ids: string[]; truncated: boolean } {
+  const impl = flows
+    .filter((f) => f.status === 'impl_in_review')
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  return { ids: impl.slice(0, cap).map((f) => f.flow_id), truncated: impl.length > cap };
+}

@@ -5,7 +5,7 @@ import { DEFAULT_LABELS, type FlowSummary, type WorkspaceSummary } from '../src/
 import { NewWorkspaceForm, WorkspacesView, type WorkspacesState } from '../src/pages/Workspaces';
 import { SummaryView, countInReview, type SummaryState } from '../src/pages/WorkspaceSummary';
 import { FlowsView, type FlowsState } from '../src/pages/WorkspaceFlows';
-import { configState, sortFlows } from '../src/pages/workspaces-view';
+import { configState, createErrors, flowsToDetail, sortFlows } from '../src/pages/workspaces-view';
 
 const L = DEFAULT_LABELS;
 const noop = () => undefined;
@@ -175,5 +175,64 @@ describe('pantalla Flows', () => {
     const empty = view({ kind: 'ready', flows: [] }, 'active');
     expect(empty).toContain('Sin flows en este filtro');
     expect(empty).toContain('start_flow');
+  });
+});
+
+describe('recorte del detalle y errores de alta', () => {
+  it('sólo pide detalle de los impl_in_review, los 20 más recientes', () => {
+    const many = Array.from({ length: 25 }, (_, i) =>
+      flow({ flow_id: `f${i}`, updated_at: `2026-12-${String(i + 1).padStart(2, '0')}T00:00:00Z` }),
+    );
+    const all = [
+      ...many,
+      flow({ flow_id: 'prd', status: 'draft' }),
+      flow({ flow_id: 'm', status: 'merged' }),
+    ];
+    const r = flowsToDetail(all);
+    expect(r.ids).toHaveLength(20);
+    expect(r.ids[0]).toBe('f24');
+    expect(r.ids).not.toContain('f0');
+    expect(r.ids).not.toContain('prd');
+    expect(r.truncated).toBe(true);
+    expect(flowsToDetail(many.slice(0, 3)).truncated).toBe(false);
+  });
+
+  it('avisa del recorte junto a la cifra y usa el hint si no hay detalle', () => {
+    const state: SummaryState = {
+      kind: 'ready',
+      data: { info: ws({}), flows: [flow({})], stories: {}, truncated: true },
+    };
+    const out = html(
+      <SummaryView state={state} labels={L} base="/workspaces/proj" onRetry={noop} />,
+    );
+    expect(out).toContain('en los 20 más recientes');
+    expect(out).toContain('Las historias se están desarrollando');
+  });
+
+  it('el encabezado usa labels.flow.plural', () => {
+    const labels = { ...L, flow: { singular: 'trámite', plural: 'trámites' } };
+    const out = html(
+      <WorkspacesView
+        state={{ kind: 'ready', workspaces: [ws({})] }}
+        labels={labels}
+        onRetry={noop}
+        onNew={noop}
+      />,
+    );
+    expect(out).toContain('<th>Trámites activos</th>');
+  });
+
+  it('409 e issues van junto a su campo', () => {
+    expect(createErrors({ status: 409, message: 'x' }).id).toContain('Ya existe');
+    const e = createErrors({
+      status: 400,
+      message: 'invalid body',
+      issues: [
+        { path: ['workspace_id'], message: 'Invalid' },
+        { path: ['name'], message: 'Requerido' },
+      ],
+    });
+    expect(e).toEqual({ id: 'Invalid', name: 'Requerido' });
+    expect(createErrors({ status: 500, message: 'boom' })).toEqual({ general: 'boom' });
   });
 });

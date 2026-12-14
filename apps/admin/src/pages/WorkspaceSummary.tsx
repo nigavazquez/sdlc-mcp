@@ -9,12 +9,12 @@ import {
   type Labels,
   type WorkspaceSummary as Ws,
 } from '../api';
-import { initiative, nextStep, phase } from '../copy';
+import { flowStatus, initiative, nextStep, phase } from '../copy';
 import { Page } from '../shell/Page';
 import { useWorkspace } from '../shell/workspace';
 import { Card, EmptyState, ErrorState, Loading, Notice, Table, Td } from '../ui';
 import { StatusTag } from './WorkspaceFlows';
-import { isActive, missingNames } from './workspaces-view';
+import { FLOW_DETAIL_CAP, flowsToDetail, isActive, missingNames } from './workspaces-view';
 import './workspaces.css';
 
 export interface SummaryData {
@@ -22,6 +22,8 @@ export interface SummaryData {
   flows: FlowSummary[];
   /** Historias por flow_id (sólo de los flows activos). */
   stories: Record<string, FlowDetail['stories']>;
+  /** Había más flows en implementación que los que se consultaron. */
+  truncated?: boolean;
 }
 
 export type SummaryState =
@@ -56,7 +58,7 @@ export function SummaryView({
         <p>{state.message}. Reintentá; si sigue igual, revisá que la sesión no haya vencido.</p>
       </ErrorState>
     );
-  const { info, flows, stories } = state.data;
+  const { info, flows, stories, truncated } = state.data;
   const active = flows.filter(isActive);
   const missing = info?.missing_config ?? [];
   return (
@@ -77,7 +79,10 @@ export function SummaryView({
         <Card>
           <div className="stat">
             <b>{countInReview(stories)}</b>
-            <span>{cap(labels.story.plural)} en revisión</span>
+            <span>
+              {cap(labels.story.plural)} en revisión
+              {truncated ? ` (en los ${FLOW_DETAIL_CAP} más recientes)` : ''}
+            </span>
           </div>
         </Card>
         <Card>
@@ -113,7 +118,8 @@ export function SummaryView({
                 </Td>
                 <Td label="Fase">{phase(f.current_phase).label}</Td>
                 <Td label="En qué anda">
-                  <StatusTag status={f.status} /> {nextStep(f, stories[f.flow_id] ?? [])}
+                  <StatusTag status={f.status} />{' '}
+                  {stories[f.flow_id] ? nextStep(f, stories[f.flow_id]) : flowStatus(f.status).hint}
                 </Td>
               </tr>
             ))}
@@ -136,18 +142,20 @@ export function WorkspaceSummary({ labels }: { labels: Labels }) {
     (async () => {
       const [wsList, flowList] = await Promise.all([api.workspaces(), api.flows(id)]);
       const flows = flowList.flows;
+      const { ids, truncated } = flowsToDetail(flows);
       const details = await Promise.all(
-        flows.filter(isActive).map((f) =>
+        ids.map((f) =>
           api
-            .flow(f.flow_id)
-            .then((d) => [f.flow_id, d.stories] as const)
-            .catch(() => [f.flow_id, []] as const),
+            .flow(f)
+            .then((d) => [f, d.stories] as const)
+            .catch(() => null),
         ),
       );
       return {
         info: wsList.workspaces.find((w) => w.workspace_id === id) ?? null,
         flows,
-        stories: Object.fromEntries(details),
+        stories: Object.fromEntries(details.filter((d) => d !== null)),
+        truncated,
       };
     })()
       .then((data) => live && setState({ kind: 'ready', data }))

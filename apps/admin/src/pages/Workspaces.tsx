@@ -14,7 +14,7 @@ import {
   Td,
   useToast,
 } from '../ui';
-import { configState } from './workspaces-view';
+import { configState, createErrors } from './workspaces-view';
 import './workspaces.css';
 
 export type WorkspacesState =
@@ -29,9 +29,16 @@ export function ConfigTag({ missing }: { missing: WorkspaceSummary['missing_conf
   return <Tag tone="warn">{c.text}</Tag>;
 }
 
-export function WorkspacesTable({ workspaces }: { workspaces: WorkspaceSummary[] }) {
+export function WorkspacesTable({
+  workspaces,
+  labels,
+}: {
+  workspaces: WorkspaceSummary[];
+  labels: Labels;
+}) {
+  const flowsHead = `${cap(labels.flow.plural)} activos`;
   return (
-    <Table head={['Nombre', 'Gente', 'Flows activos', 'Configuración']}>
+    <Table head={['Nombre', 'Gente', flowsHead, 'Configuración']}>
       {workspaces.map((ws) => (
         <tr key={ws.workspace_id}>
           <Td label="Nombre">
@@ -39,7 +46,7 @@ export function WorkspacesTable({ workspaces }: { workspaces: WorkspaceSummary[]
             <span className="ws-id">{ws.workspace_id}</span>
           </Td>
           <Td label="Gente">{ws.members}</Td>
-          <Td label="Flows activos">{ws.active_flows}</Td>
+          <Td label={flowsHead}>{ws.active_flows}</Td>
           <Td label="Configuración">
             <ConfigTag missing={ws.missing_config} />
           </Td>
@@ -148,7 +155,7 @@ export function WorkspacesView({
     );
   return (
     <Card>
-      <WorkspacesTable workspaces={state.workspaces} />
+      <WorkspacesTable workspaces={state.workspaces} labels={labels} />
     </Card>
   );
 }
@@ -199,11 +206,9 @@ export function Workspaces({ labels }: { labels: Labels }) {
       setOpen(false);
       reload();
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : 'No se pudo crear. Revisá la conexión y probá de nuevo.',
-      );
+      const e = createErrors(err instanceof ApiError ? err : null, labels.workspace.singular);
+      setFieldErrors({ id: e.id, name: e.name });
+      setError(e.general ?? null);
     } finally {
       setBusy(false);
     }
