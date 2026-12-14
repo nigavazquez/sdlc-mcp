@@ -106,6 +106,11 @@ crean el server; **E** conecta un repo a un server que ya anda.
 
 Sin `DATABASE_URL` el server guarda todo en memoria y se pierde al reiniciar.
 
+Por stdio y sin `DATABASE_URL`, la aprobación del backlog (`BACKLOG_APPROVAL_REQUIRED`) y las
+aprobaciones de fase (`APPROVALS_REQUIRED`) quedan apagadas si no definís la variable: no hay quién
+sirva el link `/approve`. Con `DATABASE_URL` o con la variable definida rige como por HTTP. En un
+flow de origen ticket el borrador aprobado se exige siempre, así que el flag no lo apaga.
+
 ```bash
 pnpm install
 cp apps/server/.env.example apps/server/.env
