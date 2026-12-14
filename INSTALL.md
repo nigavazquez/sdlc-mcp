@@ -383,19 +383,29 @@ Quién entra:
 
 1. **Al panel** (`/admin`): los emails de `ADMIN_EMAILS`.
 2. **Por MCP**: quien tenga **membresía en al menos un workspace**. La da un admin en el
-   panel, pestaña *Miembros*, con sus roles (`product-manager`, `tech-lead`, `pmo`,
+   panel, sección *Gente y roles*, con sus roles (`product-manager`, `tech-lead`, `pmo`,
    `developer`, `qa`, `reviewer`). Los roles valen por workspace.
 
-En el panel, cada workspace tiene además **"QA y review propios"**: prendido por defecto,
+En el panel (Configuración, sección *Proceso*), cada workspace tiene además **"QA y review propios"**: prendido por defecto,
 deja que quien implementó firme su propio QA y review (queda marcado en el issue y en el
 PR). Apagalo en los workspaces donde tiene que firmar otra persona.
 
 ## Integraciones por workspace
 
-En el panel, pestaña *Integración* de cada workspace (o en lote con
+En el panel, **Configuración** de cada workspace (o en lote con
 `pnpm --filter @sdlc/server seed:integrations <archivo.json>`, ver
 [infra/integrations.example.json](infra/integrations.example.json)). Sin integración, el
 workspace usa un backlog en memoria y no publica documentos ni toca PRs.
+
+La pantalla tiene una sección por tema y cada una se guarda sola (`PATCH`: las demás quedan
+como están): **Tareas**, **Documentos**, **Pull requests** (un formulario por herramienta, con
+ayuda en cada campo), **Proceso** (orígenes, quién crea las tareas, QA funcional y "QA y review
+propios"), **Review** (activar, nivel y comentarios en línea) y **Gate** (sólo lectura: rutas
+protegidas y release por repo; se cambian por CLI). Antes de guardar el panel muestra qué cambia
+y qué queda igual, y un guardado con avisos los muestra después. Las credenciales se cargan como
+referencia (`aws-sm://nombre`, `env://VAR`): el panel nunca pide ni muestra el valor. **Avanzado
+(JSON)** sigue disponible para editar la configuración completa: reemplaza todo, pide confirmación
+y usa `PUT`. Una herramienta sin formulario se carga en "Otra herramienta" como JSON.
 
 Con una instancia propia, el mismo archivo se carga de dos maneras que dejan la misma
 configuración (usan el mismo script): `pnpm --filter @sdlc/server seed:integrations` (camino C,
@@ -508,8 +518,8 @@ Además de las integraciones, cada workspace puede elegir tres cosas, con el cam
 y con `doc_store` como lista: **desde dónde arranca un flow** (el flujo estándar o un ticket
 de Jira), **dónde quedan los documentos** (Drive, el repo o los dos) y **quién crea las
 tareas** (sdlc-mcp u otra herramienta). Sin nada de esto el workspace se comporta como
-siempre. Se carga desde el panel (pestaña *Integración*, sección *Proceso*, con los destinos
-de documentos y la marca de cuál es el principal), con `seed:integrations`, con
+siempre. Se carga desde el panel (Configuración: sección *Proceso* y sección *Documentos*, con los
+destinos y la marca de cuál es el principal), con `seed:integrations`, con
 `sdlc server integrations apply` o con `PUT /admin/api/workspaces/<id>/integration`.
 
 Las tres combinaciones típicas están completas en
@@ -563,7 +573,7 @@ no escribe las claves; un CLI anterior ignora los campos que no conoce). Despué
 `process.gate` corré `sdlc init` en el repo: `sdlc doctor` muestra las puertas del config y avisa
 si difieren de las del server. `sdlc server integrations validate|apply` aceptan `process.gate` y
 avisan (sin frenar) una clave de `by_repo` que no coincide con ningún repo del `component_map`
-o del task_system de GitHub del workspace. El panel conserva `process.gate` al guardar la sección Proceso.
+o del task_system de GitHub del workspace. El panel conserva `process.gate` (y `process.review.by_repo`) al guardar cualquier sección, y los muestra en sólo lectura.
 
 **Puerta de release.** Con `release` en el repo, el hook del gate detecta `git tag <nombre>`,
 `git push` de un tag (`refs/tags/…`, `--tags`, `--follow-tags` o un nombre que coincide) y `gh

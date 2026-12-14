@@ -242,9 +242,9 @@ El certificado: `curl` sin `-k` ya lo valida. Si querés verlo,
    `adminEmails`.
 3. Tienen que aparecer los groups y workspaces del `sdlc.config.yaml` — eso prueba
    que el reconcile del boot escribió en Postgres.
-4. Entrá a un workspace → **Miembros** → dale de alta a alguien con sus roles. Sin
+4. Entrá a un workspace → **Gente y roles** → dale de alta a alguien con sus roles. Sin
    membresía en al menos un workspace, esa persona no puede loguearse al MCP.
-5. En el mismo workspace → **Integración** → cargá el `secret_ref` del adapter. Ahí
+5. En el mismo workspace → **Configuración** (sección *Tareas*, *Documentos* o *Pull requests*) → cargá el `secret_ref` del adapter. Ahí
    se prueba de verdad que el instance role lee Secrets Manager.
 
 ### 6.3 Una llamada MCP real
@@ -402,7 +402,7 @@ Para bajar todo sin perder datos: `docker compose -f /opt/sdlc/compose.prod.yml 
 | `GET /mcp` devuelve 405 | Correcto: el transport es stateless y sólo atiende `POST`. Un cliente MCP hace `POST`; si el 405 lo ve un cliente, está configurado con el transport SSE viejo en vez de `http` |
 | `POST /mcp` devuelve 404 | La imagen es anterior al transport Streamable HTTP. Redeploy con un sha que lo incluya |
 | Una tool falla con `integration credential unavailable` | El `secret_ref` de la integración de ese workspace no resuelve: nombre, región o permisos. Es el mismo diagnóstico que en [`runbook-ado-validation.md`](./runbook-ado-validation.md) |
-| Una tool cae al adapter in-memory / NoOp en vez del real | No hay fila de integración para `(tenant, workspace)`. Cargala en el panel: workspace → Integración |
+| Una tool cae al adapter in-memory / NoOp en vez del real | No hay fila de integración para `(tenant, workspace)`. Cargala en el panel: workspace → Configuración |
 | El deploy corrió pero sigue la imagen vieja | `deploy.sh` sin argumento usa el `SDLC_IMAGE` que ya está en `/etc/sdlc/sdlc.env`. Pasale el sha explícito |
 | El disco se llenó | Imágenes viejas acumuladas: `docker image prune -a --filter "until=720h"`. Los logs ya rotan (10 MB × 5) |
 
