@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { api, cap, type Labels } from '../api';
 import { Button } from '../ui';
+import { LabelsContext } from './labels';
 import { WorkspaceProvider, useWorkspaceOrNull } from './workspace';
 import './shell.css';
 
@@ -101,26 +102,28 @@ export function Shell({ labels }: { labels: Labels }) {
   }, [open]);
 
   return (
-    <WorkspaceProvider id={match?.params.id}>
-      <div className="shell">
-        <Nav labels={labels} open={open} onNavigate={() => setOpen(false)} />
-        <div
-          className={open ? 'shell-scrim open' : 'shell-scrim'}
-          onClick={() => setOpen(false)}
-          aria-hidden="true"
-        />
-        <main className="shell-main">
-          <Button
-            className="menu-btn"
-            aria-controls="shell-nav"
-            aria-expanded={open}
-            onClick={() => setOpen((o) => !o)}
-          >
-            Menú
-          </Button>
-          <Outlet />
-        </main>
-      </div>
-    </WorkspaceProvider>
+    <LabelsContext.Provider value={labels}>
+      <WorkspaceProvider id={match?.params.id}>
+        <div className="shell">
+          <Nav labels={labels} open={open} onNavigate={() => setOpen(false)} />
+          <div
+            className={open ? 'shell-scrim open' : 'shell-scrim'}
+            onClick={() => setOpen(false)}
+            aria-hidden="true"
+          />
+          <main className="shell-main">
+            <Button
+              className="menu-btn"
+              aria-controls="shell-nav"
+              aria-expanded={open}
+              onClick={() => setOpen((o) => !o)}
+            >
+              Menú
+            </Button>
+            <Outlet />
+          </main>
+        </div>
+      </WorkspaceProvider>
+    </LabelsContext.Provider>
   );
 }

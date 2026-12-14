@@ -1,5 +1,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { cap } from '../api';
+import { useLabels } from './labels';
 import { buildCrumbs, documentTitle, type Crumb } from './titles';
 import { useWorkspaceOrNull, type Workspace } from './workspace';
 
@@ -33,7 +35,7 @@ export function Page({
   workspace,
   sub,
   actions,
-  rootLabel = 'Workspaces',
+  rootLabel: rootLabelProp,
   children,
 }: {
   title: ReactNode;
@@ -46,6 +48,7 @@ export function Page({
   rootLabel?: string;
   children?: ReactNode;
 }) {
+  const rootLabel = rootLabelProp ?? cap(useLabels().workspace.plural);
   const fromRoute = useWorkspaceOrNull();
   const ws = workspace ?? fromRoute;
   const screen = section ?? docTitle ?? (typeof title === 'string' ? title : rootLabel);

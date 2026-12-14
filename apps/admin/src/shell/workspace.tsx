@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 
 export interface Workspace {
@@ -10,6 +10,32 @@ export interface Workspace {
 const Ctx = createContext<Workspace | null>(null);
 
 /** El shell lo monta con el id de la ruta `/workspaces/:id/*`; sin id no hay workspace. */
+/**
+ * Pide la lista de workspaces una sola vez por id: si el id no está en la lista (o falla),
+ * `requested` ya lo tiene y no se vuelve a pedir. Devuelve la función que cancela la respuesta.
+ */
+export function requestWorkspaceNames(
+  requested: Set<string>,
+  id: string | undefined,
+  list: () => Promise<{ workspaces: { workspace_id: string; name: string }[] }>,
+  apply: (names: Record<string, string>) => void,
+): () => void {
+  if (!id || requested.has(id)) return () => undefined;
+  requested.add(id);
+  let live = true;
+  list()
+    .then((r) => {
+      if (live)
+        apply(
+          Object.fromEntries(r.workspaces.map((w) => [w.workspace_id, w.name || w.workspace_id])),
+        );
+    })
+    .catch(() => undefined);
+  return () => {
+    live = false;
+  };
+}
+
 export function WorkspaceProvider({
   id,
   children,
@@ -18,26 +44,18 @@ export function WorkspaceProvider({
   children: ReactNode;
 }) {
   const [names, setNames] = useState<Record<string, string>>({});
+  const requested = useRef(new Set<string>());
 
-  useEffect(() => {
-    if (!id || names[id]) return;
-    let live = true;
-    api
-      .workspaces()
-      .then((r) => {
-        if (!live) return;
-        setNames((n) => ({
-          ...n,
-          ...Object.fromEntries(
-            r.workspaces.map((w) => [w.workspace_id, w.name || w.workspace_id]),
-          ),
-        }));
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [id, names]);
+  useEffect(
+    () =>
+      requestWorkspaceNames(
+        requested.current,
+        id,
+        () => api.workspaces(),
+        (n) => setNames((prev) => ({ ...prev, ...n })),
+      ),
+    [id],
+  );
 
   const value = id ? { id, name: names[id] ?? id } : null;
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

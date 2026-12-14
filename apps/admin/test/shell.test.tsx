@@ -2,7 +2,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
-import { Breadcrumbs } from '../src/shell/Page';
+import { Breadcrumbs, Page } from '../src/shell/Page';
+import { LabelsContext } from '../src/shell/labels';
+import { WorkspaceProvider, requestWorkspaceNames } from '../src/shell/workspace';
 import { buildCrumbs, documentTitle, legacyTabTarget } from '../src/shell/titles';
 import { workspaceNav } from '../src/shell/Shell';
 import { DEFAULT_LABELS } from '../src/api';
@@ -222,5 +224,55 @@ describe('fuentes y pantallas', () => {
       expect(pages).toContain(`${p}.tsx`);
     }
     expect(pages).not.toContain('WorkspaceDetail.tsx');
+  });
+});
+
+describe('WorkspaceProvider', () => {
+  it('pide la lista una sola vez aunque el id no esté en ella', async () => {
+    const requested = new Set<string>();
+    let calls = 0;
+    const list = async () => {
+      calls++;
+      return { workspaces: [{ workspace_id: 'otro', name: 'Otro' }] };
+    };
+    const applied: Record<string, string>[] = [];
+    for (let i = 0; i < 5; i++)
+      requestWorkspaceNames(requested, 'ausente', list, (n) => applied.push(n));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toBe(1);
+    expect(applied).toEqual([{ otro: 'Otro' }]);
+    requestWorkspaceNames(requested, 'ausente', list, () => undefined);
+    requestWorkspaceNames(requested, undefined, list, () => undefined);
+    expect(calls).toBe(1);
+    requestWorkspaceNames(requested, 'otro', list, () => undefined);
+    expect(calls).toBe(2);
+  });
+
+  it('no se vuelve a pedir si la consulta falla', async () => {
+    const requested = new Set<string>();
+    let calls = 0;
+    const list = async () => {
+      calls++;
+      throw new Error('boom');
+    };
+    requestWorkspaceNames(requested, 'a', list, () => undefined);
+    await new Promise((r) => setTimeout(r, 0));
+    requestWorkspaceNames(requested, 'a', list, () => undefined);
+    expect(calls).toBe(1);
+  });
+
+  it('la miga raíz sale de labels.workspace.plural', () => {
+    const labels = { ...DEFAULT_LABELS, workspace: { singular: 'espacio', plural: 'espacios' } };
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <LabelsContext.Provider value={labels}>
+          <WorkspaceProvider id="x">
+            <Page title="Gente" section="Gente" />
+          </WorkspaceProvider>
+        </LabelsContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(html).toContain('>Espacios</a>');
+    expect(html).not.toContain('>Workspaces<');
   });
 });
