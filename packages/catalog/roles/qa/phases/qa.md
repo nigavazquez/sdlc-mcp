@@ -49,7 +49,7 @@ Si el repo tiene el subagente `sdlc-story-qa` (`.claude/agents/sdlc-story-qa.md`
 7. Veredicto:
    - Si todo pasó: `submit_qa_results({story_id, results, envelope, verdict:"passed"})`. Exige `test_exit_code` 0. El server cierra el work item.
    - Si algún case falla: `submit_qa_results({story_id, results, envelope, verdict:"blocked", block_reason})`. `block_reason` es obligatorio. Cada result `status:"failed"` requiere `evidence_url`. El server vuelve el work item a `Active` y la historia a `blocked`; el developer la retoma.
-   **El QA queda atado al head del PR.** `submit_qa_results` lee el PR y guarda su `head_sha`: probá sobre el head pusheado y no pushees después. Si el head cambia, `request_code_review` y la aprobación se rechazan y hace falta un QA nuevo sobre el head actual. Sin provider o con el PR ilegible, el QA se acepta sin sha y no ata nada.
+   **El QA queda atado al head del PR.** `submit_qa_results` lee el PR y guarda su `head_sha`: probá sobre el head pusheado y no pushees después. Si el head cambia, `request_code_review` y la aprobación se rechazan y hace falta un QA nuevo sobre el head actual: `report_progress({story_id, status:"in_progress"})`, commit, `in_review` y QA de nuevo. Sin provider o con el PR ilegible, el QA se acepta sin sha: no ata un head nuevo ni desata uno anterior (si un QA previo tenía sha, sigue valiendo).
 8. Si pasó, pedí el review: `request_code_review({story_id, reviewer_ids, message?})`, con los
    reviewers que van a firmar. El server los suma al PR de la historia y mueve el flow a review.
 9. Atajo: si el smoke test inicial falla y no tiene sentido seguir el plan, llamá `block_story({story_id, reason})` sin plan completo.

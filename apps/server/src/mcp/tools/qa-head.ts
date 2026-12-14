@@ -12,14 +12,23 @@
 
 type EventLike = { type: string; payload: Record<string, unknown> };
 
-/** `head_sha` del último `qa.results.submitted` con verdict passed de la story, si lo tiene. */
-export function qaHeadSha(events: readonly EventLike[], storyId: string): string | undefined {
+/**
+ * `head_sha` del último `qa.results.submitted` con verdict passed de la story **que lo tenga**,
+ * para el PR actual. Un QA passed sin sha no desata el vínculo previo: si antes hubo uno con
+ * sha, sigue valiendo y el head actual tiene que coincidir (falla cerrado: se pide un QA nuevo
+ * con el provider arriba).
+ */
+export function qaHeadSha(
+  events: readonly EventLike[],
+  storyId: string,
+  prUrl: string,
+): string | undefined {
   let sha: string | undefined;
   for (const e of events) {
     if (e.type !== 'qa.results.submitted') continue;
-    const p = e.payload as { story_id?: unknown; verdict?: unknown; head_sha?: unknown };
-    if (p.story_id !== storyId || p.verdict !== 'passed') continue;
-    sha = typeof p.head_sha === 'string' && p.head_sha !== '' ? p.head_sha : undefined;
+    const p = e.payload as { story_id?: unknown; verdict?: unknown; pr_url?: unknown; head_sha?: unknown };
+    if (p.story_id !== storyId || p.verdict !== 'passed' || p.pr_url !== prUrl) continue;
+    if (typeof p.head_sha === 'string' && p.head_sha !== '') sha = p.head_sha;
   }
   return sha;
 }
@@ -40,8 +49,9 @@ export function qaHeadMismatch(
     : `el provider no informó el head del PR y no se puede constatar que sea el que probó QA (${qaSha})`;
   return (
     `El PR ${prUrl} no se puede pasar a ${action}: ${detalle}. ` +
-    'Hace falta un QA nuevo sobre el código actual: devolvé la historia al developer con ' +
-    'changes_requested (o un re-claim) y repetí generate_qa_plan y submit_qa_results sobre el head nuevo. ' +
+    'Hace falta un QA nuevo sobre el código actual: devolvé la historia a in_progress con ' +
+    'report_progress({status:"in_progress"}), volvé a in_review con report_progress({status:"in_review", pr_url}) ' +
+    'y repetí generate_qa_plan y submit_qa_results (con el pr_provider disponible) sobre el head nuevo. ' +
     'Si los commits no hay que probarlos, sacalos del PR.'
   );
 }

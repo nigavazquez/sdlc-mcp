@@ -262,7 +262,7 @@ export function makeRequestCodeReviewTool(
 
       // El QA quedó atado al head que probó (#518): si el PR cambió después, hace falta un QA nuevo.
       // Un QA sin head_sha no ata nada: sigue como antes (camino de destrabe del runbook).
-      const qaSha = qaHeadSha(previousEvents, story.story_id);
+      const qaSha = qaHeadSha(previousEvents, story.story_id, story.pr_url);
       if (qaSha) {
         if (!pr) {
           return {

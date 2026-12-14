@@ -200,13 +200,17 @@ coinciden con ningún repo de los flows del workspace.
   el del último QA `passed`, y no emite `review.requested`. Si no puede leer el PR, también
   rechaza: reintentá en unos minutos.
 - `submit_review_outcome` con `approved` exige el mismo head, sobre el PR abierto o el mergeado.
-- Para seguir después de un commit nuevo hace falta un QA nuevo: devolvé la historia al
-  developer (`changes_requested` o re-claim) y repetí `generate_qa_plan` y `submit_qa_results`
-  sobre el head nuevo. El último QA `passed` es el que manda.
+- Para seguir después de un commit nuevo hace falta un QA nuevo. En `qa_passed` el server no
+  admite `changes_requested` ni re-claim: llamá `report_progress({status:"in_progress"})`,
+  pusheá el cambio, `report_progress({status:"in_review", pr_url})` y repetí `generate_qa_plan`
+  y `submit_qa_results` con el provider disponible. El QA nuevo con sha pasa a ser el que ata.
 
 Un QA sin `head_sha` (workspace sin `pr_provider`, PR ilegible al firmar, historias anteriores a
-este cambio) no ata nada: el evento lleva `head_sha_unavailable: true` y el review y la
-aprobación se comportan como antes, incluido el destrabe de la sección siguiente.
+este cambio) no ata un head nuevo ni desata uno anterior: el evento lleva
+`head_sha_unavailable: true`. Si hubo un QA `passed` con sha antes, ése sigue valiendo y el head
+actual tiene que coincidir (se pide un QA nuevo con el provider arriba). Si ningún QA `passed`
+tuvo sha, el review y la aprobación se comportan como antes, incluido el destrabe de la
+sección siguiente.
 
 ## Historia trabada: el PR se mergeó antes de firmar el review
 

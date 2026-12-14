@@ -129,7 +129,7 @@ async function setup(opts: { noProvider?: boolean } = {}) {
   const approve = () =>
     call('submit_review_outcome', { story_id: story.story_id, outcome: 'approved', comment: 'LGTM', review: reviewOk() }, reviewer());
   const events = async (type: string) => (await store.listEvents(flow.flow_id)).filter((e) => e.type === type);
-  return { store, flow, story, pr, submitQa, requestReview, approve, events };
+  return { store, flow, story, pr, call, submitQa, requestReview, approve, events };
 }
 
 describe('el QA queda atado al head del PR (#518)', () => {
@@ -150,7 +150,7 @@ describe('el QA queda atado al head del PR (#518)', () => {
     expect(out.error).toContain(HEAD_A);
     expect(out.error).toContain(HEAD_B);
     expect(out.error).toMatch(/QA nuevo/);
-    expect(out.error).toMatch(/changes_requested/);
+    expect(out.error).toContain('in_progress');
     expect(await events('review.requested')).toHaveLength(0);
   });
 
@@ -173,16 +173,47 @@ describe('el QA queda atado al head del PR (#518)', () => {
     expect(ev!.payload['head_sha']).toBe(HEAD_A);
   });
 
-  it('un QA nuevo sobre el head nuevo desata el review', async () => {
-    const { store, story, submitQa, requestReview, pr } = await setup();
+  it('tras el rechazo, el camino del mensaje funciona de punta a punta: in_progress, commit, in_review, QA nuevo y review aceptado', async () => {
+    const { store, story, call, submitQa, requestReview, pr, events } = await setup();
     await submitQa();
-    pr.head = HEAD_B;
-    expect((await requestReview()).ok).toBe(false);
-    // la historia vuelve y se repite el QA sobre el head nuevo (el último QA passed manda)
-    await store.updateStory(story.story_id, { status: 'in_review' });
+    pr.head = HEAD_B; // commit después del QA
+    const rejected = await requestReview();
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error).toContain('report_progress({status:"in_progress"})');
+    expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
+    expect((await call('report_progress', { story_id: story.story_id, status: 'in_progress' }, dev())).ok).toBe(true);
+    expect((await call('report_progress', { story_id: story.story_id, status: 'in_review', pr_url: PR_URL }, dev())).ok).toBe(true);
+    await call('generate_qa_plan', { story_id: story.story_id }, qa());
     expect((await submitQa()).ok).toBe(true);
     const out = await requestReview();
     expect(out.ok).toBe(true);
+    const [ev] = await events('review.requested');
+    expect(ev!.payload['head_sha']).toBe(HEAD_B);
+  });
+
+  it('un QA passed sin sha no desata el sha anterior: A, QA sin sha en B, commit C -> el review se rechaza', async () => {
+    const { store, story, submitQa, requestReview, approve, pr, events } = await setup();
+    await submitQa(); // sha A
+    await store.updateStory(story.story_id, { status: 'in_review' });
+    pr.head = HEAD_B;
+    pr.readFails = true;
+    expect((await submitQa()).ok).toBe(true); // provider caído: sin sha
+    expect((await events('qa.results.submitted')).at(-1)!.payload['head_sha']).toBeUndefined();
+    pr.readFails = false;
+    pr.head = 'c'.repeat(40);
+    const out = await requestReview();
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain(HEAD_A);
+    expect(await events('review.requested')).toHaveLength(0);
+    expect((await approve()).ok).toBe(false);
+  });
+
+  it('el sha de QA de otro pr_url no ata el PR actual', async () => {
+    const { store, story, submitQa, requestReview, pr } = await setup();
+    await submitQa();
+    await store.updateStory(story.story_id, { pr_url: 'https://github.com/acme/app/pull/8' });
+    pr.head = HEAD_B;
+    expect((await requestReview()).ok).toBe(true);
   });
 
   it('AC4: approved sobre un PR abierto cuyo head cambió después del QA se rechaza', async () => {
