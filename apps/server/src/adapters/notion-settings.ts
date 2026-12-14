@@ -59,15 +59,48 @@ export interface NotionSettingsError {
   message: string;
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * Claves que el esquema no conoce, en `settings`, `properties` y `type_values`: zod las descarta
+ * sin avisar, y una propiedad mal escrita (`statuss`) dejaría el default sin que nadie se entere.
+ */
+function unknownKeys(settings: Record<string, unknown>): NotionSettingsError[] {
+  const out: NotionSettingsError[] = [];
+  const scan = (path: string[], value: unknown, allowed: string[]): void => {
+    if (!isObject(value)) return;
+    for (const key of Object.keys(value)) {
+      if (allowed.includes(key)) continue;
+      const full = [...path, key].join('.');
+      out.push({
+        path: full,
+        allowed: allowed.join(' | '),
+        message: `${full}: clave desconocida. Valor permitido: ${allowed.join(' | ')}.`,
+      });
+    }
+  };
+  const root = ['task_system', 'settings'];
+  scan(root, settings, Object.keys(NotionSettings.shape));
+  scan([...root, 'properties'], settings['properties'], Object.keys(NotionSettings.shape.properties.removeDefault().shape));
+  scan([...root, 'type_values'], settings['type_values'], Object.keys(NotionSettings.shape.type_values.removeDefault().shape));
+  return out;
+}
+
 /** Valida los settings de Notion al guardar la config, con el mismo formato de error que Jira. */
 export function validateNotionSettings(settings: Record<string, unknown>): NotionSettingsError[] {
+  const unknown = unknownKeys(settings);
   const parsed = NotionSettings.safeParse(settings);
   if (!parsed.success) {
-    return parsed.error.issues.map((issue) => {
-      const path = ['task_system', 'settings', ...issue.path].join('.');
-      return { path, allowed: issue.message, message: `${path}: se esperaba ${issue.message}.` };
-    });
+    return [
+      ...unknown,
+      ...parsed.error.issues.map((issue) => {
+        const path = ['task_system', 'settings', ...issue.path].join('.');
+        return { path, allowed: issue.message, message: `${path}: se esperaba ${issue.message}.` };
+      }),
+    ];
   }
+  if (unknown.length > 0) return unknown;
   if (parsed.data.qa_comment && !parsed.data.capabilities.includes('comment')) {
     return [
       {

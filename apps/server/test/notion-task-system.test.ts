@@ -144,7 +144,7 @@ function notionHandler(extra?: (c: Call) => Response | undefined): (c: Call) => 
       if (n === 3) return json(page(3, { status: 'Listo' }));
       return json(page(n, { type: 'Épica' }));
     }
-    if (c.path === `/v1/data_sources/${DS}/query`) {
+    if (c.path.split('?')[0] === `/v1/data_sources/${DS}/query`) {
       const f = JSON.stringify((c.body as { filter?: unknown }).filter);
       if (f.includes(id(2)) && f.includes('relation'))
         return json({ results: [page(4, { parent: 2 })] });
@@ -300,7 +300,7 @@ describe('getItem', () => {
   it('los hijos de varios ítems salen de una sola query', async () => {
     const calls = fakeFetch(notionHandler());
     await build({}).getItems([id(10), id(11), id(12)], ctx);
-    expect(calls.filter((c) => c.path.endsWith('/query'))).toHaveLength(1);
+    expect(calls.filter((c) => c.path.split('?')[0]!.endsWith('/query'))).toHaveLength(1);
   });
 });
 
@@ -310,7 +310,7 @@ describe('search', () => {
   it('arma el filtro por padre, estado y texto, y recorre todas las páginas', async () => {
     const calls = fakeFetch(
       notionHandler((c) => {
-        if (!c.path.endsWith('/query')) return undefined;
+        if (!c.path.split('?')[0]!.endsWith('/query')) return undefined;
         const cursor = (c.body as { start_cursor?: string }).start_cursor;
         if (cursor === undefined)
           return json({ results: [results[0]], has_more: true, next_cursor: 'c1' });
@@ -322,7 +322,7 @@ describe('search', () => {
       ctx,
     );
     expect(items.map((i) => i.external_id)).toEqual([id(2), id(4)]);
-    const queries = calls.filter((c) => c.path.endsWith('/query'));
+    const queries = calls.filter((c) => c.path.split('?')[0]!.endsWith('/query'));
     expect(queries).toHaveLength(2);
     expect(queries[1]!.body).toMatchObject({ start_cursor: 'c1' });
     expect(queries[0]!.body).toMatchObject({
@@ -345,14 +345,14 @@ describe('search', () => {
   it('un solo criterio va sin and y limit corta el recorrido', async () => {
     const calls = fakeFetch(
       notionHandler((c) =>
-        c.path.endsWith('/query')
+        c.path.split('?')[0]!.endsWith('/query')
           ? json({ results: results, has_more: true, next_cursor: 'c' })
           : undefined,
       ),
     );
     const items = await build({}).search({ status: 'Listo', limit: 1 }, ctx);
     expect(items).toHaveLength(1);
-    const q = calls.filter((c) => c.path.endsWith('/query'));
+    const q = calls.filter((c) => c.path.split('?')[0]!.endsWith('/query'));
     expect(q).toHaveLength(1);
     expect(q[0]!.body).toMatchObject({ page_size: 1, filter: { property: 'Estado' } });
   });
@@ -362,7 +362,7 @@ describe('search', () => {
     await expect(build({}).search({ parent_id: 'nope' }, ctx)).rejects.toBeInstanceOf(
       NotionInvalidInputError,
     );
-    expect(calls.filter((c) => c.path.endsWith('/query'))).toHaveLength(0);
+    expect(calls.filter((c) => c.path.split('?')[0]!.endsWith('/query'))).toHaveLength(0);
   });
 });
 

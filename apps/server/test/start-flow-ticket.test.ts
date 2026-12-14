@@ -447,7 +447,7 @@ describe('start_flow con external_ref: config del origen ticket (TicketSource)',
     const r = await start(tool);
     expect(r.ok).toBe(false);
     expect(r.error).toBe(
-      'external_ref: el workspace no tiene Jira como task_system, así que no hay de dónde leer el ticket ancla.',
+      'external_ref: el workspace no tiene Jira ni Notion como task_system, así que no hay de dónde leer el ticket ancla.',
     );
     expect(jira.calls).toEqual([]);
   });

@@ -27,6 +27,7 @@ import {
   parseSchema,
   schemaProblems,
   type NotionSchema,
+  type NotionSchemaProblem,
   type NotionSettings,
   type StatusCategory,
 } from './notion-settings.js';
@@ -77,6 +78,15 @@ export class NotionStatusOptionError extends Error {
         'Agregala en la base o mapeala en task_system.settings.state_map. No se cambió nada.',
     );
     this.name = 'NotionStatusOptionError';
+  }
+}
+
+/** Id de propiedad para la query string: Notion lo devuelve ya codificado, no se codifica dos veces. */
+function propParam(id: string): string {
+  try {
+    return encodeURIComponent(decodeURIComponent(id));
+  } catch {
+    return encodeURIComponent(id);
   }
 }
 
@@ -146,6 +156,8 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
   private readonly client: NotionClient;
   private readonly concurrency: number;
   private schemaPromise: Promise<NotionSchema> | undefined;
+  /** Páginas que ya devolvió una query de hijos, por id (32 hex). */
+  private readonly pageCache = new Map<string, NotionPage>();
 
   constructor(opts: NotionAdapterOptions) {
     const { settings, concurrency, ...clientOpts } = opts;
@@ -162,6 +174,57 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
   schema(): Promise<NotionSchema> {
     this.schemaPromise ??= this.loadSchema();
     return this.schemaPromise;
+  }
+
+  /**
+   * Diagnóstico para `integrations check`: lee la base y devuelve cada propiedad que falta o es
+   * de otro tipo, y cada opción de `state_map` que la base no tiene. No tira por problemas del
+   * esquema (los reporta); sí tira `NotionUnavailableError` si la base no se puede leer (404:
+   * no está compartida con la integración o el id está mal; 401: token inválido).
+   */
+  async inspect(): Promise<{
+    problems: NotionSchemaProblem[];
+    missingStates: Array<{ state: string; option: string }>;
+    /** `forbidden`: la integración no tiene las capabilities de comentarios (403). `unknown`: no se pudo probar. */
+    comments: 'ok' | 'forbidden' | 'unknown';
+  }> {
+    const raw = await this.client.json<Parameters<typeof parseSchema>[0]>(
+      'get_schema',
+      this.settings.data_source_id,
+      `/v1/data_sources/${this.settings.data_source_id}`,
+    );
+    const schema = parseSchema(raw);
+    const hasStatus = schema.types.get(this.settings.properties.status) === 'status';
+    const missingStates = hasStatus
+      ? Object.entries(this.settings.state_map)
+          .filter(([, option]) => !schema.statusOptions.includes(option))
+          .map(([state, option]) => ({ state, option }))
+      : [];
+    return {
+      problems: schemaProblems(schema, this.settings),
+      missingStates,
+      comments: this.settings.capabilities.includes('comment') ? await this.probeComments() : 'unknown',
+    };
+  }
+
+  /** Lista los comentarios de una página de la base: 403 = faltan "Read comments"/"Insert comments". */
+  private async probeComments(): Promise<'ok' | 'forbidden' | 'unknown'> {
+    try {
+      const res = await this.client.json<QueryResult>(
+        'probe_page',
+        this.settings.data_source_id,
+        `/v1/data_sources/${this.settings.data_source_id}/query`,
+        'POST',
+        { page_size: 1 },
+      );
+      const first = res.results?.[0];
+      if (!first) return 'unknown';
+      const id = notionReturnedId(first.id);
+      await this.client.json('probe_comments', id, `/v1/comments?block_id=${id}&page_size=1`);
+      return 'ok';
+    } catch (err) {
+      return (err as { status?: unknown }).status === 403 ? 'forbidden' : 'unknown';
+    }
   }
 
   private async loadSchema(): Promise<NotionSchema> {
@@ -234,7 +297,11 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     this.require('create', 'createStory');
     return this.createPage('create_story', 'story', {
       title: input.title,
-      markdown: withCriteria(input.description, input.acceptance_criteria),
+      markdown: withCriteria(
+        input.description,
+        input.acceptance_criteria,
+        this.settings.spec?.criteria_headings?.[0] ?? CRITERIA_HEADING,
+      ),
       parent: normalizeNotionId(input.epic_id),
       ...(input.labels ? { labels: input.labels } : {}),
       ...(input.estimate !== undefined ? { estimate: input.estimate } : {}),
@@ -278,7 +345,11 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     if (!annotation.body) return;
     await this.addLabels(page, annotation.labels);
     const marker = findAnnotationMarker(annotation.body);
-    if (marker && (await this.hasComment(page, marker))) return;
+    // Idempotente por marcador Y contenido: un reintento (mismo texto) no repite el comentario,
+    // pero un veredicto nuevo con el mismo marcador (QA falló y después pasó) se agrega como
+    // comentario nuevo. La API de comentarios que usamos no edita: el último comentario con el
+    // marcador es el vigente.
+    if (marker && (await this.hasComment(page, marker, visibleBody(annotation.body, marker)))) return;
     await this.client.json('add_comment', page, '/v1/comments', 'POST', {
       parent: { page_id: page },
       rich_text: commentRichText(annotation.body, marker),
@@ -288,6 +359,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
   // -- Internos --------------------------------------------------------------
 
   private require(capability: TaskSystemCapability, op: string): void {
+    if (capability !== 'read') this.pageCache.clear(); // una escritura invalida lo leído
     if (!supports(this, capability))
       throw new CapabilityNotSupportedError(capability, this.kind, op);
   }
@@ -332,7 +404,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     const current = await this.client.json<NotionPage>(
       'get_labels',
       page,
-      `/v1/pages/${page}${id ? `?filter_properties=${encodeURIComponent(id)}` : ''}`,
+      `/v1/pages/${page}${id ? `?filter_properties=${propParam(id)}` : ''}`,
     );
     const have = (current.properties?.[prop]?.multi_select ?? []).flatMap((o) =>
       o.name ? [o.name] : [],
@@ -345,7 +417,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
   }
 
   /** ¿Algún comentario de la página lleva el marcador? Recorre todas las páginas de comentarios. */
-  private async hasComment(page: string, marker: string): Promise<boolean> {
+  private async hasComment(page: string, marker: string, visible: string): Promise<boolean> {
     let cursor: string | undefined;
     for (let n = 0; n < MAX_COMMENT_PAGES; n++) {
       const qs = `block_id=${page}&page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ''}`;
@@ -356,7 +428,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
       }>('list_comments', page, `/v1/comments?${qs}`);
       for (const c of res.results ?? []) {
         const text = (c.rich_text ?? []).map((t) => t.plain_text ?? '').join('');
-        if (findAnnotationMarker(text) === marker) return true;
+        if (findAnnotationMarker(text) === marker && visibleBody(text, marker) === visible) return true;
       }
       if (!res.has_more || !res.next_cursor) return false;
       cursor = res.next_cursor;
@@ -369,8 +441,11 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     const schema = await this.schema();
     // Página y markdown de cada ítem son dos tareas del mismo pool: nunca hay más de
     // `concurrency` requests en vuelo (RFC: 3).
+    // Los hijos que ya vinieron en la query de hijos (con todas sus propiedades, ver queryAll) no
+    // se vuelven a pedir: leer un ancla con 50 hijos ahorra 50 requests. El caché vive en esta
+    // instancia (una por tool), no entre tools.
     const tasks = ids.flatMap((id) => [
-      { id, kind: 'page' as const },
+      ...(this.pageCache.has(id) ? [] : [{ id, kind: 'page' as const }]),
       { id, kind: 'markdown' as const },
     ]);
     const fetched = await mapPool<(typeof tasks)[number], unknown>(tasks, this.concurrency, (t) =>
@@ -382,9 +457,15 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
             `/v1/pages/${t.id}/markdown`,
           ),
     );
-    const loaded = ids.map((_, i) => ({
-      page: fetched[2 * i] as NotionPage,
-      markdown: (fetched[2 * i + 1] as { markdown?: string }).markdown ?? '',
+    const fetchedPage = new Map<string, NotionPage>();
+    const fetchedMd = new Map<string, string>();
+    tasks.forEach((t, i) => {
+      if (t.kind === 'page') fetchedPage.set(t.id, fetched[i] as NotionPage);
+      else fetchedMd.set(t.id, (fetched[i] as { markdown?: string }).markdown ?? '');
+    });
+    const loaded = ids.map((id) => ({
+      page: (fetchedPage.get(id) ?? this.pageCache.get(id))!,
+      markdown: fetchedMd.get(id) ?? '',
     }));
     const children = await this.childrenOf(ids);
     const categories = await this.blockerCategories(
@@ -411,6 +492,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
       );
       for (const page of pages) {
         const childId = notionReturnedId(page.id);
+        this.pageCache.set(childId, page);
         for (const rel of page.properties?.[parent]?.relation ?? []) {
           const pid = notionReturnedId(rel.id);
           if (!chunk.includes(pid)) continue;
@@ -441,7 +523,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     }
     const missing = [...targets].filter((t) => !out.has(t));
     await mapPool(missing, this.concurrency, async (id) => {
-      const qs = statusId ? `?filter_properties=${encodeURIComponent(statusId)}` : '';
+      const qs = statusId ? `?filter_properties=${propParam(statusId)}` : '';
       const page = await this.client.json<NotionPage>('get_blocker', id, `/v1/pages/${id}${qs}`);
       out.set(id, this.statusCategory(page, schema));
     });
@@ -457,6 +539,17 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
   ): Promise<NotionPage[]> {
     const pages: NotionPage[] = [];
     let cursor: string | undefined;
+    // POST /query devuelve sólo la propiedad title salvo que se pidan las demás con
+    // filter_properties[] (ids del esquema): sin esto no hay padre, tipo, estado ni etiquetas.
+    const schema = await this.schema();
+    const p = this.settings.properties;
+    const wanted = [p.title, p.type, p.status, p.parent, p.component, p.blocked_by, p.labels, p.estimate];
+    const qs = wanted
+      .flatMap((name) => {
+        const id = name === undefined ? undefined : schema.ids.get(name);
+        return id === undefined ? [] : [`filter_properties[]=${propParam(id)}`];
+      })
+      .join('&');
     for (let n = 0; n < MAX_QUERY_PAGES && pages.length < limit; n++) {
       const body: Record<string, unknown> = {
         page_size: Math.min(SEARCH_PAGE_SIZE, limit),
@@ -466,7 +559,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
       const res = await this.client.json<QueryResult>(
         op,
         key,
-        `/v1/data_sources/${this.settings.data_source_id}/query`,
+        `/v1/data_sources/${this.settings.data_source_id}/query${qs ? `?${qs}` : ''}`,
         'POST',
         body,
       );
@@ -566,16 +659,23 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise
 }
 
 /** Descripción + sección de criterios como lista (una línea por criterio), para `criteriaOf`. */
-function withCriteria(description: string, criteria: string[]): string {
+function withCriteria(description: string, criteria: string[], heading: string): string {
+  // Un criterio por ítem de lista, en una línea: `criteriaOf` lee sólo la primera línea de cada
+  // ítem, así que las líneas de un criterio de varias líneas se unen con espacio para no perder texto.
   const items = criteria.map((c) => c.replace(/\s*\n\s*/g, ' ').trim()).filter((c) => c !== '');
   if (items.length === 0) return description;
   const head = description.trim() === '' ? '' : `${description.trimEnd()}\n\n`;
-  return `${head}## ${CRITERIA_HEADING}\n\n${items.map((c) => `- ${c}`).join('\n')}\n`;
+  return `${head}## ${heading}\n\n${items.map((c) => `- ${c}`).join('\n')}\n`;
+}
+
+/** El texto del comentario sin el marcador, sin espacios de más: lo que se compara entre reintentos. */
+function visibleBody(body: string, marker: string): string {
+  return body.split(marker).join('').trim();
 }
 
 /** rich_text del comentario en ítems de <= 2000 caracteres; el marcador va aparte, en gris. */
 function commentRichText(body: string, marker: string | undefined): unknown[] {
-  const visible = (marker ? body.split(marker).join('') : body).trim();
+  const visible = marker ? visibleBody(body, marker) : body.trim();
   const out: unknown[] = [];
   for (let i = 0; i < visible.length; i += RICH_TEXT_MAX) {
     out.push({ text: { content: visible.slice(i, i + RICH_TEXT_MAX) } });

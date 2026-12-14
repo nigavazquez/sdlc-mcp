@@ -68,12 +68,13 @@ export function makeSyncTicketSpecTool(store: FlowStore, deps: SyncTicketSpecDep
       const cfg = await deps.integrations?.getTaskSystemConfig(ctx.tenantId, flow.project);
       const source = ticketSourceFor(cfg);
       if (!source.ok) {
-        return { ok: false, error: 'La config de Jira del workspace falta o es inválida; corregila con sdlc server integrations validate. No se cambió nada.' };
+        const system = source.reason === 'invalid' ? source.label : 'Jira o Notion';
+        return { ok: false, error: `La config de ${system} del workspace falta o es inválida; corregila con sdlc server integrations validate. No se cambió nada.` };
       }
 
       const read = await readAnchorDraft({
         key: flow.spec_ref.external_id,
-        settings: source.source.settings,
+        source: source.source,
         flow,
         ctx,
         taskSystemProvider: deps.taskSystemProvider,
@@ -206,7 +207,7 @@ export function makeSyncTicketSpecTool(store: FlowStore, deps: SyncTicketSpecDep
             ? [`Hay tickets nuevos sin registrar (${newTickets.join(', ')}): con la aprobación vigente, registralos con create_stories({stories}) pasando sólo esas historias del borrador.`]
             : []),
           ...(draft.pending.length > 0
-            ? [`El ancla tiene ${draft.pending.length} punto(s) PROPUESTO sin resolver: hay que cerrarlos en Jira antes de tomar historias.`]
+            ? [`El ancla tiene ${draft.pending.length} punto(s) PROPUESTO sin resolver: hay que cerrarlos en ${source.source.label} antes de tomar historias.`]
             : []),
         ],
       };
