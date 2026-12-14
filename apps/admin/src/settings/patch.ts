@@ -26,6 +26,17 @@ export function buildReviewPatch(review: ReviewValue): { process: { review: Revi
   return { process: { review } };
 }
 
+/**
+ * El `process.review` a guardar: del server vigente (releído justo antes del PATCH) se parte entero,
+ * incluido `by_repo`, y se pisan sólo los campos que el formulario edita. Nunca usa lo cargado con la página.
+ */
+export function mergeReviewFromServer(
+  current: ReviewValue | undefined,
+  edited: Pick<ReviewValue, 'enabled' | 'level' | 'inline'>,
+): ReviewValue {
+  return { ...current, enabled: edited.enabled, level: edited.level, inline: edited.inline };
+}
+
 /** Lo guardado de una sección, en la misma forma que el body que se va a mandar. */
 export function currentOf(section: PatchSection, config: Record<string, unknown> | undefined): unknown {
   const c = config ?? {};
