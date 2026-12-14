@@ -6,13 +6,22 @@ import {
   askRemove,
   buildPutPayload,
   cancelRemove,
+  afterRemoveError,
+  canSave,
+  clearRemoveError,
   confirmRemove,
+  endBusy,
+  failRemove,
+  idle,
+  reconcileEditing,
+  shouldResetFormAfterRemove,
+  startBusy,
   fieldErrorsFromIssues,
   savedMessage,
   toggleRole,
   validateMember,
 } from '../src/pages/people-logic';
-import { ROLE_IDS } from '../src/api';
+import { ApiError, ROLE_IDS } from '../src/api';
 import { role } from '../src/copy';
 
 describe('Gente y roles', () => {
@@ -50,6 +59,56 @@ describe('Gente y roles', () => {
     expect(asked.pending).toBe('ana@b.com');
     expect(confirmRemove(cancelRemove())).toBeNull(); // Cancelar y Escape
     expect(confirmRemove(asked)).toBe('ana@b.com');
+  });
+
+  it('quitar a quien se edita resetea el formulario a alta; a otra persona, no', () => {
+    expect(shouldResetFormAfterRemove('ana@b.com', 'ana@b.com')).toBe(true);
+    expect(shouldResetFormAfterRemove('Ana@b.com', 'ana@B.com')).toBe(true);
+    expect(shouldResetFormAfterRemove('ana@b.com', 'luis@b.com')).toBe(false);
+    expect(shouldResetFormAfterRemove(null, 'ana@b.com')).toBe(false);
+  });
+
+  it('un doble clic arranca un solo pedido hasta que el primero termina', () => {
+    const first = startBusy(idle());
+    expect(first.started).toBe(true);
+    const second = startBusy(first.busy);
+    expect(second.started).toBe(false);
+    expect(startBusy(endBusy()).started).toBe(true);
+  });
+
+  it('el error de baja dice a quién y el próximo paso, y se limpia al abrir otro diálogo o recargar', () => {
+    const failed = failRemove('ana@b.com', 'Sin permiso.');
+    expect(failed.error).toContain('ana@b.com');
+    expect(failed.error).toContain('Sin permiso.');
+    expect(failed.error).toMatch(/probá de nuevo|recargá/);
+    expect(cancelRemove(failed).error).toBe(failed.error); // cerrar el diálogo no lo borra
+    expect(askRemove('luis@b.com').error).toBeNull();
+    expect(clearRemoveError(failed).error).toBeNull();
+  });
+
+  it('con una baja o un guardado en curso no se puede guardar ni descartar', () => {
+    expect(canSave({ saving: false, removing: false })).toBe(true);
+    expect(canSave({ saving: false, removing: true })).toBe(false);
+    expect(canSave({ saving: true, removing: false })).toBe(false);
+  });
+
+  it('si quien se edita ya no está en la lista, el formulario vuelve a alta', () => {
+    expect(reconcileEditing(['luis@b.com'], 'ana@b.com')).toBeNull();
+    expect(reconcileEditing([], 'ana@b.com')).toBeNull();
+    expect(reconcileEditing(['Ana@b.com'], 'ana@b.com')).toBe('ana@b.com');
+    expect(reconcileEditing(['luis@b.com'], null)).toBeNull();
+  });
+
+  it('si el DELETE da 404 (ya la quitó otro admin) no se restaura la edición', () => {
+    expect(afterRemoveError(new ApiError('No existe', 404))).toBe('gone');
+    expect(afterRemoveError(new ApiError('Error', 500))).toBe('restore');
+    expect(afterRemoveError(new Error('red'))).toBe('restore');
+  });
+
+  it('el grupo de roles tiene nombre accesible con legend', () => {
+    const html = renderToStaticMarkup(<RolePicker roles={[]} onToggle={() => {}} />);
+    expect(html).toMatch(/<fieldset[^>]*>\s*<legend>Roles<\/legend>/);
+    expect(html).not.toContain('<label for=');
   });
 
   it('el error del server aparece junto al campo que lo causó', () => {
