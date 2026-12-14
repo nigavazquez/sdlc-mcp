@@ -4,6 +4,7 @@ import type {
   CommentableLines,
   PrDetails,
   PublishReviewInput,
+  PublishReviewResult,
   PullRequestAdapter,
   PullRequestRef,
   RequestReviewInput,
@@ -148,8 +149,8 @@ export class NoOpPullRequestAdapter implements PullRequestAdapter {
   async publishReview(
     _input: PublishReviewInput,
     _ctx: TenantCtx,
-  ): Promise<{ published_inline: number }> {
-    return { published_inline: 0 };
+  ): Promise<PublishReviewResult> {
+    return { published_inline: 0, already_open: 0 };
   }
 
   async resolveFindingThreads(
