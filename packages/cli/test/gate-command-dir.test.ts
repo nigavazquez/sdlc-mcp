@@ -37,6 +37,9 @@ let repoB: string;
 let wtB: string;
 let outWt: string;
 let repoC: string;
+let cloneUp: string;
+let clonePd: string;
+let clonePr: string;
 const config: GateConfig = {
   version: 1,
   server_url: 'http://localhost:3100',
@@ -83,6 +86,19 @@ beforeAll(() => {
   initRepo(repoC);
   git(repoC, 'remote', 'add', 'p', 'https://example.org/x/y');
   git(repoC, 'config', `url.${repoA}.pushInsteadOf`, 'https://example.org/x/');
+  // Clones de A (su origin es la ruta de A) cuyo push sin remote va a A.
+  const clone = (name: string) => {
+    const d = join(base, name);
+    execFileSync('git', ['clone', '-q', repoA, d], { stdio: 'pipe' });
+    return d;
+  };
+  cloneUp = clone('clone-up'); // upstream de main
+  clonePd = clone('clone-pd'); // remote.pushDefault
+  git(clonePd, 'config', 'remote.pushDefault', 'origin');
+  git(clonePd, 'branch', '--unset-upstream');
+  clonePr = clone('clone-pr'); // branch.main.pushRemote
+  git(clonePr, 'config', 'branch.main.pushRemote', 'origin');
+  git(clonePr, 'branch', '--unset-upstream');
   git(repoB, 'remote', 'add', 'web', 'https://example.org/x/y');
   git(repoB, 'config', 'remote.pushonly.url', 'https://example.org/x/y');
   git(repoB, 'config', 'remote.pushonly.pushurl', repoA);
@@ -254,6 +270,9 @@ describe('evasiones y formas no exactas: se decide por el cwd de la sesión', ()
     ['push a un remote reescrito por pushInsteadOf', () => `git -C ${repoC} push p HEAD`],
     ['push a <nombre> que git resuelve como <nombre>.git (symlink)', () => `git -C ${repoB} push zz HEAD`],
     ['push a un symlink con .. (join no lo sigue)', () => `git -C ${repoB} push sneaky/../a HEAD`],
+    ['push sin remote, con upstream hacia este repo', () => `git -C ${cloneUp} push`],
+    ['push sin remote, con remote.pushDefault hacia este repo', () => `git -C ${clonePd} push`],
+    ['push --tags sin remote, con branch.<b>.pushRemote hacia este repo', () => `git -C ${clonePr} push --tags`],
     ['push a un remote sin configurar', () => `git -C ${wtB} push nada feat/b`],
     ['push a un symlink del otro repo hacia este', () => `git -C ${repoB} push sneaky HEAD`],
     [

@@ -102,13 +102,14 @@ function heredocEnd(afterOpen: string): boolean {
  * apunta acá. Conservador: sólo se acepta un remote configurado como `remote.<r>` en ese repo,
  * con todos sus `url` y `pushurl` de red (no `file:`, ni rutas), y sin ningún `url.*.insteadOf`
  * ni `pushInsteadOf` en la config. Todo lo demás (ruta, URL suelta, `<nombre>.git`, symlink,
- * cualquier falla de git) devuelve `true` y el que llama decide por el cwd.
+ * cualquier falla de git, o un push que no nombra el remote) devuelve `true` y el que llama decide por el cwd.
  */
 export function pushRemoteIsLocal(command: string, dir: string): boolean {
   const m = COMMAND_HEAD.exec(command.trim());
   if (m?.[2] !== 'push') return false;
   const remote = (m[3] ?? '').split(' ').find((w) => w !== '' && !w.startsWith('-'));
-  if (remote === undefined) return false; // `git push` sin remote: el del upstream del otro repo (límite conocido)
+  // Sin remote, git usa el upstream, `remote.pushDefault` o `branch.*.pushRemote` del otro repo: no se mira, cwd.
+  if (remote === undefined) return true;
   const url = configValues(dir, `remote.${remote}.url`);
   const pushurl = configValues(dir, `remote.${remote}.pushurl`);
   if (!url || !pushurl || url.length === 0) return true;

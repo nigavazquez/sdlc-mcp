@@ -51,7 +51,7 @@ git -C <ABS> commit|push [args…]
   cwd). Hacia otro repo, el remote (primer arg sin `-`) tiene que estar configurado como `remote.<r>` en
   ese repo, con todos sus `url` y `pushurl` de red (no `file:`, rutas ni nombres), y el repo no
   puede tener ningún `url.*.insteadOf` ni `pushInsteadOf`; si no (ruta, URL suelta, `<nombre>.git`,
-  symlink, remote sin configurar, falla de git), cae al cwd. Si falla el stat con el que `sameRepo` compara los repos,
+  symlink, remote sin configurar, push que no nombra el remote, falla de git), cae al cwd. Si falla el stat con el que `sameRepo` compara los repos,
   se decide por el cwd en vez de allow.
 - Sin `;`, `&`, `|`, `<`, `>`, `(`, `)`, `{`, `}`, `#`, saltos de línea, `$`, backticks ni `\`
   fuera del valor del mensaje.
@@ -68,7 +68,7 @@ queda igual que en main salvo el módulo nuevo `command-dir.ts` y su uso en `dec
 
 ## Límites conocidos
 
-- `git -C <otro repo> push` sin remote usa el upstream del otro repo y el gate no lo mira.
+- Un remote por ssh a la misma máquina (`user@localhost:/ruta`) cuenta como URL de red y pasa.
 - El remote del otro repo se lee al evaluar el comando: un remote o un symlink cambiado entre
   el hook y la ejecución (carrera) no se detecta.
 
