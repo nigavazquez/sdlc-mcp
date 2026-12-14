@@ -1,4 +1,6 @@
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { Catalog } from '@sdlc/catalog';
 import type {
   CommentableLines,
   PublishReviewInput,
@@ -123,8 +125,10 @@ async function setup(
     ...(opts.assignee ? { assignee: opts.assignee } : {}),
   });
   const request = makeRequestCodeReviewTool(store, provider, {}, configs);
-  const candidates = makeSubmitReviewCandidatesTool(store, configs);
+  const catalog = await Catalog.load(resolve(__dirname, '../../../packages/catalog'));
+  const candidates = makeSubmitReviewCandidatesTool(store, catalog, configs);
   const outcome = makeSubmitReviewOutcomeTool(store, provider, {
+    catalog,
     taskSystemProvider: new ConfigBackedTaskSystemProvider({
       configStore: new InMemoryIntegrationConfigStore(),
       inMemory: taskSystem,

@@ -64,6 +64,8 @@ async function setup(opts: {
   process?: unknown;
   adapter: FakeAdapter;
   logger?: { info: (o: Record<string, unknown>) => void };
+  /** Catálogo a usar en vez del real (para probar que el plan sale de `review_levels`). */
+  catalog?: Catalog;
 }) {
   const store = new InMemoryFlowStore();
   const configs = new InMemoryIntegrationConfigStore();
@@ -83,7 +85,7 @@ async function setup(opts: {
   });
   await store.updateStory(story.story_id, { status: 'qa_passed', pr_url: PR_URL });
   const request = makeRequestCodeReviewTool(store, provider, {}, configs, opts.logger);
-  const catalog = await Catalog.load(resolve(__dirname, '../../../packages/catalog'));
+  const catalog = opts.catalog ?? (await Catalog.load(resolve(__dirname, '../../../packages/catalog')));
   const context = makeGetImplementationContextTool(store, catalog, {
     taskSystemProvider: new ConfigBackedTaskSystemProvider({
       configStore: new InMemoryIntegrationConfigStore(), inMemory: new InMemoryTaskSystemAdapter(),
@@ -159,6 +161,31 @@ describe('request_code_review resuelve nivel, ronda e instrucciones (#389)', () 
     expect(reviewConfigOf(null)).toEqual({ enabled: false, inline: true, level: 'standard', by_repo: {} });
     const ref = { url: PR_URL, pr_id: '7', _parsed: { owner: 'Owner', repo: 'Repo' } };
     expect(resolveReviewLevel(reviewConfigOf(null), 'github', ref)).toBe('standard');
+  });
+});
+
+describe('#471 AC2: el plan sale de catalog.reviewLevels', () => {
+  it('cambiar un nivel en el catálogo cambia el plan de review_plan sin tocar el server', async () => {
+    const real = await Catalog.load(resolve(__dirname, '../../../packages/catalog'));
+    const edited = Object.create(real, {
+      reviewLevels: {
+        get: () => ({
+          ...real.reviewLevels,
+          standard: [{ axis: 'spec', pass: 'solo-esta', model: 'opus' }],
+        }),
+      },
+    }) as Catalog;
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA });
+    const { story, request, context } = await setup({
+      process: { review: { enabled: true, level: 'standard' } },
+      adapter,
+      catalog: edited,
+    });
+    await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa());
+    const out = (await context.handler({ story_id: story.story_id, for: 'review_plan' }, reviewer())) as Out;
+    expect(out.ok).toBe(true);
+    expect(out.data.review.level).toBe('standard');
+    expect(out.data.review.plan).toEqual([{ axis: 'spec', pass: 'solo-esta', model: 'opus' }]);
   });
 });
 
