@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { FindingSeverity, ReviewAxis } from '@sdlc/core';
+import { ReviewAxis } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
 import type { IntegrationConfigStore, ReviewLevel } from '../../integrations/types.js';
@@ -8,17 +8,8 @@ import { resolveStoryForCtx } from './flow-access.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { assertRole } from './role-guard.js';
 import { assertReviewRequested } from './submit-review-outcome.js';
-import { currentCandidates } from '../../review/candidates.js';
+import { CandidateFinding, currentCandidates } from '../../review/candidates.js';
 export { currentCandidates } from '../../review/candidates.js';
-
-export const CandidateFinding = z.object({
-  file: z.string().min(1),
-  line: z.number().int().positive().optional(),
-  line_end: z.number().int().positive().optional(),
-  severity: FindingSeverity,
-  why: z.string().min(1).max(2000),
-});
-export type CandidateFinding = z.infer<typeof CandidateFinding>;
 
 export const SubmitReviewCandidatesInput = z.object({
   story_id: z.string().min(1),

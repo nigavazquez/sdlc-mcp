@@ -106,6 +106,11 @@ crean el server; **E** conecta un repo a un server que ya anda.
 
 Sin `DATABASE_URL` el server guarda todo en memoria y se pierde al reiniciar.
 
+Por stdio y sin `DATABASE_URL`, la aprobación del backlog (`BACKLOG_APPROVAL_REQUIRED`) y las
+aprobaciones de fase (`APPROVALS_REQUIRED`) quedan apagadas si no definís la variable: no hay quién
+sirva el link `/approve`. Con `DATABASE_URL` o con la variable definida rige como por HTTP. En un
+flow de origen ticket el borrador aprobado se exige siempre, así que el flag no lo apaga.
+
 ```bash
 pnpm install
 cp apps/server/.env.example apps/server/.env
@@ -486,9 +491,11 @@ otra edición, incluida la línea Estado a mano, da `mismatch`. Un documento sel
 esta versión, o cuyo contenido ya difería de lo aprobado al sellar, da `mismatch` con
 `sealed_without_hash: true`: **no lo reenvíes** (reenviar invalida la aprobación). Verificalo a
 mano: bajá el `.md`, devolvé la línea Estado a su valor anterior (`draft`, `Borrador`...) y
-comprobá que `sha256sum` sea el `sha256` del `prd_ref` o `rfc_ref` en `get_flow_state`. El
+comprobá que su SHA-256 (`sha256sum archivo.md` en Linux, `shasum -a 256 archivo.md` en macOS) sea el `sha256` del `prd_ref` o `rfc_ref` en `get_flow_state`. El
 sello tolera sólo ese cambio: un documento sellado y además reguardado con BOM, CRLF o salto
 final distinto da `mismatch`, porque la tolerancia de esos tres no se combina con el sello.
+Si el documento no tiene línea Estado, no hay nada que devolver: el hash se calcula sobre el
+archivo tal cual y tiene que coincidir con el `sha256` del `prd_ref` o `rfc_ref`.
 
 **Aislamiento.** Cada workspace resuelve sus propios adapters con sus propios secretos.
 Si trabajás para varios clientes, usá un workspace por proyecto y nunca compartas token

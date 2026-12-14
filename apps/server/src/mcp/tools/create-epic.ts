@@ -19,6 +19,10 @@ export const CreateEpicInput = z.object({
 });
 export type CreateEpicInput = z.infer<typeof CreateEpicInput>;
 
+const ANCLA_MSG = (ancla?: string) =>
+  `Este flow nace de un ticket (${ancla ?? 'ancla'}): la épica es el ticket ancla y no se crea con create_epic. ` +
+  'El próximo paso es create_stories({from_draft:true}) una vez aprobados los criterios del Backlog (get_flow_state muestra el estado).';
+
 export function makeCreateEpicTool(
   store: FlowStore,
   taskSystemProvider: TaskSystemProvider,
@@ -45,12 +49,20 @@ export function makeCreateEpicTool(
           ok: false,
           error:
             `${roleDenied} Verificá tus roles con whoami y pedile a alguien con rol pmo o tech-lead en ` +
-            'ese workspace que ejecute create_epic.',
+            'ese workspace que ejecute create_epic.' +
+            (flow.origin === 'ticket' ? ` ${ANCLA_MSG(flow.epic_external_id)}` : ''),
         };
       }
 
       // Un flow `aborted` no llega acá: el status requerido es `rfc_ready`.
       if (flow.status !== 'rfc_ready') {
+        if (flow.origin === 'ticket') {
+          return {
+            ok: false,
+            error: ANCLA_MSG(flow.epic_external_id),
+            next_actions: ['get_flow_state'],
+          };
+        }
         return {
           ok: false,
           error: `Cannot create epic: flow status is "${flow.status}", expected "rfc_ready".`,

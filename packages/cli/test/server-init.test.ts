@@ -145,6 +145,7 @@ describe('sdlc server init: volumen de Postgres de una instancia anterior (#312)
     expect(out).toContain('down -v');
     expect(out).toContain(`rm -rf ${dir()}`);
     expect(out).toContain('--profile migrate run --rm migrate');
+    expect(out).toContain(`cd ${dir()} && docker compose -p`);
     expect(out).toContain('Aplicando migraciones falló');
   });
 

@@ -269,11 +269,13 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
     );
 
     const threads = await this.listThreads(ref);
+    // El hilo de un hallazgo que se arregló o se cerró ya no sirve: si el hallazgo reaparece, va un
+    // hilo nuevo. El resumen nace cerrado (es un registro), así que a él no se le aplica.
     const findFirst = (marker: string, inlineOnly = false) =>
       threads.find(
         (t) =>
           !t.isDeleted &&
-          (!inlineOnly || t.threadContext != null) &&
+          (!inlineOnly || (t.threadContext != null && t.status !== 'fixed' && t.status !== 'closed')) &&
           (t.comments?.[0]?.content ?? '').includes(marker),
       );
 
