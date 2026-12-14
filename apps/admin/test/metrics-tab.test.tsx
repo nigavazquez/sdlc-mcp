@@ -45,7 +45,7 @@ describe('MetricsTables', () => {
 
   it('el estado vacío dice qué pasó y el próximo paso', () => {
     const html = renderToStaticMarkup(<MetricsTables m={empty} empty wsLabel="workspace" />);
-    expect(html).toContain('Todavía no hay flows terminados en este período');
+    expect(html).toContain('Todavía no hay flows en este período');
     expect(html).toContain('Probá con un período más largo');
   });
 
@@ -62,5 +62,38 @@ describe('MetricsTables', () => {
     expect(html).toContain('Motivo');
     expect(html).toContain('no_lease');
     expect(html).toContain('class="phase-track"');
+  });
+
+  it('nombra artefactos e iniciativas ticket/unknown y no deja ids crudos', () => {
+    const m: WorkspaceMetrics = {
+      ...empty,
+      flows: { started: 2, merged: 1, aborted: 0, open: 1 },
+      phases: [
+        { phase: 'total', initiative_type: 'ticket', n: 1, p50_s: 60, p90_s: 60 },
+        { phase: 'qa', initiative_type: 'unknown', n: 1, p50_s: 60, p90_s: 60 },
+      ],
+      approvals: [
+        { artifact: 'acceptance_criteria', requested: 1, granted: 1, invalidated: 0, waits: 1, p50_s: 5, p90_s: 5 },
+      ],
+    };
+    const html = renderToStaticMarkup(<MetricsTables m={m} empty={false} wsLabel="workspace" />);
+    expect(html).toContain('Criterios del backlog');
+    expect(html).not.toContain('acceptance_criteria');
+    expect(html).toContain('Desde un ticket');
+    expect(html).toContain('Sin tipo');
+    expect(html).not.toContain('Otro (');
+  });
+
+  it('con más de un total por tipo no elige uno', () => {
+    const m: WorkspaceMetrics = {
+      ...empty,
+      flows: { started: 2, merged: 2, aborted: 0, open: 0 },
+      phases: [
+        { phase: 'total', initiative_type: 'feature', n: 1, p50_s: 60, p90_s: 120 },
+        { phase: 'total', initiative_type: 'bug', n: 1, p50_s: 120, p90_s: 120 },
+      ],
+    };
+    const html = renderToStaticMarkup(<MetricsTables m={m} empty={false} wsLabel="workspace" />);
+    expect(html).toContain('con más de un tipo de iniciativa');
   });
 });

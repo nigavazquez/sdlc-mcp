@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { api, ApiError, type Labels } from '../api';
 import { Page } from '../shell/Page';
 import { Card, EmptyState, ErrorState, Loading, Table, Td } from '../ui';
-import { cyclePhase, gateEvent, initiative } from '../copy';
+import { approvalArtifact, cyclePhase, gateEvent, metricsInitiative } from '../copy';
 import './metrics.css';
 import { useWorkspace } from '../shell/workspace';
 import {
@@ -52,7 +52,7 @@ function Section({
     <Card title={title}>
       {intro && <p className="muted metrics-intro">{intro}</p>}
       {children.length === 0 ? (
-        <p className="muted" data-cols={cols}>
+        <p className="muted">
           {empty}
         </p>
       ) : (
@@ -83,6 +83,7 @@ function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: st
   const [options, setOptions] = useState<string[]>([]);
   const [error, setError] = useState<{ disabled: boolean; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -120,7 +121,7 @@ function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: st
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId, filters.days, filters.initiative]);
+  }, [workspaceId, filters.days, filters.initiative, attempt]);
 
   const update = (patch: Partial<typeof filters>) =>
     setParams(paramsWithFilters(params, { ...filters, ...patch }), { replace: true });
@@ -155,7 +156,7 @@ function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: st
             <option value="">Todos</option>
             {choices.map((o) => (
               <option key={o} value={o}>
-                {initiative(o).label}
+                {metricsInitiative(o).label}
               </option>
             ))}
           </select>
@@ -168,10 +169,7 @@ function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: st
       </div>
       {loading && <Loading />}
       {error && !loading && (
-        <ErrorState
-          title={error.disabled ? 'Las métricas están apagadas' : 'No se pudieron cargar las métricas'}
-        >
-          <p>{error.text}</p>
+        <ErrorState title={error.text} onRetry={error.disabled ? undefined : () => setAttempt((n) => n + 1)}>
           <p className="muted">
             {error.disabled
               ? 'Pedile a quien administra el servidor que active ADMIN_METRICS_ENABLED.'
@@ -204,12 +202,14 @@ export function MetricsTables({
       (r) => r.commit_allowed + r.commit_blocked + r.edit_blocked + r.protected_blocked,
     ),
   );
-  const total = [...m.phases.filter((p) => p.phase === 'total')].sort((a, b) => b.n - a.n)[0];
+  // Con más de un tipo de iniciativa no hay un único "total": se muestra "—".
+  const totals = m.phases.filter((p) => p.phase === 'total');
+  const total = totals.length === 1 ? totals[0] : undefined;
   const blocked = m.gate.by_repo.reduce((n, r) => n + r.commit_blocked, 0);
   return (
     <>
       {empty && (
-        <EmptyState title="Todavía no hay flows terminados en este período">
+        <EmptyState title="Todavía no hay flows en este período">
           <p className="muted">
             Probá con un período más largo o sacá el filtro de tipo de iniciativa. Las métricas
             aparecen cuando se inicia el primer flow del {wsLabel}.
@@ -219,11 +219,15 @@ export function MetricsTables({
       <div className="grid metrics-stats">
         <Stat
           value={String(m.flows.merged)}
-          label="flows mergeados: terminaron y su código llegó a la rama principal"
+          label={`${m.flows.merged === 1 ? 'flow mergeado' : 'flows mergeados'}: terminaron y su código llegó a la rama principal`}
         />
         <Stat
           value={total && total.n > 0 ? formatDuration(total.p50_s) : '—'}
-          label="tiempo típico de un flow, de que arranca a que termina (mediana)"
+          label={
+            total
+              ? `tiempo típico de un flow (${metricsInitiative(total.initiative_type).label.toLowerCase()}), de que arranca a que termina`
+              : 'tiempo típico de un flow: con más de un tipo de iniciativa, mirá el total de cada uno abajo'
+          }
         />
         <Stat
           value={ratio(m.first_pass.qa.passed, m.first_pass.qa.stories)}
@@ -231,7 +235,7 @@ export function MetricsTables({
         />
         <Stat
           value={String(blocked)}
-          label={`${gateEvent('commit.blocked').label.toLowerCase()}: commits sin historia reclamada`}
+          label={`${blocked === 1 ? 'commit frenado' : 'commits frenados'} por el gate: sin historia reclamada`}
         />
       </div>
 
@@ -262,7 +266,7 @@ export function MetricsTables({
                   <div className="phase-head">
                     <span>
                       <strong>{c.label}</strong>{' '}
-                      <span className="tag">{initiative(p.initiative_type).label}</span>
+                      <span className="tag">{metricsInitiative(p.initiative_type).label}</span>
                     </span>
                     <span className="muted">
                       mediana {formatDuration(p.p50_s)} · p90 {formatDuration(p.p90_s)} · {p.n}{' '}
@@ -290,7 +294,7 @@ export function MetricsTables({
       >
         {m.approvals.map((a) => (
           <tr key={a.artifact}>
-            <Td label="Artefacto">{a.artifact}</Td>
+            <Td label="Artefacto">{approvalArtifact(a.artifact).label}</Td>
             <Td label="Pedidas">{a.requested}</Td>
             <Td label="Otorgadas">{a.granted}</Td>
             <Td label="Invalidadas">{a.invalidated}</Td>
