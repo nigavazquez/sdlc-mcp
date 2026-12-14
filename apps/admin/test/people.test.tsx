@@ -6,11 +6,13 @@ import {
   askRemove,
   buildPutPayload,
   cancelRemove,
+  canSave,
   clearRemoveError,
   confirmRemove,
   endBusy,
   failRemove,
   idle,
+  reconcileEditing,
   shouldResetFormAfterRemove,
   startBusy,
   fieldErrorsFromIssues,
@@ -81,6 +83,19 @@ describe('Gente y roles', () => {
     expect(cancelRemove(failed).error).toBe(failed.error); // cerrar el diálogo no lo borra
     expect(askRemove('luis@b.com').error).toBeNull();
     expect(clearRemoveError(failed).error).toBeNull();
+  });
+
+  it('con una baja o un guardado en curso no se puede guardar ni descartar', () => {
+    expect(canSave({ saving: false, removing: false })).toBe(true);
+    expect(canSave({ saving: false, removing: true })).toBe(false);
+    expect(canSave({ saving: true, removing: false })).toBe(false);
+  });
+
+  it('si quien se edita ya no está en la lista, el formulario vuelve a alta', () => {
+    expect(reconcileEditing(['luis@b.com'], 'ana@b.com')).toBeNull();
+    expect(reconcileEditing([], 'ana@b.com')).toBeNull();
+    expect(reconcileEditing(['Ana@b.com'], 'ana@b.com')).toBe('ana@b.com');
+    expect(reconcileEditing(['luis@b.com'], null)).toBeNull();
   });
 
   it('el grupo de roles tiene nombre accesible con legend', () => {

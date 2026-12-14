@@ -21,11 +21,13 @@ import {
   askRemove,
   buildPutPayload,
   cancelRemove,
+  canSave,
   clearRemoveError,
   confirmRemove,
   endBusy,
   failRemove,
   idle,
+  reconcileEditing,
   shouldResetFormAfterRemove,
   startBusy,
   fieldErrorsFromIssues,
@@ -138,6 +140,19 @@ function MembersView({
 
   useEffect(reload, [reload]);
 
+  // Si quien se edita ya no está en la lista, el formulario vuelve a alta.
+  useEffect(() => {
+    if (
+      members &&
+      editing !== null &&
+      reconcileEditing(
+        members.map((m) => m.email),
+        editing,
+      ) === null
+    )
+      resetForm();
+  }, [members, editing]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const startEdit = (m: MemberRecord) => {
     setEditing(m.email);
     setEmail(m.email);
@@ -154,6 +169,7 @@ function MembersView({
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canSave({ saving: saveLock.current.active, removing: removeLock.current.active })) return;
     setErrors(validateMember(email, roles, editing === null));
     const payload = buildPutPayload(editing ?? email, roles, editing === null);
     if (!payload) return;
@@ -180,16 +196,24 @@ function MembersView({
     const target = confirmRemove(remove);
     setRemove(cancelRemove(remove));
     if (!target) return;
+    if (saveLock.current.active) return;
     const lock = startBusy(removeLock.current);
     if (!lock.started) return;
     removeLock.current = lock.busy;
     setRemoving(true);
+    // Si se edita a quien se quita, el formulario vuelve a alta antes del DELETE.
+    const snapshot = shouldResetFormAfterRemove(editing, target) ? { editing, email, roles } : null;
+    if (snapshot) resetForm();
     try {
       await api.removeMember(workspaceId, target);
-      if (shouldResetFormAfterRemove(editing, target)) resetForm();
       onSaved(`${target} ya no está en el workspace.`);
       reload();
     } catch (err) {
+      if (snapshot) {
+        setEditing(snapshot.editing);
+        setEmail(snapshot.email);
+        setRoles(snapshot.roles);
+      }
       setRemove(failRemove(target, err instanceof ApiError ? err.message : 'No se pudo conectar.'));
     } finally {
       removeLock.current = endBusy();
@@ -227,12 +251,12 @@ function MembersView({
                 </Td>
                 <Td>
                   <span className="people-actions">
-                    <Button onClick={() => startEdit(m)} disabled={saving || removing}>
+                    <Button onClick={() => startEdit(m)} disabled={!canSave({ saving, removing })}>
                       Cambiar roles
                     </Button>
                     <Button
                       variant="danger"
-                      disabled={removing}
+                      disabled={!canSave({ saving, removing })}
                       onClick={() => setRemove(askRemove(m.email))}
                     >
                       Quitar
@@ -273,11 +297,11 @@ function MembersView({
             </p>
           )}
           <div className="people-actions" style={{ marginTop: 16 }}>
-            <Button type="submit" variant="primary" disabled={saving}>
+            <Button type="submit" variant="primary" disabled={!canSave({ saving, removing })}>
               {editing ? 'Guardar roles' : 'Sumar'}
             </Button>
             {editing && (
-              <Button onClick={resetForm} disabled={saving}>
+              <Button onClick={resetForm} disabled={!canSave({ saving, removing })}>
                 Descartar
               </Button>
             )}

@@ -90,3 +90,14 @@ export const endBusy = (): Busy => idle();
 
 export const savedMessage = (email: string, created: boolean): string =>
   created ? `${email} ya forma parte del workspace.` : `Roles de ${email} actualizados.`;
+
+/** Se puede guardar o descartar el formulario sólo si no hay un guardado ni una baja en curso. */
+export const canSave = (state: { saving: boolean; removing: boolean }): boolean =>
+  !state.saving && !state.removing;
+
+/** Si quien se edita ya no está en la lista (lo quitaron en otro lado), el formulario vuelve a alta (null). */
+export function reconcileEditing(memberEmails: string[], editing: string | null): string | null {
+  if (editing === null) return null;
+  const e = editing.toLowerCase();
+  return memberEmails.some((m) => m.toLowerCase() === e) ? editing : null;
+}
