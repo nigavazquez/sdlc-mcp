@@ -285,6 +285,25 @@ export const flowStatus = (v: string | null | undefined): Copy => pick(FLOW_STAT
 export const phase = (v: string | null | undefined): Copy => pick(PHASE, v);
 export const storyStatus = (v: string | null | undefined): Copy => pick(STORY_STATUS, v);
 export const initiative = (v: string | null | undefined): Copy => pick(INITIATIVE, v);
+
+/** Artefactos con aprobación. Fuente: `ApprovalArtifact` en packages/core/src/approval.ts. */
+const APPROVAL_ARTIFACT: Record<string, Copy> = {
+  prd: { label: 'PRD', hint: 'Qué se quiere lograr y para quién.' },
+  rfc: { label: 'RFC', hint: 'Cómo se va a construir.' },
+  acceptance_criteria: { label: 'Criterios del backlog', hint: 'Los criterios de aceptación de las historias.' },
+};
+export const approvalArtifact = (v: string | null | undefined): Copy => pick(APPROVAL_ARTIFACT, v);
+
+/**
+ * Tipo de iniciativa tal como lo agrupa el server en métricas: además de los tipos reales,
+ * `ticket` (flow nacido de un ticket) y `unknown` (sin tipo). Fuente: `initiativeLabel` en
+ * apps/server/src/metrics/cycle.ts.
+ */
+export const metricsInitiative = (v: string | null | undefined): Copy => {
+  if (v === 'ticket') return { label: 'Desde un ticket', hint: 'El flow arrancó desde un ticket ya existente.' };
+  if (v === 'unknown') return { label: 'Sin tipo', hint: 'El flow no tiene tipo de iniciativa.' };
+  return initiative(v);
+};
 export const role = (v: string | null | undefined): Copy => pick(ROLE, v);
 export const origin = (v: string | null | undefined): Copy => pick(ORIGIN, v);
 export const creation = (v: string | null | undefined): Copy => pick(CREATION, v);

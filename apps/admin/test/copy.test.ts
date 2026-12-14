@@ -128,3 +128,18 @@ describe('describeEvent', () => {
     }
   });
 });
+
+describe('metrics copy', () => {
+  it('approvalArtifact nombra cada artefacto y no deja el id crudo', async () => {
+    const c = await import('../src/copy');
+    expect(c.approvalArtifact('acceptance_criteria').label).toBe('Criterios del backlog');
+    expect(c.approvalArtifact('prd').label).toBe('PRD');
+    expect(c.approvalArtifact('x').label).toBe('Otro (x)');
+  });
+  it('metricsInitiative mapea ticket y unknown', async () => {
+    const c = await import('../src/copy');
+    expect(c.metricsInitiative('ticket').label).toBe('Desde un ticket');
+    expect(c.metricsInitiative('unknown').label).toBe('Sin tipo');
+    expect(c.metricsInitiative('feature').label).toBe(c.initiative('feature').label);
+  });
+});
