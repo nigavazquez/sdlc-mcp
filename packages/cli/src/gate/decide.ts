@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
-import { gitDashCDir, sameRepo } from './command-dir.js';
+import { gitDashCDir, pushRemoteIsLocal, sameRepo } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
 import { scanRelease, type ReleaseOp } from './release-cmd.js';
@@ -144,10 +144,7 @@ function decideBash(
   }
   // 2b. Releases: sólo con `release` en la config; sin él, el comportamiento es el de siempre.
   if (config.release) {
-    const dashC = gitDashCDir(command);
-    const dir = nearestExistingDir(dashC ?? cwd);
-    const t = gitTree(dir);
-    const same = t && (dashC ? sameRepo(t.commonDir, project.commonDir) : t.commonDir === project.commonDir);
+    const { dashC, dir, tree: t, same } = commandTree(command, cwd, project);
     if (t && same) {
       const scan = scanRelease(command, dir, config.release.tag_patterns);
       if (scan.unresolved) {
@@ -188,11 +185,8 @@ function commitDecision(
   config: GateConfig,
 ): PreDecision {
   // Única excepción al cwd de la sesión: `git -C <ruta absoluta> commit|push` en su forma exacta.
-  const dashC = gitDashCDir(command);
-  const tree = gitTree(nearestExistingDir(dashC ?? cwd));
+  const { dashC, tree, same } = commandTree(command, cwd, project);
   // 4. Un commit en otro repo no es asunto de este gate.
-  const same =
-    tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
   if (!tree || !same) return { decision: 'allow' };
   const base = location(tree, config, { action: 'commit' });
   const lease = config.lock_repro_tests === true ? readLease(tree.top) : undefined;
@@ -206,6 +200,26 @@ function commitDecision(
   if (locked) return locked;
   const hit = hasProtected ? firstProtected(files, config, tree.branch) : undefined;
   return hit ? withProtected(base, tree, hit) : base;
+}
+
+/**
+ * Árbol del comando y si es del repo del proyecto. Con `git -C` es el destino de `-C`; si el stat
+ * que compara los repos falla, no hay veredicto y se decide por el cwd (nunca allow por no saber).
+ */
+function commandTree(command: string, cwd: string, project: GitTree) {
+  let dashC = gitDashCDir(command);
+  let dir = nearestExistingDir(dashC ?? cwd);
+  let tree = gitTree(dir);
+  let same = tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
+  // Un push hacia otro repo cuyo remote es local podría escribir refs de éste: se decide por el cwd.
+  if (dashC && tree && same === false && pushRemoteIsLocal(command, dir)) same = undefined;
+  if (dashC && tree && same === undefined) {
+    dashC = undefined;
+    dir = nearestExistingDir(cwd);
+    tree = gitTree(dir);
+    same = tree && tree.commonDir === project.commonDir;
+  }
+  return { dashC, dir, tree, same };
 }
 
 function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConfig): PreDecision {

@@ -10,13 +10,15 @@ import { realpathSync, statSync } from 'node:fs';
 
 const ABS = /^\/[A-Za-z0-9._/@+,=-]+$/;
 const WORD = /^[A-Za-z0-9._/@+,=:-]+$/;
-const HEAD = /^git -C (\S+) (commit|push|tag)((?: [\s\S]*)?)$/;
+const COMMAND_HEAD = /^git -C (\S+) (commit|push|tag)((?: [\s\S]*)?)$/;
+/** Únicas opciones de `push` que acepta la forma: cualquier otra que empiece con `-` cae al cwd. */
+const PUSH_OPTIONS = new Set(['-u', '--set-upstream', '--force-with-lease', '--tags', '--dry-run']);
 const HEREDOC_OPEN = `-m "$(cat <<'EOF'\n`;
 
 /** El directorio (real, existente) de `git -C <ABS> commit|push …`, o `undefined` si la forma no es exacta. */
 export function gitDashCDir(raw: string): string | undefined {
   const command = raw.trim();
-  const m = HEAD.exec(command);
+  const m = COMMAND_HEAD.exec(command);
   if (!m) return undefined;
   const abs = m[1] ?? '';
   if (!ABS.test(abs) || !validArgs(m[3] ?? '', m[2] === 'push')) return undefined;
@@ -62,9 +64,11 @@ function validArgs(rest: string, push: boolean): boolean {
         s = s.slice(m[0].length + len);
         continue;
       }
+      // Sin comillas válidas, `-m` sigue como una palabra simple más, a propósito (`-m x`).
     }
     const w = /^[^ ]+/.exec(s);
     if (!w || !WORD.test(w[0])) return false;
+    if (push && w[0].startsWith('-') && !PUSH_OPTIONS.has(w[0])) return false;
     // push: nada que parezca una ruta, un repo o un refspec (`push /otro/.git HEAD:refs/…`).
     if (push && /^[/.~]|:|\.git/.test(w[0])) return false;
     s = s.slice(w[0].length);
@@ -93,13 +97,56 @@ function heredocEnd(afterOpen: string): boolean {
   return lines.slice(0, first).every((l) => !/[()`$\\"]/.test(l));
 }
 
-/** Mismo repo: dev:ino del `.git` común (no depende de mayúsculas ni de symlinks). */
-export function sameRepo(a: string, b: string): boolean {
+/**
+ * Un `push` por `git -C <otro repo>` puede escribir refs de éste si el remote del otro repo
+ * apunta acá. Conservador: sólo se acepta un remote configurado como `remote.<r>` en ese repo,
+ * con todos sus `url` y `pushurl` de red (no `file:`, ni rutas), y sin ningún `url.*.insteadOf`
+ * ni `pushInsteadOf` en la config. Todo lo demás (ruta, URL suelta, `<nombre>.git`, symlink,
+ * cualquier falla de git, o un push que no nombra el remote) devuelve `true` y el que llama decide por el cwd.
+ */
+export function pushRemoteIsLocal(command: string, dir: string): boolean {
+  const m = COMMAND_HEAD.exec(command.trim());
+  if (m?.[2] !== 'push') return false;
+  const remote = (m[3] ?? '').split(' ').find((w) => w !== '' && !w.startsWith('-'));
+  // Sin remote, git usa el upstream, `remote.pushDefault` o `branch.*.pushRemote` del otro repo: no se mira, cwd.
+  if (remote === undefined) return true;
+  const url = configValues(dir, `remote.${remote}.url`);
+  const pushurl = configValues(dir, `remote.${remote}.pushurl`);
+  if (!url || !pushurl || url.length === 0) return true;
+  const urls = [...url, ...pushurl];
+  const rewrites = configValues(dir, '^url\\..*\\.(insteadof|pushinsteadof)$', true);
+  if (!rewrites || rewrites.length > 0) return true;
+  return !urls.every((u) => NETWORK_URL.test(u));
+}
+
+// El `(?!file:)` va al principio: `file:///x` tiene `://` pero es local.
+const NETWORK_URL = /^(?!file:)(?:[a-z][a-z0-9+.-]*:\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:)/;
+
+/** Valores de una clave (o de un regex de claves) de la config efectiva; `[]` si no hay, `undefined` si git falla. */
+function configValues(dir: string, key: string, regexp = false): string[] | undefined {
+  try {
+    return execFileSync('git', ['config', regexp ? '--get-regexp' : '--get-all', key], {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .split('\n')
+      .filter(Boolean);
+  } catch (err) {
+    return (err as { status?: number }).status === 1 ? [] : undefined;
+  }
+}
+
+/**
+ * Mismo repo: dev:ino del `.git` común (no depende de mayúsculas ni de symlinks). Si el stat
+ * falla no hay veredicto (`undefined`) y el que llama decide por el cwd, nunca allow.
+ */
+export function sameRepo(a: string, b: string): boolean | undefined {
   try {
     const x = statSync(a, { bigint: true });
     const y = statSync(b, { bigint: true });
     return x.dev === y.dev && x.ino === y.ino;
   } catch {
-    return false;
+    return undefined;
   }
 }
