@@ -7,7 +7,7 @@ import { REVIEW_PLANS, reviewConfigOf } from '../../review/plan.js';
 import { resolveStoryForCtx } from './flow-access.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { assertRole } from './role-guard.js';
-import { assertReviewRequested } from './submit-review-outcome.js';
+import { assertReviewRequested, PEDI_EL_REVIEW } from './submit-review-outcome.js';
 import { currentCandidates } from '../../review/candidates.js';
 export { currentCandidates } from '../../review/candidates.js';
 
@@ -73,9 +73,14 @@ export function makeSubmitReviewCandidatesTool(
         ? assertReviewRequested(events, story.story_id, story.pr_url)
         : 'la historia no tiene pr_url';
       if (denied) {
+        // `denied` es el texto de submit_review_outcome: se le saca el prefijo y el "cómo pedirlo"
+        // (que nombra otra tool) para que el error nombre una sola tool siguiente.
+        const cause = denied.replace(/^submit_review_outcome: /, '').replace(PEDI_EL_REVIEW, '').trim();
         return {
           ok: false,
-          error: `submit_review_candidates: no hay un review pedido y vigente (${denied}). Pedilo con request_code_review.`,
+          error:
+            `submit_review_candidates: no hay un review pedido y vigente (${cause.replace(/\.$/, '')}). ` +
+            'Pedilo con request_code_review (rol qa o tech-lead).',
         };
       }
       const requested = [...events]

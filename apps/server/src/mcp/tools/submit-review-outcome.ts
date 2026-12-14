@@ -190,7 +190,7 @@ export function assertPrTargetsStoryRepo(
 }
 
 /** Cómo se vuelve a pedir el review. Único texto para las tres salidas de abajo. */
-const PEDI_EL_REVIEW =
+export const PEDI_EL_REVIEW =
   'El review se pide con request_code_review({story_id, reviewer_ids}) —lo ejecuta alguien con rol qa o ' +
   'tech-lead— y recién después se firma el outcome con submit_review_outcome.';
 

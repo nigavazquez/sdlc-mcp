@@ -31,6 +31,16 @@ con que se pidió.
   reintenta `submit_review_outcome` con el mismo envelope, sin duplicar comentarios. La falla
   al resolver hilos de rondas anteriores (`review.resolve_failed`) sí deja firmar.
 
+## Instrucciones de la base
+
+`request_code_review` lee REVIEW.md, CLAUDE.md y AGENTS.md de la base del PR en paralelo, con 4 s
+por archivo. Si un archivo no responde o falla, el review sigue sin él y la respuesta trae un
+aviso por archivo; un 403 avisa que falta el permiso de lectura de contenidos (GitHub: Contents:
+read), un timeout o un 5xx no. Cada falla deja el log `review.instructions_unavailable` con
+`story_id`, `path` y `status` (código HTTP, `timeout` o `error`). `get_implementation_context({for:"review"})`
+marca en `instructions_changed_in_pr` los archivos que el PR toca, incluso uno nuevo, y recorta los
+candidatos para que la respuesta no pase de 40 KB (avisa cuántos hallazgos omitió).
+
 ## Leer lo descartado
 
 El consolidador intenta refutar cada candidato antes de aceptarlo. Lo que descarta queda en

@@ -123,6 +123,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
     path: string,
     gitRef: string,
     _ctx: TenantCtx,
+    opts?: { signal?: AbortSignal },
   ): Promise<string | null> {
     const { org, project, repo } = ref._parsed;
     // Un sha de commit (40 hex) se lee como commit; cualquier otra cosa, como branch.
@@ -133,7 +134,11 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       `?path=${encodeURIComponent('/' + path.replace(/^\//, ''))}` +
       `&versionDescriptor.version=${encodeURIComponent(gitRef)}&versionDescriptor.versionType=${versionType}` +
       `&includeContent=true&$format=text&${API_VERSION}`;
-    return (await this.request(url, { method: 'GET' }, { raw: true })) as string | null;
+    return (await this.request(
+      url,
+      { method: 'GET', ...(opts?.signal ? { signal: opts.signal } : {}) },
+      { raw: true },
+    )) as string | null;
   }
 
   /**
@@ -427,7 +432,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       throw new PrRateLimitError('ADO rate limit reached; retry later');
     }
     if (res.status === 401 || res.status === 403) {
-      throw new PrAuthError(`ADO auth failed (${res.status})`);
+      throw new PrAuthError(`ADO auth failed (${res.status})`, res.status);
     }
     if (res.status === 404) {
       if (mode.raw) return null;

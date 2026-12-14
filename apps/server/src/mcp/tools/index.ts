@@ -142,7 +142,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeSyncBacklogTool(store) as unknown as ToolDef,
     makeClaimStoryTool(store, taskSystemProvider, catalog, gate, capabilityLogger, deps.integrationConfig) as unknown as ToolDef,
     makeReportProgressTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
-    makeGetImplementationContextTool(store, catalog, { taskSystemProvider, integrations: deps.integrationConfig, pullRequestProvider }) as unknown as ToolDef,
+    makeGetImplementationContextTool(store, catalog, { taskSystemProvider, integrations: deps.integrationConfig, pullRequestProvider, ...(signoffLogger ? { logger: signoffLogger } : {}) }) as unknown as ToolDef,
     makeGenerateQaPlanTool(store) as unknown as ToolDef,
     makeSubmitQaResultsTool(store, taskSystemProvider, {
       ...(adminStore ? { adminStore } : {}),
@@ -159,7 +159,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeDiscardStoryTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
     makeSubmitAdrTool(store, docStoreProvider, adminStore) as unknown as ToolDef,
     makeVerifyArtifactTool(store, docStoreProvider) as unknown as ToolDef,
-    makeRequestCodeReviewTool(store, pullRequestProvider, signoff, deps.integrationConfig) as unknown as ToolDef,
+    makeRequestCodeReviewTool(store, pullRequestProvider, signoff, deps.integrationConfig, signoffLogger) as unknown as ToolDef,
     makeSubmitReviewOutcomeTool(store, pullRequestProvider, { taskSystemProvider, signoff, ...(deps.integrationConfig ? { integrations: deps.integrationConfig } : {}) }) as unknown as ToolDef,
     makeSubmitReviewCandidatesTool(store, deps.integrationConfig) as unknown as ToolDef,
     makeAbortFlowTool(store) as unknown as ToolDef,

@@ -102,6 +102,7 @@ export interface PullRequestAdapter {
     path: string,
     gitRef: string,
     ctx: TenantCtx,
+    opts?: { signal?: AbortSignal },
   ): Promise<string | null>;
   /**
    * Archivos cambiados del PR (path -> dónde se puede comentar en línea). `sha` es el commit

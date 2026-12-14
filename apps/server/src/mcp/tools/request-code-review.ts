@@ -17,6 +17,7 @@ import {
   resolveReviewLevel,
   reviewConfigOf,
   sha256Hex,
+  type ReviewLogger,
 } from '../../review/plan.js';
 
 export const RequestCodeReviewInput = z.object({
@@ -56,6 +57,7 @@ export function makeRequestCodeReviewTool(
   pullRequestProvider: PullRequestProvider,
   signoff: SelfSignoffDeps = {},
   integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>,
+  logger?: ReviewLogger,
 ) {
   return {
     name: 'request_code_review',
@@ -212,14 +214,18 @@ export function makeRequestCodeReviewTool(
       );
       if (repoDenied) return { ok: false, error: repoDenied };
 
-      // Sha del código que QA acaba de aprobar: el envelope de QA no guarda ningún sha, así
-      // que éste es el punto más cercano. Un review posterior al merge (#242) lo compara
-      // contra el head del PR mergeado. Best-effort: sin sha no se firma después del merge.
+      // El PR se pide una sola vez: de acá salen el sha que QA aprobó y la base de las instrucciones.
+      // Sin sha no se firma después del merge (#242) y sin base no hay instrucciones: best-effort.
       let headSha: string | undefined;
+      let baseSha: string | undefined;
+      let baseRef: string | undefined;
       try {
-        headSha = (await prAdapter.getPullRequest(prRef, ctx)).head_sha;
+        const pr = await prAdapter.getPullRequest(prRef, ctx);
+        headSha = pr.head_sha;
+        baseSha = pr.base_sha;
+        baseRef = pr.base_ref;
       } catch {
-        headSha = undefined;
+        // se avisa abajo si hacía falta la base
       }
 
       // Nivel, ronda e instrucciones de la base: los resuelve el server, el agente no los elige.
@@ -231,15 +237,6 @@ export function makeRequestCodeReviewTool(
         previousEvents.filter((e) => e.type === 'review.requested' && e.payload['story_id'] === story.story_id)
           .length + 1;
       const warnings: string[] = [];
-      let baseSha: string | undefined;
-      let baseRef: string | undefined;
-      try {
-        const pr = await prAdapter.getPullRequest(prRef, ctx);
-        baseSha = pr.base_sha;
-        baseRef = pr.base_ref;
-      } catch {
-        // sin base no hay instrucciones: se avisa abajo
-      }
       let instructionsRef: string | undefined;
       let instructions: { path: string; sha256: string }[] = [];
       if (reviewConfig.enabled) {
@@ -255,7 +252,10 @@ export function makeRequestCodeReviewTool(
           } else {
             instructionsRef = baseSha;
           }
-          const read = await readInstructionFiles(prAdapter, prRef, gitRef, ctx);
+          const read = await readInstructionFiles(prAdapter, prRef, gitRef, ctx, {
+            logger,
+            storyId: story.story_id,
+          });
           warnings.push(...read.warnings);
           instructions = read.files.map((f) => ({ path: f.path, sha256: sha256Hex(f.content) }));
         }

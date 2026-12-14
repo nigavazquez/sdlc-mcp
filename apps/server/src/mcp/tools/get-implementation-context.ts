@@ -18,12 +18,50 @@ import {
   REVIEW_PLANS,
   readInstructionFiles,
   reviewConfigOf,
+  type ReviewLogger,
+  type ReviewPass,
   sha256Hex,
   truncateBytes,
 } from '../../review/plan.js';
 import type { ReviewLevel } from '../../integrations/types.js';
 import { resolveStoryComponent } from './story-component.js';
 import { currentCandidates } from './submit-review-candidates.js';
+import type { CandidateFinding } from '../../review/candidates.js';
+
+/** Tope de la respuesta de `for:"review"` (RFC reviewer-busca-bugs): los candidatos se recortan para entrar. */
+export const REVIEW_RESPONSE_MAX_BYTES = 40 * 1024;
+/** Aunque las instrucciones ocupen casi todo, los candidatos nunca quedan por debajo de esto. */
+const CANDIDATES_MIN_BYTES = 8 * 1024;
+const WARNING_RESERVE_BYTES = 512;
+const PASS_OVERHEAD_BYTES = 200;
+
+type PassCandidates = { axis: string; pass: string; findings: CandidateFinding[] };
+
+/**
+ * Recorta los candidatos a `max` bytes de JSON. Se conservan primero los `important` y, entre
+ * iguales, el orden del plan; los nits y pre_existing son lo primero que se omite.
+ */
+export function capCandidates(
+  passes: PassCandidates[],
+  max: number,
+): { candidates: PassCandidates[]; omitted: number; total: number } {
+  const sizeOf = (f: CandidateFinding) => Buffer.byteLength(JSON.stringify(f), 'utf8') + 1;
+  const all = passes.flatMap((p, pi) => p.findings.map((f, fi) => ({ pi, fi, f, size: sizeOf(f) })));
+  let budget = max - passes.length * PASS_OVERHEAD_BYTES - 2;
+  const keep = new Set<(typeof all)[number]>();
+  const ranked = [...all].sort((a, b) => Number(a.f.severity !== 'important') - Number(b.f.severity !== 'important'));
+  for (const e of ranked) {
+    if (e.size > budget) continue;
+    budget -= e.size;
+    keep.add(e);
+  }
+  if (keep.size === all.length) return { candidates: passes, omitted: 0, total: all.length };
+  const candidates = passes.map((p, pi) => ({
+    ...p,
+    findings: all.filter((e) => e.pi === pi && keep.has(e)).map((e) => e.f),
+  }));
+  return { candidates, omitted: all.length - keep.size, total: all.length };
+}
 
 export const GetImplementationContextInput = z.object({
   story_id: z.string().min(1),
@@ -54,19 +92,21 @@ export interface ImplementationContextTicketDeps {
   integrations?: IntegrationConfigStore | undefined;
   /** Para leer las instrucciones de la base con `for: "review"`. */
   pullRequestProvider?: PullRequestProvider | undefined;
+  /** Para el log `review.instructions_unavailable`. */
+  logger?: ReviewLogger | undefined;
 }
 
 interface ReviewContext {
   envelope: 'v1' | 'v2';
   round: number;
   level: ReviewLevel;
-  plan: readonly { axis: string; pass: string; model: string }[];
+  plan: readonly ReviewPass[];
   reviewed_sha?: string;
   base_sha?: string;
   instructions_ref?: string;
   instructions?: { path: string; sha256: string; content: string; truncated: boolean }[];
   instructions_changed_in_pr?: string[];
-  candidates?: { axis: string; pass: string; findings: unknown[] }[];
+  candidates?: { axis: string; pass: string; findings: CandidateFinding[] }[];
   warnings?: string[];
 }
 
@@ -124,6 +164,7 @@ async function buildReviewContext(
     candidates: [],
   };
   if (!enabled) return { ok: true, review };
+  // El recorte a 40 KB lo aplica el handler sobre la respuesta completa (ver `fitCandidates`).
   review.candidates = currentCandidates(events, story.story_id, base.round, base.plan);
 
   const warnings: string[] = [];
@@ -132,27 +173,34 @@ async function buildReviewContext(
   const resolvedComponent = resolveStoryComponent(flow, story);
   if (!deps?.pullRequestProvider || !story.pr_url || !resolvedComponent.ok) {
     warnings.push('no se pudo resolver el PR provider: las instrucciones de la base no se incluyen');
-  } else if (gitRef && recorded.length > 0) {
+  } else {
     const repoProject = resolvedComponent.component?.repo_project;
     try {
       const adapter = await deps.pullRequestProvider.resolve(ctx, flow, repoProject ? { project: repoProject } : undefined);
       const prRef = adapter.parsePrUrl(story.pr_url);
-      const read = await readInstructionFiles(adapter, prRef, gitRef, ctx);
-      warnings.push(...read.warnings);
-      let total = 0;
-      for (const f of read.files) {
-        const hash = sha256Hex(f.content);
-        // Sólo lo que quedó registrado en el evento: si cambió desde el pedido (branch movida), no se entrega.
-        if (!recorded.some((r) => r.path === f.path && r.sha256 === hash)) {
-          warnings.push(`${f.path} cambió desde que se pidió el review: no se incluye`);
-          continue;
+      // Con la base sin archivos de instrucciones no hay nada que leer, pero sí que marcar.
+      if (gitRef && recorded.length > 0) {
+        const read = await readInstructionFiles(adapter, prRef, gitRef, ctx, {
+          logger: deps.logger,
+          storyId: story.story_id,
+        });
+        warnings.push(...read.warnings);
+        let total = 0;
+        for (const f of read.files) {
+          const hash = sha256Hex(f.content);
+          // Sólo lo que quedó registrado en el evento: si cambió desde el pedido (branch movida), no se entrega.
+          if (!recorded.some((r) => r.path === f.path && r.sha256 === hash)) {
+            warnings.push(`${f.path} cambió desde que se pidió el review: no se incluye`);
+            continue;
+          }
+          const room = Math.min(INSTRUCTION_MAX_BYTES, INSTRUCTIONS_TOTAL_MAX_BYTES - total);
+          const cut = truncateBytes(f.content, Math.max(room, 0));
+          total += Buffer.byteLength(cut.text, 'utf8');
+          review.instructions!.push({ path: f.path, sha256: hash, content: cut.text, truncated: cut.truncated });
         }
-        const room = Math.min(INSTRUCTION_MAX_BYTES, INSTRUCTIONS_TOTAL_MAX_BYTES - total);
-        const cut = truncateBytes(f.content, Math.max(room, 0));
-        total += Buffer.byteLength(cut.text, 'utf8');
-        review.instructions!.push({ path: f.path, sha256: hash, content: cut.text, truncated: cut.truncated });
       }
-      // Cuáles de los tres archivos toca el PR: la base manda, y el reviewer tiene que saberlo.
+      // Cuáles de los tres archivos toca el PR (también si la base no tenía ninguno: un REVIEW.md
+      // nuevo cuenta): la base manda, y el reviewer tiene que saberlo.
       const changed = await adapter.getChangedLines(prRef, p.head_sha, ctx);
       review.instructions_changed_in_pr = REVIEW_INSTRUCTION_PATHS.filter((path) => changed.has(path));
     } catch (err) {
@@ -161,6 +209,24 @@ async function buildReviewContext(
   }
   if (warnings.length > 0) review.warnings = warnings;
   return { ok: true, review };
+}
+
+/**
+ * Recorta `review.candidates` para que la respuesta completa de `for:"review"` no pase de 40 KB y
+ * avisa cuántos hallazgos quedaron afuera. Muta `review` (que ya es el objeto de `data.review`).
+ */
+function fitCandidates(data: Record<string, unknown>, review: ReviewContext): void {
+  const all = review.candidates ?? [];
+  const rest = Buffer.byteLength(JSON.stringify({ ...data, review: { ...review, candidates: [] } }), 'utf8');
+  const max = Math.max(REVIEW_RESPONSE_MAX_BYTES - rest - WARNING_RESERVE_BYTES, CANDIDATES_MIN_BYTES);
+  const capped = capCandidates(all, max);
+  if (capped.omitted === 0) return;
+  review.candidates = capped.candidates;
+  review.warnings = [
+    ...(review.warnings ?? []),
+    `candidatos recortados para que la respuesta no pase de ${REVIEW_RESPONSE_MAX_BYTES / 1024} KB: ` +
+      `se omitieron ${capped.omitted} de ${capped.total} hallazgos (los nit y pre_existing primero)`,
+  ];
 }
 
 export function makeGetImplementationContextTool(
@@ -211,9 +277,7 @@ export function makeGetImplementationContextTool(
 
       const bundle = await catalog.getRolePrompt('qa', 'qa', scenarioForStory(flow, story));
 
-      return {
-        ok: true,
-        data: {
+      const data = {
           story,
           rfc_ref: flow.rfc_ref ?? null,
           architecture_mode: flow.architecture_mode ?? null,
@@ -224,9 +288,10 @@ export function makeGetImplementationContextTool(
           ...(review ? { review } : {}),
           ...(ticketSpec ?? {}),
           skills: bundle.skills,
-        },
-        next_actions: ['generate_qa_plan'],
       };
+      if (review?.candidates && review.candidates.length > 0) fitCandidates(data, review);
+
+      return { ok: true, data, next_actions: ['generate_qa_plan'] };
     },
   };
 }

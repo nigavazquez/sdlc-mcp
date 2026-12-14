@@ -92,7 +92,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     if (res.status === 429) throw new PrRateLimitError('GitHub rate limit reached; retry later');
     if (res.status === 401 || res.status === 403)
       // Safe message — does NOT leak the auth token
-      throw new PrAuthError(`GitHub auth failed (HTTP ${res.status})`);
+      throw new PrAuthError(`GitHub auth failed (HTTP ${res.status})`, res.status);
     if (res.status === 404) {
       if (mode.raw) return null;
       throw new Error(`PR not found: ${url}`);
@@ -139,12 +139,13 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     path: string,
     gitRef: string,
     _ctx: TenantCtx,
+    opts?: { signal?: AbortSignal },
   ): Promise<string | null> {
     const { owner, repo } = ref._parsed;
     const encPath = path.split('/').map(encodeURIComponent).join('/');
     return (await this.request(
       `https://api.github.com/repos/${owner}/${repo}/contents/${encPath}?ref=${encodeURIComponent(gitRef)}`,
-      { method: 'GET' },
+      { method: 'GET', ...(opts?.signal ? { signal: opts.signal } : {}) },
       { raw: true },
     )) as string | null;
   }

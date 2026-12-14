@@ -132,6 +132,7 @@ export class NoOpPullRequestAdapter implements PullRequestAdapter {
     _path: string,
     _gitRef: string,
     _ctx: TenantCtx,
+    _opts?: { signal?: AbortSignal },
   ): Promise<string | null> {
     return null;
   }

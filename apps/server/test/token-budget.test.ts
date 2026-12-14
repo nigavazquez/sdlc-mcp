@@ -691,6 +691,8 @@ const REVIEW_BLOCK_CAP_BYTES = 40 * 1024;
 describe('presupuesto de las tools del review v2 (#390)', () => {
   const sizes = new Map<string, number>();
   let reviewBlockBytes = 0;
+  let worstReview: any;
+  let worstText = '';
 
   beforeAll(async () => {
     const catalog = await Catalog.load(CATALOG_ROOT);
@@ -742,6 +744,14 @@ describe('presupuesto de las tools del review v2 (#390)', () => {
     // 30 hallazgos por pasada de ~300 caracteres: el tamaño de la respuesta no depende de lo enviado.
     const findings = Array.from({ length: 30 }, (_, i) => ({ file: `src/f${i}.ts`, line: i + 1, severity: 'important', why: 'x'.repeat(300) }));
     sizes.set('submit_review_candidates', await call('submit_review_candidates', { story_id: story.story_id, axis: 'correctness', pass: 'logic', findings }));
+    // Peor caso (#403): las 6 pasadas de deep con 30 hallazgos de 2000 caracteres cada una.
+    const worst = Array.from({ length: 30 }, (_, i) => ({ file: `src/f${i}.ts`, line: i + 1, severity: 'important', why: 'y'.repeat(2000) }));
+    for (const [axis, pass] of [['standards', 'conventions'], ['spec', 'rfc'], ['correctness', 'logic'], ['correctness', 'errors-security'], ['correctness', 'contracts-data'], ['correctness', 'tests-regression']]) {
+      await call('submit_review_candidates', { story_id: story.story_id, axis, pass, findings: worst });
+    }
+    const raw = await client.callTool({ name: 'get_implementation_context', arguments: { story_id: story.story_id, for: 'review' } });
+    worstText = (raw.content as Array<{ text: string }>)[0]!.text;
+    worstReview = JSON.parse(worstText).data.review;
     sizes.set('get_implementation_context review_plan', await call('get_implementation_context', { story_id: story.story_id, for: 'review_plan' }));
     reviewBlockBytes = await call('get_implementation_context', { story_id: story.story_id, for: 'review' });
     await client.close();
@@ -756,5 +766,11 @@ describe('presupuesto de las tools del review v2 (#390)', () => {
   it(`for:"review" con candidatos queda dentro de su tope propio de ${REVIEW_BLOCK_CAP_BYTES} B`, () => {
     expect(reviewBlockBytes).toBeGreaterThan(REVIEW_CAP_BYTES['get_implementation_context review_plan']);
     expect(reviewBlockBytes).toBeLessThanOrEqual(REVIEW_BLOCK_CAP_BYTES);
+  });
+
+  it('peor caso (6 pasadas x 30 hallazgos x 2000 caracteres): for:"review" no pasa de 40 KB y avisa el recorte', () => {
+    expect(Buffer.byteLength(worstText, 'utf8')).toBeLessThanOrEqual(40 * 1024);
+    expect(worstReview.warnings.join(' ')).toMatch(/recortados .*40 KB.*se omitieron \d+ de 180/);
+    expect(worstReview.candidates.length).toBeGreaterThan(0);
   });
 });
