@@ -83,6 +83,42 @@ export async function resolveFlowForCtx(
   return { ok: true, flow };
 }
 
+/** Formato del id de historia, para que un `Unknown story` diga cómo se escribe (#380). */
+export const STORY_ID_FORMAT = 'flow_id::external_id';
+
+/** `Unknown story: X`, con el formato esperado y cómo conseguir los ids. */
+export function unknownStory(storyId: string): string {
+  return `Unknown story: ${storyId}. Formato del id: ${STORY_ID_FORMAT}; los ids están en get_flow_state (stories).`;
+}
+
+export type BareKeyResolution = { ok: true; storyId: string } | { ok: false; error: string };
+
+const norm = (k: string) => k.trim().replace(/^#/, '');
+
+/**
+ * Resuelve una clave sola (`KAN-5`, `380`, `#380`) al `story_id` completo, si hay una única
+ * historia viva con ese `external_id` en los workspaces del usuario. Sólo mira workspaces a
+ * los que el ctx tiene acceso: una clave ajena no se distingue de una inexistente.
+ */
+export async function resolveBareStoryKey(
+  store: FlowStore,
+  ctx: TenantCtx,
+  key: string,
+): Promise<BareKeyResolution> {
+  const wanted = norm(key);
+  const projects = ctx.workspaces ? Object.keys(ctx.workspaces) : undefined;
+  const found = await store.listLiveStoriesByExternalId(ctx.tenantId, wanted, projects);
+  const matches = found.map((st) => st.story_id);
+  if (matches.length === 1) return { ok: true, storyId: matches[0]! };
+  if (matches.length === 0) return { ok: false, error: unknownStory(key) };
+  return {
+    ok: false,
+    error:
+      `La clave "${key}" es ambigua: coincide con ${matches.length} historias. ` +
+      `Usá el id completo (${STORY_ID_FORMAT}): ${matches.join(', ')}.`,
+  };
+}
+
 export type StoryResolution =
   | { ok: true; story: Story; flow: Flow }
   | { ok: false; error: string };
@@ -106,14 +142,14 @@ export async function resolveStoryForCtx(
   if (parsed.kind === 'unaddressable') {
     // El sustantivo es el del recurso que pidió el caller: decir "Unknown flow" sobre
     // un story_id lo manda a buscar el recurso equivocado.
-    return { ok: false, error: `Unknown story: ${storyId}` };
+    return { ok: false, error: unknownStory(storyId) };
   }
 
   const deniedByClaim = assertWorkspaceAccess(ctx, parsed.workspaceId);
   if (deniedByClaim) return { ok: false, error: deniedByClaim };
 
   const story = await store.getStory(storyId);
-  if (!story) return { ok: false, error: `Unknown story: ${storyId}` };
+  if (!story) return { ok: false, error: unknownStory(storyId) };
 
   // El flow se resuelve por el camino completo: vuelve a pasar por el gate y por el
   // backstop, que es lo que cubre una story cuyo flow_id apunta a otro workspace.

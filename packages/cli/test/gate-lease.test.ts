@@ -116,6 +116,24 @@ describe('PostToolUse de claim_story', () => {
     expect(existsSync(leasePath(repo))).toBe(false);
   });
 
+  it('con la clave sola en el input guarda el story_id completo que devolvió el server (#467)', () => {
+    for (const data of [{ story: { story_id: 'd:w:f::380' } }, { story_id: 'd:w:f::380' }]) {
+      handlePost(
+        {
+          tool_name: 'mcp__sdlc__claim_story',
+          tool_input: { story_id: '380' },
+          tool_response: claimResponse({
+            ok: true,
+            data: { ...data, gate_lease: { lease_id: 'gl_x', expires_at: '2026-12-01T00:00:00Z' } },
+          }),
+          cwd: join(wt, 'src'),
+        },
+        repo,
+      );
+      expect(JSON.parse(readFileSync(leasePath(wt), 'utf8')).story_id).toBe('d:w:f::380');
+    }
+  });
+
   it('un claim hecho por un server MCP con otro nombre (sdlc-local) también deja el lease (fix #407)', () => {
     const root = handlePost(
       {

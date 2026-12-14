@@ -1,5 +1,5 @@
 import { branchKeyWarning } from './branch-key.js';
-import { extractBranchName, extractGateLease, extractReproFiles } from './claim-response.js';
+import { extractBranchName, extractGateLease, extractReproFiles, extractStoryId } from './claim-response.js';
 import { gitTree, nearestExistingDir } from './git.js';
 import { clearSession, readLease, writeLease } from './session-files.js';
 
@@ -31,13 +31,15 @@ export function handlePost(event: PostToolUseEvent, projectDir: string): string 
     );
   }
   const input = (event.tool_input ?? {}) as Record<string, unknown>;
+  // El id completo que devolvió el server; con una clave sola en el input (KAN-5) el input no sirve.
+  const storyId = extractStoryId(event.tool_response) ?? (typeof input.story_id === 'string' ? input.story_id : undefined);
   const branchName = extractBranchName(event.tool_response);
   const reproFiles = extractReproFiles(event.tool_response);
   clearSession(tree.top);
   writeLease(tree.top, {
     lease_id: lease.lease_id,
     kind: 'story',
-    ...(typeof input.story_id === 'string' ? { story_id: input.story_id } : {}),
+    ...(storyId ? { story_id: storyId } : {}),
     ...(branchName ? { branch_name: branchName } : {}),
     ...(reproFiles ? { repro_files: reproFiles } : {}),
     expires_at: lease.expires_at,

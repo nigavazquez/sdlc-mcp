@@ -18,6 +18,7 @@ npx @nigav/sdlc init
 | `login [--server URL]` | Inicia sesión en el server (OAuth en el navegador). |
 | `init` | Habilita el gate en el repo: pregunta workspace y exclusiones, muestra el diff de lo que va a escribir y pide confirmación. Termina corriendo `doctor`. Sin preguntas: `--server URL --workspace W --exclude a,b --yes`. `--mcp-name NOMBRE` registra el server MCP con otro nombre (default `sdlc`) y un `init` posterior lo conserva. |
 | `doctor` | Diagnostica la instalación (archivos, hooks, sesión, workspace) y simula decisiones del gate. Del catálogo local avisa (`!`, sin fallar) si faltan sus hooks, si el digest local no es el vigente (`GET /catalog/current`, timeout de 3 s; sin red sólo lo dice) y si `claude --version` es anterior a 2.1.326, la primera versión en la que se comprobó que `updatedInput` llega a las tools MCP. |
+| `gate status` | Muestra el lease vigente de la sesión (historia, rama, vencimiento y estado) y, sin lease o con uno vencido, el próximo paso. Lee el archivo local sin pasar por el agente: no consulta al server, así que un lease revocado allá se nota en el próximo commit. Sale 0 con lease vigente y 1 si no hay uno utilizable. |
 | `bypass --reason "…" [--ttl 30m]` | Permiso de emergencia sin historia, por ejemplo con el server caído. Sólo desde una terminal con una persona del otro lado: pide confirmación tipeada y el server lo registra. |
 | `uninstall [--yes] [--only catalog]` | Saca el gate del repo. Con `--only catalog` quita sólo los hooks del catálogo (`SessionStart` y `mcp__sdlc__.*`) de `.claude/settings.json`: el gate queda y el server vuelve a mandar el contenido completo. `sdlc init` los reinstala. |
 | `catalog sync [--force] [--server URL]` | Baja el catálogo vigente del server (roles, fases, skills, templates) a `~/.@nigav-sdlc-mcp/catalog/{digest}/`, verifica el sha256 de cada archivo contra el manifest y deja la lista en `.verified`. Con el mismo digest no descarga: sólo reverifica. Un archivo alterado queda fuera de `.verified` y el comando sale con 2; `--force` lo vuelve a bajar. El server sale de `--server`, si no del `config.json` del repo. |
@@ -109,6 +110,14 @@ Para cerrarlos, usá además la protección de tags del proveedor (ver INSTALL.m
 
 Cuando `claim_story` responde `ok` (`PostToolUse`), el gate guarda el lease de esa sesión.
 Cada worktree tiene el suyo, así que se puede trabajar en varias historias a la vez.
+
+**Ids y correcciones.** `claim_story` espera `flow_id::external_id`; los ids de las historias de un flow
+salen de `get_flow_state` (campo `stories`). Una clave sola (`KAN-5`, `380`) se acepta si es única en tus
+workspaces; si es ambigua, el error lista los ids completos. Una historia en `in_review` se puede corregir
+antes del QA: el mismo assignee la vuelve a reclamar, queda en `in_progress` con lease nuevo (el PR sigue) y
+vuelve a `in_review` con `report_progress`. Con el resultado de QA ya enviado el claim se rechaza: si el QA
+queda `blocked` la historia vuelve a quien la implementó, y si el review pide cambios se re-reclama entonces.
+`sdlc gate status` muestra el lease de la sesión.
 
 ## Desarrollo
 

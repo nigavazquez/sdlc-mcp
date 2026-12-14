@@ -75,3 +75,18 @@ export function extractBranchName(toolResponse: unknown): string | undefined {
     return undefined;
   }
 }
+
+/** `data.story.story_id` o `data.story_id` de la respuesta de `claim_story`: el id completo que devolvió el server. */
+export function extractStoryId(toolResponse: unknown): string | undefined {
+  if (!extractGateLease(toolResponse)) return undefined;
+  const block = (toolResponse as { type?: unknown; text?: unknown }[]).find(
+    (b) => typeof b === 'object' && b !== null && b.type === 'text' && typeof b.text === 'string',
+  );
+  try {
+    const body = JSON.parse(String(block?.text)) as { data?: { story_id?: unknown; story?: { story_id?: unknown } } };
+    const id = body.data?.story?.story_id ?? body.data?.story_id;
+    return typeof id === 'string' && id ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
