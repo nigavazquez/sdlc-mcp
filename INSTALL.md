@@ -383,7 +383,7 @@ Quién entra:
 
 1. **Al panel** (`/admin`): los emails de `ADMIN_EMAILS`.
 2. **Por MCP**: quien tenga **membresía en al menos un workspace**. La da un admin en el
-   panel, pestaña *Miembros*, con sus roles (`product-manager`, `tech-lead`, `pmo`,
+   panel, sección *Gente y roles*, con sus roles (`product-manager`, `tech-lead`, `pmo`,
    `developer`, `qa`, `reviewer`). Los roles valen por workspace.
 
 En el panel (Configuración, sección *Proceso*), cada workspace tiene además **"QA y review propios"**: prendido por defecto,
