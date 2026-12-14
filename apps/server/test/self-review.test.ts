@@ -332,6 +332,33 @@ describe('submit_review_outcome — review propio', () => {
     expect(ev?.payload).toMatchObject({ outcome: 'approved', self_signed: true });
   });
 
+  it('v1: un secreto en el comentario no sale ni en el PR ni en el evento (#470)', async () => {
+    const token = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { flow, story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+
+    const out = (await registry
+      .get('submit_review_outcome')!
+      .handler(
+        {
+          story_id: story.story_id,
+          outcome: 'approved',
+          comment: `mirar ${token}`,
+          review: reviewOk(),
+        },
+        alice(),
+      )) as Out;
+
+    expect(out.ok).toBe(true);
+    const body = String(reviewsPosted()[0]!.body?.body);
+    expect(body).toContain('[redactado]');
+    expect(JSON.stringify(calls())).not.toContain(token);
+    const ev = (await store.listEvents(flow.flow_id)).find(
+      (e) => e.type === 'review.outcome.submitted',
+    );
+    expect(JSON.stringify(ev?.payload)).not.toContain(token);
+  });
+
   it('changes_requested por el autor: también COMMENT, con el comentario', async () => {
     const { store, taskSystem, registry } = await makeRegistry();
     const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });

@@ -12,3 +12,6 @@ export * from './github-pr-adapter.js';
 export * from './pull-request-provider.js';
 export * from './annotation-errors.js';
 export * from './capabilities.js';
+export * from './notion-client.js';
+export * from './notion-settings.js';
+export * from './notion-task-system.js';
