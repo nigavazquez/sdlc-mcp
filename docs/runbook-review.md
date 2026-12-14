@@ -37,7 +37,7 @@ con que se pidió.
 por archivo. Si un archivo no responde o falla, el review sigue sin él y la respuesta trae un
 aviso por archivo; un 403 avisa que falta el permiso de lectura de contenidos (GitHub: Contents:
 read), un timeout o un 5xx no. Cada falla deja el log `review.instructions_unavailable` con
-`story_id`, `path` y `status` (código HTTP, `timeout` o `error`). `get_implementation_context({for:"review"})`
+`story_id`, `path` y `status` (código HTTP, `timeout` o `unknown`). `get_implementation_context({for:"review"})`
 marca en `instructions_changed_in_pr` los archivos que el PR toca, incluso uno nuevo, y deja la respuesta en 40 KB: recorta los
 candidatos y, si hace falta, las instrucciones (marcadas `truncated`), y avisa qué recortó.
 
