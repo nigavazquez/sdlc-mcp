@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { assertReviewLevelsDeclared } from './review/plan.js';
 import { Catalog } from '@sdlc/catalog';
 import type { RoleId } from '@sdlc/core';
 import { loadConfig, type Config } from './config.js';
@@ -158,6 +159,7 @@ async function main() {
 
   const config = loadConfig();
   const catalog = await Catalog.load(config.catalogRoot);
+  assertReviewLevelsDeclared(catalog);
 
   // logger omitido: campo opcional en CreateFlowStoreOptions;
   // stdout queda reservado para el protocolo MCP.

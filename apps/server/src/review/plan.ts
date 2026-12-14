@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PullRequestAdapter, PullRequestRef, TenantCtx } from '@sdlc/adapters-contracts';
-import { ProcessConfig, type ReviewLevel } from '../integrations/types.js';
+import { ProcessConfig, ReviewLevel } from '../integrations/types.js';
 import { prRepoIdentity } from '../repos/identity.js';
 
 /** Un paso del plan de pasadas del review: qué eje, qué pasada y con qué modelo. */
@@ -10,30 +10,36 @@ export interface ReviewPass {
   model: 'sonnet' | 'opus';
 }
 
-const QUICK: ReviewPass[] = [
-  { axis: 'standards', pass: 'conventions', model: 'sonnet' },
-  { axis: 'spec', pass: 'rfc', model: 'sonnet' },
-  { axis: 'correctness', pass: 'logic', model: 'sonnet' },
-];
-const STANDARD: ReviewPass[] = [...QUICK, { axis: 'correctness', pass: 'errors-security', model: 'sonnet' }];
-const DEEP: ReviewPass[] = [
-  { axis: 'standards', pass: 'conventions', model: 'opus' },
-  { axis: 'spec', pass: 'rfc', model: 'opus' },
-  { axis: 'correctness', pass: 'logic', model: 'opus' },
-  { axis: 'correctness', pass: 'errors-security', model: 'opus' },
-  { axis: 'correctness', pass: 'contracts-data', model: 'opus' },
-  { axis: 'correctness', pass: 'tests-regression', model: 'opus' },
-];
+/** Lo único del catálogo que necesita el plan: los niveles de `review_levels`. */
+export interface ReviewLevelsSource {
+  readonly reviewLevels: Readonly<Record<string, readonly ReviewPass[]>>;
+}
 
 /**
- * Plan de pasadas por nivel (RFC reviewer-busca-bugs). El catálogo lo declara en `review_levels`
- * (packages/catalog/catalog.yaml) y apps/server/test/catalog-review.test.ts cruza las dos copias.
+ * Chequeo de arranque: el catálogo (sobre todo uno propio vía CATALOG_ROOT) declara los tres
+ * niveles con al menos una pasada. Se hace acá y no en `Catalog.load` porque el loader lo usan
+ * consumidores que no hacen review (CLI, fixtures) y un catálogo mínimo les tiene que cargar.
  */
-export const REVIEW_PLANS: Readonly<Record<ReviewLevel, readonly ReviewPass[]>> = {
-  quick: QUICK,
-  standard: STANDARD,
-  deep: DEEP,
-};
+export function assertReviewLevelsDeclared(catalog: ReviewLevelsSource): void {
+  const missing = ReviewLevel.options.filter((l) => (catalog.reviewLevels[l]?.length ?? 0) === 0);
+  if (missing.length > 0) {
+    throw new Error(
+      `catalog.yaml: review_levels tiene que declarar quick, standard y deep con al menos una pasada cada uno; ` +
+        `falta${missing.length > 1 ? 'n' : ''}: ${missing.join(', ')}`,
+    );
+  }
+}
+
+/**
+ * Plan de pasadas del nivel (RFC reviewer-busca-bugs). Sale de `review_levels` del catálogo
+ * (packages/catalog/catalog.yaml): el server no guarda copia. Un nivel que el catálogo no declara
+ * es un error de configuración y se dice, no se cae a un plan vacío.
+ */
+export function reviewPlanOf(catalog: ReviewLevelsSource, level: ReviewLevel): readonly ReviewPass[] {
+  const plan = catalog.reviewLevels[level];
+  if (!plan) throw new Error(`el catálogo no declara el nivel de review "${level}" en review_levels`);
+  return plan;
+}
 
 /** Los tres archivos de la raíz que se leen de la base del PR. */
 export const REVIEW_INSTRUCTION_PATHS = ['REVIEW.md', 'CLAUDE.md', 'AGENTS.md'] as const;

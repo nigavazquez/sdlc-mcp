@@ -3,7 +3,7 @@ import { ReviewAxis } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
 import type { IntegrationConfigStore, ReviewLevel } from '../../integrations/types.js';
-import { REVIEW_PLANS, reviewConfigOf } from '../../review/plan.js';
+import { reviewConfigOf, reviewPlanOf, type ReviewLevelsSource } from '../../review/plan.js';
 import { resolveStoryForCtx } from './flow-access.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { assertRole } from './role-guard.js';
@@ -22,6 +22,7 @@ export type SubmitReviewCandidatesInput = z.infer<typeof SubmitReviewCandidatesI
 
 export function makeSubmitReviewCandidatesTool(
   store: FlowStore,
+  catalog: ReviewLevelsSource,
   integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>,
 ) {
   return {
@@ -80,7 +81,7 @@ export function makeSubmitReviewCandidatesTool(
       const rp = requested.payload as { round?: number; level?: ReviewLevel };
       const round = rp.round ?? 1;
       const level: ReviewLevel = rp.level ?? config.level;
-      const plan = REVIEW_PLANS[level];
+      const plan = reviewPlanOf(catalog, level);
       if (!plan.some((s) => s.axis === input.axis && s.pass === input.pass)) {
         const valid = plan.map((s) => `${s.axis}/${s.pass}`).join(', ');
         return {

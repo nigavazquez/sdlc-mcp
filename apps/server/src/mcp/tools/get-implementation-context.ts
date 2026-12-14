@@ -15,9 +15,9 @@ import {
   INSTRUCTIONS_TOTAL_MAX_BYTES,
   INSTRUCTION_MAX_BYTES,
   REVIEW_INSTRUCTION_PATHS,
-  REVIEW_PLANS,
   readInstructionFiles,
   reviewConfigOf,
+  reviewPlanOf,
   type ReviewLogger,
   type ReviewPass,
   sha256Hex,
@@ -117,6 +117,7 @@ interface ReviewContext {
  */
 async function buildReviewContext(
   mode: 'review_plan' | 'review',
+  catalog: Catalog,
   store: FlowStore,
   deps: ImplementationContextTicketDeps | undefined,
   ctx: TenantCtx,
@@ -150,7 +151,7 @@ async function buildReviewContext(
     envelope: enabled ? 'v2' : 'v1',
     round: p.round ?? 1,
     level,
-    plan: enabled ? REVIEW_PLANS[level] : [],
+    plan: enabled ? reviewPlanOf(catalog, level) : [],
   };
   if (mode === 'review_plan') return { ok: true, review: base };
 
@@ -306,7 +307,7 @@ export function makeGetImplementationContextTool(
 
       let review: ReviewContext | undefined;
       if (input.for) {
-        const built = await buildReviewContext(input.for, store, ticket, ctx, flow, story);
+        const built = await buildReviewContext(input.for, catalog, store, ticket, ctx, flow, story);
         if (!built.ok) return { ok: false, error: built.error };
         // review_plan es lo único que lee la sesión principal: sólo el bloque, sin el resto del bundle.
         if (input.for === 'review_plan') return { ok: true, data: { review: built.review } };
