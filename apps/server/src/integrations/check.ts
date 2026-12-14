@@ -227,8 +227,18 @@ async function checkNotion(label: string, adapter: NotionTaskSystemAdapter, ms: 
         },
       ];
     }
-    if (status === 401 || status === 403) {
-      return [{ name: base, status: 'fail', detail: `Notion rechazó el token (${status}): revisá el secret_ref y que la integración esté activa.` }];
+    if (status === 401) {
+      return [{ name: base, status: 'fail', detail: 'Notion rechazó el token (401): revisá el secret_ref y que la integración esté activa.' }];
+    }
+    if (status === 403) {
+      return [
+        {
+          name: base,
+          status: 'fail',
+          detail:
+            'la integración no tiene las capabilities para leer la base (403): activá "Read content", "Update content" e "Insert content" en la integración de Notion.',
+        },
+      ];
     }
     return [{ name: base, status: 'fail', detail: msg(e) }];
   }

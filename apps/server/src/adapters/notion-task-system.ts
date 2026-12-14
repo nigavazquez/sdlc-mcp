@@ -441,7 +441,8 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     const schema = await this.schema();
     // Página y markdown de cada ítem son dos tareas del mismo pool: nunca hay más de
     // `concurrency` requests en vuelo (RFC: 3).
-    // Los hijos que ya vinieron en la query de hijos (con todas sus propiedades, ver queryAll) no
+    // Los hijos que ya vinieron en la query de hijos (con las propiedades que lee toItem, ver
+    // wantedProperties) no
     // se vuelven a pedir: leer un ancla con 50 hijos ahorra 50 requests. El caché vive en esta
     // instancia (una por tool), no entre tools.
     const tasks = ids.flatMap((id) => [
@@ -530,6 +531,12 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     return out;
   }
 
+  /** Las propiedades que lee `toItem`: las únicas que piden las queries (`filter_properties[]`). */
+  private wantedProperties(): Array<string | undefined> {
+    const p = this.settings.properties;
+    return [p.title, p.type, p.status, p.parent, p.component, p.blocked_by, p.labels, p.estimate];
+  }
+
   /** Recorre todas las páginas de resultados de una query (hasta `limit` ítems). */
   private async queryAll(
     op: string,
@@ -542,9 +549,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     // POST /query devuelve sólo la propiedad title salvo que se pidan las demás con
     // filter_properties[] (ids del esquema): sin esto no hay padre, tipo, estado ni etiquetas.
     const schema = await this.schema();
-    const p = this.settings.properties;
-    const wanted = [p.title, p.type, p.status, p.parent, p.component, p.blocked_by, p.labels, p.estimate];
-    const qs = wanted
+    const qs = this.wantedProperties()
       .flatMap((name) => {
         const id = name === undefined ? undefined : schema.ids.get(name);
         return id === undefined ? [] : [`filter_properties[]=${propParam(id)}`];

@@ -304,6 +304,30 @@ describe('getItem', () => {
   });
 });
 
+describe('caché de hijos', () => {
+  const pageGets = (calls: Call[], n: number) =>
+    calls.filter((c) => c.method === 'GET' && c.path === `/v1/pages/${id(n)}`);
+
+  it('un hijo que vino en la query de hijos no se pide con GET /pages', async () => {
+    const calls = fakeFetch(notionHandler());
+    const adapter = build({});
+    await adapter.getItem(id(2), ctx); // la query de hijos de 2 trae la página 4
+    expect(pageGets(calls, 4)).toHaveLength(0);
+    const [child] = await adapter.getItems([id(4)], ctx);
+    expect(child?.parent_id).toBe(id(2));
+    expect(pageGets(calls, 4)).toHaveLength(0);
+  });
+
+  it('una escritura limpia el caché: el hijo se vuelve a pedir', async () => {
+    const calls = fakeFetch(notionHandler());
+    const adapter = build({});
+    await adapter.getItem(id(2), ctx);
+    await adapter.transition(id(2), 'Listo', ctx);
+    await adapter.getItems([id(4)], ctx);
+    expect(pageGets(calls, 4)).toHaveLength(1);
+  });
+});
+
 describe('search', () => {
   const results = [page(2, { type: 'Historia', parent: 1 }), page(4, { parent: 1 })];
 
@@ -555,6 +579,11 @@ describe('capacidades y settings', () => {
       ]),
     );
     expect(errs[0]).toHaveProperty('allowed');
+    // El mensaje no mezcla "se esperaba" con el texto de zod ("Expected string...").
+    expect(errs.every((e) => !e.message.includes('se esperaba'))).toBe(true);
+    expect(validateNotionSettings({ data_source_id: DS, properties: { status: 5 } })[0]!.message).toBe(
+      'task_system.settings.properties.status: valor permitido: string (llegó number).',
+    );
     expect(
       validateNotionSettings({ data_source_id: DS, capabilities: ['read'], qa_comment: true })[0]!
         .path,

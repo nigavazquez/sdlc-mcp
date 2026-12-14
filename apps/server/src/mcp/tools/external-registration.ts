@@ -73,6 +73,7 @@ export async function readAndVerify(
   }
 
   const problems = verifyTickets(checks, items, {
+    label: source.ok ? source.source.label : undefined,
     project_key: settings?.project_key,
     parent,
     link_types: settings?.children.link_types ?? [],

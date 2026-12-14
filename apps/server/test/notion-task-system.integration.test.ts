@@ -29,11 +29,13 @@ maybe('NotionTaskSystemAdapter - integración real', () => {
     resolveSecret: async () => token!,
   };
 
-  it('lee un ancla con sus hijos con getItems en menos de 10 s', async () => {
+  it('lee un ancla con sus hijos con getItems en menos de 20 s', async () => {
     const adapter = new NotionTaskSystemAdapter({
       token: token!,
       settings: NotionSettings.parse({ data_source_id: dataSource }),
     });
+    // Límite de 20 s (decisión del 2026-12-14, antes 10 s): Notion limita a ~3 req/s (~400 ms por
+    // request) y start_flow necesita el markdown de cada hijo; contra la base real midió 9,6-13 s.
     const started = Date.now();
     const anchorItem = await adapter.getItem(anchor!, ctx);
     expect(anchorItem.external_id).toMatch(/^[0-9a-f]{32}$/);
@@ -41,7 +43,7 @@ maybe('NotionTaskSystemAdapter - integración real', () => {
     const ms = Date.now() - started;
     expect(children).toHaveLength(anchorItem.children?.length ?? 0);
     expect(children.every((c) => c.parent_id === anchorItem.external_id)).toBe(true);
-    expect(ms).toBeLessThan(10_000);
+    expect(ms).toBeLessThan(20_000);
 
     const found = await adapter.search({ parent_id: anchor! }, ctx);
     expect(found.map((i) => i.external_id).sort()).toEqual(

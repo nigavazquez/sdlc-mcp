@@ -46,6 +46,8 @@ export interface TicketCheck {
 }
 
 export interface VerifySettings {
+  /** Cómo se llama el sistema de tareas en los mensajes (default: Jira). */
+  label?: string | undefined;
   /** Sin valor (task system que no es Jira) no se mira el proyecto. */
   project_key?: string | undefined;
   /** Clave de la que tiene que colgar cada historia: la épica o el ancla. */
@@ -67,6 +69,7 @@ export interface TicketProblem {
 
 export function verifyTickets(checks: TicketCheck[], items: Map<string, TaskItem>, s: VerifySettings): TicketProblem[] {
   const out: TicketProblem[] = [];
+  const sys = s.label ?? 'Jira';
   const seen = new Set<string>();
   for (const c of checks) {
     const it = items.get(c.key);
@@ -80,11 +83,11 @@ export function verifyTickets(checks: TicketCheck[], items: Map<string, TaskItem
     if (c.kind === 'story') {
       const linked = (it.links ?? []).some((l) => l.target === s.parent && s.link_types.includes(l.type));
       if (it.external_id !== s.parent && it.parent_id !== s.parent && !linked) {
-        bad('wrong_parent', `no cuelga de ${s.parent} (ni como subtarea ni con un link ${s.link_types.join(' / ')}): colgalo en Jira o sacalo del registro`);
+        bad('wrong_parent', `no cuelga de ${s.parent} (ni como subtarea ni con un link ${s.link_types.join(' / ')}): colgalo en ${sys} o sacalo del registro`);
       }
       const comps = it.components ?? [];
       if (comps.length === 0) {
-        bad('no_component', `no tiene Component${s.component_field && s.component_field !== 'components' ? ` (campo ${s.component_field})` : ''}: asignale en Jira el Component del repo donde se implementa`);
+        bad('no_component', `no tiene Component${s.component_field && s.component_field !== 'components' ? ` (campo ${s.component_field})` : ''}: asignale en ${sys} el Component del repo donde se implementa`);
       } else if (comps.length > 1) {
         bad('multiple_components', `tiene ${comps.length} Components (${comps.join(', ')}): dejá uno solo, una historia es un repo y un PR`);
       } else {
@@ -106,7 +109,7 @@ export function verifyTickets(checks: TicketCheck[], items: Map<string, TaskItem
       bad('content_mismatch', 'no está en el borrador aprobado: sólo se registran los tickets que confirmó el product-manager');
     } else if (c.approvedSha !== undefined) {
       if (it.description_sha256 !== c.approvedSha) {
-        bad('content_mismatch', 'la descripción cambió en Jira desde que se aprobó el borrador: reabrí el flow para volver a armar el borrador');
+        bad('content_mismatch', `la descripción cambió en ${sys} desde que se aprobó el borrador: reabrí el flow para volver a armar el borrador`);
       }
     } else if (c.title !== undefined) {
       const md = it.description_markdown ?? it.description ?? '';

@@ -96,7 +96,10 @@ export function validateNotionSettings(settings: Record<string, unknown>): Notio
       ...unknown,
       ...parsed.error.issues.map((issue) => {
         const path = ['task_system', 'settings', ...issue.path].join('.');
-        return { path, allowed: issue.message, message: `${path}: se esperaba ${issue.message}.` };
+        // Un tipo equivocado sale en español; el resto ya trae el texto que escribió el esquema.
+        const allowed =
+          issue.code === 'invalid_type' ? `${issue.expected} (llegó ${issue.received})` : issue.message;
+        return { path, allowed, message: `${path}: valor permitido: ${allowed}.` };
       }),
     ];
   }
