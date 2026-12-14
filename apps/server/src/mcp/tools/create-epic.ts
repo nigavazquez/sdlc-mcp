@@ -51,6 +51,15 @@ export function makeCreateEpicTool(
 
       // Un flow `aborted` no llega acá: el status requerido es `rfc_ready`.
       if (flow.status !== 'rfc_ready') {
+        if (flow.origin === 'ticket') {
+          return {
+            ok: false,
+            error:
+              `Este flow nace de un ticket (${flow.epic_external_id ?? 'ancla'}): la épica es el ticket ancla y no se crea con create_epic. ` +
+              'El próximo paso es create_stories({from_draft:true}) una vez aprobados los criterios del Backlog (get_flow_state muestra el estado).',
+            next_actions: ['get_flow_state'],
+          };
+        }
         return {
           ok: false,
           error: `Cannot create epic: flow status is "${flow.status}", expected "rfc_ready".`,

@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Catalog } from '@sdlc/catalog';
 import type { RoleId } from '@sdlc/core';
-import { loadConfig } from './config.js';
+import { loadConfig, type Config } from './config.js';
+import { approvalPolicyFrom, type ApprovalPolicy } from './approvals/policy.js';
 import { buildToolRegistry } from './mcp/tools/index.js';
 import { instrumentRegistry, resolveTelemetryConfig, startTelemetry } from './telemetry/tracing.js';
 import { buildMcpServer } from './mcp/server.js';
@@ -105,6 +106,14 @@ export function stdioLocalModeNotice(env: NodeJS.ProcessEnv = process.env): stri
   );
 }
 
+/** Mismas políticas de aprobación que el transport HTTP (index.ts), leídas de la misma config. */
+export function stdioApprovals(config: Pick<Config, 'approvalsRequired' | 'backlogApprovalRequired' | 'publicUrl'>): ApprovalPolicy {
+  return approvalPolicyFrom(config.approvalsRequired, {
+    publicUrl: config.publicUrl,
+    backlogRequired: config.backlogApprovalRequired,
+  });
+}
+
 /**
  * Workspaces del ctx de stdio. Sin este claim las tools de escritura rechazan todo
  * (`assertWorkspaceAccess` ya no falla abierto), así que se declara explícito por env.
@@ -154,7 +163,7 @@ async function main() {
   // donde pasan las dos superficies. Apagado por default (ver src/telemetry/tracing.ts).
   const telemetry = await startTelemetry(resolveTelemetryConfig(process.env));
   const registry = instrumentRegistry(
-    buildToolRegistry({ catalog, store: storeHandle.store, taskSystemProvider, docStoreProvider, pullRequestProvider, integrationConfig: integrationConfig.store }),
+    buildToolRegistry({ catalog, store: storeHandle.store, taskSystemProvider, docStoreProvider, pullRequestProvider, integrationConfig: integrationConfig.store, approvals: stdioApprovals(config) }),
     { enabled: telemetry.enabled },
   );
 
