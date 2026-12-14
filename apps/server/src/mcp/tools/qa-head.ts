@@ -35,41 +35,45 @@ export function samePr(a: unknown, b: string): boolean {
   return a === b;
 }
 
+export type QaBinding = { head_sha: string; pr_url?: string };
+
 /**
- * `head_sha` del último `qa.results.submitted` con verdict passed de la story **que lo tenga**,
- * para el PR actual. Un QA passed sin sha no desata el vínculo previo: si antes hubo uno con
- * sha, sigue valiendo y el head actual tiene que coincidir (falla cerrado: se pide un QA nuevo
- * con el provider arriba).
+ * PR y `head_sha` del último `qa.results.submitted` con verdict passed de la story **que lo tenga**.
+ * Un QA passed sin sha no desata el vínculo previo: si antes hubo uno con sha, sigue valiendo y
+ * el PR y el head actuales tienen que coincidir (falla cerrado: se pide un QA nuevo con el
+ * provider arriba), aunque el `pr_url` de la historia haya cambiado a otro PR.
  */
-export function qaHeadSha(
-  events: readonly EventLike[],
-  storyId: string,
-  prUrl: string,
-): string | undefined {
-  let sha: string | undefined;
+export function qaBinding(events: readonly EventLike[], storyId: string): QaBinding | undefined {
+  let binding: QaBinding | undefined;
   for (const e of events) {
     if (e.type !== 'qa.results.submitted') continue;
     const p = e.payload as { story_id?: unknown; verdict?: unknown; pr_url?: unknown; head_sha?: unknown };
-    if (p.story_id !== storyId || p.verdict !== 'passed' || !samePr(p.pr_url, prUrl)) continue;
-    if (typeof p.head_sha === 'string' && p.head_sha !== '') sha = p.head_sha;
+    if (p.story_id !== storyId || p.verdict !== 'passed') continue;
+    if (typeof p.head_sha === 'string' && p.head_sha !== '') {
+      binding = { head_sha: p.head_sha, ...(typeof p.pr_url === 'string' ? { pr_url: p.pr_url } : {}) };
+    }
   }
-  return sha;
+  return binding;
 }
 
 /**
- * Mensaje de rechazo si el head actual del PR no es el que probó QA; `null` si coincide.
+ * Mensaje de rechazo si el PR actual o su head no son los que probó QA; `null` si coinciden.
  * `current` ausente (el provider no lo informó) tampoco se puede constatar: se rechaza.
  */
 export function qaHeadMismatch(
-  qaSha: string,
+  qa: QaBinding,
   current: string | undefined,
   prUrl: string,
   action: string,
 ): string | null {
-  if (current && current.toLowerCase() === qaSha.toLowerCase()) return null;
-  const detalle = current
-    ? `el head actual del PR (${current}) no es el que probó QA (${qaSha}): hubo commits después del QA`
-    : `el provider no informó el head del PR y no se puede constatar que sea el que probó QA (${qaSha})`;
+  const qaSha = qa.head_sha;
+  const otherPr = qa.pr_url !== undefined && !samePr(qa.pr_url, prUrl);
+  if (!otherPr && current && current.toLowerCase() === qaSha.toLowerCase()) return null;
+  const detalle = otherPr
+    ? `el QA con sha se hizo sobre otro PR (${qa.pr_url}) y el de la historia ahora es éste: el código de este PR no pasó por QA`
+    : current
+      ? `el head actual del PR (${current}) no es el que probó QA (${qaSha}): hubo commits después del QA`
+      : `el provider no informó el head del PR y no se puede constatar que sea el que probó QA (${qaSha})`;
   return (
     `El PR ${prUrl} no se puede pasar a ${action}: ${detalle}. ` +
     'Hace falta un QA nuevo sobre el código actual: devolvé la historia a in_progress con ' +

@@ -3,7 +3,10 @@ import { canonicalPrUrl } from './qa-head.js';
 import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
-import type { StoryStatus } from '@sdlc/core';
+import type { Flow, Story, StoryStatus } from '@sdlc/core';
+import type { PullRequestProvider } from '../../adapters/pull-request-provider.js';
+import { isNoOpPullRequestAdapter } from '../../adapters/pull-request-provider.js';
+import { resolveStoryComponent } from './story-component.js';
 import type { FlowStore } from '../../state/index.js';
 import { resolveStoryForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
@@ -18,7 +21,30 @@ export const ReportProgressInput = z.object({
 });
 export type ReportProgressInput = z.infer<typeof ReportProgressInput>;
 
-export function makeReportProgressTool(store: FlowStore, taskSystemProvider: TaskSystemProvider, logger?: CapabilityLogger) {
+/** ¿El workspace tiene un pr_provider real (no el no-op) para el repo de la story? Sin provider, o si no resuelve, no. */
+async function hasRealPrProvider(
+  provider: PullRequestProvider | undefined,
+  ctx: TenantCtx,
+  flow: Flow,
+  story: Story,
+): Promise<boolean> {
+  if (!provider) return false;
+  try {
+    const component = resolveStoryComponent(flow, story);
+    const repoProject = component.ok ? component.component?.repo_project : undefined;
+    const adapter = await provider.resolve(ctx, flow, repoProject ? { project: repoProject } : undefined);
+    return !isNoOpPullRequestAdapter(adapter);
+  } catch {
+    return false;
+  }
+}
+
+export function makeReportProgressTool(
+  store: FlowStore,
+  taskSystemProvider: TaskSystemProvider,
+  logger?: CapabilityLogger,
+  pullRequestProvider?: PullRequestProvider,
+) {
   return {
     name: 'report_progress',
     description:
@@ -66,10 +92,13 @@ export function makeReportProgressTool(store: FlowStore, taskSystemProvider: Tas
       }
       // El pr_url se guarda en forma canónica (sin /files, query ni fragmento): el QA se ata al PR y
       // la comparación no puede depender de cómo se escribió la URL (#518).
+      // Si no se puede parsear sólo se rechaza con un pr_provider real configurado (el único caso en
+      // que el vínculo importa); sin provider se guarda tal cual, como antes.
       let prUrl = input.pr_url;
       if (prUrl) {
-        prUrl = canonicalPrUrl(prUrl);
-        if (!prUrl) {
+        const canonical = canonicalPrUrl(prUrl);
+        if (canonical) prUrl = canonical;
+        else if (await hasRealPrProvider(pullRequestProvider, ctx, flow, story)) {
           return {
             ok: false,
             error:

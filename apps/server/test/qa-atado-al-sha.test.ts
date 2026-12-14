@@ -9,9 +9,7 @@ import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js
 import type { PullRequestProvider } from '../src/adapters/pull-request-provider.js';
 import { buildToolRegistry } from '../src/mcp/tools/index.js';
 import { testCtx } from './helpers/tenant-ctx.js';
-import { qaHeadSha, samePr } from '../src/mcp/tools/qa-head.js';
-import { recordedHeadSha } from '../src/mcp/tools/submit-review-outcome.js';
-import { qaHeadSha, samePr } from '../src/mcp/tools/qa-head.js';
+import { qaBinding, samePr } from '../src/mcp/tools/qa-head.js';
 import { recordedHeadSha } from '../src/mcp/tools/submit-review-outcome.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
 import { reviewOk } from './helpers/review-envelope.js';
@@ -212,11 +210,35 @@ describe('el QA queda atado al head del PR (#518)', () => {
     expect((await approve()).ok).toBe(false);
   });
 
-  it('el sha de QA de otro pr_url no ata el PR actual', async () => {
-    const { store, story, submitQa, requestReview, pr } = await setup();
+  it('falla cerrado con otro PR: sha A sobre el PR 7, pr_url al PR 8, QA sin sha -> review y approved rechazados', async () => {
+    const { store, story, call, submitQa, requestReview, approve, pr, events } = await setup();
+    await submitQa(); // sha A sobre PR 7
+    expect((await call('report_progress', { story_id: story.story_id, status: 'in_progress' }, dev())).ok).toBe(true);
+    const other = 'https://github.com/acme/app/pull/8';
+    expect((await call('report_progress', { story_id: story.story_id, status: 'in_review', pr_url: other }, dev())).ok).toBe(true);
+    pr.head = HEAD_B; // código sin probar en el PR 8
+    await call('generate_qa_plan', { story_id: story.story_id }, qa());
+    pr.readFails = true;
+    expect((await submitQa()).ok).toBe(true); // provider caído: sin sha
+    pr.readFails = false;
+    const out = await requestReview();
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain(PR_URL);
+    expect(out.error).toMatch(/otro PR/);
+    expect(out.error).toContain('report_progress({status:"in_progress"})');
+    expect(await events('review.requested')).toHaveLength(0);
+    expect((await approve()).ok).toBe(false);
+    expect((await store.getStory(story.story_id))?.status).toBe('qa_passed');
+  });
+
+  it('con otro PR y un QA nuevo con sha sobre ese PR, el review se acepta', async () => {
+    const { story, call, submitQa, requestReview, pr } = await setup();
     await submitQa();
-    await store.updateStory(story.story_id, { pr_url: 'https://github.com/acme/app/pull/8' });
+    await call('report_progress', { story_id: story.story_id, status: 'in_progress' }, dev());
+    await call('report_progress', { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/8' }, dev());
     pr.head = HEAD_B;
+    await call('generate_qa_plan', { story_id: story.story_id }, qa());
+    expect((await submitQa()).ok).toBe(true);
     expect((await requestReview()).ok).toBe(true);
   });
 
@@ -241,14 +263,14 @@ describe('el QA queda atado al head del PR (#518)', () => {
     },
   );
 
-  it('qaHeadSha y recordedHeadSha comparan por PR, no por string (aunque el evento traiga una variante)', () => {
+  it('qaBinding y recordedHeadSha comparan por PR, no por string (aunque el evento traiga una variante)', () => {
     const qaEv = (pr_url: string) => ({
       type: 'qa.results.submitted',
       payload: { story_id: 's', verdict: 'passed', pr_url, head_sha: HEAD_A },
     });
     for (const v of [`${PR_URL}/`, `${PR_URL}/files`, `${PR_URL}?x=1`, PR_URL.toUpperCase().replace('HTTPS', 'https')]) {
-      expect(qaHeadSha([qaEv(v)], 's', PR_URL)).toBe(HEAD_A);
-      expect(qaHeadSha([qaEv(PR_URL)], 's', v)).toBe(HEAD_A);
+      expect(qaBinding([qaEv(v)], 's')?.head_sha).toBe(HEAD_A);
+      expect(samePr(qaBinding([qaEv(v)], 's')?.pr_url, PR_URL)).toBe(true);
       expect(
         recordedHeadSha([{ type: 'review.requested', payload: { story_id: 's', pr_url: v, head_sha: HEAD_B } }], 's', PR_URL),
       ).toBe(HEAD_B);
@@ -262,12 +284,19 @@ describe('el QA queda atado al head del PR (#518)', () => {
       'https://dev.azure.com/acme/p/_git/app/pullrequest/7',
     ]) {
       expect(samePr(other, PR_URL)).toBe(false);
-      expect(qaHeadSha([{ type: 'qa.results.submitted', payload: { story_id: 's', verdict: 'passed', pr_url: other, head_sha: HEAD_A } }], 's', PR_URL)).toBeUndefined();
     }
     expect(samePr('https://dev.azure.com/o/p/_git/r/pullrequest/9/', 'https://dev.azure.com/O/p/_git/r/pullrequest/9?a=1')).toBe(true);
   });
 
-  it('report_progress rechaza un pr_url que no se puede parsear', async () => {
+  it('sin pr_provider, report_progress guarda tal cual un pr_url que no se puede parsear', async () => {
+    const { store, story, call } = await setup({ noProvider: true });
+    await store.updateStory(story.story_id, { status: 'in_progress' });
+    const out = await call('report_progress', { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' }, dev());
+    expect(out.ok).toBe(true);
+    expect((await store.getStory(story.story_id))?.pr_url).toBe('https://example.com/pr/1');
+  });
+
+  it('con pr_provider, report_progress rechaza un pr_url que no se puede parsear', async () => {
     const { story, call } = await setup();
     await call('report_progress', { story_id: story.story_id, status: 'in_progress' }, dev()).catch(() => undefined);
     const out = await call('report_progress', { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' }, dev());

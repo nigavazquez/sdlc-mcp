@@ -23,7 +23,7 @@ import { redactDeep, redactSecrets } from '../../signoff/redact.js';
 import { buildV2Publication } from '../../review/publication.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
-import { qaHeadMismatch, qaHeadSha, samePr } from './qa-head.js';
+import { qaBinding, qaHeadMismatch, samePr } from './qa-head.js';
 import {
   selfSignoffAnnotation,
   type SelfSignoffCaseResult,
@@ -678,7 +678,7 @@ export function makeSubmitReviewOutcomeTool(
       // El QA está atado al head que probó (#518): al aprobar, el PR (abierto o mergeado) tiene que
       // tener ese head. Un QA sin head_sha no ata nada.
       if (input.outcome === 'approved' && (prState === 'open' || postMerge)) {
-        const qaSha = qaHeadSha(await store.listEvents(flow.flow_id), story.story_id, story.pr_url);
+        const qaSha = qaBinding(await store.listEvents(flow.flow_id), story.story_id);
         const qaMismatch = qaSha
           ? qaHeadMismatch(qaSha, prDetails.head_sha, story.pr_url, 'la aprobación')
           : null;

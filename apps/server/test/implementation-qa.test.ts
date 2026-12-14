@@ -189,12 +189,12 @@ describe('report_progress', () => {
     expect(a.data?.story.status).toBe('in_progress');
 
     const b = (await report.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
       ctx(),
     )) as { ok: boolean; data?: { story: { status: string; pr_url?: string } } };
     expect(b.ok).toBe(true);
     expect(b.data?.story.status).toBe('in_review');
-    expect(b.data?.story.pr_url).toBe('https://github.com/acme/app/pull/1');
+    expect(b.data?.story.pr_url).toBe('https://example.com/pr/1');
 
     const item = await taskSystem.getItem(story.external_id, ctx());
     expect(item.status).toBe('Resolved');

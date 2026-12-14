@@ -141,7 +141,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeLinkSubtasksTool(store, taskSystemProvider) as unknown as ToolDef,
     makeSyncBacklogTool(store) as unknown as ToolDef,
     makeClaimStoryTool(store, taskSystemProvider, catalog, gate, capabilityLogger, deps.integrationConfig) as unknown as ToolDef,
-    makeReportProgressTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
+    makeReportProgressTool(store, taskSystemProvider, capabilityLogger, pullRequestProvider) as unknown as ToolDef,
     makeGetImplementationContextTool(store, catalog, { taskSystemProvider, integrations: deps.integrationConfig, pullRequestProvider, ...(signoffLogger ? { logger: signoffLogger } : {}) }) as unknown as ToolDef,
     makeGenerateQaPlanTool(store) as unknown as ToolDef,
     makeSubmitQaResultsTool(store, taskSystemProvider, {
