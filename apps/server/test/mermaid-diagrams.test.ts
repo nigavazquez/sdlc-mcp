@@ -91,6 +91,15 @@ describe('embedMermaidDiagrams', () => {
     expect(out.markdown).not.toContain('```mermaid');
   });
 
+  it('el bloque text va una sola vez por diagrama dibujado y el que falla queda como mermaid sin duplicar (#475)', async () => {
+    let n = 0;
+    const flaky: DiagramRenderer = { render: async () => { if (++n === 1) throw new Error('boom'); return PNG; } };
+    const out = await embedMermaidDiagrams(MD, flaky);
+    expect(out.markdown.match(/```text/g)).toHaveLength(1);
+    expect(out.markdown.match(/```mermaid/g)).toHaveLength(1);
+    expect(out.markdown).toContain('```mermaid\nflowchart LR\n  a --> b\n```');
+  });
+
   it('si un diagrama falla, deja ese bloque como código y sigue con los demás', async () => {
     let n = 0;
     const flaky: DiagramRenderer = {

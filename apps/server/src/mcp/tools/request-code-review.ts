@@ -9,7 +9,7 @@ import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 // Los helpers viven en submit-review-outcome.ts, que es el gate principal que
 // protegen; acá se reusan para que las dos mitades del review exijan lo mismo.
-import { assertPrTargetsStoryRepo, declaredRepoForStory } from './submit-review-outcome.js';
+import { assertPrTargetsStoryRepo, declaredRepoForStory, recordedHeadSha } from './submit-review-outcome.js';
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import {
@@ -216,23 +216,53 @@ export function makeRequestCodeReviewTool(
 
       // El PR se pide una sola vez: de acá salen el sha que QA aprobó y la base de las instrucciones.
       // Sin sha no se firma después del merge (#242) y sin base no hay instrucciones: best-effort.
+      const previousEvents = await store.listEvents(flow.flow_id);
       let headSha: string | undefined;
       let baseSha: string | undefined;
       let baseRef: string | undefined;
+      let pr: Awaited<ReturnType<typeof prAdapter.getPullRequest>> | undefined;
       try {
-        const pr = await prAdapter.getPullRequest(prRef, ctx);
+        pr = await prAdapter.getPullRequest(prRef, ctx);
         headSha = pr.head_sha;
         baseSha = pr.base_sha;
         baseRef = pr.base_ref;
-      } catch {
+      } catch (err) {
         // se avisa abajo si hacía falta la base
+        logger?.warn?.(
+          { story_id: story.story_id, pr_url: story.pr_url, err: err instanceof Error ? err.message : String(err) },
+          'request_code_review: no se pudo leer el PR; se sigue sin head_sha ni base',
+        );
+      }
+
+      // Un PR mergeado con head_sha ya registrado no se vuelve a pedir: pisaría el sha que
+      // QA aprobó (#475). Sin head_sha registrado sigue aceptándose: es el camino de destrabe
+      // de las historias anteriores a #242 (docs/runbook-review.md).
+      const recorded = recordedHeadSha(previousEvents, story.story_id, story.pr_url);
+      // Si no se pudo leer el PR no se sabe si está mergeado: con un sha registrado no se emite
+      // un review.requested nuevo (perdería el sha que aprobó QA o pisaría el registrado).
+      if (!pr && recorded) {
+        return {
+          ok: false,
+          error:
+            `No se pudo leer el PR ${story.pr_url} y la historia ya tiene registrado el head_sha ${recorded}: ` +
+            'no se puede confirmar que el PR siga abierto, y un pedido nuevo podría pisar ese sha. ' +
+            'Reintentá request_code_review en unos minutos.',
+        };
+      }
+      if (pr?.merged === true && recorded) {
+        return {
+          ok: false,
+          error:
+            `El PR ${story.pr_url} ya está mergeado y la historia tiene registrado el head_sha ${recorded} ` +
+            'de un review.requested anterior: pedir el review de nuevo lo pisaría. No hace falta pedirlo otra vez: ' +
+            'llamá submit_review_outcome({outcome:"approved"}), que acepta el PR mergeado si su head es el registrado.',
+        };
       }
 
       // Nivel, ronda e instrucciones de la base: los resuelve el server, el agente no los elige.
       // Con review.enabled en false no se lee nada del repo y el review sigue como siempre.
       const reviewConfig = reviewConfigOf(await integrations?.getProcessConfig(ctx.tenantId, flow.project));
       const level = resolveReviewLevel(reviewConfig, prAdapter.kind, prRef);
-      const previousEvents = await store.listEvents(flow.flow_id);
       const round =
         previousEvents.filter((e) => e.type === 'review.requested' && e.payload['story_id'] === story.story_id)
           .length + 1;
@@ -311,7 +341,7 @@ export function makeRequestCodeReviewTool(
           // El autor está entre los reviewers y la política lo permitió: no se le
           // pidió review en el provider y la firma va a ser propia.
           self_review: selfReview,
-          ...(headSha ? { head_sha: headSha } : {}),
+          ...((headSha ?? recorded) ? { head_sha: headSha ?? recorded } : {}),
           round,
           level,
           ...(baseSha ? { base_sha: baseSha } : {}),

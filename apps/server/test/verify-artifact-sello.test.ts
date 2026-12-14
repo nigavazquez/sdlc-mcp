@@ -1,14 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DocPublishInput, DocRef, TenantCtx } from '@sdlc/adapters-contracts';
 import type { Approval, Flow } from '@sdlc/core';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { singleDocStore, type DocStoreProvider } from '../src/adapters/doc-store-provider.js';
-import { updateDocStatus } from '../src/approvals/doc-status.js';
+import { docStatusOf, updateDocStatus } from '../src/approvals/doc-status.js';
 import { makeVerifyArtifactTool } from '../src/mcp/tools/verify-artifact.js';
 import { testCtx } from './helpers/tenant-ctx.js';
+
+// Spy sobre docStatusOf conservando su implementación (el módulo ESM no se puede espiar de otra forma).
+vi.mock('../src/approvals/doc-status.js', async (importOriginal) => {
+  const m = await importOriginal<typeof import('../src/approvals/doc-status.js')>();
+  return { ...m, docStatusOf: vi.fn(m.docStatusOf) };
+});
 
 /**
  * Issue #295: tras aprobar, el server sella la línea Estado del documento publicado.
@@ -88,6 +94,19 @@ describe.each([
     expect(v.ok).toBe(true);
     expect(v.data.verdict).toBe('match_normalized');
     expect(v.data.normalizations_applied).toContain('approval_status');
+  });
+
+  it('docStatusOf se llama una sola vez por camino (#475)', async () => {
+    await updateDocStatus({ store, docs, ctx, sleep }, flow.flow_id, approval);
+    // Camino del sello que coincide.
+    vi.mocked(docStatusOf).mockClear();
+    expect((await verify()).ok).toBe(true);
+    expect(docStatusOf).toHaveBeenCalledTimes(1);
+    // Camino del mismatch tras una edición.
+    drive.edit(externalId, (md) => md.replace(/^# .*$/m, (h) => `${h} (editado)`));
+    vi.mocked(docStatusOf).mockClear();
+    expect((await verify()).ok).toBe(false);
+    expect(docStatusOf).toHaveBeenCalledTimes(1);
   });
 
   it('con el sello, una edición real del contenido sigue dando mismatch', async () => {

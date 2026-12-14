@@ -199,6 +199,8 @@ export async function publishQaComment(
         deps.log?.warn?.({ evt: 'qa.comment', flow_id: deps.flowId, external_id: target.external_id, attempt: n, error: last }, 'qa comment failed');
       }
     }
+    // Igual que en los reintentos: si llegó un QA más nuevo, este envío ya no cuenta como fallido.
+    if (generation.get(slot) !== gen) return;
     await emitCommentEvent('qa.comment.failed', DOC_STATUS_ATTEMPTS, last);
   })()
     .catch(() => undefined)
