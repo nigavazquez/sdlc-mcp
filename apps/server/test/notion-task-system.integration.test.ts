@@ -2,9 +2,16 @@
  * Test de integración contra una base real de Notion. Se saltea salvo que estén seteadas
  * NOTION_TEST_TOKEN, NOTION_TEST_DATA_SOURCE_ID y NOTION_TEST_ANCHOR_ID (una épica con ~50 hijos
  * en una base con las propiedades por default del RFC). Sólo lee: no crea ni modifica nada.
+ *
+ * El ciclo de escritura (#455) se saltea salvo que estén NOTION_TEST_TOKEN y
+ * NOTION_TEST_DATA_SOURCE_ID (no necesita ancla). CREA páginas en la base y las manda a la
+ * papelera al terminar: usá una base de prueba.
  */
 import { describe, expect, it } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
+import { annotationMarker } from '@sdlc/adapters-contracts';
+import { NOTION_API_BASE, NOTION_VERSION } from '../src/adapters/notion-client.js';
+import { criteriaOf } from '../src/validation/external-spec.js';
 import { NotionSettings } from '../src/adapters/notion-settings.js';
 import { NotionTaskSystemAdapter } from '../src/adapters/notion-task-system.js';
 
@@ -41,4 +48,82 @@ maybe('NotionTaskSystemAdapter - integración real', () => {
       (anchorItem.children ?? []).slice().sort(),
     );
   }, 30_000);
+});
+
+const cycle = token && dataSource ? describe : describe.skip;
+
+cycle('NotionTaskSystemAdapter - ciclo de escritura real', () => {
+  const ctx: TenantCtx = {
+    tenantId: 'integration-test',
+    userId: 'ci',
+    roles: [],
+    resolveSecret: async () => token!,
+  };
+  const created: string[] = [];
+
+  async function trash(id: string): Promise<void> {
+    await fetch(`${NOTION_API_BASE}/v1/pages/${id}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Notion-Version': NOTION_VERSION,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ in_trash: true }),
+    }).catch(() => undefined);
+  }
+
+  it('crea épica, historia y subtarea, transiciona, comenta una sola vez y lee', async () => {
+    const adapter = new NotionTaskSystemAdapter({
+      token: token!,
+      settings: NotionSettings.parse({ data_source_id: dataSource }),
+    });
+    try {
+      const stamp = new Date().toISOString();
+      const epic = await adapter.createEpic(
+        { project_key: '', title: `[test] épica ${stamp}`, description: 'Épica de prueba' },
+        ctx,
+      );
+      created.push(epic.external_id);
+      const criteria = ['Primer criterio', 'Segundo criterio'];
+      const story = await adapter.createStory(
+        {
+          project_key: '',
+          epic_id: epic.external_id,
+          title: `[test] historia ${stamp}`,
+          description: '## Alcance\nProbar el ciclo',
+          acceptance_criteria: criteria,
+        },
+        ctx,
+      );
+      created.push(story.external_id);
+      const sub = await adapter.createSubtask(
+        { project_key: '', parent_story_id: story.external_id, title: `[test] subtarea ${stamp}` },
+        ctx,
+      );
+      created.push(sub.external_id);
+
+      const options = (await adapter.schema()).statusOptions;
+      expect(options.length).toBeGreaterThan(0);
+      await adapter.transition(story.external_id, options.at(-1)!, ctx);
+
+      const annotation = {
+        labels: ['sdlc-test'],
+        body: `Anotación de prueba\n\n${annotationMarker(`it:${stamp}`)}`,
+      };
+      await adapter.annotate(story.external_id, annotation, ctx);
+      await adapter.annotate(story.external_id, annotation, ctx);
+
+      const read = await adapter.getItem(story.external_id, ctx);
+      expect(read.type).toBe('story');
+      expect(read.parent_id).toBe(epic.external_id);
+      expect(read.status).toBe(options.at(-1));
+      expect(read.labels.filter((l) => l === 'sdlc-test')).toHaveLength(1);
+      expect(criteriaOf(read.description_markdown!)).toEqual(criteria);
+      expect((await adapter.getItem(epic.external_id, ctx)).children).toContain(story.external_id);
+      expect((await adapter.getItem(sub.external_id, ctx)).type).toBe('subtask');
+    } finally {
+      await Promise.all(created.map(trash));
+    }
+  }, 60_000);
 });

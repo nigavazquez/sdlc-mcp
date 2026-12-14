@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   CapabilityNotSupportedError,
+  findAnnotationMarker,
   type Annotation,
   type EpicInput,
   type ExternalRef,
@@ -17,6 +18,7 @@ import { supports } from './capabilities.js';
 import {
   NotionClient,
   NotionInvalidInputError,
+  NotionResponseError,
   type NotionClientOptions,
 } from './notion-client.js';
 import {
@@ -30,18 +32,19 @@ import {
 } from './notion-settings.js';
 
 // ---------------------------------------------------------------------------
-// Adapter Notion, lectura (RFC task-system-clickup-notion, historia #454)
+// Adapter Notion: lectura (#454) y escritura (#455) (RFC task-system-clickup-notion)
 //
 // - getItem / getItems: página + markdown (v2) + hijos por relación. external_id = id de la
 //   página en 32 hex (ADR 0001).
 // - search: por padre, estado y texto del título, recorriendo todas las páginas de resultados.
 //   Devuelve ítems "livianos" (sin descripción, hijos ni links): para el detalle, getItems.
-// - Las escrituras (create, transition, comment) llegan en las historias siguientes: hoy
-//   `capabilities` sólo declara `read` y esos métodos tiran `CapabilityNotSupportedError`.
+// - createEpic / createStory / createSubtask: POST /pages con `markdown` (v2) para la descripción.
+//   PATCH /pages/{id}/markdown NO se usa: la API lo tiene en tres modos (insert_content,
+//   update_content y replace_content, este último reemplaza todo); sólo se escribe markdown al
+//   crear, así que nunca se pisa el contenido de una página existente.
+// - transition: state_map[status] ?? status contra las opciones del esquema; no crea opciones.
+// - annotate: suma etiquetas (sin duplicar) y comenta una sola vez por marcador.
 // ---------------------------------------------------------------------------
-
-/** Lo que el adapter implementa hoy; se ampliará con crear, transicionar y comentar. */
-const IMPLEMENTED: ReadonlySet<TaskSystemCapability> = new Set(['read']);
 
 /** Máximo de ítems leyéndose a la vez en `getItems` (RFC: concurrencia 3). */
 export const NOTION_CONCURRENCY = 3;
@@ -49,6 +52,10 @@ const SEARCH_PAGE_SIZE = 50;
 const MAX_QUERY_PAGES = 100;
 /** Condiciones por filtro `or` de la query de hijos. */
 const CHILDREN_BATCH = 50;
+/** Notion acepta hasta 2000 caracteres por ítem de rich_text. */
+const RICH_TEXT_MAX = 2000;
+const MAX_COMMENT_PAGES = 20;
+const CRITERIA_HEADING = 'Criterios de aceptación';
 
 /** El esquema de la base no tiene las propiedades que el adapter necesita. */
 export class NotionSchemaError extends Error {
@@ -56,6 +63,31 @@ export class NotionSchemaError extends Error {
     super(message);
     this.name = 'NotionSchemaError';
   }
+}
+
+/** La transición pide una opción de estado que la base no tiene. No se crea ninguna. */
+export class NotionStatusOptionError extends Error {
+  constructor(
+    public readonly status: string,
+    public readonly valid: string[],
+  ) {
+    super(
+      `La base de Notion no tiene la opción de estado "${status}". Opciones válidas: ` +
+        `${valid.map((o) => `"${o}"`).join(', ') || '(ninguna)'}. ` +
+        'Agregala en la base o mapeala en task_system.settings.state_map. No se cambió nada.',
+    );
+    this.name = 'NotionStatusOptionError';
+  }
+}
+
+/** Id de una página que devolvió Notion (no input del usuario): mismo formato, otro mensaje. */
+function notionReturnedId(id: unknown): string {
+  if (typeof id !== 'string' || !NOTION_ID_RE.test(id)) {
+    throw new NotionResponseError(
+      'Notion devolvió un id de página con formato inesperado (se esperaba 32 hex o UUID).',
+    );
+  }
+  return id.replace(/-/g, '').toLowerCase();
 }
 
 /** Devuelve el id de una página en 32 hex minúscula, o tira `NotionInvalidInputError`. */
@@ -120,9 +152,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     this.settings = settings;
     this.client = new NotionClient(clientOpts);
     this.concurrency = concurrency ?? NOTION_CONCURRENCY;
-    this.capabilities = new Set(
-      (settings.capabilities as TaskSystemCapability[]).filter((c) => IMPLEMENTED.has(c)),
-    );
+    this.capabilities = new Set(settings.capabilities as TaskSystemCapability[]);
     this.qaComment = settings.qa_comment;
   }
 
@@ -189,25 +219,70 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     return pages.map((page) => this.toItem(page, schema));
   }
 
-  // -- Escrituras: llegan en las historias siguientes --------------------------
+  // -- Escrituras --------------------------------------------------------------
 
-  createEpic(_input: EpicInput, _ctx: TenantCtx): Promise<ExternalRef> {
-    return this.unsupported('create', 'createEpic');
+  async createEpic(input: EpicInput, _ctx: TenantCtx): Promise<ExternalRef> {
+    this.require('create', 'createEpic');
+    return this.createPage('create_epic', 'epic', {
+      title: input.title,
+      markdown: input.description,
+      ...(input.labels ? { labels: input.labels } : {}),
+    });
   }
-  createStory(_input: StoryInput, _ctx: TenantCtx): Promise<ExternalRef> {
-    return this.unsupported('create', 'createStory');
+
+  async createStory(input: StoryInput, _ctx: TenantCtx): Promise<ExternalRef> {
+    this.require('create', 'createStory');
+    return this.createPage('create_story', 'story', {
+      title: input.title,
+      markdown: withCriteria(input.description, input.acceptance_criteria),
+      parent: normalizeNotionId(input.epic_id),
+      ...(input.labels ? { labels: input.labels } : {}),
+      ...(input.estimate !== undefined ? { estimate: input.estimate } : {}),
+    });
   }
-  createSubtask(_input: SubtaskInput, _ctx: TenantCtx): Promise<ExternalRef> {
-    return this.unsupported('create', 'createSubtask');
+
+  async createSubtask(input: SubtaskInput, _ctx: TenantCtx): Promise<ExternalRef> {
+    this.require('create', 'createSubtask');
+    return this.createPage('create_subtask', 'subtask', {
+      title: input.title,
+      markdown: input.description ?? '',
+      parent: normalizeNotionId(input.parent_story_id),
+    });
   }
-  linkChildToParent(_parentId: string, _childId: string, _ctx: TenantCtx): Promise<void> {
-    return this.unsupported('create', 'linkChildToParent');
+
+  async linkChildToParent(parentId: string, childId: string, _ctx: TenantCtx): Promise<void> {
+    this.require('create', 'linkChildToParent');
+    const parent = normalizeNotionId(parentId);
+    const child = normalizeNotionId(childId);
+    await this.client.json('link_parent', child, `/v1/pages/${child}`, 'PATCH', {
+      properties: { [this.settings.properties.parent]: { relation: [{ id: parent }] } },
+    });
   }
-  transition(_id: string, _status: string, _ctx: TenantCtx): Promise<void> {
-    return this.unsupported('transition', 'transition');
+
+  async transition(id: string, status: string, _ctx: TenantCtx): Promise<void> {
+    this.require('transition', 'transition');
+    const page = normalizeNotionId(id);
+    const schema = await this.schema();
+    const target = this.settings.state_map[status] ?? status;
+    if (!schema.statusOptions.includes(target)) {
+      throw new NotionStatusOptionError(target, schema.statusOptions);
+    }
+    await this.client.json('transition', page, `/v1/pages/${page}`, 'PATCH', {
+      properties: { [this.settings.properties.status]: { status: { name: target } } },
+    });
   }
-  annotate(_id: string, _annotation: Annotation, _ctx: TenantCtx): Promise<void> {
-    return this.unsupported('comment', 'annotate');
+
+  async annotate(id: string, annotation: Annotation, _ctx: TenantCtx): Promise<void> {
+    this.require('comment', 'annotate');
+    const page = normalizeNotionId(id);
+    if (!annotation.body) return;
+    await this.addLabels(page, annotation.labels);
+    const marker = findAnnotationMarker(annotation.body);
+    if (marker && (await this.hasComment(page, marker))) return;
+    await this.client.json('add_comment', page, '/v1/comments', 'POST', {
+      parent: { page_id: page },
+      rich_text: commentRichText(annotation.body, marker),
+    });
   }
 
   // -- Internos --------------------------------------------------------------
@@ -217,20 +292,100 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
       throw new CapabilityNotSupportedError(capability, this.kind, op);
   }
 
-  private unsupported(capability: TaskSystemCapability, op: string): Promise<never> {
-    return Promise.reject(new CapabilityNotSupportedError(capability, this.kind, op));
+  private async createPage(
+    op: string,
+    type: 'epic' | 'story' | 'subtask',
+    f: { title: string; markdown: string; parent?: string; labels?: string[]; estimate?: number },
+  ): Promise<ExternalRef> {
+    await this.schema(); // falla antes de escribir si la base no tiene las propiedades
+    const p = this.settings.properties;
+    const properties: Record<string, unknown> = {
+      [p.title]: { title: [{ text: { content: f.title } }] },
+      [p.type]: { select: { name: this.settings.type_values[type] } },
+    };
+    if (f.parent !== undefined) properties[p.parent] = { relation: [{ id: f.parent }] };
+    if (f.labels && f.labels.length > 0)
+      properties[p.labels] = { multi_select: f.labels.map((name) => ({ name })) };
+    if (f.estimate !== undefined && p.estimate) properties[p.estimate] = { number: f.estimate };
+    const page = await this.client.json<NotionPage>(
+      op,
+      this.settings.data_source_id,
+      '/v1/pages',
+      'POST',
+      {
+        parent: { type: 'data_source_id', data_source_id: this.settings.data_source_id },
+        properties,
+        ...(f.markdown.trim() !== '' ? { markdown: f.markdown, markdown_version: 'v2' } : {}),
+      },
+    );
+    const external_id = notionReturnedId(page.id);
+    return { external_id, url: page.url ?? `https://www.notion.so/${external_id}` };
+  }
+
+  /** Suma etiquetas a las que ya tiene la página (multi_select acepta opciones nuevas). */
+  private async addLabels(page: string, wanted: string[]): Promise<void> {
+    const labels = [...new Set(wanted.filter((l) => l !== ''))];
+    if (labels.length === 0) return;
+    const schema = await this.schema();
+    const prop = this.settings.properties.labels;
+    const id = schema.ids.get(prop);
+    const current = await this.client.json<NotionPage>(
+      'get_labels',
+      page,
+      `/v1/pages/${page}${id ? `?filter_properties=${encodeURIComponent(id)}` : ''}`,
+    );
+    const have = (current.properties?.[prop]?.multi_select ?? []).flatMap((o) =>
+      o.name ? [o.name] : [],
+    );
+    const add = labels.filter((l) => !have.includes(l));
+    if (add.length === 0) return;
+    await this.client.json('add_labels', page, `/v1/pages/${page}`, 'PATCH', {
+      properties: { [prop]: { multi_select: [...have, ...add].map((name) => ({ name })) } },
+    });
+  }
+
+  /** ¿Algún comentario de la página lleva el marcador? Recorre todas las páginas de comentarios. */
+  private async hasComment(page: string, marker: string): Promise<boolean> {
+    let cursor: string | undefined;
+    for (let n = 0; n < MAX_COMMENT_PAGES; n++) {
+      const qs = `block_id=${page}&page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const res = await this.client.json<{
+        results?: Array<{ rich_text?: Array<{ plain_text?: string }> }>;
+        has_more?: boolean;
+        next_cursor?: string | null;
+      }>('list_comments', page, `/v1/comments?${qs}`);
+      for (const c of res.results ?? []) {
+        const text = (c.rich_text ?? []).map((t) => t.plain_text ?? '').join('');
+        if (findAnnotationMarker(text) === marker) return true;
+      }
+      if (!res.has_more || !res.next_cursor) return false;
+      cursor = res.next_cursor;
+    }
+    return false;
   }
 
   /** Lee los ítems con sus hijos y los links con la categoría del destino. `ids` ya son 32 hex. */
   private async readItems(ids: string[], _ctx: TenantCtx): Promise<TaskItem[]> {
     const schema = await this.schema();
-    const loaded = await mapPool(ids, this.concurrency, async (id) => {
-      const [page, md] = await Promise.all([
-        this.client.json<NotionPage>('get_page', id, `/v1/pages/${id}`),
-        this.client.json<{ markdown?: string }>('get_markdown', id, `/v1/pages/${id}/markdown`),
-      ]);
-      return { page, markdown: md.markdown ?? '' };
-    });
+    // Página y markdown de cada ítem son dos tareas del mismo pool: nunca hay más de
+    // `concurrency` requests en vuelo (RFC: 3).
+    const tasks = ids.flatMap((id) => [
+      { id, kind: 'page' as const },
+      { id, kind: 'markdown' as const },
+    ]);
+    const fetched = await mapPool<(typeof tasks)[number], unknown>(tasks, this.concurrency, (t) =>
+      t.kind === 'page'
+        ? this.client.json<NotionPage>('get_page', t.id, `/v1/pages/${t.id}`)
+        : this.client.json<{ markdown?: string }>(
+            'get_markdown',
+            t.id,
+            `/v1/pages/${t.id}/markdown`,
+          ),
+    );
+    const loaded = ids.map((_, i) => ({
+      page: fetched[2 * i] as NotionPage,
+      markdown: (fetched[2 * i + 1] as { markdown?: string }).markdown ?? '',
+    }));
     const children = await this.childrenOf(ids);
     const categories = await this.blockerCategories(
       loaded.map((l) => l.page),
@@ -255,9 +410,9 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
         Infinity,
       );
       for (const page of pages) {
-        const childId = normalizeNotionId(page.id);
+        const childId = notionReturnedId(page.id);
         for (const rel of page.properties?.[parent]?.relation ?? []) {
-          const pid = normalizeNotionId(rel.id);
+          const pid = notionReturnedId(rel.id);
           if (!chunk.includes(pid)) continue;
           out.set(pid, [...(out.get(pid) ?? []), childId]);
         }
@@ -277,11 +432,11 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     const targets = new Set<string>();
     for (const page of pages) {
       for (const rel of page.properties?.[own.blocked_by]?.relation ?? []) {
-        targets.add(normalizeNotionId(rel.id));
+        targets.add(notionReturnedId(rel.id));
       }
     }
     for (const page of pages) {
-      const id = normalizeNotionId(page.id);
+      const id = notionReturnedId(page.id);
       if (targets.has(id)) out.set(id, this.statusCategory(page, schema));
     }
     const missing = [...targets].filter((t) => !out.has(t));
@@ -337,7 +492,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     const children = detail?.children ?? [];
     const own = this.settings.properties;
     const props = page.properties ?? {};
-    const id = normalizeNotionId(page.id);
+    const id = notionReturnedId(page.id);
     const typeName = props[own.type]?.select?.name;
     const tv = this.settings.type_values;
     const type: TaskItem['type'] =
@@ -353,9 +508,9 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     const parent = props[own.parent]?.relation?.[0];
     const component = props[own.component]?.select?.name;
     const link = this.settings.blocked_by_link;
-    const links: TaskLink[] = categories
+    const links: TaskLink[] | undefined = categories
       ? (props[own.blocked_by]?.relation ?? []).map((rel) => {
-          const target = normalizeNotionId(rel.id);
+          const target = notionReturnedId(rel.id);
           return {
             type: link.type,
             label: link.label,
@@ -364,7 +519,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
             target_status_category: categories.get(target) ?? 'todo',
           };
         })
-      : [];
+      : undefined;
     const light = categories === undefined;
     return {
       external_id: id,
@@ -377,25 +532,61 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
       status: props[own.status]?.status?.name ?? '',
       status_category: this.statusCategory(page, schema),
       type,
-      ...(parent ? { parent_id: normalizeNotionId(parent.id) } : {}),
+      ...(parent ? { parent_id: notionReturnedId(parent.id) } : {}),
       labels: (props[own.labels]?.multi_select ?? []).flatMap((o) => (o.name ? [o.name] : [])),
       components: component ? [component] : [],
-      links,
+      // Sin `links` (ítem liviano de search): `[]` se leería como "sin bloqueos".
+      ...(links ? { links } : {}),
       ...(light ? {} : { children }),
     };
   }
 }
 
-/** Corre `fn` sobre `items` con a lo sumo `limit` en vuelo; conserva el orden. */
+/**
+ * Corre `fn` sobre `items` con a lo sumo `limit` en vuelo; conserva el orden. Si una falla, no
+ * arranca las que faltan y devuelve ese primer error.
+ */
 async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
+  let failed = false;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const i = next++;
-      out[i] = await fn(items[i]!);
+      try {
+        out[i] = await fn(items[i]!);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   });
   await Promise.all(workers);
+  return out;
+}
+
+/** Descripción + sección de criterios como lista (una línea por criterio), para `criteriaOf`. */
+function withCriteria(description: string, criteria: string[]): string {
+  const items = criteria.map((c) => c.replace(/\s*\n\s*/g, ' ').trim()).filter((c) => c !== '');
+  if (items.length === 0) return description;
+  const head = description.trim() === '' ? '' : `${description.trimEnd()}\n\n`;
+  return `${head}## ${CRITERIA_HEADING}\n\n${items.map((c) => `- ${c}`).join('\n')}\n`;
+}
+
+/** rich_text del comentario en ítems de <= 2000 caracteres; el marcador va aparte, en gris. */
+function commentRichText(body: string, marker: string | undefined): unknown[] {
+  const visible = (marker ? body.split(marker).join('') : body).trim();
+  const out: unknown[] = [];
+  for (let i = 0; i < visible.length; i += RICH_TEXT_MAX) {
+    out.push({ text: { content: visible.slice(i, i + RICH_TEXT_MAX) } });
+  }
+  if (marker) {
+    for (let i = 0; i < marker.length; i += RICH_TEXT_MAX) {
+      out.push({
+        text: { content: marker.slice(i, i + RICH_TEXT_MAX) },
+        annotations: { color: 'gray' },
+      });
+    }
+  }
   return out;
 }
