@@ -749,20 +749,22 @@ export function makeSubmitReviewOutcomeTool(
           });
         }
       }
-      if (!isV2 && commentSafe && commentSafe.count > 0) {
-        redactions = commentSafe.count;
+      // v1: el envelope también se redacta antes de armar la marca de la firma propia (issue y PR).
+      const v1Red = !isV2 ? redactDeep(input.review) : undefined;
+      if (!isV2 && ((commentSafe?.count ?? 0) > 0 || (v1Red?.count ?? 0) > 0)) {
+        redactions = (commentSafe?.count ?? 0) + (v1Red?.count ?? 0);
         signoff.logger?.warn?.({
           evt: 'review.redacted',
           story_id: story.story_id,
           count: redactions,
         });
       }
-      // Lo que lleva el review del PR (el comentario del autor, ya redactado) y, aparte, el bloque de
-      // la firma propia: el post-merge no repite el bloque porque ya quedó en su propio comentario del PR.
+      // Lo que lleva el review del PR: el comentario del autor ya redactado. El bloque de la firma propia
+      // va una sola vez, en su propio comentario del PR (annotate), y no se repite en el review.
       let outcomeComment = commentSafe?.text;
       let authorComment = commentSafe?.text;
       if (selfSigned) {
-        const annotation = selfSignoffAnnotation({
+        const rawAnnotation = selfSignoffAnnotation({
           kind: 'review',
           signer: ctx.userId,
           story: {
@@ -773,8 +775,12 @@ export function makeSubmitReviewOutcomeTool(
           },
           flow_id: flow.flow_id,
           signed_at: new Date().toISOString(),
-          results: reviewAxesResults(v2Env ?? input.review),
+          results: reviewAxesResults(v2Env ?? v1Red?.value ?? input.review),
         });
+        const annotation: Annotation = {
+          ...rawAnnotation,
+          body: redactSecrets(rawAnnotation.body).text,
+        };
 
         const annotateFailed = (target: 'issue' | 'pr', err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
@@ -834,7 +840,8 @@ export function makeSubmitReviewOutcomeTool(
         authorComment = [header, commentSafe?.text]
           .filter((part): part is string => !!part && part.trim() !== '')
           .join('\n\n');
-        outcomeComment = [authorComment, redactSecrets(annotation.body).text].join('\n\n');
+        // El bloque con el detalle ya quedó en su propio comentario del PR (annotate): el review no lo repite.
+        outcomeComment = authorComment;
       }
 
       // v2: redacción, líneas comentables y armado de lo que se publica. Todo lo que sale
@@ -844,6 +851,7 @@ export function makeSubmitReviewOutcomeTool(
         recordedHeadSha(eventsForReview, story.story_id, story.pr_url) ?? prDetails.head_sha;
       let publication: ReturnType<typeof buildV2Publication> | undefined;
       let publishedInline = 0;
+      let alreadyOpen = 0;
       if (isV2 && v2Env) {
         let changed: Awaited<ReturnType<typeof prAdapter.getChangedLines>> | undefined;
         if (reviewConfig.inline && !postMerge) {
@@ -914,6 +922,7 @@ export function makeSubmitReviewOutcomeTool(
             ctx,
           );
           publishedInline = published.published_inline;
+          alreadyOpen = published.already_open;
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
           signoff.logger?.warn?.({
@@ -999,9 +1008,9 @@ export function makeSubmitReviewOutcomeTool(
         discarded: axisCount((a) => (v2Env?.discarded ?? []).filter((d) => d.axis === a).length),
         published_inline: publishedInline,
         in_summary: publication
-          ? // Un hallazgo que ya tenía hilo no se republica: no está en el resumen, sólo sigue abierto.
+          ? // Lo que iba en línea y no quedó ni publicado ni con hilo abierto lo movió el provider al resumen.
             publication.inSummary +
-            Math.max(0, publication.comments.length - publication.carried - publishedInline)
+            Math.max(0, publication.comments.length - publishedInline - alreadyOpen)
           : 0,
         redactions,
       };
