@@ -72,6 +72,12 @@ describe('stdioLocalModeNotice', () => {
     expect(notice).toMatch(/no llega hasta el final/i);
   });
 
+  it('avisa que en origen ticket el borrador aprobado se exige siempre', () => {
+    const notice = stdioLocalModeNotice({})!;
+    expect(notice).toMatch(/origen ticket el borrador aprobado se exige siempre/);
+    expect(notice).toContain('create_stories');
+  });
+
   it('nombra las tres tools que van a fallar siempre en modo local', () => {
     const notice = stdioLocalModeNotice({})!;
     for (const tool of ['request_code_review', 'submit_review_outcome', 'submit_adr']) {

@@ -39,7 +39,7 @@ export interface ApprovalPolicy {
 export function approvalPolicyFrom(
   workspaces: readonly string[],
   opts: {
-    publicUrl?: string;
+    publicUrl?: string | undefined;
     metrics?: ApprovalMetrics;
     /** `true` = todos los workspaces; una lista = esos (`*` = todos). */
     backlogRequired?: boolean | readonly string[];
@@ -62,7 +62,7 @@ export function approvalPolicyFromConfig(config: {
   publicUrl?: string;
 }): ApprovalPolicy {
   return approvalPolicyFrom(config.approvalsRequired, {
-    ...(config.publicUrl !== undefined ? { publicUrl: config.publicUrl } : {}),
+    publicUrl: config.publicUrl,
     backlogRequired: config.backlogApprovalRequired,
   });
 }

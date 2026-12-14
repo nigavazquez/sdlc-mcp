@@ -32,6 +32,11 @@ import {
  * completar después con `sdlc server credentials` (historia C4).
  */
 
+/** Ruta entre comillas simples para pegarla en una shell, aunque tenga espacios. */
+function shq(p: string): string {
+  return `'${p.replace(/'/g, `'\\''`)}'`;
+}
+
 export type { Docker, ServerPrompter } from './types.js';
 import type { Docker, ServerPrompter } from './types.js';
 
@@ -275,10 +280,10 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
         log('');
         log(`! 28P01: la contraseña de POSTGRES_PASSWORD del .env no coincide con la del volumen ${pgVolume}, que viene de una instancia anterior.`);
         log('  Si no necesitás esos datos (se borran):');
-        log(`    docker compose -p ${project} down -v && rm -rf ${dir}   y volvé a correr init con el mismo --name.`);
+        log(`    docker compose -p ${project} down -v && rm -rf ${shq(dir)}   y volvé a correr init con el mismo --name.`);
         log('  Si los necesitás:');
-        log(`    poné en ${join(dir, '.env')} la POSTGRES_PASSWORD original de esa instancia y corré, desde ${dir} (ahí está el compose.yml):`);
-        log(`    cd ${dir} && docker compose -p ${project} --profile migrate run --rm migrate && docker compose -p ${project} up -d`);
+        log(`    poné en ${join(dir, '.env')} la POSTGRES_PASSWORD original de esa instancia y corré (el compose.yml está en ese directorio):`);
+        log(`    cd ${shq(dir)} && docker compose -p ${project} --profile migrate run --rm migrate && docker compose -p ${project} up -d`);
       }
       return fail(`${label} falló (docker compose ${args.join(' ')}). Los archivos quedan en ${dir}.`);
     }

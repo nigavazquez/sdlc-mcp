@@ -2,7 +2,7 @@ import { validateJiraSettings } from '../adapters/jira-task-system.js';
 import { validateNotionSettings } from '../adapters/notion-settings.js';
 import { isTicketSourceKind } from '../adapters/ticket-source.js';
 import { sameRepo } from '../repos/identity.js';
-import { docStoreList, ProcessConfig, type IntegrationConfig } from './types.js';
+import { docStoreList, ProcessConfig, reviewRepoKey, type IntegrationConfig } from './types.js';
 
 /** Un error de configuración: la ruta del campo y el valor permitido, ya dentro del mensaje. */
 export interface IntegrationConfigError {
@@ -42,6 +42,17 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
     return errors;
   }
   const process = parsed.data;
+  for (const key of Object.keys(process.review.by_repo)) {
+    if (reviewRepoKey(key) === null) {
+      errors.push(
+        err(
+          `process.review.by_repo.${key}`,
+          'owner/repo, org/project/repo o la URL del repo (GitHub o Azure DevOps)',
+          `la clave "${key}" no es un repo que el server sepa identificar; el nivel por repo nunca se aplicaría`,
+        ),
+      );
+    }
+  }
   const taskSystem = config.task_system;
   const isJira = taskSystem?.kind === 'jira';
 

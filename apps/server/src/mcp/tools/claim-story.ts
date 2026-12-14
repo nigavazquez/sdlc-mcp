@@ -7,6 +7,7 @@ import type { Catalog } from '@sdlc/catalog';
 import type { FlowStore } from '../../state/index.js';
 import { resolveStoryComponent, scenarioForStory, storyBranchFields, storyTargetFields } from './story-component.js';
 import { resolveBareStoryKey, resolveStoryForCtx } from './flow-access.js';
+import { canTransition } from '../../stories/index.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { SkillsHaveInput } from '../shape/skills-have.js';
@@ -183,7 +184,7 @@ export function makeClaimStoryTool(
       // Corregir antes del QA: el mismo assignee vuelve a in_progress con lease nuevo mientras la
       // story siga en in_review. Un resultado de QA saca a la story de in_review (passed → qa_passed,
       // blocked → blocked), así que en in_review nunca hay QA enviado.
-      if (story.status === 'in_review' && story.assignee === input.developer_id) {
+      if (story.status === 'in_review' && story.assignee === input.developer_id && canTransition('in_review', 'in_progress')) {
         const taskSystem = await taskSystemProvider.resolve(ctx, flow);
         await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'claim_story', flow, logger);
         const reopened = await store.updateStory(story.story_id, { status: 'in_progress' });
