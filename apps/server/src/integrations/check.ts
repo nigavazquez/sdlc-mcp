@@ -223,7 +223,7 @@ async function checkNotion(label: string, adapter: NotionTaskSystemAdapter, ms: 
           status: 'fail',
           detail:
             'la base no está compartida con la integración de Notion, o data_source_id no existe (404). ' +
-            'Compartila desde ••• > Conexiones en Notion.',
+            'Compartila desde la conexión de Notion (Content access > Edit access); el id es el de la fuente de datos (Copy data source ID), no el de la URL.',
         },
       ];
     }

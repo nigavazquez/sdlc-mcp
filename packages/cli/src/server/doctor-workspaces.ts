@@ -249,7 +249,7 @@ async function checkNotion(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<Che
     const base = `${label(w)}: notion base`;
     const ds = await get(`/v1/data_sources/${encodeURIComponent(dsId)}`);
     if (ds.status === 404) {
-      out.push({ name: base, status: 'fail', detail: `la base ${dsId} no está compartida con la integración, o el id está mal (404). En Notion: ••• en la base → Conexiones.` });
+      out.push({ name: base, status: 'fail', detail: `la base ${dsId} no está compartida con la integración, o el id está mal (404). En la conexión de Notion: Content access → Edit access. El id es el de la fuente de datos (Copy data source ID), no el de la URL.` });
       return out;
     }
     if (ds.status === 403) {

@@ -182,13 +182,13 @@ Es para que un workspace use una base de Notion como backlog: crea épicas e his
 
 **Crear la integración**
 
-1. En [notion.so/profile/integrations](https://www.notion.so/profile/integrations), crear una integración **interna** en el workspace de Notion de la empresa. Copiar el token (`ntn_…`) de la pestaña *Configuración*.
-2. En *Capabilities*, activar:
+1. Entrar a [notion.so/profile/integrations](https://www.notion.so/profile/integrations) (redirige a *Connections* en `app.notion.com/developers/connections`) → **+ New connection**. Poner el *Connection name*, elegir *Authentication method* **API token** y *Create connection*.
+2. En la conexión, pestaña *Configuration*: copiar el token del campo **API token** con el botón de copiar. Al final de esa pestaña están las capabilities:
    - **Content**: *Read content*, *Update content* e *Insert content*.
    - **Comments**: *Read comments* e *Insert comments*. Sin ellas, leer o crear comentarios da `403 restricted_resource` (`doctor` e `integrations check` lo avisan). Si no querés comentarios, sacá `comment` de `capabilities`.
-   - **User information**: no hace falta. Con *No user information* el token valida igual (se probó contra Notion real con `GET /v1/users/me`).
-3. Compartir con la integración **sólo la base del backlog**: en la base, menú ••• → *Conexiones* → agregar la integración. La integración sólo ve lo que se le comparte; no compartas el workspace entero.
-4. Copiar el id de la base (*data source*): en Notion, en la configuración de la base, *Copiar ID de la fuente de datos*. No es el id de la URL: la API de Notion usa el de la fuente de datos, y con el de la URL `credentials notion` dice que la base no está compartida.
+   - **User capabilities**: *No user information*. No hace falta más: con eso el token valida igual (se probó contra Notion real con `GET /v1/users/me`).
+3. Compartir con la conexión **sólo la base del backlog**: en la conexión, pestaña *Content access* → **Edit access** → marcar la base → **Save**. La conexión sólo ve lo que se le comparte; no compartas el workspace entero. (Desde la página de la base también hay un menú para agregar conexiones, pero el nombre exacto cambia entre versiones de Notion: el camino verificado es el de la conexión.)
+4. Copiar el id de la fuente de datos: en la base, el ícono de ajustes de la vista (*Settings*) → **Manage data sources** → **⋯** junto a la fuente → **Copy data source ID**. No es el id de la URL de la base (ese es el de la base, no el de la fuente de datos): contra Notion real, con el id de la URL la API responde 404 aunque la base esté compartida, y `credentials notion` dice que la base no está compartida.
 
 **La base y sus propiedades**
 
@@ -235,7 +235,7 @@ Pide el token sin eco (o `--token-stdin`). Lo valida con `GET /v1/users/me` y, s
 
 ## Cómo se resuelven los `secret_ref`
 
-Con `SECRETS_BACKEND=env`, el que usan los dos caminos, el server lee `aws-sm://{nombre}` de la variable `SECRET_{NOMBRE}` del `.env`: mayúsculas, y cualquier otro carácter se convierte en `_`. Por ejemplo, `aws-sm://gdrive-user` se lee de `SECRET_GDRIVE_USER` y `aws-sm://github-token` de `SECRET_GITHUB_TOKEN` `aws-sm://jira-prj` de `SECRET_JIRA_PRJ` y `aws-sm://notion-prj` de `SECRET_NOTION_PRJ`. Los valores nunca pasan por la base de datos.
+Con `SECRETS_BACKEND=env`, el que usan los dos caminos, el server lee `aws-sm://{nombre}` de la variable `SECRET_{NOMBRE}` del `.env`: mayúsculas, y cualquier otro carácter se convierte en `_`. Por ejemplo, `aws-sm://gdrive-user` se lee de `SECRET_GDRIVE_USER` y `aws-sm://github-token` de `SECRET_GITHUB_TOKEN`, `aws-sm://jira-prj` de `SECRET_JIRA_PRJ` y `aws-sm://notion-prj` de `SECRET_NOTION_PRJ`. Los valores nunca pasan por la base de datos.
 
 Si una integración falla con `Env var SECRET_… not set`, falta la variable en el `.env` o no se recreó el server después de agregarla.
 

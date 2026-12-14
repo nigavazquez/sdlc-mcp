@@ -269,9 +269,9 @@ export async function notionStep(ctx: StepContext): Promise<StepResult> {
   const flags = ctx.notion ?? {};
   log('');
   log('Notion (backlog y tickets como origen de los flows):');
-  log('  1. https://www.notion.so/profile/integrations → Nueva integración interna.');
-  log('  2. Capabilities: Read, Update e Insert content; Read e Insert comments. Información de usuarios no hace falta.');
-  log('  3. En la base del backlog: ••• → Conexiones → agregá la integración (sólo esa base).');
+  log('  1. https://www.notion.so/profile/integrations → + New connection → Authentication method "API token".');
+  log('  2. Pestaña Configuration: copiá el API token. Capabilities: Read, Update e Insert content; Read e Insert comments; "No user information".');
+  log('  3. Pestaña Content access → Edit access: marcá sólo la base del backlog → Save.');
   const workspace = (flags.workspace ?? (await prompter.ask('Workspace de sdlc-mcp', ''))).trim();
   if (!workspace) throw new StepFailed('Falta el workspace (--workspace).');
   const dataSource = (flags.dataSource ?? '').trim();
@@ -302,7 +302,7 @@ export async function notionStep(ctx: StepContext): Promise<StepResult> {
     const ds = await get(`/v1/data_sources/${encodeURIComponent(dataSource)}`);
     if (ds.status === 404) {
       throw new StepFailed(
-        `La base ${dataSource} no está compartida con la integración, o el id está mal. En Notion: ••• en la base → Conexiones → agregá la integración.`,
+        `La base ${dataSource} no está compartida con la integración, o el id está mal. En la conexión de Notion: Content access → Edit access → marcá la base. El id es el de la fuente de datos (Manage data sources → Copy data source ID), no el de la URL.`,
       );
     }
     if (ds.status === 403) {
