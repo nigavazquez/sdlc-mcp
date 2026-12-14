@@ -1,0 +1,35 @@
+.metrics-stats {
+  margin-bottom: 16px;
+}
+
+.metrics-intro {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+
+.phase-bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.phase-bars li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.phase-bars li:last-child {
+  border-bottom: 0;
+}
+
+.phase-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.phase-track {
+  width: 100%;
+}

@@ -2,6 +2,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, ApiError, type Labels } from '../api';
 import { Page } from '../shell/Page';
+import { Card, EmptyState, ErrorState, Loading, Table, Td } from '../ui';
+import { cyclePhase, gateEvent, initiative } from '../copy';
+import './metrics.css';
 import { useWorkspace } from '../shell/workspace';
 import {
   barPct,
@@ -21,44 +24,41 @@ function Bar({ value, max, alt }: { value: number; max: number; alt?: boolean })
   return <span className={alt ? 'bar alt' : 'bar'} style={{ width: `${barPct(value, max)}%` }} />;
 }
 
+function Stat({ value, label }: { value: string; label: string }) {
+  return (
+    <div className="card stat">
+      <b>{value}</b>
+      <span>{label}</span>
+    </div>
+  );
+}
+
 function Section({
   title,
+  intro,
   head,
   empty,
   cols,
   children,
 }: {
   title: string;
+  intro?: string;
   head: string[];
   empty: string;
   cols: number;
   children: ReactNode[];
 }) {
   return (
-    <div className="card">
-      <h2>{title}</h2>
-      <table className="table">
-        <thead>
-          <tr>
-            {head.map((h, i) => (
-              <th key={i} className={h === '' ? 'bar-cell' : ''}>
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {children}
-          {children.length === 0 && (
-            <tr>
-              <td colSpan={cols} className="muted">
-                {empty}
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
+    <Card title={title}>
+      {intro && <p className="muted metrics-intro">{intro}</p>}
+      {children.length === 0 ? (
+        <p className="muted" data-cols={cols}>
+          {empty}
+        </p>
+      ) : (
+        <Table head={head}>{children}</Table>
+      )}
+    </Card>
   );
 }
 
@@ -66,7 +66,11 @@ function Section({
 export function Metrics({ labels }: { labels: Labels }) {
   const { id } = useWorkspace();
   return (
-    <Page title="Métricas" section="Métricas">
+    <Page
+      title="Métricas"
+      section="Métricas"
+      sub="Cómo viene el trabajo del workspace: cuánto tarda cada fase, cuánto se retrabaja y qué frena el gate."
+    >
       <MetricsTab workspaceId={id} wsLabel={labels.workspace.singular} />
     </Page>
   );
@@ -150,7 +154,9 @@ function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: st
           >
             <option value="">Todos</option>
             {choices.map((o) => (
-              <option key={o}>{o}</option>
+              <option key={o} value={o}>
+                {initiative(o).label}
+              </option>
             ))}
           </select>
         </label>
@@ -160,11 +166,18 @@ function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: st
           </span>
         )}
       </div>
-      {loading && <p className="muted">Cargando…</p>}
+      {loading && <Loading />}
       {error && !loading && (
-        <div className="card">
-          <p className={error.disabled ? 'muted' : 'error'}>{error.text}</p>
-        </div>
+        <ErrorState
+          title={error.disabled ? 'Las métricas están apagadas' : 'No se pudieron cargar las métricas'}
+        >
+          <p>{error.text}</p>
+          <p className="muted">
+            {error.disabled
+              ? 'Pedile a quien administra el servidor que active ADMIN_METRICS_ENABLED.'
+              : 'Reintentá en un momento; si sigue igual, revisá que el servidor esté arriba.'}
+          </p>
+        </ErrorState>
       )}
       {data && <MetricsTables m={data} empty={isEmptyMetrics(data)} wsLabel={wsLabel} />}
     </>
@@ -191,98 +204,148 @@ export function MetricsTables({
       (r) => r.commit_allowed + r.commit_blocked + r.edit_blocked + r.protected_blocked,
     ),
   );
+  const total = [...m.phases.filter((p) => p.phase === 'total')].sort((a, b) => b.n - a.n)[0];
+  const blocked = m.gate.by_repo.reduce((n, r) => n + r.commit_blocked, 0);
   return (
     <>
-      <div className="card">
-        <h2>Flows</h2>
-        {empty && <p className="muted">{noFlows}</p>}
-        <p>
-          <span className="badge">iniciados {m.flows.started}</span>{' '}
-          <span className="badge">mergeados {m.flows.merged}</span>{' '}
-          <span className="badge">abiertos {m.flows.open}</span>{' '}
-          <span className="badge">abortados {m.flows.aborted}</span>
-        </p>
+      {empty && (
+        <EmptyState title="Todavía no hay flows terminados en este período">
+          <p className="muted">
+            Probá con un período más largo o sacá el filtro de tipo de iniciativa. Las métricas
+            aparecen cuando se inicia el primer flow del {wsLabel}.
+          </p>
+        </EmptyState>
+      )}
+      <div className="grid metrics-stats">
+        <Stat
+          value={String(m.flows.merged)}
+          label="flows mergeados: terminaron y su código llegó a la rama principal"
+        />
+        <Stat
+          value={total && total.n > 0 ? formatDuration(total.p50_s) : '—'}
+          label="tiempo típico de un flow, de que arranca a que termina (mediana)"
+        />
+        <Stat
+          value={ratio(m.first_pass.qa.passed, m.first_pass.qa.stories)}
+          label="historias que pasaron QA sin volver a desarrollo"
+        />
+        <Stat
+          value={String(blocked)}
+          label={`${gateEvent('commit.blocked').label.toLowerCase()}: commits sin historia reclamada`}
+        />
       </div>
 
-      <Section
-        title="Tiempo por fase"
-        head={['Fase', 'Iniciativa', 'n', 'Mediana', 'p90', '']}
-        cols={6}
-        empty={empty ? noFlows : 'Sin fases cerradas en el período.'}
-      >
-        {m.phases.map((p) => (
-          <tr key={`${p.phase}-${p.initiative_type}`}>
-            <td>{p.phase}</td>
-            <td>
-              <span className="badge">{p.initiative_type}</span>
-            </td>
-            <td>{p.n}</td>
-            <td>{formatDuration(p.p50_s)}</td>
-            <td>{formatDuration(p.p90_s)}</td>
-            <td className="bar-cell">
-              <Bar value={p.p90_s} max={p.phase === 'total' ? totalMax : phaseMax} alt />
-              <Bar value={p.p50_s} max={p.phase === 'total' ? totalMax : phaseMax} />
-            </td>
-          </tr>
-        ))}
-      </Section>
+      <Card title="Flows">
+        {empty && <p className="muted">{noFlows}</p>}
+        <p className="muted metrics-intro">Cuántos flows se movieron en el período y cómo están hoy.</p>
+        <p>
+          <span className="tag">iniciados {m.flows.started}</span>{' '}
+          <span className="tag">mergeados {m.flows.merged}</span>{' '}
+          <span className="tag">abiertos {m.flows.open}</span>{' '}
+          <span className="tag">abortados {m.flows.aborted}</span>
+        </p>
+      </Card>
+
+      <Card title="Tiempo por fase">
+        <p className="muted metrics-intro">
+          Cada barra clara es el p90 (9 de cada 10 tardan menos que eso) y la oscura es la mediana.
+        </p>
+        {m.phases.length === 0 ? (
+          <p className="muted">{empty ? noFlows : 'Sin fases cerradas en el período.'}</p>
+        ) : (
+          <ul className="phase-bars">
+            {m.phases.map((p) => {
+              const max = p.phase === 'total' ? totalMax : phaseMax;
+              const c = cyclePhase(p.phase);
+              return (
+                <li key={`${p.phase}-${p.initiative_type}`}>
+                  <div className="phase-head">
+                    <span>
+                      <strong>{c.label}</strong>{' '}
+                      <span className="tag">{initiative(p.initiative_type).label}</span>
+                    </span>
+                    <span className="muted">
+                      mediana {formatDuration(p.p50_s)} · p90 {formatDuration(p.p90_s)} · {p.n}{' '}
+                      {p.n === 1 ? 'caso' : 'casos'}
+                    </span>
+                  </div>
+                  <div className="phase-track">
+                    <Bar value={p.p90_s} max={max} alt />
+                    <Bar value={p.p50_s} max={max} />
+                  </div>
+                  <small className="muted">{c.hint}</small>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Card>
 
       <Section
         title="Esperas de aprobación"
+        intro="Cuánto pasa entre que se pide una aprobación y alguien la da."
         head={['Artefacto', 'Pedidas', 'Otorgadas', 'Invalidadas', 'Mediana', 'p90', '']}
         cols={7}
         empty={empty ? noFlows : 'Sin aprobaciones en el período.'}
       >
         {m.approvals.map((a) => (
           <tr key={a.artifact}>
-            <td>{a.artifact}</td>
-            <td>{a.requested}</td>
-            <td>{a.granted}</td>
-            <td>{a.invalidated}</td>
-            <td>{a.waits === 0 ? '—' : formatDuration(a.p50_s)}</td>
-            <td>{a.waits === 0 ? '—' : formatDuration(a.p90_s)}</td>
-            <td className="bar-cell">
+            <Td label="Artefacto">{a.artifact}</Td>
+            <Td label="Pedidas">{a.requested}</Td>
+            <Td label="Otorgadas">{a.granted}</Td>
+            <Td label="Invalidadas">{a.invalidated}</Td>
+            <Td label="Mediana">{a.waits === 0 ? '—' : formatDuration(a.p50_s)}</Td>
+            <Td label="p90">{a.waits === 0 ? '—' : formatDuration(a.p90_s)}</Td>
+            <Td className="bar-cell">
               <Bar value={a.p90_s} max={apprMax} alt />
               <Bar value={a.p50_s} max={apprMax} />
-            </td>
+            </Td>
           </tr>
         ))}
       </Section>
 
-      <div className="card">
-        <h2>Primera pasada y retrabajo</h2>
+      <Card title="Primera pasada y retrabajo">
         {empty && <p className="muted">{noFlows}</p>}
-        <table className="table">
-          <tbody>
-            <tr>
-              <th>QA aprobado a la primera</th>
-              <td>{ratio(m.first_pass.qa.passed, m.first_pass.qa.stories)}</td>
-              <td className="bar-cell">
-                <Bar value={m.first_pass.qa.passed} max={m.first_pass.qa.stories} />
-              </td>
-            </tr>
-            <tr>
-              <th>Review aprobado a la primera</th>
-              <td>{ratio(m.first_pass.review.approved, m.first_pass.review.stories)}</td>
-              <td className="bar-cell">
-                <Bar value={m.first_pass.review.approved} max={m.first_pass.review.stories} />
-              </td>
-            </tr>
-            <tr>
-              <th>Rondas de QA falladas</th>
-              <td colSpan={2}>{m.rework.qa_failed_rounds}</td>
-            </tr>
-            <tr>
-              <th>Cambios pedidos en review</th>
-              <td colSpan={2}>{m.rework.changes_requested}</td>
-            </tr>
-            <tr>
-              <th>Historias descartadas</th>
-              <td colSpan={2}>{m.rework.stories_discarded}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+        <p className="muted metrics-intro">
+          Qué parte de las historias pasa QA y review sin volver atrás, y cuánto trabajo se repite.
+        </p>
+        <Table head={['Medida', 'Valor', '']}>
+          <tr>
+            <Td label="Medida">QA aprobado a la primera</Td>
+            <Td label="Valor">{ratio(m.first_pass.qa.passed, m.first_pass.qa.stories)}</Td>
+            <Td className="bar-cell">
+              <Bar value={m.first_pass.qa.passed} max={m.first_pass.qa.stories} />
+            </Td>
+          </tr>
+          <tr>
+            <Td label="Medida">Review aprobado a la primera</Td>
+            <Td label="Valor">
+              {ratio(m.first_pass.review.approved, m.first_pass.review.stories)}
+            </Td>
+            <Td className="bar-cell">
+              <Bar value={m.first_pass.review.approved} max={m.first_pass.review.stories} />
+            </Td>
+          </tr>
+          <tr>
+            <Td label="Medida">Rondas de QA falladas</Td>
+            <Td label="Valor" colSpan={2}>
+              {m.rework.qa_failed_rounds}
+            </Td>
+          </tr>
+          <tr>
+            <Td label="Medida">Cambios pedidos en review</Td>
+            <Td label="Valor" colSpan={2}>
+              {m.rework.changes_requested}
+            </Td>
+          </tr>
+          <tr>
+            <Td label="Medida">Historias descartadas</Td>
+            <Td label="Valor" colSpan={2}>
+              {m.rework.stories_discarded}
+            </Td>
+          </tr>
+        </Table>
+      </Card>
 
       <p className="muted">
         El gate, los bypass y los evals son de todo el workspace: no se filtran por tipo de
@@ -291,13 +354,14 @@ export function MetricsTables({
 
       <Section
         title="Gate por repo"
+        intro="Qué dejó pasar y qué frenó el gate en cada repo."
         head={[
           'Repo',
-          'Commits ok',
-          'Commits bloqueados',
-          'Ediciones bloqueadas',
-          'Protegidos',
-          'Releases ok / bloq.',
+          gateEvent('commit.allowed').label,
+          gateEvent('commit.blocked').label,
+          gateEvent('edit.blocked').label,
+          gateEvent('protected.blocked').label,
+          `${gateEvent('release.allowed').label} / ${gateEvent('release.blocked').label}`,
           '',
         ]}
         cols={7}
@@ -305,65 +369,73 @@ export function MetricsTables({
       >
         {m.gate.by_repo.map((r) => (
           <tr key={r.repo}>
-            <td>{r.repo}</td>
-            <td>{r.commit_allowed}</td>
-            <td>{r.commit_blocked}</td>
-            <td>{r.edit_blocked}</td>
-            <td>{r.protected_blocked}</td>
-            <td>
+            <Td label="Repo">{r.repo}</Td>
+            <Td label={gateEvent('commit.allowed').label}>{r.commit_allowed}</Td>
+            <Td label={gateEvent('commit.blocked').label}>{r.commit_blocked}</Td>
+            <Td label={gateEvent('edit.blocked').label}>{r.edit_blocked}</Td>
+            <Td label={gateEvent('protected.blocked').label}>{r.protected_blocked}</Td>
+            <Td label="Releases">
               {r.release_allowed} / {r.release_blocked}
-            </td>
-            <td className="bar-cell">
+            </Td>
+            <Td className="bar-cell">
               <Bar
                 value={r.commit_blocked + r.edit_blocked + r.protected_blocked}
                 max={gateMax}
                 alt
               />
               <Bar value={r.commit_allowed} max={gateMax} />
-            </td>
+            </Td>
           </tr>
         ))}
       </Section>
 
       {m.gate.by_reason.length > 0 && (
-        <Section title="Motivos de bloqueo" head={['Motivo', 'Veces']} cols={2} empty="">
+        <Section
+          title="Motivos de bloqueo"
+          intro="El motivo es el texto que devolvió el gate, tal cual."
+          head={['Motivo', 'Veces']}
+          cols={2}
+          empty=""
+        >
           {m.gate.by_reason.map((r) => (
             <tr key={r.reason}>
-              <td>{r.reason}</td>
-              <td>{r.n}</td>
+              <Td label="Motivo">{r.reason}</Td>
+              <Td label="Veces">{r.n}</Td>
             </tr>
           ))}
         </Section>
       )}
 
       <Section
-        title="Bypass"
+        title={gateEvent('bypass.created').label}
+        intro="Veces que una persona saltó el gate a propósito."
         head={['Quién', 'Motivo', 'Cuándo']}
         cols={3}
         empty="Sin bypass en el período."
       >
         {m.gate.bypasses.map((b, i) => (
           <tr key={i}>
-            <td>{b.user}</td>
-            <td>{b.reason}</td>
-            <td>{new Date(b.created_at).toLocaleString()}</td>
+            <Td label="Quién">{b.user}</Td>
+            <Td label="Motivo">{b.reason}</Td>
+            <Td label="Cuándo">{new Date(b.created_at).toLocaleString()}</Td>
           </tr>
         ))}
       </Section>
 
       <Section
         title="Evals"
+        intro="Corridas que miden si el catálogo de prompts hace lo esperado."
         head={['Catálogo', 'Destino', 'Corridas', 'Última tasa de acierto', 'Última corrida']}
         cols={5}
         empty="Sin corridas de evals en el período."
       >
         {m.evals.map((e) => (
           <tr key={`${e.catalog_version}/${e.target}`}>
-            <td>{e.catalog_version}</td>
-            <td>{e.target}</td>
-            <td>{e.runs}</td>
-            <td>{Math.round(e.last_pass_rate * 100)}%</td>
-            <td>{new Date(e.last_run_at).toLocaleString()}</td>
+            <Td label="Catálogo">{e.catalog_version}</Td>
+            <Td label="Destino">{e.target}</Td>
+            <Td label="Corridas">{e.runs}</Td>
+            <Td label="Última tasa de acierto">{Math.round(e.last_pass_rate * 100)}%</Td>
+            <Td label="Última corrida">{new Date(e.last_run_at).toLocaleString()}</Td>
           </tr>
         ))}
       </Section>

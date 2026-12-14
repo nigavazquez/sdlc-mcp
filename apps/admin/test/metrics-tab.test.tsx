@@ -42,4 +42,25 @@ describe('MetricsTables', () => {
     expect(html).toContain('width:100%');
     expect(html).not.toContain('width:1%');
   });
+
+  it('el estado vacío dice qué pasó y el próximo paso', () => {
+    const html = renderToStaticMarkup(<MetricsTables m={empty} empty wsLabel="workspace" />);
+    expect(html).toContain('Todavía no hay flows terminados en este período');
+    expect(html).toContain('Probá con un período más largo');
+  });
+
+  it('usa nombres legibles y deja el motivo del gate tal cual', () => {
+    const m: WorkspaceMetrics = {
+      ...empty,
+      flows: { started: 2, merged: 1, aborted: 0, open: 1 },
+      phases: [{ phase: 'change_note', initiative_type: 'feature', n: 2, p50_s: 60, p90_s: 120 }],
+    };
+    const html = renderToStaticMarkup(<MetricsTables m={m} empty={false} wsLabel="workspace" />);
+    expect(html).toContain('Nota de cambio');
+    expect(html).not.toContain('change_note');
+    expect(html).toContain('Commit frenado por el gate');
+    expect(html).toContain('Motivo');
+    expect(html).toContain('no_lease');
+    expect(html).toContain('class="phase-track"');
+  });
 });
