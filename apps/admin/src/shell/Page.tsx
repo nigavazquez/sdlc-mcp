@@ -48,7 +48,8 @@ export function Page({
   rootLabel?: string;
   children?: ReactNode;
 }) {
-  const rootLabel = rootLabelProp ?? cap(useLabels().workspace.plural);
+  const labels = useLabels();
+  const rootLabel = rootLabelProp ?? cap(labels.workspace.plural);
   const fromRoute = useWorkspaceOrNull();
   const ws = workspace ?? fromRoute;
   const screen = section ?? docTitle ?? (typeof title === 'string' ? title : rootLabel);

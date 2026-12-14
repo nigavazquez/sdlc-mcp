@@ -248,6 +248,20 @@ describe('WorkspaceProvider', () => {
     expect(calls).toBe(2);
   });
 
+  it('aplica la respuesta aunque el efecto se haya limpiado (StrictMode)', async () => {
+    const requested = new Set<string>();
+    const applied: Record<string, string>[] = [];
+    const cleanup = requestWorkspaceNames(
+      requested,
+      'a',
+      async () => ({ workspaces: [{ workspace_id: 'a', name: 'Alfa' }] }),
+      (n) => applied.push(n),
+    );
+    cleanup();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(applied).toEqual([{ a: 'Alfa' }]);
+  });
+
   it('no se vuelve a pedir si la consulta falla', async () => {
     const requested = new Set<string>();
     let calls = 0;
