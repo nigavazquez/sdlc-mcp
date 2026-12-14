@@ -84,7 +84,7 @@ describe('AzureDevOps publishReview', () => {
       )
       .mockImplementation(async () => json({}));
     const r = await ado.publishReview({ ...input, body: 'nuevo' }, ctx);
-    expect(r.published_inline).toBe(2);
+    expect(r).toEqual({ published_inline: 0, already_open: 2 });
     const c = calls();
     expect(c.filter((x) => x.method === 'POST')).toHaveLength(0);
     const patch = c.find((x) => x.method === 'PATCH')!;
@@ -142,6 +142,49 @@ describe('AzureDevOps publishReview', () => {
       .mockImplementation(async () => json({ id: 1 }));
     await ado.publishReview({ ...input, comments: [input.comments[0]!] }, ctx);
     expect(calls().filter((x) => x.method === 'POST' && x.body.threadContext)).toHaveLength(0);
+  });
+
+  it('hilo activo previo más un 400 en el otro hallazgo: ya abierto 1, nuevos 0 (#520)', async () => {
+    f.mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(
+        json({
+          value: [
+            {
+              id: 7,
+              status: 'active',
+              threadContext: {},
+              comments: [{ id: 1, content: 'x <!-- sdlc-finding:s%3AF1 -->' }],
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(new Response('bad line', { status: 400 })) // F2 rechazado
+      .mockResolvedValueOnce(json({ id: 2 })); // resumen
+    const r = await ado.publishReview(input, ctx);
+    expect(r).toEqual({ published_inline: 0, already_open: 1 });
+  });
+
+  it('el hilo resumen en estado closed se encuentra y se actualiza sin duplicarse (#520)', async () => {
+    f.mockResolvedValueOnce(json({}))
+      .mockResolvedValueOnce(
+        json({
+          value: [
+            {
+              id: 9,
+              status: 'closed',
+              comments: [{ id: 4, content: '<!-- sdlc-review:s%3A1 -->\nviejo' }],
+            },
+          ],
+        }),
+      )
+      .mockImplementation(async () => json({ id: 1 }));
+    const r = await ado.publishReview({ ...input, body: 'nuevo', comments: [] }, ctx);
+    expect(r).toEqual({ published_inline: 0, already_open: 0 });
+    const c = calls();
+    expect(c.filter((x) => x.method === 'POST')).toHaveLength(0);
+    const patch = c.find((x) => x.method === 'PATCH')!;
+    expect(patch.url).toContain('/threads/9/comments/4');
+    expect(patch.body.content).toContain('nuevo');
   });
 
   it('un error que no es 400 se propaga', async () => {

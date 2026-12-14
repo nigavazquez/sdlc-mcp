@@ -46,8 +46,8 @@ class FakePrAdapter implements PullRequestAdapter {
   async getChangedLines(): Promise<Map<string, 'none' | 'any' | Set<number>>> {
     return new Map();
   }
-  async publishReview(): Promise<{ published_inline: number }> {
-    return { published_inline: 0 };
+  async publishReview(): Promise<{ published_inline: number; already_open: number }> {
+    return { published_inline: 0, already_open: 0 };
   }
   async resolveFindingThreads(): Promise<{ resolved: number }> {
     return { resolved: 0 };
