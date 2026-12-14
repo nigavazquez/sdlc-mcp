@@ -73,6 +73,29 @@
             "creation": { "default": "external", "allow_override": false },
             "functional_qa": "required"
           }
+        },
+        {
+          "project": "notion-prj",
+          "task_system": {
+            "kind": "notion",
+            "secret_ref": "aws-sm://notion-prj",
+            "settings": {
+              "data_source_id": "0123456789abcdef0123456789abcdef",
+              "properties": { "status": "Estado", "component": "Componente" },
+              "state_map": { "in_progress": "En curso", "done": "Listo" },
+              "capabilities": ["read", "create", "transition", "comment"],
+              "component_map": {
+                "backoffice": { "repo": "https://github.com/org/backoffice", "base_branch": "main" }
+              }
+            }
+          },
+          "doc_store": {
+            "kind": "google-drive",
+            "secret_ref": "aws-sm://gdrive-prj",
+            "settings": { "sharedDriveId": "0AAbc" }
+          },
+          "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-prj", "settings": {} },
+          "process": { "flow_origins": ["ticket", "standard"], "default_origin": "ticket" }
         }
       ]
     }
