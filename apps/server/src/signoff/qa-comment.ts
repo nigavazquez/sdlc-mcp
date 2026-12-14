@@ -201,7 +201,7 @@ export async function publishQaComment(
     }
     // Igual que en los reintentos: si llegó un QA más nuevo, este envío ya no cuenta como fallido.
     if (generation.get(slot) !== gen) return;
-    await emitCommentEvent('qa.comment.failed',DOC_STATUS_ATTEMPTS, last);
+    await emitCommentEvent('qa.comment.failed', DOC_STATUS_ATTEMPTS, last);
   })()
     .catch(() => undefined)
     .finally(() => {

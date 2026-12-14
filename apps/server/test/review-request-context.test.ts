@@ -44,8 +44,10 @@ class FakeAdapter extends GitHubPullRequestAdapter {
     this.merged = opts.merged ?? false;
   }
   merged: boolean;
+  failRead = false;
   override async getPullRequest() {
     this.prCalls++;
+    if (this.failRead) throw new Error('GitHub 502');
     if (this.opts.prError) throw this.opts.prError;
     return {
       ...(this.merged ? { merged: true } : {}),
@@ -301,6 +303,25 @@ describe('request_code_review sobre un PR mergeado (#475)', () => {
     expect(out.ok).toBe(false);
     expect(out.error).toMatch(/mergeado/);
     expect(out.error).toContain('a'.repeat(40));
+    const events = (await store.listEvents(flow.flow_id)).filter((e) => e.type === 'review.requested');
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload['head_sha']).toBe('a'.repeat(40));
+  });
+
+  it('con head_sha registrado y la lectura del PR fallando se rechaza; reintentado sobre el PR mergeado también, y el sha original sigue', async () => {
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA });
+    const { store, flow, story, request } = await setup({ adapter });
+    await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa());
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+    adapter.merged = true;
+    adapter.failRead = true;
+    const failed = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toMatch(/Reintent/);
+    adapter.failRead = false;
+    const retried = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(retried.ok).toBe(false);
+    expect(retried.error).toMatch(/mergeado/);
     const events = (await store.listEvents(flow.flow_id)).filter((e) => e.type === 'review.requested');
     expect(events).toHaveLength(1);
     expect(events[0]!.payload['head_sha']).toBe('a'.repeat(40));

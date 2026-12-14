@@ -238,6 +238,17 @@ export function makeRequestCodeReviewTool(
       // QA aprobó (#475). Sin head_sha registrado sigue aceptándose: es el camino de destrabe
       // de las historias anteriores a #242 (docs/runbook-review.md).
       const recorded = recordedHeadSha(previousEvents, story.story_id, story.pr_url);
+      // Si no se pudo leer el PR no se sabe si está mergeado: con un sha registrado no se emite
+      // un review.requested nuevo (perdería el sha que aprobó QA o pisaría el registrado).
+      if (!pr && recorded) {
+        return {
+          ok: false,
+          error:
+            `No se pudo leer el PR ${story.pr_url} y la historia ya tiene registrado el head_sha ${recorded}: ` +
+            'no se puede confirmar que el PR siga abierto, y un pedido nuevo podría pisar ese sha. ' +
+            'Reintentá request_code_review en unos minutos.',
+        };
+      }
       if (pr?.merged === true && recorded) {
         return {
           ok: false,
@@ -330,7 +341,7 @@ export function makeRequestCodeReviewTool(
           // El autor está entre los reviewers y la política lo permitió: no se le
           // pidió review en el provider y la firma va a ser propia.
           self_review: selfReview,
-          ...(headSha ? { head_sha: headSha } : {}),
+          ...((headSha ?? recorded) ? { head_sha: headSha ?? recorded } : {}),
           round,
           level,
           ...(baseSha ? { base_sha: baseSha } : {}),
