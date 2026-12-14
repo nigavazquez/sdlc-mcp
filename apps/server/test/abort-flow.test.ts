@@ -747,3 +747,25 @@ describe('assertFlowNotAborted', () => {
     expect(err).toContain('start_flow');
   });
 });
+
+describe('listLiveStoriesByExternalId y flows abortados (#523)', () => {
+  it('no devuelve historias de un flow abortado', async () => {
+    const store = new InMemoryFlowStore();
+    const live = await seedFlow(store);
+    const dead = await seedFlow(store);
+    const mk = (flowId: string) =>
+      store.createStory({
+        flow_id: flowId,
+        external_id: 'KAN-9',
+        external_url: 'http://x/9',
+        title: 'S',
+        acceptance_criteria: ['ac1'],
+        target_repo: 'https://github.com/acme/app',
+      });
+    const a = await mk(live.flow_id);
+    await mk(dead.flow_id);
+    await seedFlowStatus(store, dead.flow_id, { status: 'aborted' } as never);
+    const found = await store.listLiveStoriesByExternalId('t1', 'KAN-9');
+    expect(found.map((s) => s.story_id)).toEqual([a.story_id]);
+  });
+});

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, lt, isNull, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
@@ -336,6 +336,7 @@ export class PostgresFlowStore implements FlowStore {
       .where(
         and(
           eq(flows.tenant_id, tenantId),
+          ne(flows.status, 'aborted'),
           eq(stories.external_id, externalId),
           notInArray(stories.status, ['merged', 'discarded']),
           ...(projects ? [inArray(flows.project, projects)] : []),

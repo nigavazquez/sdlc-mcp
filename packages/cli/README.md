@@ -115,8 +115,8 @@ Cada worktree tiene el suyo, así que se puede trabajar en varias historias a la
 salen de `get_flow_state` (campo `stories`). Una clave sola (`KAN-5`, `380`) se acepta si es única en tus
 workspaces; si es ambigua, el error lista los ids completos. Una historia en `in_review` se puede corregir
 antes del QA: el mismo assignee la vuelve a reclamar, queda en `in_progress` con lease nuevo (el PR sigue) y
-vuelve a `in_review` con `report_progress`. Con el resultado de QA ya enviado el claim se rechaza: si el QA
-queda `blocked` la historia vuelve a quien la implementó, y si el review pide cambios se re-reclama entonces.
+vuelve a `in_review` con `report_progress`. Con el QA `passed` el claim se rechaza (la historia queda en `qa_passed`): si el review pide cambios se re-reclama
+entonces. Con el QA `blocked` la historia vuelve a quien la implementó y su assignee la re-reclama.
 `sdlc gate status` muestra el lease de la sesión.
 
 ## Desarrollo
