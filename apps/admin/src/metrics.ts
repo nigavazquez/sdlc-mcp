@@ -34,14 +34,23 @@ export interface WorkspaceMetrics {
   flows: { started: number; merged: number; aborted: number; open: number };
   phases: PhaseStat[];
   approvals: ApprovalStat[];
-  first_pass: { qa: { stories: number; passed: number }; review: { stories: number; approved: number } };
+  first_pass: {
+    qa: { stories: number; passed: number };
+    review: { stories: number; approved: number };
+  };
   rework: { qa_failed_rounds: number; changes_requested: number; stories_discarded: number };
   gate: {
     by_repo: GateRepoRow[];
     by_reason: Array<{ reason: string; n: number }>;
     bypasses: Array<{ user: string; reason: string; created_at: string }>;
   };
-  evals: Array<{ catalog_version: string; target: string; runs: number; last_pass_rate: number; last_run_at: string }>;
+  evals: Array<{
+    catalog_version: string;
+    target: string;
+    runs: number;
+    last_pass_rate: number;
+    last_run_at: string;
+  }>;
 }
 
 export const PERIOD_DAYS = [7, 30, 90] as const;
@@ -73,9 +82,15 @@ export function paramsWithFilters(p: URLSearchParams, f: MetricsFilters): URLSea
 }
 
 /** Path de la API: `to` es hoy (UTC), `from` hace `days` días. */
-export function metricsPath(workspaceId: string, f: MetricsFilters, now: Date = new Date()): string {
+export function metricsPath(
+  workspaceId: string,
+  f: MetricsFilters,
+  now: Date = new Date(),
+): string {
   const to = now.toISOString().slice(0, 10);
-  const from = new Date(Date.parse(`${to}T00:00:00.000Z`) - f.days * DAY_MS).toISOString().slice(0, 10);
+  const from = new Date(Date.parse(`${to}T00:00:00.000Z`) - f.days * DAY_MS)
+    .toISOString()
+    .slice(0, 10);
   const q = new URLSearchParams({ from, to });
   if (f.initiative) q.set('initiative_type', f.initiative);
   return `/admin/api/workspaces/${workspaceId}/metrics?${q.toString()}`;
@@ -111,7 +126,10 @@ export function initiativeOptions(m: WorkspaceMetrics | null, selected: string):
 }
 
 /** Mensaje para el error de la API; 404 es el flag ADMIN_METRICS_ENABLED=false. */
-export function metricsErrorCopy(status: number | undefined, message: string): { disabled: boolean; text: string } {
+export function metricsErrorCopy(
+  status: number | undefined,
+  message: string,
+): { disabled: boolean; text: string } {
   if (status === 404) return { disabled: true, text: 'Métricas deshabilitadas en este servidor.' };
   return { disabled: false, text: `No se pudieron cargar las métricas: ${message}` };
 }

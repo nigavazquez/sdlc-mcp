@@ -32,7 +32,11 @@ describe('process form', () => {
       docs: { allow_override: true },
       functional_qa: 'required',
     };
-    const cfg = buildIntegrationConfig({ task_system: { kind: 'jira', settings: {} } }, f, undefined) as {
+    const cfg = buildIntegrationConfig(
+      { task_system: { kind: 'jira', settings: {} } },
+      f,
+      undefined,
+    ) as {
       process: unknown;
       task_system: unknown;
     };
@@ -60,18 +64,30 @@ describe('process form', () => {
 });
 
 describe('process.review en el panel (#387)', () => {
-  const review = { enabled: true, inline: false, level: 'deep' as const, by_repo: { 'org/repo': 'quick' as const } };
+  const review = {
+    enabled: true,
+    inline: false,
+    level: 'deep' as const,
+    by_repo: { 'org/repo': 'quick' as const },
+  };
 
   it('guardar la sección conserva process.review aunque el form no lo edite', () => {
-    const f = { ...processFormFrom({ ...defaultProcess(), review }), functional_qa: 'required' as const };
-    const cfg = buildIntegrationConfig(undefined, f, undefined) as { process: { review?: unknown; functional_qa: string } };
+    const f = {
+      ...processFormFrom({ ...defaultProcess(), review }),
+      functional_qa: 'required' as const,
+    };
+    const cfg = buildIntegrationConfig(undefined, f, undefined) as {
+      process: { review?: unknown; functional_qa: string };
+    };
     expect(cfg.process.functional_qa).toBe('required');
     expect(cfg.process.review).toEqual(review);
   });
 
   it('sin review guardado, el form no agrega la clave', () => {
     const f = { ...processFormFrom(defaultProcess()), functional_qa: 'required' as const };
-    const cfg = buildIntegrationConfig(undefined, f, undefined) as { process: Record<string, unknown> };
+    const cfg = buildIntegrationConfig(undefined, f, undefined) as {
+      process: Record<string, unknown>;
+    };
     expect('review' in cfg.process).toBe(false);
   });
 });
@@ -79,18 +95,30 @@ describe('process.review en el panel (#387)', () => {
 describe('process.gate en el panel (#427)', () => {
   const gate = {
     lock_repro_tests: true,
-    by_repo: { 'github.com/acme/app': { protected_paths: [{ path: 'migrations/**', reason: 'x' }], release: { tag_patterns: ['v*'] } } },
+    by_repo: {
+      'github.com/acme/app': {
+        protected_paths: [{ path: 'migrations/**', reason: 'x' }],
+        release: { tag_patterns: ['v*'] },
+      },
+    },
   };
 
   it('guardar la sección conserva process.gate aunque el form no lo edite', () => {
-    const f = { ...processFormFrom({ ...defaultProcess(), gate }), functional_qa: 'required' as const };
-    const cfg = buildIntegrationConfig(undefined, f, undefined) as { process: { gate?: unknown; functional_qa: string } };
+    const f = {
+      ...processFormFrom({ ...defaultProcess(), gate }),
+      functional_qa: 'required' as const,
+    };
+    const cfg = buildIntegrationConfig(undefined, f, undefined) as {
+      process: { gate?: unknown; functional_qa: string };
+    };
     expect(cfg.process.functional_qa).toBe('required');
     expect(cfg.process.gate).toEqual(gate);
   });
 
   it('sin gate guardado, el form no agrega la clave', () => {
-    const cfg = buildIntegrationConfig(undefined, processFormFrom(defaultProcess()), undefined) as { process: Record<string, unknown> };
+    const cfg = buildIntegrationConfig(undefined, processFormFrom(defaultProcess()), undefined) as {
+      process: Record<string, unknown>;
+    };
     expect('gate' in cfg.process).toBe(false);
   });
 });
@@ -128,9 +156,13 @@ describe('destinos de documentos', () => {
   });
 
   it('settings inválido o kind vacío se marca en el campo y no arma nada', () => {
-    const out = buildDocStore({ drafts: [{ kind: '', secret_ref: '', settings: '[1]' }], primary: 0 });
+    const out = buildDocStore({
+      drafts: [{ kind: '', secret_ref: '', settings: '[1]' }],
+      primary: 0,
+    });
     expect(out.ok).toBe(false);
-    if (!out.ok) expect(Object.keys(out.errors)).toEqual(['doc_store[0].kind', 'doc_store[0].settings']);
+    if (!out.ok)
+      expect(Object.keys(out.errors)).toEqual(['doc_store[0].kind', 'doc_store[0].settings']);
   });
 
   it('quitar el principal pasa el principal al primero; quitar uno anterior lo corre', () => {
@@ -148,11 +180,15 @@ describe('destinos de documentos', () => {
       { kind: 'repo', primary: true },
       { kind: 'gdrive', secret_ref: 'aws-sm://g', primary: false },
     ]);
-    expect(docStoreBadges({ kind: 'gdrive', settings: {} })).toEqual([{ kind: 'gdrive', primary: true }]);
+    expect(docStoreBadges({ kind: 'gdrive', settings: {} })).toEqual([
+      { kind: 'gdrive', primary: true },
+    ]);
   });
 
   it('las rutas del server (principal primero) vuelven al índice del formulario', () => {
-    const issues = [{ path: 'doc_store[1].kind', message: 'doc_store[1].kind: repetido. Valor permitido: x.' }];
+    const issues = [
+      { path: 'doc_store[1].kind', message: 'doc_store[1].kind: repetido. Valor permitido: x.' },
+    ];
     const out = remapDocIssues(issues, setPrimaryDoc(two(), 1));
     expect(out[0]!.path).toBe('doc_store[0].kind');
     expect(out[0]!.message).toContain('doc_store[0].kind');
@@ -167,7 +203,11 @@ describe('errores del server', () => {
       { path: ['doc_store', 1, 'kind'], message: 'k' },
       { nope: 1 },
     ]);
-    expect(out.map((i) => i.path)).toEqual(['process.default_origin', 'process.functional_qa', 'doc_store[1].kind']);
+    expect(out.map((i) => i.path)).toEqual([
+      'process.default_origin',
+      'process.functional_qa',
+      'doc_store[1].kind',
+    ]);
   });
 
   it('muestra cada error junto a su campo y junta el resto', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MetricsTables } from '../src/pages/MetricsTab';
+import { MetricsTables } from '../src/pages/Metrics';
 import type { WorkspaceMetrics } from '../src/metrics';
 
 const empty: WorkspaceMetrics = {
@@ -11,11 +11,29 @@ const empty: WorkspaceMetrics = {
   first_pass: { qa: { stories: 0, passed: 0 }, review: { stories: 0, approved: 0 } },
   rework: { qa_failed_rounds: 0, changes_requested: 0, stories_discarded: 0 },
   gate: {
-    by_repo: [{ repo: 'org/repo', commit_allowed: 3, commit_blocked: 1, edit_blocked: 0, protected_blocked: 0, release_allowed: 0, release_blocked: 0 }],
+    by_repo: [
+      {
+        repo: 'org/repo',
+        commit_allowed: 3,
+        commit_blocked: 1,
+        edit_blocked: 0,
+        protected_blocked: 0,
+        release_allowed: 0,
+        release_blocked: 0,
+      },
+    ],
     by_reason: [{ reason: 'no_lease', n: 1 }],
     bypasses: [{ user: 'a@x.com', reason: 'hotfix', created_at: '2026-12-01T00:00:00Z' }],
   },
-  evals: [{ catalog_version: '0.23.0', target: 'claude', runs: 2, last_pass_rate: 0.9, last_run_at: '2026-12-02T00:00:00Z' }],
+  evals: [
+    {
+      catalog_version: '0.23.0',
+      target: 'claude',
+      runs: 2,
+      last_pass_rate: 0.9,
+      last_run_at: '2026-12-02T00:00:00Z',
+    },
+  ],
 };
 
 describe('MetricsTables', () => {

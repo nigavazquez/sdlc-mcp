@@ -23,7 +23,11 @@ const base: WorkspaceMetrics = {
   approvals: [],
   first_pass: { qa: { stories: 0, passed: 0 }, review: { stories: 0, approved: 0 } },
   rework: { qa_failed_rounds: 0, changes_requested: 0, stories_discarded: 0 },
-  gate: { by_repo: [], by_reason: [], bypasses: [{ user: 'a@x.com', reason: 'hotfix', created_at: '2026-12-01T00:00:00Z' }] },
+  gate: {
+    by_repo: [],
+    by_reason: [],
+    bypasses: [{ user: 'a@x.com', reason: 'hotfix', created_at: '2026-12-01T00:00:00Z' }],
+  },
   evals: [],
 };
 
@@ -46,16 +50,27 @@ describe('tab Métricas', () => {
   });
 
   it('volver a los defaults limpia la URL y un days inválido cae a 30', () => {
-    const p = paramsWithFilters(new URLSearchParams('tab=metrics&days=7&initiative=bug'), { days: 30, initiative: '' });
+    const p = paramsWithFilters(new URLSearchParams('tab=metrics&days=7&initiative=bug'), {
+      days: 30,
+      initiative: '',
+    });
     expect(p.toString()).toBe('tab=metrics');
     expect(filtersFromParams(new URLSearchParams('days=999')).days).toBe(30);
   });
 
   it('sin flows es estado vacío; 404 es métricas deshabilitadas; otro error muestra el mensaje', () => {
-    expect(isEmptyMetrics({ ...base, flows: { started: 0, merged: 0, aborted: 0, open: 0 } })).toBe(true);
+    expect(isEmptyMetrics({ ...base, flows: { started: 0, merged: 0, aborted: 0, open: 0 } })).toBe(
+      true,
+    );
     expect(isEmptyMetrics(base)).toBe(false);
-    expect(metricsErrorCopy(404, 'x')).toEqual({ disabled: true, text: expect.stringContaining('deshabilitadas') });
-    expect(metricsErrorCopy(500, 'boom')).toEqual({ disabled: false, text: expect.stringContaining('boom') });
+    expect(metricsErrorCopy(404, 'x')).toEqual({
+      disabled: true,
+      text: expect.stringContaining('deshabilitadas'),
+    });
+    expect(metricsErrorCopy(500, 'boom')).toEqual({
+      disabled: false,
+      text: expect.stringContaining('boom'),
+    });
   });
 
   it('el selector de iniciativas sale de las fases y conserva la elegida', () => {
@@ -75,8 +90,10 @@ describe('tab Métricas', () => {
   });
 
   it('el contrato no trae campos de persona salvo en bypass', () => {
-    const personKeys = (o: object) => Object.keys(o).filter((k) => /user|author|actor|person|email/.test(k));
-    for (const k of ['phases', 'approvals'] as const) for (const r of base[k]) expect(personKeys(r)).toEqual([]);
+    const personKeys = (o: object) =>
+      Object.keys(o).filter((k) => /user|author|actor|person|email/.test(k));
+    for (const k of ['phases', 'approvals'] as const)
+      for (const r of base[k]) expect(personKeys(r)).toEqual([]);
     expect(personKeys(base.gate.bypasses[0]!)).toEqual(['user']);
   });
 });
