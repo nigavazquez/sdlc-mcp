@@ -6,7 +6,13 @@ import {
   askRemove,
   buildPutPayload,
   cancelRemove,
+  clearRemoveError,
   confirmRemove,
+  endBusy,
+  failRemove,
+  idle,
+  shouldResetFormAfterRemove,
+  startBusy,
   fieldErrorsFromIssues,
   savedMessage,
   toggleRole,
@@ -50,6 +56,37 @@ describe('Gente y roles', () => {
     expect(asked.pending).toBe('ana@b.com');
     expect(confirmRemove(cancelRemove())).toBeNull(); // Cancelar y Escape
     expect(confirmRemove(asked)).toBe('ana@b.com');
+  });
+
+  it('quitar a quien se edita resetea el formulario a alta; a otra persona, no', () => {
+    expect(shouldResetFormAfterRemove('ana@b.com', 'ana@b.com')).toBe(true);
+    expect(shouldResetFormAfterRemove('Ana@b.com', 'ana@B.com')).toBe(true);
+    expect(shouldResetFormAfterRemove('ana@b.com', 'luis@b.com')).toBe(false);
+    expect(shouldResetFormAfterRemove(null, 'ana@b.com')).toBe(false);
+  });
+
+  it('un doble clic arranca un solo pedido hasta que el primero termina', () => {
+    const first = startBusy(idle());
+    expect(first.started).toBe(true);
+    const second = startBusy(first.busy);
+    expect(second.started).toBe(false);
+    expect(startBusy(endBusy()).started).toBe(true);
+  });
+
+  it('el error de baja dice a quién y el próximo paso, y se limpia al abrir otro diálogo o recargar', () => {
+    const failed = failRemove('ana@b.com', 'Sin permiso.');
+    expect(failed.error).toContain('ana@b.com');
+    expect(failed.error).toContain('Sin permiso.');
+    expect(failed.error).toMatch(/probá de nuevo|recargá/);
+    expect(cancelRemove(failed).error).toBe(failed.error); // cerrar el diálogo no lo borra
+    expect(askRemove('luis@b.com').error).toBeNull();
+    expect(clearRemoveError(failed).error).toBeNull();
+  });
+
+  it('el grupo de roles tiene nombre accesible con legend', () => {
+    const html = renderToStaticMarkup(<RolePicker roles={[]} onToggle={() => {}} />);
+    expect(html).toMatch(/<fieldset[^>]*>\s*<legend>Roles<\/legend>/);
+    expect(html).not.toContain('<label for=');
   });
 
   it('el error del server aparece junto al campo que lo causó', () => {

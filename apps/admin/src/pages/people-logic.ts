@@ -53,14 +53,40 @@ export function fieldErrorsFromIssues(issues: unknown, fallback: string): FieldE
   return out;
 }
 
-/** Estado de la baja: sólo se llama a la API al confirmar. */
+/** Estado de la baja: sólo se llama a la API al confirmar; `error` es el de la última baja fallida. */
 export interface RemoveState {
   pending: string | null;
+  error: string | null;
 }
-export const askRemove = (email: string): RemoveState => ({ pending: email });
-export const cancelRemove = (): RemoveState => ({ pending: null });
+/** Abrir el diálogo limpia el error de una baja anterior. */
+export const askRemove = (email: string): RemoveState => ({ pending: email, error: null });
+export const cancelRemove = (s?: RemoveState): RemoveState => ({
+  pending: null,
+  error: s?.error ?? null,
+});
 /** Email a dar de baja al confirmar (null si no hay nada pendiente). */
 export const confirmRemove = (s: RemoveState): string | null => s.pending;
+/** La baja falló: el mensaje dice a quién y qué hacer después. */
+export const failRemove = (target: string, reason: string): RemoveState => ({
+  pending: null,
+  error: `${reason} No se quitó a ${target}: probá de nuevo o recargá la lista para ver cómo está.`,
+});
+/** Recargar la lista descarta el error de la baja. */
+export const clearRemoveError = (s: RemoveState): RemoveState => ({ ...s, error: null });
+
+/** Si se quitó a quien se estaba editando, el formulario tiene que volver a modo alta. */
+export const shouldResetFormAfterRemove = (editing: string | null, removed: string): boolean =>
+  editing !== null && editing.toLowerCase() === removed.toLowerCase();
+
+/** Candado de un pedido en curso: el segundo intento mientras hay uno activo no arranca. */
+export interface Busy {
+  active: boolean;
+}
+export const idle = (): Busy => ({ active: false });
+export function startBusy(b: Busy): { busy: Busy; started: boolean } {
+  return b.active ? { busy: b, started: false } : { busy: { active: true }, started: true };
+}
+export const endBusy = (): Busy => idle();
 
 export const savedMessage = (email: string, created: boolean): string =>
   created ? `${email} ya forma parte del workspace.` : `Roles de ${email} actualizados.`;
