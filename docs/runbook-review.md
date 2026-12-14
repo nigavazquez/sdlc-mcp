@@ -186,8 +186,10 @@ ORDER BY o.ts DESC;
 ```
 
 **Otras de salud.** `review.redacted` aparece en los logs del server (no es evento): hay que
-mirar si fue un secreto real. Que `sdlc server doctor` resuma estos números del último día
-está pendiente (#414).
+mirar si fue un secreto real. `sdlc server doctor` resume por workspace los números del último
+día (tasa de `review.publish_failed`, p95 de duración por nivel, descartados sobre candidatos)
+con las mismas consultas de arriba, y avisa las claves de `process.review.by_repo` que no
+coinciden con ningún repo de los flows del workspace.
 
 ## Historia trabada: el PR se mergeó antes de firmar el review
 
