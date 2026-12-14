@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, ApiError } from '../api';
+import { api, ApiError, type Labels } from '../api';
+import { Page } from '../shell/Page';
+import { useWorkspace } from '../shell/workspace';
 import {
   barPct,
   filtersFromParams,
@@ -19,7 +21,19 @@ function Bar({ value, max, alt }: { value: number; max: number; alt?: boolean })
   return <span className={alt ? 'bar alt' : 'bar'} style={{ width: `${barPct(value, max)}%` }} />;
 }
 
-function Section({ title, head, empty, cols, children }: { title: string; head: string[]; empty: string; cols: number; children: ReactNode[] }) {
+function Section({
+  title,
+  head,
+  empty,
+  cols,
+  children,
+}: {
+  title: string;
+  head: string[];
+  empty: string;
+  cols: number;
+  children: ReactNode[];
+}) {
   return (
     <div className="card">
       <h2>{title}</h2>
@@ -48,7 +62,17 @@ function Section({ title, head, empty, cols, children }: { title: string; head: 
   );
 }
 
-export function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: string }) {
+/** Ruta: /workspaces/:id/metrics (filtros en ?days= y ?initiative=). */
+export function Metrics({ labels }: { labels: Labels }) {
+  const { id } = useWorkspace();
+  return (
+    <Page title="Métricas" section="Métricas">
+      <MetricsTab workspaceId={id} wsLabel={labels.workspace.singular} />
+    </Page>
+  );
+}
+
+function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: string }) {
   const [params, setParams] = useSearchParams();
   const filters = filtersFromParams(params);
   const [data, setData] = useState<WorkspaceMetrics | null>(null);
@@ -78,7 +102,12 @@ export function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLa
       .catch((err) => {
         if (!live) return;
         setData(null);
-        setError(metricsErrorCopy(err instanceof ApiError ? err.status : undefined, err instanceof Error ? err.message : 'error'));
+        setError(
+          metricsErrorCopy(
+            err instanceof ApiError ? err.status : undefined,
+            err instanceof Error ? err.message : 'error',
+          ),
+        );
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -89,15 +118,22 @@ export function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, filters.days, filters.initiative]);
 
-  const update = (patch: Partial<typeof filters>) => setParams(paramsWithFilters(params, { ...filters, ...patch }), { replace: true });
-  const choices = Array.from(new Set([...options, ...(filters.initiative ? [filters.initiative] : [])])).sort();
+  const update = (patch: Partial<typeof filters>) =>
+    setParams(paramsWithFilters(params, { ...filters, ...patch }), { replace: true });
+  const choices = Array.from(
+    new Set([...options, ...(filters.initiative ? [filters.initiative] : [])]),
+  ).sort();
 
   return (
     <>
       <div className="filters">
         <label>
           Período{' '}
-          <select value={filters.days} onChange={(e) => update({ days: Number(e.target.value) })} disabled={error?.disabled}>
+          <select
+            value={filters.days}
+            onChange={(e) => update({ days: Number(e.target.value) })}
+            disabled={error?.disabled}
+          >
             {PERIOD_DAYS.map((d) => (
               <option key={d} value={d}>
                 Últimos {d} días
@@ -107,7 +143,11 @@ export function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLa
         </label>
         <label>
           Tipo de iniciativa{' '}
-          <select value={filters.initiative} onChange={(e) => update({ initiative: e.target.value })} disabled={error?.disabled}>
+          <select
+            value={filters.initiative}
+            onChange={(e) => update({ initiative: e.target.value })}
+            disabled={error?.disabled}
+          >
             <option value="">Todos</option>
             {choices.map((o) => (
               <option key={o}>{o}</option>
@@ -131,21 +171,36 @@ export function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLa
   );
 }
 
-export function MetricsTables({ m, empty, wsLabel }: { m: WorkspaceMetrics; empty: boolean; wsLabel: string }) {
+export function MetricsTables({
+  m,
+  empty,
+  wsLabel,
+}: {
+  m: WorkspaceMetrics;
+  empty: boolean;
+  wsLabel: string;
+}) {
   const noFlows = `Sin flows en el período para este ${wsLabel}.`;
   // La fila "total" dura mucho más que cada fase: se escala aparte para no aplastar las demás.
   const phaseMax = Math.max(0, ...m.phases.filter((p) => p.phase !== 'total').map((p) => p.p90_s));
   const totalMax = Math.max(0, ...m.phases.filter((p) => p.phase === 'total').map((p) => p.p90_s));
   const apprMax = Math.max(0, ...m.approvals.map((a) => a.p90_s));
-  const gateMax = Math.max(0, ...m.gate.by_repo.map((r) => r.commit_allowed + r.commit_blocked + r.edit_blocked + r.protected_blocked));
+  const gateMax = Math.max(
+    0,
+    ...m.gate.by_repo.map(
+      (r) => r.commit_allowed + r.commit_blocked + r.edit_blocked + r.protected_blocked,
+    ),
+  );
   return (
     <>
       <div className="card">
         <h2>Flows</h2>
         {empty && <p className="muted">{noFlows}</p>}
         <p>
-          <span className="badge">iniciados {m.flows.started}</span> <span className="badge">mergeados {m.flows.merged}</span>{' '}
-          <span className="badge">abiertos {m.flows.open}</span> <span className="badge">abortados {m.flows.aborted}</span>
+          <span className="badge">iniciados {m.flows.started}</span>{' '}
+          <span className="badge">mergeados {m.flows.merged}</span>{' '}
+          <span className="badge">abiertos {m.flows.open}</span>{' '}
+          <span className="badge">abortados {m.flows.aborted}</span>
         </p>
       </div>
 
@@ -153,7 +208,7 @@ export function MetricsTables({ m, empty, wsLabel }: { m: WorkspaceMetrics; empt
         title="Tiempo por fase"
         head={['Fase', 'Iniciativa', 'n', 'Mediana', 'p90', '']}
         cols={6}
-        empty={empty ? noFlows : "Sin fases cerradas en el período."}
+        empty={empty ? noFlows : 'Sin fases cerradas en el período.'}
       >
         {m.phases.map((p) => (
           <tr key={`${p.phase}-${p.initiative_type}`}>
@@ -176,7 +231,7 @@ export function MetricsTables({ m, empty, wsLabel }: { m: WorkspaceMetrics; empt
         title="Esperas de aprobación"
         head={['Artefacto', 'Pedidas', 'Otorgadas', 'Invalidadas', 'Mediana', 'p90', '']}
         cols={7}
-        empty={empty ? noFlows : "Sin aprobaciones en el período."}
+        empty={empty ? noFlows : 'Sin aprobaciones en el período.'}
       >
         {m.approvals.map((a) => (
           <tr key={a.artifact}>
@@ -229,11 +284,22 @@ export function MetricsTables({ m, empty, wsLabel }: { m: WorkspaceMetrics; empt
         </table>
       </div>
 
-      <p className="muted">El gate, los bypass y los evals son de todo el workspace: no se filtran por tipo de iniciativa.</p>
+      <p className="muted">
+        El gate, los bypass y los evals son de todo el workspace: no se filtran por tipo de
+        iniciativa.
+      </p>
 
       <Section
         title="Gate por repo"
-        head={['Repo', 'Commits ok', 'Commits bloqueados', 'Ediciones bloqueadas', 'Protegidos', 'Releases ok / bloq.', '']}
+        head={[
+          'Repo',
+          'Commits ok',
+          'Commits bloqueados',
+          'Ediciones bloqueadas',
+          'Protegidos',
+          'Releases ok / bloq.',
+          '',
+        ]}
         cols={7}
         empty="Sin actividad del gate en el período."
       >
@@ -248,7 +314,11 @@ export function MetricsTables({ m, empty, wsLabel }: { m: WorkspaceMetrics; empt
               {r.release_allowed} / {r.release_blocked}
             </td>
             <td className="bar-cell">
-              <Bar value={r.commit_blocked + r.edit_blocked + r.protected_blocked} max={gateMax} alt />
+              <Bar
+                value={r.commit_blocked + r.edit_blocked + r.protected_blocked}
+                max={gateMax}
+                alt
+              />
               <Bar value={r.commit_allowed} max={gateMax} />
             </td>
           </tr>
@@ -266,7 +336,12 @@ export function MetricsTables({ m, empty, wsLabel }: { m: WorkspaceMetrics; empt
         </Section>
       )}
 
-      <Section title="Bypass" head={['Quién', 'Motivo', 'Cuándo']} cols={3} empty="Sin bypass en el período.">
+      <Section
+        title="Bypass"
+        head={['Quién', 'Motivo', 'Cuándo']}
+        cols={3}
+        empty="Sin bypass en el período."
+      >
         {m.gate.bypasses.map((b, i) => (
           <tr key={i}>
             <td>{b.user}</td>

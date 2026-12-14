@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MetricsTables } from '../src/pages/MetricsTab';
+import { MetricsTables } from '../src/pages/Metrics';
 import type { WorkspaceMetrics } from '../src/metrics';
 
 const empty: WorkspaceMetrics = {

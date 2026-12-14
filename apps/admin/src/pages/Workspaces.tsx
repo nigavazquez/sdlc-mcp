@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError, cap, type WorkspaceSummary, type Labels } from '../api';
 import { selfSignoffOf } from '../self-signoff';
+import { Page } from '../shell/Page';
 
 export function Workspaces({ labels }: { labels: Labels }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -35,8 +36,11 @@ export function Workspaces({ labels }: { labels: Labels }) {
   };
 
   return (
-    <>
-      <h1>{wsPlural}</h1>
+    <Page
+      title={wsPlural}
+      rootLabel={wsPlural}
+      sub={`Cada ${labels.workspace.singular} es un proyecto con su gente, sus flows y sus herramientas.`}
+    >
       <div className="card">
         <table className="table">
           <thead>
@@ -80,11 +84,16 @@ export function Workspaces({ labels }: { labels: Labels }) {
             pattern="[a-z0-9_-]+"
             required
           />
-          <input placeholder="Nombre" value={name} onChange={(e) => setName(e.target.value)} required />
+          <input
+            placeholder="Nombre"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+          />
           <button className="btn">Crear</button>
         </form>
         {error && <p className="error">{error}</p>}
       </div>
-    </>
+    </Page>
   );
 }

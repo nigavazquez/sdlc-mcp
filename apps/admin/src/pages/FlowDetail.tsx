@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { Page } from '../shell/Page';
 import { api, ApiError, cap, type FlowDetail as FlowDetailData, type Labels } from '../api';
 
 /** pr_url es input de tenants (report_progress); solo se linkea si es http(s). */
@@ -31,14 +32,25 @@ export function FlowDetail({ labels }: { labels: Labels }) {
 
   const { flow, stories, events } = data;
 
+  const wsId =
+    typeof flow.workspace_id === 'string'
+      ? flow.workspace_id
+      : (String(flow.flow_id).split(':')[1] ?? '');
   return (
-    <>
-      <h1>{String(flow.title)}</h1>
+    <Page
+      title={String(flow.title)}
+      workspace={wsId ? { id: wsId, name: wsId } : null}
+      trail={wsId ? [{ label: cap(labels.flow.plural), to: `/workspaces/${wsId}/flows` }] : []}
+    >
       <div className="card">
         <span className="badge">{String(flow.status)}</span>{' '}
         <span className="badge">fase: {String(flow.current_phase)}</span>{' '}
-        {flow.architecture_mode != null && <span className="badge">arch: {String(flow.architecture_mode)}</span>}{' '}
-        {flow.epic_external_id != null && <span className="badge">epic: {String(flow.epic_external_id)}</span>}
+        {flow.architecture_mode != null && (
+          <span className="badge">arch: {String(flow.architecture_mode)}</span>
+        )}{' '}
+        {flow.epic_external_id != null && (
+          <span className="badge">epic: {String(flow.epic_external_id)}</span>
+        )}
       </div>
 
       <div className="card">
@@ -98,6 +110,6 @@ export function FlowDetail({ labels }: { labels: Labels }) {
           {events.length === 0 && <li className="muted">Sin eventos.</li>}
         </ul>
       </div>
-    </>
+    </Page>
   );
 }
