@@ -277,7 +277,8 @@ export async function runServerInit(deps: ServerInitDeps): Promise<number> {
         log('  Si no necesitás esos datos (se borran):');
         log(`    docker compose -p ${project} down -v && rm -rf ${dir}   y volvé a correr init con el mismo --name.`);
         log('  Si los necesitás:');
-        log(`    poné en ${join(dir, '.env')} la POSTGRES_PASSWORD original de esa instancia y corré: docker compose -p ${project} --profile migrate run --rm migrate && docker compose -p ${project} up -d`);
+        log(`    poné en ${join(dir, '.env')} la POSTGRES_PASSWORD original de esa instancia y corré, desde ${dir} (ahí está el compose.yml):`);
+        log(`    cd ${dir} && docker compose -p ${project} --profile migrate run --rm migrate && docker compose -p ${project} up -d`);
       }
       return fail(`${label} falló (docker compose ${args.join(' ')}). Los archivos quedan en ${dir}.`);
     }
