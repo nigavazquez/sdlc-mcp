@@ -135,6 +135,15 @@ export class InMemoryFlowStore implements FlowStore {
     );
   }
 
+  async countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    for (const f of this.flows.values()) {
+      if (f.tenant_id !== tenantId || f.status === 'merged' || f.status === 'aborted') continue;
+      counts.set(f.project, (counts.get(f.project) ?? 0) + 1);
+    }
+    return counts;
+  }
+
   async appendEvent(input: AppendEventInput): Promise<FlowEvent> {
     if (!this.flows.has(input.flow_id)) {
       throw new Error(`Cannot append event to unknown flow: ${input.flow_id}`);

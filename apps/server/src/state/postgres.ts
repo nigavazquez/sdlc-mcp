@@ -170,6 +170,15 @@ export class PostgresFlowStore implements FlowStore {
     return rows.map(rowToFlow);
   }
 
+  async countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>> {
+    const rows = await this.db
+      .select({ project: flows.project, n: sql<number>`count(*)::int` })
+      .from(flows)
+      .where(and(eq(flows.tenant_id, tenantId), notInArray(flows.status, ['merged', 'aborted'])))
+      .groupBy(flows.project);
+    return new Map(rows.map((r) => [r.project, r.n]));
+  }
+
   async appendEvent(input: AppendEventInput): Promise<FlowEvent> {
     return await this.db.transaction(async (tx) => {
       const exists = await tx
