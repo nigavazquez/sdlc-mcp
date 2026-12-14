@@ -225,6 +225,18 @@ export class InMemoryFlowStore implements FlowStore {
       .map((s) => ({ ...s }));
   }
 
+  async listLiveStoriesByExternalId(tenantId: string, externalId: string, projects?: string[]): Promise<Story[]> {
+    const out: Story[] = [];
+    for (const st of this.stories.values()) {
+      if (st.external_id !== externalId || st.status === 'merged' || st.status === 'discarded') continue;
+      const flow = this.flows.get(st.flow_id);
+      if (!flow || flow.tenant_id !== tenantId) continue;
+      if (projects && !projects.includes(flow.project)) continue;
+      out.push({ ...st });
+    }
+    return out;
+  }
+
   async updateStory(storyId: string, patch: UpdateStoryInput): Promise<Story> {
     const existing = this.stories.get(storyId);
     if (!existing) throw new Error(`Unknown story: ${storyId}`);

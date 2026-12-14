@@ -106,18 +106,9 @@ export async function resolveBareStoryKey(
   key: string,
 ): Promise<BareKeyResolution> {
   const wanted = norm(key);
-  const projects: Array<string | undefined> = ctx.workspaces ? Object.keys(ctx.workspaces) : [undefined];
-  const matches: string[] = [];
-  for (const project of projects) {
-    for (const flow of await store.listFlows(ctx.tenantId, project)) {
-      if (assertFlowAccess(ctx, flow)) continue;
-      for (const s of await store.listStoriesByFlow(flow.flow_id)) {
-        if (norm(s.external_id) === wanted && s.status !== 'merged' && s.status !== 'discarded') {
-          matches.push(s.story_id);
-        }
-      }
-    }
-  }
+  const projects = ctx.workspaces ? Object.keys(ctx.workspaces) : undefined;
+  const found = await store.listLiveStoriesByExternalId(ctx.tenantId, wanted, projects);
+  const matches = found.map((st) => st.story_id);
   if (matches.length === 1) return { ok: true, storyId: matches[0]! };
   if (matches.length === 0) return { ok: false, error: unknownStory(key) };
   return {

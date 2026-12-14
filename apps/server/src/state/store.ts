@@ -225,6 +225,11 @@ export interface FlowStore {
   createStory(input: CreateStoryInput): Promise<Story>;
   getStory(storyId: string): Promise<Story | undefined>;
   listStoriesByFlow(flowId: string): Promise<Story[]>;
+  /**
+   * Historias vivas (ni merged ni discarded) del tenant con ese `external_id`, en una sola consulta.
+   * `projects` limita a esos workspaces; sin él, a todo el tenant. Alimenta `claim_story` con la clave sola.
+   */
+  listLiveStoriesByExternalId(tenantId: string, externalId: string, projects?: string[]): Promise<Story[]>;
   updateStory(storyId: string, patch: UpdateStoryInput): Promise<Story>;
   /** Registra una aprobación. No mira vigencia ni roles: eso lo decide quien llama. */
   recordApproval(input: RecordApprovalInput): Promise<Approval>;

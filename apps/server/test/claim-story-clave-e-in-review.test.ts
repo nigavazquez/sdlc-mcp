@@ -134,21 +134,6 @@ describe('claim_story en in_review (#467)', () => {
     expect(s?.pr_url).toBe('http://pr/1');
   });
 
-  it('con QA enviado sigue rechazado y dice el próximo paso', async () => {
-    const { claim, store, flows, stories } = await inReview();
-    await store.appendEvent({
-      flow_id: flows[0]!.flow_id,
-      type: 'qa.results.submitted',
-      actor: 'bob',
-      payload: { story_id: stories[0]!.story_id },
-    });
-    const out = await claim(stories[0]!.story_id);
-    expect(out.ok).toBe(false);
-    expect(out.error).toContain('resultado de QA');
-    expect(out.error).toContain('blocked');
-    expect((await store.getStory(stories[0]!.story_id))?.status).toBe('in_review');
-  });
-
   it('otro developer sigue rechazado', async () => {
     const { claim, stories } = await inReview();
     const out = await claim(stories[0]!.story_id, 'bob');

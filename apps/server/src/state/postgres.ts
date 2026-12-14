@@ -318,6 +318,23 @@ export class PostgresFlowStore implements FlowStore {
     return rows.map(rowToStory);
   }
 
+  async listLiveStoriesByExternalId(tenantId: string, externalId: string, projects?: string[]): Promise<Story[]> {
+    if (projects && projects.length === 0) return [];
+    const rows = await this.db
+      .select({ s: stories })
+      .from(stories)
+      .innerJoin(flows, eq(flows.flow_id, stories.flow_id))
+      .where(
+        and(
+          eq(flows.tenant_id, tenantId),
+          eq(stories.external_id, externalId),
+          notInArray(stories.status, ['merged', 'discarded']),
+          ...(projects ? [inArray(flows.project, projects)] : []),
+        ),
+      );
+    return rows.map((r) => rowToStory(r.s));
+  }
+
   async updateStory(storyId: string, patch: UpdateStoryInput): Promise<Story> {
     const update: Record<string, unknown> = { updated_at: new Date() };
     if (patch.title !== undefined) update.title = patch.title;
