@@ -12,7 +12,7 @@ import { makeRequestCodeReviewTool } from '../src/mcp/tools/request-code-review.
 import { makeGetImplementationContextTool } from '../src/mcp/tools/get-implementation-context.js';
 import { ConfigBackedTaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { reviewConfigOf, resolveReviewLevel } from '../src/review/plan.js';
-import { PrApiError, PrAuthError } from '../src/adapters/pull-request-errors.js';
+import { PrApiError, PrAuthError, PrRateLimitError } from '../src/adapters/pull-request-errors.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -291,6 +291,16 @@ describe('instrucciones de la base en paralelo con timeout (#403)', () => {
     expect(logs.filter((l) => l['evt'] === 'review.instructions_unavailable')).toHaveLength(3);
   });
 
+  it('#521: un 429 (PrRateLimitError) lleva status 429 y el log lo muestra en vez de unknown', async () => {
+    expect(new PrRateLimitError('x').status).toBe(429);
+    const logs: Record<string, unknown>[] = [];
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA, readError: new PrRateLimitError('GitHub rate limit reached; retry later') });
+    const { story, request } = await setup({ process: ENABLED, adapter, logger: { info: (o) => logs.push(o) } });
+    await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa());
+    expect(logs[0]).toMatchObject({ evt: 'review.instructions_unavailable', path: 'REVIEW.md', status: 429 });
+    expect(logs.some((l) => l['status'] === 'unknown')).toBe(false);
+  });
+
   it('AC2: un 5xx no culpa al permiso y el log lleva el status', async () => {
     const logs: Record<string, unknown>[] = [];
     const adapter = new FakeAdapter({ baseSha: BASE_SHA, readError: new PrApiError(503, 'GitHub API error 503: x') });
@@ -371,5 +381,39 @@ describe('request_code_review sobre un PR mergeado (#475)', () => {
     expect(out.ok).toBe(true);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(warn.mock.calls[0])).toContain('GitHub 502');
+  });
+});
+
+describe('#521: recorte de for:review en el borde de 40 KB', () => {
+  const MAX = 40 * 1024;
+  const sizeOf = (out: unknown) => Buffer.byteLength(JSON.stringify(out), 'utf8');
+
+  /** Rellena la story hasta que la respuesta completa pese `target` bytes. */
+  async function padTo(target: number) {
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA, files: { 'REVIEW.md': 'regla\n'.repeat(500) } });
+    const ctxd = await setup({ process: ENABLED, adapter });
+    await ctxd.request.handler({ story_id: ctxd.story.story_id, reviewer_ids: ['bob'] }, qa());
+    const call = async (pad: number) => {
+      await ctxd.store.updateStory(ctxd.story.story_id, { acceptance_criteria: ['a', 'x'.repeat(pad)] });
+      return (await ctxd.context.handler({ story_id: ctxd.story.story_id, for: 'review' }, reviewer())) as Out;
+    };
+    const base = sizeOf(await call(0));
+    const out = await call(Math.max(target - base, 0));
+    return { out, ...ctxd };
+  }
+
+  it('una respuesta entre 40192 y 40960 bytes no se recorta ni avisa', async () => {
+    const { out } = await padTo(40500);
+    expect(sizeOf(out)).toBeGreaterThan(MAX - 768);
+    expect(sizeOf(out)).toBeLessThanOrEqual(MAX);
+    expect(out.data.review.instructions[0].truncated).toBe(false);
+    expect(out.data.review.warnings ?? []).toEqual([]);
+  });
+
+  it('si tras vaciar todo sigue arriba de 40 KB, el aviso lo dice', async () => {
+    const { out } = await padTo(MAX + 5000);
+    expect(sizeOf(out)).toBeGreaterThan(MAX);
+    expect(out.data.review.candidates).toEqual([]);
+    expect(out.data.review.warnings.join(' ')).toMatch(/sigue arriba de 40 KB.*story o el review_envelope/);
   });
 });

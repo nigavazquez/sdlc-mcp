@@ -16,7 +16,10 @@ export class PrAuthError extends Error {
 
 /** Thrown on HTTP 429 (rate limit exceeded). */
 export class PrRateLimitError extends Error {
-  constructor(msg: string) {
+  constructor(
+    msg: string,
+    public readonly status: number = 429,
+  ) {
     super(msg);
     this.name = 'PrRateLimitError';
   }
