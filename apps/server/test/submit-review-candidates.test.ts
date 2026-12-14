@@ -64,7 +64,7 @@ async function setup(opts: { process?: unknown; requestReview?: boolean } = {}) 
     integrations: configs,
     pullRequestProvider: provider,
   });
-  const submit = makeSubmitReviewCandidatesTool(store, configs);
+  const submit = makeSubmitReviewCandidatesTool(store, catalog, configs);
   const send = (input: Record<string, unknown>, ctx = reviewer()) =>
     submit.handler({ story_id: story.story_id, ...input } as never, ctx) as Promise<Out>;
   const read = async () =>

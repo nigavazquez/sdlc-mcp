@@ -110,6 +110,10 @@ export type FlowOrigin = z.infer<typeof FlowOrigin>;
 export const FlowCreation = z.enum(['managed', 'external']);
 export type FlowCreation = z.infer<typeof FlowCreation>;
 
+/** Valores de `process.functional_qa` (la config vive en el server; el panel los lista desde acá). */
+export const FunctionalQaMode = z.enum(['off', 'optional', 'required']);
+export type FunctionalQaMode = z.infer<typeof FunctionalQaMode>;
+
 export const ComponentKind = z.enum(['app', 'infra']);
 export type ComponentKind = z.infer<typeof ComponentKind>;
 

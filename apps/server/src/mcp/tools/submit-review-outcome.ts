@@ -17,7 +17,7 @@ import {
 } from '@sdlc/core';
 import type { StoryReviewEnvelopeAny, StoryReviewEnvelopeV2, ReviewLevel } from '@sdlc/core';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
-import { REVIEW_PLANS, reviewConfigOf } from '../../review/plan.js';
+import { reviewConfigOf, reviewPlanOf, type ReviewLevelsSource } from '../../review/plan.js';
 import { currentCandidates } from '../../review/candidates.js';
 import { redactDeep, redactSecrets } from '../../signoff/redact.js';
 import { buildV2Publication } from '../../review/publication.js';
@@ -360,6 +360,8 @@ interface AxisLike {
 }
 
 export interface SubmitReviewOutcomeDeps {
+  /** Catálogo del que sale el plan de pasadas de cada nivel (`review_levels`). */
+  catalog: ReviewLevelsSource;
   /** Para leer process.review del workspace. Sin esto el review es v1 como siempre. */
   integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>;
   /** Para anotar el issue de la story en una firma propia. Sin esto, la firma propia se rechaza. */
@@ -370,7 +372,7 @@ export interface SubmitReviewOutcomeDeps {
 export function makeSubmitReviewOutcomeTool(
   store: FlowStore,
   pullRequestProvider: PullRequestProvider,
-  deps: SubmitReviewOutcomeDeps = {},
+  deps: SubmitReviewOutcomeDeps,
 ) {
   const signoff = deps.signoff ?? {};
   return {
@@ -506,7 +508,7 @@ export function makeSubmitReviewOutcomeTool(
             eventsForReview,
             story.story_id,
             round,
-            REVIEW_PLANS[level ?? reviewConfig.level],
+            reviewPlanOf(deps.catalog, level ?? reviewConfig.level),
           )
         : [];
 

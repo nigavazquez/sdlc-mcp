@@ -6,7 +6,7 @@ import type { AdminStore } from './store.js';
 import type { IntegrationConfigAdmin, IntegrationConfigStore, IntegrationRef } from '../integrations/types.js';
 import { DocStoreSchema, IntegrationRefSchema } from '../integrations/seed.js';
 import { ProcessConfig, type DocStoreConfig, type IntegrationConfig } from '../integrations/types.js';
-import { validateIntegrationConfig } from '../integrations/validate.js';
+import { integrationConfigWarnings, validateIntegrationConfig } from '../integrations/validate.js';
 import type { DirectoryStore } from '../oauth/directory-store.js';
 import { SESSION_COOKIE, clearSessionCookie, parseCookies, readSession } from './auth.js';
 import type { Labels } from '../config/labels.js';
@@ -54,6 +54,27 @@ const IntegrationBody = z
     message: 'at least one of task_system, doc_store, pr_provider is required',
   });
 
+const PROCESS_KEYS = [
+  'flow_origins',
+  'default_origin',
+  'creation',
+  'docs',
+  'functional_qa',
+  'review',
+  'gate',
+] as const;
+// Forma del PATCH: las claves permitidas y nada más; el contenido lo valida el body combinado.
+const IntegrationPatchBody = z
+  .object({
+    task_system: z.unknown().optional(),
+    doc_store: z.unknown().optional(),
+    pr_provider: z.unknown().optional(),
+    process: z
+      .union([z.null(), z.object(Object.fromEntries(PROCESS_KEYS.map((k) => [k, z.unknown().optional()]))).strict()])
+      .optional(),
+  })
+  .strict();
+
 /**
  * API del panel admin. El login vive en el Authorization Server
  * (/oauth/authorize?mode=admin → cookie de sesión); acá solo se verifica la sesión.
@@ -100,7 +121,8 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     if (!guard(req, reply)) return;
     const wsList = await deps.adminStore.listWorkspaces();
     const rows = await deps.integrations.listIntegrations(tenantId);
-    const withIntegration = new Set(rows.map((r) => r.project));
+    const configByWs = new Map(rows.map((r) => [r.project, r.config]));
+    const activeFlows = await deps.flowStore.countActiveFlowsByProject(tenantId);
     const enriched = await Promise.all(
       wsList.map(async (ws) => ({
         workspace_id: ws.workspace_id,
@@ -108,7 +130,11 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         self_signoff: ws.self_signoff,
         created_at: ws.created_at,
         members: (await deps.directory.listMembers(ws.workspace_id)).length,
-        integrations: withIntegration.has(ws.workspace_id) ? 1 : 0,
+        integrations: configByWs.has(ws.workspace_id) ? 1 : 0,
+        active_flows: activeFlows.get(ws.workspace_id) ?? 0,
+        missing_config: (['task_system', 'doc_store', 'pr_provider'] as const).filter(
+          (k) => !configByWs.get(ws.workspace_id)?.[k],
+        ),
       })),
     );
     return { workspaces: enriched };
@@ -205,6 +231,52 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     if (errors.length > 0) return reply.code(400).send({ error: 'invalid integration config', issues: errors });
     await deps.integrations.upsertIntegration({ tenant_id: tenantId, project: id, config });
     return { ok: true };
+  });
+
+  // Guardado parcial: el merge se hace en el server, en la misma operación que la escritura,
+  // para no pisar cambios hechos por CLI u otra pestaña entre la lectura y el guardado.
+  app.patch('/admin/api/workspaces/:id/integration', async (req, reply) => {
+    if (!guard(req, reply)) return;
+    const { id } = req.params as { id: string };
+    const patch = IntegrationPatchBody.safeParse(req.body ?? {});
+    if (!patch.success) return reply.code(400).send({ error: 'invalid body', issues: patch.error.issues });
+    const keys = Object.keys(patch.data);
+    if (keys.length === 0) return reply.code(400).send({ error: 'invalid body', issues: [{ message: 'empty patch' }] });
+    if (!(await deps.adminStore.getWorkspace(id))) return reply.code(404).send({ error: 'workspace not found' });
+
+    let failure: { error: string; issues: unknown } | undefined;
+    const row = await deps.integrations.mergeIntegration(tenantId, id, (current) => {
+      const merged: Record<string, unknown> = { ...current };
+      for (const [k, v] of Object.entries(patch.data)) {
+        if (v === null) delete merged[k];
+        else if (k === 'process') merged.process = { ...(current.process ?? {}), ...v };
+        else merged[k] = v;
+      }
+      const parsed = IntegrationBody.safeParse(merged);
+      if (!parsed.success) {
+        failure = { error: 'invalid body', issues: parsed.error.issues };
+        return null;
+      }
+      const config = {
+        ...(parsed.data.task_system ? { task_system: parsed.data.task_system as IntegrationRef } : {}),
+        ...(parsed.data.doc_store ? { doc_store: parsed.data.doc_store as DocStoreConfig } : {}),
+        ...(parsed.data.pr_provider ? { pr_provider: parsed.data.pr_provider as IntegrationRef } : {}),
+        ...(parsed.data.process ? { process: parsed.data.process } : {}),
+      };
+      const errors = validateIntegrationConfig(config);
+      if (errors.length > 0) {
+        failure = { error: 'invalid integration config', issues: errors };
+        return null;
+      }
+      return config;
+    });
+    if (!row) return reply.code(400).send(failure ?? { error: 'invalid body', issues: [] });
+    // Sólo nombres de claves: nunca settings ni secret_ref.
+    req.log.info(
+      { evt: 'workspace.integration.patch', workspace_id: id, keys, actor: String(session(req)?.email ?? 'unknown') },
+      'integration patched',
+    );
+    return { ok: true, integration: row, warnings: integrationConfigWarnings(row.config) };
   });
 
   app.delete('/admin/api/workspaces/:id/integration', async (req, reply) => {

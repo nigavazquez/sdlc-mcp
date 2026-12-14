@@ -139,6 +139,9 @@ class LatentFlowStore implements FlowStore {
     await this.latencia('listFlows');
     return this.inner.listFlows(tenantId, project);
   }
+  async countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>> {
+    return this.inner.countActiveFlowsByProject(tenantId);
+  }
   async appendEvent(input: AppendEventInput): Promise<FlowEvent> {
     await this.latencia('appendEvent');
     return this.inner.appendEvent(input);

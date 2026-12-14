@@ -5,13 +5,16 @@
  * `validateIntegrationConfig` al guardar y el panel sólo muestra sus errores junto al campo.
  */
 
-export type FlowOrigin = 'standard' | 'ticket';
-export type FunctionalQa = 'off' | 'optional' | 'required';
-export type CreationDefault = 'managed' | 'external';
+import { FlowCreation, FlowOrigin as FlowOriginEnum, FunctionalQaMode } from '@sdlc/core';
+import type { FlowOrigin } from '@sdlc/core';
 
-export const FLOW_ORIGINS: readonly FlowOrigin[] = ['standard', 'ticket'];
-export const FUNCTIONAL_QA_VALUES: readonly FunctionalQa[] = ['off', 'optional', 'required'];
-export const CREATION_VALUES: readonly CreationDefault[] = ['managed', 'external'];
+export type { FlowOrigin };
+export type FunctionalQa = FunctionalQaMode;
+export type CreationDefault = FlowCreation;
+
+export const FLOW_ORIGINS: readonly FlowOrigin[] = FlowOriginEnum.options;
+export const FUNCTIONAL_QA_VALUES: readonly FunctionalQa[] = FunctionalQaMode.options;
+export const CREATION_VALUES: readonly CreationDefault[] = FlowCreation.options;
 
 /** Lo que guarda la API en `process` (mismo contrato que `ProcessConfig` del server). */
 export interface ProcessValue {
