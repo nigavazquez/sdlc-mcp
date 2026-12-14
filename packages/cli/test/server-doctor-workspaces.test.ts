@@ -279,4 +279,37 @@ describe('sdlc server doctor: salud del review (#472, cierra #399 y #414)', () =
     await runServerDoctor(deps([{ project: 'prj', process: { review: { enabled: false } } }]));
     expect(out()).not.toContain('último día');
   });
+
+  it('normaliza los repos de los componentes como el server: URL, scp, .git y Azure DevOps', async () => {
+    instance();
+    await runServerDoctor(
+      deps([
+        {
+          project: 'prj',
+          flow_repos: ['https://github.com/org/core', 'git@github.com:org/api.git', 'https://dev.azure.com/Acme/Proj/_git/Web'],
+          process: review({ 'org/core': 'deep', 'org/api': 'deep', 'acme/proj/web': 'deep', 'org/inexistente': 'quick' }),
+        },
+      ]),
+    );
+    const warns = out().match(/review by_repo: .*/g) ?? [];
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain('org/inexistente');
+  });
+
+  it('con review apagado no avisa by_repo', async () => {
+    instance();
+    await runServerDoctor(deps([{ project: 'prj', flow_repos: [], process: { review: { enabled: false, by_repo: { 'org/x': 'deep' } } } }]));
+    expect(out()).not.toContain('by_repo');
+  });
+
+  it('si falla la consulta de review avisa y los demás chequeos del workspace siguen', async () => {
+    instance();
+    const d = deps([jiraWs({ process: { flow_origins: ['standard'], review: { enabled: true } } })]);
+    const orig = d.docker.compose.bind(d.docker);
+    d.docker.compose = async (dir: string, args: string[]) =>
+      args[0] === 'exec' && String(args[args.length - 1]).includes('flow_repos') ? { code: 1, output: 'ERROR' } : orig(dir, args);
+    await runServerDoctor(d);
+    expect(out()).toContain('workspace prj: review último día: no pude leer');
+    expect(out()).toContain('workspace prj: review: standard');
+  });
 });

@@ -1,4 +1,5 @@
 import { envValue, JIRA_WRITE_PERMISSIONS, secretEnvName } from './secrets.js';
+import { byRepoIdentity } from './repo-identity.js';
 import type { DockerOps } from './types.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
@@ -34,6 +35,8 @@ export interface WorkspaceRow {
   flow_repos?: string[] | null;
   /** Review del último día; null/ausente = sin eventos de review. */
   review_day?: ReviewDay | null;
+  /** La consulta de repos y salud del review falló: el resto de los chequeos sigue, esto se avisa. */
+  review_unavailable?: boolean;
 }
 export interface ReviewDay {
   publish_failed: number;
@@ -43,11 +46,14 @@ export interface ReviewDay {
   discarded: number;
 }
 
+const SQL =
+  "select coalesce(json_agg(json_build_object('tenant_id',tenant_id,'project',project,'task_system',task_system,'doc_store',doc_store,'process',process) order by tenant_id, project),'[]'::json) from tenant_integrations";
+
 // Las mismas consultas que docs/runbook-review.md, acotadas al último día y al workspace.
 const REVIEW_EVENTS =
   "from flow_events e join flows f on f.flow_id = e.flow_id where f.tenant_id = t.tenant_id and f.project = t.project and e.ts > now() - interval '1 day'";
-const SQL =
-  "select coalesce(json_agg(json_build_object('tenant_id',tenant_id,'project',project,'task_system',task_system,'doc_store',doc_store,'process',process," +
+const REVIEW_SQL =
+  "select coalesce(json_agg(json_build_object('tenant_id',tenant_id,'project',project," +
   "'flow_repos',(select coalesce(json_agg(distinct lower(c->>'repo')),'[]'::json) from flows f, jsonb_array_elements(f.components) c where f.tenant_id = t.tenant_id and f.project = t.project and c->>'repo' is not null)," +
   "'review_day',(select case when count(*) = 0 then null else json_build_object(" +
   `'publish_failed',count(*) filter (where e.type = 'review.publish_failed'),` +
@@ -58,17 +64,29 @@ const SQL =
   `) end ${REVIEW_EVENTS} and e.type in ('review.publish_failed','review.outcome.submitted')))` +
   " order by tenant_id, project),'[]'::json) from tenant_integrations t";
 
-export async function readWorkspaces(docker: DockerOps, dir: string): Promise<WorkspaceRow[]> {
+async function psql(docker: DockerOps, dir: string, sql: string): Promise<WorkspaceRow[] | undefined> {
   try {
-    const r = await docker.compose(dir, ['exec', '-T', 'postgres', 'psql', '-U', 'sdlc', '-d', 'sdlc', '-tA', '-c', SQL]);
-    if (r.code !== 0) return [];
+    const r = await docker.compose(dir, ['exec', '-T', 'postgres', 'psql', '-U', 'sdlc', '-d', 'sdlc', '-tA', '-c', sql]);
+    if (r.code !== 0) return undefined;
     const line = r.output.trim().split('\n').filter(Boolean).pop();
-    if (!line) return [];
+    if (!line) return undefined;
     const rows = JSON.parse(line) as unknown;
-    return Array.isArray(rows) ? (rows as WorkspaceRow[]) : [];
+    return Array.isArray(rows) ? (rows as WorkspaceRow[]) : undefined;
   } catch {
-    return [];
+    return undefined;
   }
+}
+
+export async function readWorkspaces(docker: DockerOps, dir: string): Promise<WorkspaceRow[]> {
+  const rows = (await psql(docker, dir, SQL)) ?? [];
+  if (rows.length === 0) return rows;
+  // Consulta aparte: si falla (esquema distinto, timeout), los demás chequeos siguen y se avisa.
+  const extra = await psql(docker, dir, REVIEW_SQL);
+  const byKey = new Map((extra ?? []).map((e) => [`${e.tenant_id}/${e.project}`, e]));
+  return rows.map((w) => {
+    const e = byKey.get(`${w.tenant_id}/${w.project}`);
+    return extra && e ? { ...w, flow_repos: e.flow_repos ?? [], review_day: e.review_day ?? null } : { ...w, review_unavailable: true };
+  });
 }
 
 const docList = (d: WorkspaceRow['doc_store']): Ref[] => (!d ? [] : Array.isArray(d) ? d : [d]);
@@ -180,15 +198,17 @@ export function reviewLine(w: WorkspaceRow): string | undefined {
   return `${r.level ?? 'standard'}${overrides.length > 0 ? ` (${overrides.join(', ')})` : ''}`;
 }
 
-const repoKey = (r: string) => r.trim().toLowerCase();
-
-/** Un aviso por clave de process.review.by_repo que no coincide con ningún repo de los flows del workspace. */
+/**
+ * Un aviso por clave de process.review.by_repo que no coincide con ningún repo de los flows del
+ * workspace. Se compara como lo hace el server (identidad owner/repo u org/project/repo en
+ * minúsculas): los componentes pueden estar guardados como URL, scp o con .git.
+ */
 export function byRepoWarnings(w: WorkspaceRow): CheckResult[] {
   const keys = Object.keys(w.process?.review?.by_repo ?? {});
   if (keys.length === 0) return [];
-  const repos = new Set((w.flow_repos ?? []).map(repoKey));
+  const repos = new Set((w.flow_repos ?? []).map((r) => byRepoIdentity(r) ?? r.trim().toLowerCase()));
   return keys
-    .filter((k) => !repos.has(repoKey(k)))
+    .filter((k) => !repos.has(k.trim().toLowerCase()))
     .map((k) => ({
       name: `${label(w)}: review by_repo`,
       status: 'warn' as const,
@@ -236,9 +256,15 @@ export async function checkWorkspaces(rows: WorkspaceRow[], ctx: WorkspaceCheckC
 
     const review = reviewLine(w);
     if (review) out.push({ name: `${label(w)}: review`, status: 'ok', detail: review });
-    out.push(...byRepoWarnings(w));
-    const day = reviewDayCheck(w);
-    if (day) out.push(day);
+    if (w.process?.review && w.process.review.enabled !== false) {
+      if (w.review_unavailable) {
+        out.push({ name: `${label(w)}: review último día`, status: 'warn', detail: 'no pude leer los repos de los flows ni los eventos de review (la consulta falló); no se revisó by_repo ni el resumen.' });
+      } else {
+        out.push(...byRepoWarnings(w));
+        const day = reviewDayCheck(w);
+        if (day) out.push(day);
+      }
+    }
 
     const docs = docList(w.doc_store);
     docs.forEach((ref, i) => {
