@@ -6,6 +6,7 @@ import {
   askRemove,
   buildPutPayload,
   cancelRemove,
+  afterRemoveError,
   canSave,
   clearRemoveError,
   confirmRemove,
@@ -20,7 +21,7 @@ import {
   toggleRole,
   validateMember,
 } from '../src/pages/people-logic';
-import { ROLE_IDS } from '../src/api';
+import { ApiError, ROLE_IDS } from '../src/api';
 import { role } from '../src/copy';
 
 describe('Gente y roles', () => {
@@ -96,6 +97,12 @@ describe('Gente y roles', () => {
     expect(reconcileEditing([], 'ana@b.com')).toBeNull();
     expect(reconcileEditing(['Ana@b.com'], 'ana@b.com')).toBe('ana@b.com');
     expect(reconcileEditing(['luis@b.com'], null)).toBeNull();
+  });
+
+  it('si el DELETE da 404 (ya la quitó otro admin) no se restaura la edición', () => {
+    expect(afterRemoveError(new ApiError('No existe', 404))).toBe('gone');
+    expect(afterRemoveError(new ApiError('Error', 500))).toBe('restore');
+    expect(afterRemoveError(new Error('red'))).toBe('restore');
   });
 
   it('el grupo de roles tiene nombre accesible con legend', () => {

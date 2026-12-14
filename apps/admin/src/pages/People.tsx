@@ -21,6 +21,7 @@ import {
   askRemove,
   buildPutPayload,
   cancelRemove,
+  afterRemoveError,
   canSave,
   clearRemoveError,
   confirmRemove,
@@ -209,6 +210,12 @@ function MembersView({
       onSaved(`${target} ya no está en el workspace.`);
       reload();
     } catch (err) {
+      if (afterRemoveError(err) === 'gone') {
+        // Ya la quitó otro admin: es una baja lograda, no se restaura la edición.
+        onSaved(`${target} ya no estaba en el workspace.`);
+        reload();
+        return;
+      }
       if (snapshot) {
         setEditing(snapshot.editing);
         setEmail(snapshot.email);

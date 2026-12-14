@@ -101,3 +101,9 @@ export function reconcileEditing(memberEmails: string[], editing: string | null)
   const e = editing.toLowerCase();
   return memberEmails.some((m) => m.toLowerCase() === e) ? editing : null;
 }
+
+/** Qué hacer si el DELETE falla: 404 = otro admin ya la quitó ('gone'); el resto, restaurar la edición. */
+export function afterRemoveError(err: unknown): 'gone' | 'restore' {
+  const status = (err as { status?: unknown } | null)?.status;
+  return status === 404 ? 'gone' : 'restore';
+}
