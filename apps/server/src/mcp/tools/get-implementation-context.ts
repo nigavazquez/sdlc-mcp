@@ -32,7 +32,7 @@ import type { CandidateFinding } from '../../review/candidates.js';
 export const REVIEW_RESPONSE_MAX_BYTES = 40 * 1024;
 /** Aunque las instrucciones ocupen casi todo, los candidatos nunca quedan por debajo de esto. */
 const CANDIDATES_MIN_BYTES = 8 * 1024;
-const WARNING_RESERVE_BYTES = 512;
+const WARNING_RESERVE_BYTES = 768;
 const PASS_OVERHEAD_BYTES = 200;
 
 type PassCandidates = { axis: string; pass: string; findings: CandidateFinding[] };
@@ -212,21 +212,67 @@ async function buildReviewContext(
 }
 
 /**
- * Recorta `review.candidates` para que la respuesta completa de `for:"review"` no pase de 40 KB y
- * avisa cuántos hallazgos quedaron afuera. Muta `review` (que ya es el objeto de `data.review`).
+ * Deja la respuesta completa de `for:"review"` en 40 KB o menos (JSON serializado) y avisa qué se
+ * recortó. Primero los candidatos (los nit y pre_existing primero), pero con un piso de 8 KB; si
+ * así no entra, se acortan las instrucciones (de la última a la primera, marcadas `truncated`);
+ * y si ni así, los candidatos ceden el piso. Muta `review` (el objeto de `data.review`).
  */
-function fitCandidates(data: Record<string, unknown>, review: ReviewContext): void {
+function fitReviewResponse(data: Record<string, unknown>, review: ReviewContext): void {
+  const limit = REVIEW_RESPONSE_MAX_BYTES - WARNING_RESERVE_BYTES;
+  const size = () => Buffer.byteLength(JSON.stringify({ ok: true, data, next_actions: ['generate_qa_plan'] }), 'utf8');
+  if (size() <= limit) return;
+
   const all = review.candidates ?? [];
-  const rest = Buffer.byteLength(JSON.stringify({ ...data, review: { ...review, candidates: [] } }), 'utf8');
-  const max = Math.max(REVIEW_RESPONSE_MAX_BYTES - rest - WARNING_RESERVE_BYTES, CANDIDATES_MIN_BYTES);
-  const capped = capCandidates(all, max);
-  if (capped.omitted === 0) return;
-  review.candidates = capped.candidates;
-  review.warnings = [
-    ...(review.warnings ?? []),
-    `candidatos recortados para que la respuesta no pase de ${REVIEW_RESPONSE_MAX_BYTES / 1024} KB: ` +
-      `se omitieron ${capped.omitted} de ${capped.total} hallazgos (los nit y pre_existing primero)`,
-  ];
+  let omitted = 0;
+  const total = all.reduce((n, p) => n + p.findings.length, 0);
+  const capCandidatesTo = (max: number) => {
+    const capped = capCandidates(all, max);
+    review.candidates = capped.candidates;
+    omitted = capped.omitted;
+  };
+  const withoutCandidates = () => {
+    review.candidates = [];
+    const n = size();
+    return n;
+  };
+
+  const rest = withoutCandidates();
+  let cutInstructions = 0;
+  if (limit - rest >= CANDIDATES_MIN_BYTES) {
+    capCandidatesTo(limit - rest);
+  } else {
+    capCandidatesTo(CANDIDATES_MIN_BYTES);
+    // Sacar un byte crudo saca al menos un byte del JSON serializado: un solo recorte alcanza.
+    let excess = size() - limit;
+    for (const f of [...(review.instructions ?? [])].reverse()) {
+      if (excess <= 0) break;
+      const bytes = Buffer.byteLength(f.content, 'utf8');
+      const cut = truncateBytes(f.content, Math.max(bytes - excess, 0));
+      excess -= bytes - Buffer.byteLength(cut.text, 'utf8');
+      if (cut.text !== f.content) {
+        f.content = cut.text;
+        f.truncated = true;
+        cutInstructions++;
+      }
+    }
+    if (size() > limit) {
+      // Sin nada más que recortar en las instrucciones: los candidatos ceden el piso.
+      capCandidatesTo(Math.max(limit - withoutCandidates(), 0));
+    }
+  }
+  // Los recortes escapados (comillas, saltos de línea) pueden dejar unos bytes de más: se afina.
+  for (let max = CANDIDATES_MIN_BYTES; size() > limit && (review.candidates ?? []).some((p) => p.findings.length > 0); max -= 1024) {
+    capCandidatesTo(Math.max(max, 0));
+  }
+  const parts: string[] = [];
+  if (omitted > 0) parts.push(`candidatos (se omitieron ${omitted} de ${total} hallazgos, los nit y pre_existing primero)`);
+  if (cutInstructions > 0) parts.push(`instrucciones (${cutInstructions} archivo${cutInstructions > 1 ? 's' : ''} marcado${cutInstructions > 1 ? 's' : ''} truncated)`);
+  if (parts.length > 0) {
+    review.warnings = [
+      ...(review.warnings ?? []),
+      `respuesta recortada para no pasar de ${REVIEW_RESPONSE_MAX_BYTES / 1024} KB: ${parts.join(' e ')}`,
+    ];
+  }
 }
 
 export function makeGetImplementationContextTool(
@@ -289,7 +335,7 @@ export function makeGetImplementationContextTool(
           ...(ticketSpec ?? {}),
           skills: bundle.skills,
       };
-      if (review?.candidates && review.candidates.length > 0) fitCandidates(data, review);
+      if (review && input.for === 'review') fitReviewResponse(data, review);
 
       return { ok: true, data, next_actions: ['generate_qa_plan'] };
     },

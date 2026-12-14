@@ -770,7 +770,73 @@ describe('presupuesto de las tools del review v2 (#390)', () => {
 
   it('peor caso (6 pasadas x 30 hallazgos x 2000 caracteres): for:"review" no pasa de 40 KB y avisa el recorte', () => {
     expect(Buffer.byteLength(worstText, 'utf8')).toBeLessThanOrEqual(40 * 1024);
-    expect(worstReview.warnings.join(' ')).toMatch(/recortados .*40 KB.*se omitieron \d+ de 180/);
+    expect(worstReview.warnings.join(' ')).toMatch(/recortada .*40 KB.*candidatos \(se omitieron \d+ de 180/);
     expect(worstReview.candidates.length).toBeGreaterThan(0);
+  });
+});
+
+describe('for:"review" con instrucciones y story grandes sigue en 40 KB (#403)', () => {
+  it('3 archivos de 30 KB en total con saltos de línea y comillas + story con QA + 6x30x2000 candidatos', async () => {
+    const catalog = await Catalog.load(CATALOG_ROOT);
+    const store = new InMemoryFlowStore();
+    const configs = new InMemoryIntegrationConfigStore();
+    configs.seed('t1', '', {
+      task_system: { kind: 'in-memory', settings: {} },
+      process: { review: { enabled: true, level: 'deep' } } as never,
+    } as never);
+    // Cada archivo llena su tope de 12 KB con líneas y comillas: el JSON los escapa y crece.
+    const big = '## "regla" \\ uno\n\t- si pasa "esto", entonces no "aquello"\n'.repeat(400);
+    const adapter: PullRequestAdapter = {
+      ...fakePr,
+      getPullRequest: async (ref: { pr_id: string; url: string }) => ({
+        pr_id: ref.pr_id, url: ref.url, title: 'PR', status: 'open', created_by: 'alice',
+        base_ref: 'main', head_ref: 'f', head_sha: 'a'.repeat(40), base_sha: 'b'.repeat(40),
+      }),
+      getFileAtRef: async () => big,
+    } as never;
+    const registry = buildToolRegistry({
+      catalog,
+      store,
+      taskSystemProvider: new ConfigBackedTaskSystemProvider({
+        configStore: new InMemoryIntegrationConfigStore(),
+        inMemory: new InMemoryTaskSystemAdapter(),
+      }),
+      pullRequestProvider: { resolve: async () => adapter },
+      integrationConfig: configs,
+    });
+    const flow = await store.createFlow({ tenant_id: 't1', project: 'demo', slug: 'f', title: 'F' });
+    await seedFlowStatus(store, flow.flow_id, {
+      status: 'qa_passed', current_phase: 'qa', epic_external_id: 'E-1',
+      architecture_mode: 'new', codebase_status: 'greenfield',
+    });
+    const story = await store.createStory({
+      flow_id: flow.flow_id, external_id: 'S-1', external_url: 'https://x', title: 'S',
+      acceptance_criteria: Array.from({ length: 8 }, (_, i) => `Criterio ${i} con "comillas"\ny salto de línea ${'z'.repeat(300)}`),
+      target_repo: 'https://github.com/acme/web',
+    });
+    await store.updateStory(story.story_id, {
+      status: 'qa_passed',
+      pr_url: PR_URL,
+      qa_results: Array.from({ length: 8 }, (_, i) => ({
+        case_id: `C${i}`, status: 'passed' as const,
+        evidence_url: `https://ci.acme-corp.dev/runs/${i}`, notes: `nota "${i}"\n${'n'.repeat(300)}`,
+      })),
+    });
+    const rr = (await registry.get('request_code_review')!.handler({ story_id: story.story_id, reviewer_ids: ['rob'] } as never, qa())) as any;
+    if (!rr.ok) throw new Error(rr.error);
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+    const worst = Array.from({ length: 30 }, (_, i) => ({ file: `src/f${i}.ts`, line: i + 1, severity: 'important', why: 'q"\n'.repeat(660) + 'y' }));
+    for (const [axis, pass] of [['standards', 'conventions'], ['spec', 'rfc'], ['correctness', 'logic'], ['correctness', 'errors-security'], ['correctness', 'contracts-data'], ['correctness', 'tests-regression']]) {
+      const r = (await registry.get('submit_review_candidates')!.handler({ story_id: story.story_id, axis, pass, findings: worst } as never, rev())) as any;
+      if (!r.ok) throw new Error(r.error);
+    }
+    const out = (await registry.get('get_implementation_context')!.handler({ story_id: story.story_id, for: 'review' } as never, rev())) as any;
+    expect(out.ok).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(out), 'utf8')).toBeLessThanOrEqual(40 * 1024);
+    const review = out.data.review;
+    expect(review.instructions.length).toBe(3);
+    expect(review.instructions.some((i: any) => i.truncated)).toBe(true);
+    expect(review.warnings.join(' ')).toMatch(/instrucciones/);
+    expect(review.candidates.length).toBeGreaterThan(0);
   });
 });

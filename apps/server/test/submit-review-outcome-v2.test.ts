@@ -363,6 +363,49 @@ describe('submit_review_outcome v2 (#393)', () => {
     expect((await store.getStory(story.story_id))!.status).toBe('merged');
   });
 
+  it('post-merge con firma propia: el bloque de self-signoff sale una sola vez (#470)', async () => {
+    const { submit, fake } = await setup({ process: ENABLED, assignee: 'rob' });
+    fake.state.merged = true;
+    const out = await submit({
+      outcome: 'approved',
+      comment: 'todo bien',
+      review: v2({ correctness: axis('advisory', [f('bug-menor')]) }),
+    });
+    expect(out.ok, out.error).toBe(true);
+    const postMerge = fake.annotated.find((a) =>
+      a.body.includes('Review aprobado después del merge'),
+    )!;
+    const todo = fake.annotated.map((a) => a.body).join('\n');
+    expect(todo.match(/Review propio — firmado por/g) ?? []).toHaveLength(1);
+    expect(postMerge.body).not.toContain('firmado por');
+    expect(postMerge.body).toContain('todo bien');
+  });
+
+  it('in_summary no cuenta los hallazgos que ya tenían hilo y no se republicaron (#470)', async () => {
+    const adapter = fakeAdapter();
+    const base = adapter.adapter.publishReview.bind(adapter.adapter);
+    let calls = 0;
+    adapter.adapter.publishReview = async (input, ctx) => {
+      await base(input, ctx);
+      // Ronda 2: el hallazgo ya tiene su hilo, el adapter no publica nada en línea.
+      return { published_inline: ++calls === 1 ? input.comments.length : 0 };
+    };
+    const { submit, requestReview, store, story, flow } = await setup({
+      process: ENABLED,
+      adapter,
+    });
+    const open = v2({ correctness: axis('blocking', [f('sigue-abierto')]) });
+    await submit({ outcome: 'changes_requested', comment: 'x', review: open });
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+    await requestReview();
+    const out = await submit({ outcome: 'changes_requested', comment: 'x', review: open });
+    expect(out.ok, out.error).toBe(true);
+    const evs = (await store.listEvents(flow.flow_id)).filter(
+      (e) => e.type === 'review.outcome.submitted',
+    );
+    expect((evs[1]!.payload as any).stats.in_summary).toBe(0);
+  });
+
   it('AC4: una falla del provider deja la historia como estaba, registra review.publish_failed y el reintento publica', async () => {
     const adapter = fakeAdapter({ publishFailures: 1 });
     const { submit, store, story, events } = await setup({ process: ENABLED, adapter });

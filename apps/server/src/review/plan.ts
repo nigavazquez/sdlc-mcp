@@ -83,7 +83,7 @@ export interface ReadInstructionOptions {
   timeoutMs?: number | undefined;
 }
 
-type ReadFailure = { status: number | 'timeout' | 'error'; detail: string };
+type ReadFailure = { status: number | 'timeout' | 'unknown'; detail: string };
 
 class InstructionTimeout extends Error {}
 
@@ -92,9 +92,7 @@ function classifyReadError(err: unknown): ReadFailure {
   const msg = err instanceof Error ? err.message : String(err);
   const status = (err as { status?: unknown } | null)?.status;
   if (typeof status === 'number') return { status, detail: msg.slice(0, 120) };
-  // Un error de red o sin status propio: el texto puede traer el código (p. ej. "403 Resource not accessible").
-  const m = /\b(401|403|429|5\d\d)\b/.exec(msg);
-  return { status: m ? Number(m[1]) : 'error', detail: msg.slice(0, 120) };
+  return { status: 'unknown', detail: msg.slice(0, 120) };
 }
 
 /**

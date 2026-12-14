@@ -137,7 +137,7 @@ describe('request_code_review resuelve nivel, ronda e instrucciones (#389)', () 
   });
 
   it('AC5: token sin permiso -> no falla, instrucciones vacías y aviso con el permiso', async () => {
-    const adapter = new FakeAdapter({ baseSha: BASE_SHA, readError: new Error('403 Resource not accessible') });
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA, readError: new PrAuthError('GitHub auth failed (HTTP 403)', 403) });
     const { store, flow, story, request } = await setup({ process: ENABLED, adapter });
     const out = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
     expect(out.ok).toBe(true);
