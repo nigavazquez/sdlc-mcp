@@ -59,11 +59,11 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
    (ruta `[A-Za-z0-9._/@+,=-]`, sin `.` ni `..`, existente; args como palabras simples,
    `-m`/`--message` entre comillas sin `$`, backtick ni `\`, `-F <ruta>` o el heredoc
    `-m "$(cat <<'EOF' … EOF)"` al final, con un cuerpo sin paréntesis, backticks, `$`, `\` ni
-   comillas dobles (un `feat(cli):` en heredoc cae al cwd); en `push`, sin rutas, `:` ni `.git`; sin `;`, `&`, `|`, redirecciones, saltos de línea,
+   comillas dobles (un `feat(cli):` en heredoc cae al cwd); en `push`, sólo las opciones `-u`, `--set-upstream`, `--force-with-lease`, `--tags` y `--dry-run`, sin refspecs (`:`) ni `.git`, y si el remote del otro repo es una ruta local cae al cwd; sin `;`, `&`, `|`, redirecciones, saltos de línea,
    `$` ni `\` fuera del mensaje) se evalúa contra el repo de `-C`: otro repo pasa; el mismo repo
    sigue la regla de siempre en ese árbol. Cualquier otra forma (`cd X && git commit`,
    variables, `GIT_DIR`, `--git-dir`, rutas relativas o entre comillas) se decide por el cwd
-   de la sesión. Límites conocidos, previos: desde un worktree con lease, `cd`/`--git-dir`/
+   de la sesión. Límites conocidos: un `push` sin remote usa el del upstream del otro repo y no se mira; el remote se lee al evaluar y un symlink o una config cambiados entre el hook y la ejecución no se detectan (carrera). Previos: desde un worktree con lease, `cd`/`--git-dir`/
    `GIT_DIR`/un alias pueden commitear en otro árbol del mismo repo, y un archivo protegido
    nombrado en el texto del comando se niega aunque no se toque. Recomendado: que el agente
    trabaje con el cwd en su worktree.

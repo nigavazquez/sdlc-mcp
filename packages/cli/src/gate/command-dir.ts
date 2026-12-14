@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 /**
  * Issue #349 (parte de #252). Única forma de comando de Bash cuyo directorio se toma del
@@ -10,13 +11,15 @@ import { realpathSync, statSync } from 'node:fs';
 
 const ABS = /^\/[A-Za-z0-9._/@+,=-]+$/;
 const WORD = /^[A-Za-z0-9._/@+,=:-]+$/;
-const HEAD = /^git -C (\S+) (commit|push|tag)((?: [\s\S]*)?)$/;
+const COMMAND_HEAD = /^git -C (\S+) (commit|push|tag)((?: [\s\S]*)?)$/;
+/** Únicas opciones de `push` que acepta la forma: cualquier otra que empiece con `-` cae al cwd. */
+const PUSH_OPTIONS = new Set(['-u', '--set-upstream', '--force-with-lease', '--tags', '--dry-run']);
 const HEREDOC_OPEN = `-m "$(cat <<'EOF'\n`;
 
 /** El directorio (real, existente) de `git -C <ABS> commit|push …`, o `undefined` si la forma no es exacta. */
 export function gitDashCDir(raw: string): string | undefined {
   const command = raw.trim();
-  const m = HEAD.exec(command);
+  const m = COMMAND_HEAD.exec(command);
   if (!m) return undefined;
   const abs = m[1] ?? '';
   if (!ABS.test(abs) || !validArgs(m[3] ?? '', m[2] === 'push')) return undefined;
@@ -62,9 +65,11 @@ function validArgs(rest: string, push: boolean): boolean {
         s = s.slice(m[0].length + len);
         continue;
       }
+      // Sin comillas válidas, `-m` sigue como una palabra simple más, a propósito (`-m x`).
     }
     const w = /^[^ ]+/.exec(s);
     if (!w || !WORD.test(w[0])) return false;
+    if (push && w[0].startsWith('-') && !PUSH_OPTIONS.has(w[0])) return false;
     // push: nada que parezca una ruta, un repo o un refspec (`push /otro/.git HEAD:refs/…`).
     if (push && /^[/.~]|:|\.git/.test(w[0])) return false;
     s = s.slice(w[0].length);
@@ -93,13 +98,57 @@ function heredocEnd(afterOpen: string): boolean {
   return lines.slice(0, first).every((l) => !/[()`$\\"]/.test(l));
 }
 
-/** Mismo repo: dev:ino del `.git` común (no depende de mayúsculas ni de symlinks). */
-export function sameRepo(a: string, b: string): boolean {
+/**
+ * El remote (primer argumento sin `-`) de un `push` apunta a un repo local, o es una ruta que
+ * existe: con eso un push desde otro repo escribiría refs de éste. Un nombre que no es remote ni
+ * ruta (git falla solo) o un remote con URL de red no cuenta. Ante cualquier falla, es local.
+ */
+export function pushRemoteIsLocal(command: string, dir: string): boolean {
+  const m = COMMAND_HEAD.exec(command.trim());
+  if (m?.[2] !== 'push') return false;
+  const rest = m[3] ?? '';
+  const remote = rest.split(' ').find((w) => w !== '' && !w.startsWith('-'));
+  if (remote === undefined) return false; // `git push` sin remote: el del upstream del otro repo (límite conocido)
+  try {
+    const urls = [remote, ...pushUrls(dir, remote)].map((n) =>
+      execFileSync('git', ['ls-remote', '--get-url', n], {
+        cwd: dir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim(),
+    );
+    return urls.some((u) => !NETWORK_URL.test(u) && (u !== remote || existsSync(join(dir, u))));
+  } catch {
+    return true;
+  }
+}
+
+const NETWORK_URL = /^(?:[a-z][a-z0-9+.-]*:\/\/(?!file:)|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:)/;
+
+function pushUrls(dir: string, remote: string): string[] {
+  try {
+    return execFileSync('git', ['config', '--get-all', `remote.${remote}.pushurl`], {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .split('\n')
+      .filter(Boolean);
+  } catch {
+    return []; // sin pushurl sale con 1
+  }
+}
+
+/**
+ * Mismo repo: dev:ino del `.git` común (no depende de mayúsculas ni de symlinks). Si el stat
+ * falla no hay veredicto (`undefined`) y el que llama decide por el cwd, nunca allow.
+ */
+export function sameRepo(a: string, b: string): boolean | undefined {
   try {
     const x = statSync(a, { bigint: true });
     const y = statSync(b, { bigint: true });
     return x.dev === y.dev && x.ino === y.ino;
   } catch {
-    return false;
+    return undefined;
   }
 }
