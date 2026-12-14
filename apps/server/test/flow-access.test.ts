@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { workspaceFromResourceId, resolveFlowForCtx, resolveStoryForCtx } from '../src/mcp/tools/flow-access.js';
+import { workspaceFromResourceId, resolveFlowForCtx, resolveStoryForCtx, unknownStory } from '../src/mcp/tools/flow-access.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import type { FlowStore } from '../src/state/index.js';
@@ -194,14 +194,14 @@ describe('resolveStoryForCtx', () => {
 
     expect(res).toEqual({
       ok: false,
-      error: 'Unknown story: t1:platform:checkout::NO-EXISTE',
+      error: unknownStory('t1:platform:checkout::NO-EXISTE'),
     });
   });
 
   it('id de story no direccionable: "Unknown story"', async () => {
     const res = await resolveStoryForCtx(explodingStore, ctx, 'abc');
 
-    expect(res).toEqual({ ok: false, error: 'Unknown story: abc' });
+    expect(res).toEqual({ ok: false, error: unknownStory('abc') });
   });
 
   it('story huérfana: nombra el flow que falta', async () => {
