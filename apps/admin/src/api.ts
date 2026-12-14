@@ -1,3 +1,4 @@
+import { RoleId } from '@sdlc/core';
 import type { WorkspaceMetrics } from './metrics';
 import type { ProcessValue } from './process';
 
@@ -29,7 +30,7 @@ export interface MemberRecord {
   created_at: string;
 }
 
-export const ROLE_IDS = ['product-manager', 'tech-lead', 'pmo', 'developer', 'qa', 'reviewer', 'release-manager'] as const;
+export const ROLE_IDS = RoleId.options;
 
 export interface IntegrationRef {
   kind: string;
