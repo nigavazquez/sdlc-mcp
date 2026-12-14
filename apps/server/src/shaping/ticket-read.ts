@@ -1,9 +1,10 @@
 import type { TaskItem, TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow } from '@sdlc/core';
-import type { JiraSettings, TaskSystemProvider } from '../adapters/task-system-provider.js';
+import type { TaskSystemProvider } from '../adapters/task-system-provider.js';
+import type { TicketSourceSettings } from '../adapters/ticket-source.js';
 import { buildTicketDraft, type TicketDraft, type TicketProblem } from './ticket-draft.js';
 
-type Settings = ReturnType<typeof JiraSettings.parse>;
+type Settings = TicketSourceSettings;
 
 /** ¿El error de lectura es de disponibilidad (red, timeout, 429, 5xx), y por lo tanto reintentable? */
 export function isRetryable(err: unknown): boolean {

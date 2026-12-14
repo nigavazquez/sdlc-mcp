@@ -18,6 +18,7 @@ import { supports } from './capabilities.js';
 import { adfSha256, adfToMarkdown } from './jira-adf.js';
 import { markdownToAdf } from './jira-markdown-adf.js';
 import { otelJiraMetrics, type JiraMetrics } from './jira-metrics.js';
+import { TicketSettings } from './ticket-settings.js';
 
 // ---------------------------------------------------------------------------
 // Adapter Jira Cloud de sólo lectura (RFC jira-y-flujo-configurable)
@@ -84,13 +85,7 @@ export class JiraInvalidInputError extends Error {
 // Settings
 // ---------------------------------------------------------------------------
 
-const ComponentTarget = z.object({
-  repo: z.string().min(1),
-  base_branch: z.string().min(1),
-  kind: z.enum(['app', 'infra']).optional(),
-});
-
-export const JiraSettings = z.object({
+export const JiraSettings = TicketSettings.extend({
   site: z
     .string()
     .refine(isJiraSite, 'un host *.atlassian.net sin esquema ni path (empresa.atlassian.net)'),
@@ -100,16 +95,6 @@ export const JiraSettings = z.object({
     .min(1)
     .refine((c) => c.includes('read'), 'debe incluir read')
     .default(['read']),
-  children: z
-    .object({
-      subtasks: z.boolean().default(true),
-      link_types: z.array(z.string().min(1)).default(['Relates', 'Blocks']),
-    })
-    .default({}),
-  blocked_by_link: z
-    .object({ type: z.string().min(1), label: z.string().min(1) })
-    .default({ type: 'Blocks', label: 'is blocked by' }),
-  component_map: z.record(ComponentTarget).optional(),
   /** Campo que guarda el "Component": el estándar `components` o un campo custom (`customfield_10334`). */
   component_field: z
     .string()
@@ -118,14 +103,6 @@ export const JiraSettings = z.object({
       "'components' o 'customfield_' seguido de dígitos (customfield_10334)",
     )
     .default('components'),
-  spec: z
-    .object({
-      scope_headings: z.array(z.string()).optional(),
-      criteria_headings: z.array(z.string()).optional(),
-      pending_marker: z.string().optional(),
-    })
-    .optional(),
-  qa_comment: z.boolean().default(false),
 });
 export type JiraSettings = z.infer<typeof JiraSettings>;
 

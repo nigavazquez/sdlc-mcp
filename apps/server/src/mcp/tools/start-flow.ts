@@ -9,7 +9,7 @@ import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import { abortFlowAsCompensation } from './abort-flow.js';
-import { JIRA_KEY_RE, JiraSettings } from '../../adapters/task-system-provider.js';
+import { ticketSourceFor } from '../../adapters/task-system-provider.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { Labels } from '../../config/labels.js';
 import { APPROVALS_OFF, type ApprovalPolicy } from '../../approvals/policy.js';
@@ -278,20 +278,21 @@ async function readTicketSpec(
   store: FlowStore,
   deps: StartFlowTicketDeps | undefined,
 ): Promise<ReadResult> {
-  if (!deps || taskCfg?.kind !== 'jira') {
+  const source = ticketSourceFor(taskCfg);
+  if (!deps || (!source.ok && source.reason === 'unsupported')) {
     return {
       ok: false,
       error: 'external_ref: el workspace no tiene Jira como task_system, así que no hay de dónde leer el ticket ancla.',
     };
   }
-  if (!JIRA_KEY_RE.test(key)) {
-    return { ok: false, error: `external_ref: "${key}" no es una clave de Jira (PRJ-101).` };
-  }
-  const settings = JiraSettings.safeParse(taskCfg.settings);
-  if (!settings.success) {
+  // Una clave mal formada se rechaza antes que una config inválida.
+  const normalized = (source.ok ? source.source : source).normalizeKey(key);
+  if (!normalized.ok) return { ok: false, error: `external_ref: ${normalized.error}` };
+  key = normalized.key;
+  if (!source.ok) {
     return { ok: false, error: 'external_ref: la config de Jira del workspace es inválida; corregila con sdlc server integrations validate.' };
   }
-  const s = settings.data;
+  const s = source.source.settings;
 
   // Un ancla es de un solo flow vivo. (El índice único de Postgres cierra la carrera.)
   const flows = await store.listFlows(ctx.tenantId, project);
