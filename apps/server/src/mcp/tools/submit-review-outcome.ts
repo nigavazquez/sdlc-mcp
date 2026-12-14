@@ -323,13 +323,18 @@ const REVIEW_AXES = {
 export function reviewAxesResults(
   review: SubmitReviewOutcomeInput['review'],
 ): SelfSignoffCaseResult[] {
-  const axes = (
-    review.schema === REVIEW_ENVELOPE_SCHEMA_V2
-      ? { ...REVIEW_AXES, correctness: 'Bugs: caminos concretos donde el código falla' }
-      : REVIEW_AXES
-  ) as Record<string, string>;
-  return Object.keys(axes).map((axis) => {
-    const report = (review as unknown as Record<string, ReviewEnvelopeInput['standards']>)[axis]!;
+  const axes: { axis: 'standards' | 'spec' | 'correctness'; label: string; report: AxisLike }[] = [
+    { axis: 'standards', label: REVIEW_AXES.standards, report: review.standards },
+    { axis: 'spec', label: REVIEW_AXES.spec, report: review.spec },
+  ];
+  if (review.schema === REVIEW_ENVELOPE_SCHEMA_V2) {
+    axes.push({
+      axis: 'correctness',
+      label: 'Bugs: caminos concretos donde el código falla',
+      report: (review as ReviewEnvelopeInputV2).correctness,
+    });
+  }
+  return axes.map(({ axis, label, report }) => {
     const notes = [
       report.summary,
       ...report.findings.map(
@@ -340,11 +345,18 @@ export function reviewAxesResults(
       .join('; ');
     return {
       case_id: axis,
-      criterion: axes[axis]!,
+      criterion: label,
       status: report.verdict,
       ...(notes ? { notes } : {}),
     };
   });
+}
+
+/** Lo que el comentario de la firma propia lee de un eje, sea v1 o v2. */
+interface AxisLike {
+  verdict: string;
+  summary?: string | undefined;
+  findings: { file: string; line?: number | undefined; why: string }[];
 }
 
 export interface SubmitReviewOutcomeDeps {
@@ -725,7 +737,18 @@ export function makeSubmitReviewOutcomeTool(
           });
         }
       }
+      if (!isV2 && commentSafe && commentSafe.count > 0) {
+        redactions = commentSafe.count;
+        signoff.logger?.warn?.({
+          evt: 'review.redacted',
+          story_id: story.story_id,
+          count: redactions,
+        });
+      }
+      // Lo que lleva el review del PR (el comentario del autor, ya redactado) y, aparte, el bloque de
+      // la firma propia: el post-merge no repite el bloque porque ya quedó en su propio comentario del PR.
       let outcomeComment = commentSafe?.text;
+      let authorComment = commentSafe?.text;
       if (selfSigned) {
         const annotation = selfSignoffAnnotation({
           kind: 'review',
@@ -795,9 +818,11 @@ export function makeSubmitReviewOutcomeTool(
 
         // El review en el PR lleva el mismo detalle: en GitHub el autor no puede
         // aprobar su propio PR, así que el outcome queda como COMMENT (`as_author`).
-        outcomeComment = [`**Review propio: ${input.outcome}**`, input.comment, annotation.body]
+        const header = `**Review propio: ${input.outcome}**`;
+        authorComment = [header, commentSafe?.text]
           .filter((part): part is string => !!part && part.trim() !== '')
           .join('\n\n');
+        outcomeComment = [authorComment, redactSecrets(annotation.body).text].join('\n\n');
       }
 
       // v2: redacción, líneas comentables y armado de lo que se publica. Todo lo que sale
@@ -819,7 +844,7 @@ export function makeSubmitReviewOutcomeTool(
             );
           }
         }
-        const extra = outcomeComment ?? '';
+        const extra = (postMerge ? authorComment : outcomeComment) ?? '';
         publication = buildV2Publication({
           storyId: story.story_id,
           round,
@@ -962,7 +987,9 @@ export function makeSubmitReviewOutcomeTool(
         discarded: axisCount((a) => (v2Env?.discarded ?? []).filter((d) => d.axis === a).length),
         published_inline: publishedInline,
         in_summary: publication
-          ? publication.inSummary + (publication.comments.length - publishedInline)
+          ? // Un hallazgo que ya tenía hilo no se republica: no está en el resumen, sólo sigue abierto.
+            publication.inSummary +
+            Math.max(0, publication.comments.length - publication.carried - publishedInline)
           : 0,
         redactions,
       };
@@ -1062,7 +1089,7 @@ export function makeSubmitReviewOutcomeTool(
           pr_url: story.pr_url,
           pr_status: prDetails.status,
           outcome: input.outcome,
-          comment: (isV2 ? commentSafe?.text : input.comment) ?? null,
+          comment: commentSafe?.text ?? null,
           // Los dos ejes viajan en el evento por la misma razón que la evidencia de
           // QA: un replay del log tiene que recuperar qué se miró, no sólo el
           // veredicto.
