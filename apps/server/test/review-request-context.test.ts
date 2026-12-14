@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { CommentableLines, PullRequestRef, TenantCtx } from '@sdlc/adapters-contracts';
@@ -36,13 +36,21 @@ class FakeAdapter extends GitHubPullRequestAdapter {
       readError?: Error;
       hang?: boolean;
       changed?: string[];
+      merged?: boolean;
+      prError?: Error;
     },
   ) {
     super({ resolveSecret: async () => 'tok' } as never);
+    this.merged = opts.merged ?? false;
   }
+  merged: boolean;
+  failRead = false;
   override async getPullRequest() {
     this.prCalls++;
+    if (this.failRead) throw new Error('GitHub 502');
+    if (this.opts.prError) throw this.opts.prError;
     return {
+      ...(this.merged ? { merged: true } : {}),
       pr_id: '7', url: PR_URL, title: 't', status: 'open', created_by: 'alice',
       base_ref: 'main', head_ref: 'f', head_sha: 'a'.repeat(40),
       ...(this.opts.baseSha ? { base_sha: this.opts.baseSha } : {}),
@@ -63,7 +71,7 @@ class FakeAdapter extends GitHubPullRequestAdapter {
 async function setup(opts: {
   process?: unknown;
   adapter: FakeAdapter;
-  logger?: { info: (o: Record<string, unknown>) => void };
+  logger?: { info: (o: Record<string, unknown>) => void; warn?: (o: Record<string, unknown>, msg?: string) => void };
   /** Catálogo a usar en vez del real (para probar que el plan sale de `review_levels`). */
   catalog?: Catalog;
 }) {
@@ -308,5 +316,60 @@ describe('instrucciones de la base en paralelo con timeout (#403)', () => {
     const { story, request } = await setup({ process: ENABLED, adapter });
     await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa());
     expect(adapter.prCalls).toBe(1);
+  });
+});
+
+describe('request_code_review sobre un PR mergeado (#475)', () => {
+  it('con head_sha registrado en un review.requested previo se rechaza y no pisa el head_sha', async () => {
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA });
+    const { store, flow, story, request } = await setup({ adapter });
+    expect(((await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out).ok).toBe(true);
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+    adapter.merged = true;
+    const out = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/mergeado/);
+    expect(out.error).toContain('a'.repeat(40));
+    const events = (await store.listEvents(flow.flow_id)).filter((e) => e.type === 'review.requested');
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload['head_sha']).toBe('a'.repeat(40));
+  });
+
+  it('con head_sha registrado y la lectura del PR fallando se rechaza; reintentado sobre el PR mergeado también, y el sha original sigue', async () => {
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA });
+    const { store, flow, story, request } = await setup({ adapter });
+    await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa());
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+    adapter.merged = true;
+    adapter.failRead = true;
+    const failed = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toMatch(/Reintent/);
+    adapter.failRead = false;
+    const retried = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(retried.ok).toBe(false);
+    expect(retried.error).toMatch(/mergeado/);
+    const events = (await store.listEvents(flow.flow_id)).filter((e) => e.type === 'review.requested');
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload['head_sha']).toBe('a'.repeat(40));
+  });
+
+  it('sin head_sha registrado sigue aceptándolo: es el camino de destrabe del runbook', async () => {
+    const adapter = new FakeAdapter({ baseSha: BASE_SHA, merged: true });
+    const { store, flow, story, request } = await setup({ adapter });
+    const out = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(out.ok).toBe(true);
+    const ev = (await store.listEvents(flow.flow_id)).find((e) => e.type === 'review.requested')!;
+    expect(ev.payload['head_sha']).toBe('a'.repeat(40));
+  });
+
+  it('si no se puede leer el PR deja un log warn y sigue sin head_sha', async () => {
+    const warn = vi.fn();
+    const adapter = new FakeAdapter({ prError: new Error('GitHub 502') });
+    const { request, story } = await setup({ adapter, logger: { info: () => {}, warn } });
+    const out = (await request.handler({ story_id: story.story_id, reviewer_ids: ['bob'] }, qa())) as Out;
+    expect(out.ok).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls[0])).toContain('GitHub 502');
   });
 });
