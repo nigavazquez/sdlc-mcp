@@ -191,6 +191,23 @@ día (tasa de `review.publish_failed`, p95 de duración por nivel, descartados s
 con las mismas consultas de arriba, y avisa las claves de `process.review.by_repo` que no
 coinciden con ningún repo de los flows del workspace.
 
+## El QA queda atado al head del PR
+
+`submit_qa_results` lee el PR de la historia y guarda su `head_sha` en `qa.results.submitted`
+(con `pr_url`). Desde ahí:
+
+- `request_code_review` rechaza el pedido si el head actual del PR (abierto o mergeado) no es
+  el del último QA `passed`, y no emite `review.requested`. Si no puede leer el PR, también
+  rechaza: reintentá en unos minutos.
+- `submit_review_outcome` con `approved` exige el mismo head, sobre el PR abierto o el mergeado.
+- Para seguir después de un commit nuevo hace falta un QA nuevo: devolvé la historia al
+  developer (`changes_requested` o re-claim) y repetí `generate_qa_plan` y `submit_qa_results`
+  sobre el head nuevo. El último QA `passed` es el que manda.
+
+Un QA sin `head_sha` (workspace sin `pr_provider`, PR ilegible al firmar, historias anteriores a
+este cambio) no ata nada: el evento lleva `head_sha_unavailable: true` y el review y la
+aprobación se comportan como antes, incluido el destrabe de la sección siguiente.
+
 ## Historia trabada: el PR se mergeó antes de firmar el review
 
 Si el PR se mergea desde GitHub después de `request_code_review` y antes de firmar, la

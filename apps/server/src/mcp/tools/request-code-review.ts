@@ -10,6 +10,7 @@ import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 // Los helpers viven en submit-review-outcome.ts, que es el gate principal que
 // protegen; acá se reusan para que las dos mitades del review exijan lo mismo.
 import { assertPrTargetsStoryRepo, declaredRepoForStory, recordedHeadSha } from './submit-review-outcome.js';
+import { qaHeadMismatch, qaHeadSha } from './qa-head.js';
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import {
@@ -257,6 +258,22 @@ export function makeRequestCodeReviewTool(
             'de un review.requested anterior: pedir el review de nuevo lo pisaría. No hace falta pedirlo otra vez: ' +
             'llamá submit_review_outcome({outcome:"approved"}), que acepta el PR mergeado si su head es el registrado.',
         };
+      }
+
+      // El QA quedó atado al head que probó (#518): si el PR cambió después, hace falta un QA nuevo.
+      // Un QA sin head_sha no ata nada: sigue como antes (camino de destrabe del runbook).
+      const qaSha = qaHeadSha(previousEvents, story.story_id);
+      if (qaSha) {
+        if (!pr) {
+          return {
+            ok: false,
+            error:
+              `No se pudo leer el PR ${story.pr_url} y el QA registró el head ${qaSha}: no se puede confirmar ` +
+              'que el código siga siendo el que probó QA. Reintentá request_code_review en unos minutos.',
+          };
+        }
+        const mismatch = qaHeadMismatch(qaSha, headSha, story.pr_url, 'review');
+        if (mismatch) return { ok: false, error: mismatch };
       }
 
       // Nivel, ronda e instrucciones de la base: los resuelve el server, el agente no los elige.
