@@ -202,14 +202,20 @@ review se rechaza con "no hay un sha del head registrado". Para destrabarlas:
 
 1. Confirmá que el PR no recibió commits después del QA (comparar el head del PR con el
    commit que probó QA). Si los hubo, no se firma: abrí un flow fix.
-2. Volvé a llamar `request_code_review` con el mismo `pr_url`. No exige que el PR esté
-   abierto y registra el head actual del PR mergeado.
+2. Sólo si la historia no tiene `head_sha` registrado: volvé a llamar `request_code_review`
+   con `story_id` y `reviewer_ids`. No recibe `pr_url`: usa el de la historia. Lo llaman
+   sólo `qa` o `tech-lead`. No exige que el PR esté abierto y registra el head actual del
+   PR mergeado. Con `self_signoff` activo en el workspace, poné al autor como único
+   reviewer: el server no le pide reviewers a GitHub sobre un PR mergeado y el pedido
+   queda sólo en el evento. Si la historia ya tiene
+   `head_sha` registrado, el server rechaza el pedido sobre un PR mergeado para no pisarlo:
+   pasá directo al paso 3.
 3. Llamá `submit_review_outcome` con `outcome: "approved"`. Con `changes_requested`, un PR
    cerrado sin merge o un merge sin sha el server rechaza la firma.
 
-El paso 2 pisa el `head_sha` original, así que el paso 1 es el único control de que lo
-mergeado es lo que probó QA. Cambiar el `pr_url` de una historia en `qa_passed` no es una
-vía: `report_progress` no admite `qa_passed` a `in_review`.
+El paso 2 pisa el `head_sha` original sólo en historias que no lo tenían, así que el paso 1
+es el único control de que lo mergeado es lo que probó QA. Cambiar el `pr_url` de una
+historia en `qa_passed` no es una vía: `report_progress` no admite `qa_passed` a `in_review`.
 
 ## Rollback
 
