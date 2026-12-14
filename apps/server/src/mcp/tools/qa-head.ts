@@ -12,6 +12,29 @@
 
 type EventLike = { type: string; payload: Record<string, unknown> };
 
+// Los adapters parsean la URL sin anclar el final (toleran /files, ?x=1, #...): el sufijo se ignora
+// a propósito. Acá se hace igual, explícito, para comparar el PR y no el string.
+const GH_PR = /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)\/pull\/(\d+)/i;
+const ADO_PR = /^https:\/\/dev\.azure\.com\/([^/?#]+)\/([^/?#]+)\/_git\/([^/?#]+)\/pullrequest\/(\d+)/i;
+
+/** Forma canónica de la URL de un PR de GitHub o ADO (sin sufijos); `undefined` si no se reconoce. */
+export function canonicalPrUrl(url: string): string | undefined {
+  const gh = GH_PR.exec(url);
+  if (gh) return `https://github.com/${gh[1]}/${gh[2]}/pull/${parseInt(gh[3]!, 10)}`;
+  const ado = ADO_PR.exec(url);
+  if (ado) return `https://dev.azure.com/${ado[1]}/${ado[2]}/_git/${ado[3]}/pullrequest/${parseInt(ado[4]!, 10)}`;
+  return undefined;
+}
+
+/** ¿Dos URLs son el mismo PR (provider, repo y número)? Una URL no reconocida sólo iguala a sí misma. */
+export function samePr(a: unknown, b: string): boolean {
+  if (typeof a !== 'string') return false;
+  const ca = canonicalPrUrl(a);
+  const cb = canonicalPrUrl(b);
+  if (ca && cb) return ca.toLowerCase() === cb.toLowerCase();
+  return a === b;
+}
+
 /**
  * `head_sha` del último `qa.results.submitted` con verdict passed de la story **que lo tenga**,
  * para el PR actual. Un QA passed sin sha no desata el vínculo previo: si antes hubo uno con
@@ -27,7 +50,7 @@ export function qaHeadSha(
   for (const e of events) {
     if (e.type !== 'qa.results.submitted') continue;
     const p = e.payload as { story_id?: unknown; verdict?: unknown; pr_url?: unknown; head_sha?: unknown };
-    if (p.story_id !== storyId || p.verdict !== 'passed' || p.pr_url !== prUrl) continue;
+    if (p.story_id !== storyId || p.verdict !== 'passed' || !samePr(p.pr_url, prUrl)) continue;
     if (typeof p.head_sha === 'string' && p.head_sha !== '') sha = p.head_sha;
   }
   return sha;

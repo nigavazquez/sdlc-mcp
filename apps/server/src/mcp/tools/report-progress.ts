@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { canonicalPrUrl } from './qa-head.js';
 import { transitionIfSupported, type CapabilityLogger } from './task-system-capabilities.js';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
@@ -63,6 +64,21 @@ export function makeReportProgressTool(store: FlowStore, taskSystemProvider: Tas
       if (input.status === 'in_review' && !input.pr_url) {
         return { ok: false, error: 'pr_url is required when status=in_review' };
       }
+      // El pr_url se guarda en forma canónica (sin /files, query ni fragmento): el QA se ata al PR y
+      // la comparación no puede depender de cómo se escribió la URL (#518).
+      let prUrl = input.pr_url;
+      if (prUrl) {
+        prUrl = canonicalPrUrl(prUrl);
+        if (!prUrl) {
+          return {
+            ok: false,
+            error:
+              `pr_url no se reconoce como un PR de GitHub (https://github.com/<owner>/<repo>/pull/<n>) ni de ` +
+              `Azure DevOps (https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<id>): ${input.pr_url}. ` +
+              'Corregilo y volvé a llamar report_progress.',
+          };
+        }
+      }
       const target: StoryStatus = input.status;
       // in_review → in_progress existe en la tabla sólo para el re-claim (claim_story, con lease nuevo).
       if (!canTransition(story.status, target) || (story.status === 'in_review' && target === 'in_progress')) {
@@ -75,7 +91,7 @@ export function makeReportProgressTool(store: FlowStore, taskSystemProvider: Tas
 
       const updated = await store.updateStory(story.story_id, {
         status: target,
-        ...(input.pr_url ? { pr_url: input.pr_url } : {}),
+        ...(prUrl ? { pr_url: prUrl } : {}),
       });
       await store.appendEvent({
         flow_id: flow.flow_id,
@@ -84,7 +100,7 @@ export function makeReportProgressTool(store: FlowStore, taskSystemProvider: Tas
         payload: {
           story_id: story.story_id,
           status: target,
-          pr_url: input.pr_url ?? null,
+          pr_url: prUrl ?? null,
           notes: input.notes ?? null,
         },
       });

@@ -205,6 +205,10 @@ coinciden con ningún repo de los flows del workspace.
   pusheá el cambio, `report_progress({status:"in_review", pr_url})` y repetí `generate_qa_plan`
   y `submit_qa_results` con el provider disponible. El QA nuevo con sha pasa a ser el que ata.
 
+El vínculo se compara por PR (provider, repo y número), no por el texto de la URL, y
+`report_progress` guarda el `pr_url` en forma canónica (sin `/files`, query ni fragmento) y
+rechaza uno que no sea un PR de GitHub o de Azure DevOps.
+
 Un QA sin `head_sha` (workspace sin `pr_provider`, PR ilegible al firmar, historias anteriores a
 este cambio) no ata un head nuevo ni desata uno anterior: el evento lleva
 `head_sha_unavailable: true`. Si hubo un QA `passed` con sha antes, ése sigue valiendo y el head

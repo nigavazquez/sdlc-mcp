@@ -9,6 +9,10 @@ import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js
 import type { PullRequestProvider } from '../src/adapters/pull-request-provider.js';
 import { buildToolRegistry } from '../src/mcp/tools/index.js';
 import { testCtx } from './helpers/tenant-ctx.js';
+import { qaHeadSha, samePr } from '../src/mcp/tools/qa-head.js';
+import { recordedHeadSha } from '../src/mcp/tools/submit-review-outcome.js';
+import { qaHeadSha, samePr } from '../src/mcp/tools/qa-head.js';
+import { recordedHeadSha } from '../src/mcp/tools/submit-review-outcome.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
 import { reviewOk } from './helpers/review-envelope.js';
 
@@ -214,6 +218,61 @@ describe('el QA queda atado al head del PR (#518)', () => {
     await store.updateStory(story.story_id, { pr_url: 'https://github.com/acme/app/pull/8' });
     pr.head = HEAD_B;
     expect((await requestReview()).ok).toBe(true);
+  });
+
+  it.each([`${PR_URL}/`, `${PR_URL}/files`, `${PR_URL}?x=1`])(
+    'la variante %s del pr_url no desata el vínculo: sha A, commit C, in_review con la variante y QA sin sha -> review y approved rechazados',
+    async (variant) => {
+      const { store, story, call, submitQa, requestReview, approve, pr, events } = await setup();
+      await submitQa(); // sha A sobre PR_URL
+      pr.head = 'c'.repeat(40); // commit C
+      expect((await call('report_progress', { story_id: story.story_id, status: 'in_progress' }, dev())).ok).toBe(true);
+      expect((await call('report_progress', { story_id: story.story_id, status: 'in_review', pr_url: variant }, dev())).ok).toBe(true);
+      expect((await store.getStory(story.story_id))?.pr_url).toBe(PR_URL); // se guarda canónica
+      await call('generate_qa_plan', { story_id: story.story_id }, qa());
+      pr.readFails = true;
+      expect((await submitQa()).ok).toBe(true); // provider caído: sin sha
+      pr.readFails = false;
+      const out = await requestReview();
+      expect(out.ok).toBe(false);
+      expect(out.error).toContain(HEAD_A);
+      expect(await events('review.requested')).toHaveLength(0);
+      expect((await approve()).ok).toBe(false);
+    },
+  );
+
+  it('qaHeadSha y recordedHeadSha comparan por PR, no por string (aunque el evento traiga una variante)', () => {
+    const qaEv = (pr_url: string) => ({
+      type: 'qa.results.submitted',
+      payload: { story_id: 's', verdict: 'passed', pr_url, head_sha: HEAD_A },
+    });
+    for (const v of [`${PR_URL}/`, `${PR_URL}/files`, `${PR_URL}?x=1`, PR_URL.toUpperCase().replace('HTTPS', 'https')]) {
+      expect(qaHeadSha([qaEv(v)], 's', PR_URL)).toBe(HEAD_A);
+      expect(qaHeadSha([qaEv(PR_URL)], 's', v)).toBe(HEAD_A);
+      expect(
+        recordedHeadSha([{ type: 'review.requested', payload: { story_id: 's', pr_url: v, head_sha: HEAD_B } }], 's', PR_URL),
+      ).toBe(HEAD_B);
+    }
+  });
+
+  it('un pr_url de otro PR (otro número, otro repo, otro provider) no se confunde con el de la historia', () => {
+    for (const other of [
+      'https://github.com/acme/app/pull/8',
+      'https://github.com/acme/other/pull/7',
+      'https://dev.azure.com/acme/p/_git/app/pullrequest/7',
+    ]) {
+      expect(samePr(other, PR_URL)).toBe(false);
+      expect(qaHeadSha([{ type: 'qa.results.submitted', payload: { story_id: 's', verdict: 'passed', pr_url: other, head_sha: HEAD_A } }], 's', PR_URL)).toBeUndefined();
+    }
+    expect(samePr('https://dev.azure.com/o/p/_git/r/pullrequest/9/', 'https://dev.azure.com/O/p/_git/r/pullrequest/9?a=1')).toBe(true);
+  });
+
+  it('report_progress rechaza un pr_url que no se puede parsear', async () => {
+    const { story, call } = await setup();
+    await call('report_progress', { story_id: story.story_id, status: 'in_progress' }, dev()).catch(() => undefined);
+    const out = await call('report_progress', { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' }, dev());
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/pr_url no se reconoce/);
   });
 
   it('AC4: approved sobre un PR abierto cuyo head cambió después del QA se rechaza', async () => {

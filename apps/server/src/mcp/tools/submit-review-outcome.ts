@@ -23,7 +23,7 @@ import { redactDeep, redactSecrets } from '../../signoff/redact.js';
 import { buildV2Publication } from '../../review/publication.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
-import { qaHeadMismatch, qaHeadSha } from './qa-head.js';
+import { qaHeadMismatch, qaHeadSha, samePr } from './qa-head.js';
 import {
   selfSignoffAnnotation,
   type SelfSignoffCaseResult,
@@ -260,7 +260,7 @@ export function recordedHeadSha(
   let sha: string | undefined;
   for (const e of events) {
     const p = e.payload as { story_id?: unknown; pr_url?: unknown; head_sha?: unknown };
-    if (e.type === 'review.requested' && p.story_id === storyId && p.pr_url === prUrl) {
+    if (e.type === 'review.requested' && p.story_id === storyId && samePr(p.pr_url, prUrl)) {
       sha = typeof p.head_sha === 'string' && p.head_sha !== '' ? p.head_sha : undefined;
     }
   }
