@@ -55,6 +55,18 @@ export function approvalPolicyFrom(
   };
 }
 
+/** Políticas de aprobación a partir de la config del server: HTTP y stdio las arman igual. */
+export function approvalPolicyFromConfig(config: {
+  approvalsRequired: readonly string[];
+  backlogApprovalRequired: boolean | readonly string[];
+  publicUrl?: string;
+}): ApprovalPolicy {
+  return approvalPolicyFrom(config.approvalsRequired, {
+    ...(config.publicUrl !== undefined ? { publicUrl: config.publicUrl } : {}),
+    backlogRequired: config.backlogApprovalRequired,
+  });
+}
+
 function backlogOpt(v: boolean | readonly string[] | undefined): Pick<ApprovalPolicy, 'backlogRequired'> {
   if (v === undefined || v === false) return {};
   if (v === true) return { backlogRequired: () => true };

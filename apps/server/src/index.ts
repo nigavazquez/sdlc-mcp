@@ -7,7 +7,7 @@ import fastifyStatic from '@fastify/static';
 import { Catalog } from '@sdlc/catalog';
 import { loadConfig } from './config.js';
 import { buildHealth } from './http/health.js';
-import { approvalPolicyFrom } from './approvals/policy.js';
+import { approvalPolicyFromConfig } from './approvals/policy.js';
 import { registerApprovalRoutes } from './approvals/routes.js';
 import { createOAuthBearerAuth } from './auth/oauth-bearer.js';
 import {
@@ -163,10 +163,7 @@ async function main() {
       labels,
       capabilityLogger: app.log.child({ component: 'task-system' }),
       gate: { store: gateStoreHandle.store, enabled: config.gateApiEnabled },
-      approvals: approvalPolicyFrom(config.approvalsRequired, {
-        publicUrl: config.publicUrl,
-        backlogRequired: config.backlogApprovalRequired,
-      }),
+      approvals: approvalPolicyFromConfig(config),
     }),
     { enabled: telemetry.enabled },
   );

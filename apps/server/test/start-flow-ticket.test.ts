@@ -176,6 +176,8 @@ describe('start_flow con external_ref: ancla con subtareas', () => {
     expect(r.data.backlog.approval.url).toMatch(/^https:\/\/sdlc\.example\/approve\//);
     expect(r.data.backlog.doc_url).toBe('https://docs.example/backlog');
     expect(publish).toHaveBeenCalledTimes(1);
+    // La épica es el ancla: el flow ticket no sugiere create_epic.
+    expect(JSON.stringify(r.next_actions)).not.toContain('create_epic');
     const events = (await store.listEvents(flow!.flow_id)).map((e) => e.type);
     expect(events).toEqual(expect.arrayContaining(['flow.started', 'spec.registered', 'backlog.draft.submitted', 'approval.requested']));
   });

@@ -36,7 +36,7 @@ sin DATABASE_URL
 | Etapa | Modo local | Por qué |
 |-------|-----------|---------|
 | `start_flow` → `submit_prd` → `submit_rfc` | ✅ Funciona | Sólo tocan el flow store |
-| `propose_breakdown` → `create_stories` | ✅ Funciona | El task system tiene default in-memory |
+| `propose_breakdown` → `create_stories` | ✅ Funciona | El task system tiene default in-memory. Sin `BACKLOG_APPROVAL_REQUIRED` definida no pide el borrador aprobado (no hay quién sirva `/approve`); definida, rige como en HTTP. En un flow de origen ticket `backlogGuard` lo exige siempre y el flag no lo apaga |
 | `claim_story` → `report_progress` | ✅ Funciona | Sólo tocan el story store |
 | `request_code_review` | ❌ **Falla siempre** | Sin `pr_provider` cae al no-op, y el no-op acepta cualquier `pr_url` sin verificarla |
 | `submit_review_outcome` | ❌ **Falla siempre** | Ídem: el no-op aprobaría un PR inexistente |

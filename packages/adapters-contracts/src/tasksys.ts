@@ -1,7 +1,7 @@
 import type { Annotation } from './annotation.js';
 import type { TenantCtx } from './tenant-context.js';
 
-export type TaskSystemKind = 'jira' | 'linear' | 'github' | 'azure-devops';
+export type TaskSystemKind = 'jira' | 'linear' | 'github' | 'azure-devops' | 'notion';
 
 export interface ExternalRef {
   external_id: string;
