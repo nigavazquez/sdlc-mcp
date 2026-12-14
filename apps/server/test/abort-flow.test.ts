@@ -90,6 +90,8 @@ const explodingProvider = {
   },
 } as never;
 const catalogStub = {} as never;
+/** Estas pruebas se cortan antes de llegar al plan: el catálogo no se consulta. */
+const noReviewLevels = { reviewLevels: {} };
 
 type Res<T = unknown> = { ok: boolean; data?: T; error?: string };
 
@@ -519,7 +521,7 @@ const terminalCases: TerminalCase[] = [
         assignee: 'alice',
         pr_url: 'https://github.com/acme/app/pull/1',
       });
-      return (await makeSubmitReviewOutcomeTool(store, explodingProvider).handler(
+      return (await makeSubmitReviewOutcomeTool(store, explodingProvider, { catalog: noReviewLevels }).handler(
         { story_id: story.story_id, outcome: 'approved' , review: reviewOk() },
         ctxWith(['reviewer'], { userId: 'bob' }),
       )) as Res;
@@ -534,7 +536,7 @@ const terminalCases: TerminalCase[] = [
         assignee: 'alice',
         pr_url: 'https://github.com/acme/app/pull/1',
       });
-      return (await makeSubmitReviewCandidatesTool(store).handler(
+      return (await makeSubmitReviewCandidatesTool(store, noReviewLevels).handler(
         { story_id: story.story_id, axis: 'correctness', pass: 'logic', findings: [] },
         ctxWith(['reviewer'], { userId: 'bob' }),
       )) as Res;

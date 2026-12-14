@@ -10,30 +10,21 @@ export interface ReviewPass {
   model: 'sonnet' | 'opus';
 }
 
-const QUICK: ReviewPass[] = [
-  { axis: 'standards', pass: 'conventions', model: 'sonnet' },
-  { axis: 'spec', pass: 'rfc', model: 'sonnet' },
-  { axis: 'correctness', pass: 'logic', model: 'sonnet' },
-];
-const STANDARD: ReviewPass[] = [...QUICK, { axis: 'correctness', pass: 'errors-security', model: 'sonnet' }];
-const DEEP: ReviewPass[] = [
-  { axis: 'standards', pass: 'conventions', model: 'opus' },
-  { axis: 'spec', pass: 'rfc', model: 'opus' },
-  { axis: 'correctness', pass: 'logic', model: 'opus' },
-  { axis: 'correctness', pass: 'errors-security', model: 'opus' },
-  { axis: 'correctness', pass: 'contracts-data', model: 'opus' },
-  { axis: 'correctness', pass: 'tests-regression', model: 'opus' },
-];
+/** Lo único del catálogo que necesita el plan: los niveles de `review_levels`. */
+export interface ReviewLevelsSource {
+  readonly reviewLevels: Readonly<Record<string, readonly ReviewPass[]>>;
+}
 
 /**
- * Plan de pasadas por nivel (RFC reviewer-busca-bugs). El catálogo lo declara en `review_levels`
- * (packages/catalog/catalog.yaml) y apps/server/test/catalog-review.test.ts cruza las dos copias.
+ * Plan de pasadas del nivel (RFC reviewer-busca-bugs). Sale de `review_levels` del catálogo
+ * (packages/catalog/catalog.yaml): el server no guarda copia. Un nivel que el catálogo no declara
+ * es un error de configuración y se dice, no se cae a un plan vacío.
  */
-export const REVIEW_PLANS: Readonly<Record<ReviewLevel, readonly ReviewPass[]>> = {
-  quick: QUICK,
-  standard: STANDARD,
-  deep: DEEP,
-};
+export function reviewPlanOf(catalog: ReviewLevelsSource, level: ReviewLevel): readonly ReviewPass[] {
+  const plan = catalog.reviewLevels[level];
+  if (!plan) throw new Error(`el catálogo no declara el nivel de review "${level}" en review_levels`);
+  return plan;
+}
 
 /** Los tres archivos de la raíz que se leen de la base del PR. */
 export const REVIEW_INSTRUCTION_PATHS = ['REVIEW.md', 'CLAUDE.md', 'AGENTS.md'] as const;

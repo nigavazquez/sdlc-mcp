@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Catalog } from '@sdlc/catalog';
-import { REVIEW_PLANS } from '../src/review/plan.js';
+import { ReviewLevel } from '../src/integrations/types.js';
+import { reviewPlanOf } from '../src/review/plan.js';
 
 /**
  * Fase de review del catálogo (historia #394, RFC reviewer-busca-bugs): finder de sólo lectura,
@@ -40,9 +41,13 @@ describe('#394 AC1: sdlc-review-finder', () => {
 describe('#394 AC2: la fase de review v2', () => {
   const phase = read('roles/reviewer/phases/review.md');
 
-  it('review_levels del catálogo coincide con el plan que usa el server', async () => {
+  it('el server toma el plan de review_levels: no hay copia en plan.ts (#471)', async () => {
     const catalog = await Catalog.load(CATALOG_ROOT);
-    expect(catalog.reviewLevels).toEqual(JSON.parse(JSON.stringify(REVIEW_PLANS)));
+    expect(readFileSync(resolve(__dirname, '../src/review/plan.ts'), 'utf8')).not.toContain('REVIEW_PLANS');
+    for (const level of ReviewLevel.options) {
+      expect(reviewPlanOf(catalog, level)).toEqual(catalog.reviewLevels[level]);
+    }
+    expect(() => reviewPlanOf({ reviewLevels: {} }, 'deep')).toThrow(/review_levels/);
     expect(catalog.reviewLevels['standard']).toHaveLength(4);
     expect(catalog.reviewLevels['deep']).toHaveLength(6);
   });
@@ -71,7 +76,7 @@ describe('#394 AC2: la fase de review v2', () => {
   });
 
   it('la secuencia de la fase incluye submit_review_candidates antes de firmar', async () => {
-    const actions = await (await Catalog.load(CATALOG_ROOT)).getNextActions('reviewer' as never, 'review' as never);
+    const actions = await (await Catalog.load(CATALOG_ROOT)).getNextActions('reviewer', 'review');
     expect(actions.indexOf('submit_review_candidates')).toBeGreaterThan(0);
     expect(actions.indexOf('submit_review_candidates')).toBeLessThan(actions.indexOf('submit_review_outcome'));
   });
