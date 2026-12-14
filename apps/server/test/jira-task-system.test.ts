@@ -473,6 +473,40 @@ describe('logging y robustez (review)', () => {
     expect(bodies[0]!.properties[0].value.marker).toBe('<!-- sdlc-annotation:k -->');
   });
 
+  it('annotate: un comentario más nuevo sin properties en el listado se consulta en lote y es el que se actualiza (#475)', async () => {
+    const calls: string[] = [];
+    const marker = '<!-- sdlc-annotation:k -->';
+    stubFetch((url, init) => {
+      calls.push(`${init.method} ${url}`);
+      if (init.method === 'GET') {
+        return json({
+          comments: [
+            { id: '100', body: 'x', properties: [{ key: 'sdlc-annotation', value: { marker } }] },
+            { id: '200', body: 'x' },
+            { id: '150', body: 'y' },
+          ],
+          total: 3,
+        });
+      }
+      if (init.method === 'POST' && url.includes('/comment/list')) {
+        // Sólo se consultan los más nuevos que el acierto del listado (100): 200 y 150.
+        expect(JSON.parse(String(init.body)).ids).toEqual([200, 150]);
+        return json({
+          values: [
+            { id: '200', properties: [{ key: 'sdlc-annotation', value: { marker } }] },
+            { id: '150', properties: [] },
+          ],
+        });
+      }
+      return json({});
+    });
+    const { adapter } = make({ capabilities: ['read', 'comment'] });
+    await adapter.annotate('PRJ-1', { labels: [], body: `QA ${marker}` }, ctx);
+    expect(calls.filter((c) => c.includes('/comment/list'))).toHaveLength(1);
+    expect(calls.at(-1)).toMatch(/^PUT .*\/comment\/200\?notifyUsers=false$/);
+    expect(calls.filter((c) => c.startsWith('POST') && !c.includes('/comment/list'))).toHaveLength(0);
+  });
+
   it('annotate pagina los comentarios y actualiza el existente en la segunda página', async () => {
     const calls: string[] = [];
     stubFetch((url, init) => {
