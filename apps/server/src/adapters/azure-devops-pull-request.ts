@@ -3,6 +3,7 @@ import type {
   CommentableLines,
   PrDetails,
   PublishReviewInput,
+  PublishReviewResult,
   PullRequestAdapter,
   PullRequestRef,
   RequestReviewInput,
@@ -265,7 +266,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
   async publishReview(
     input: PublishReviewInput,
     ctx: TenantCtx,
-  ): Promise<{ published_inline: number }> {
+  ): Promise<PublishReviewResult> {
     const ref = input.pr_ref;
     const vote = input.outcome === 'approved' ? 10 : -10;
     await this.request(
@@ -285,12 +286,13 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       );
 
     let inline = 0;
+    let alreadyOpen = 0;
     const moved: FindingComment[] = [];
     for (const c of input.comments) {
       const marker = findingMarker(c.key);
       // Sólo threads en línea: un hallazgo movido al resumen no cuenta como publicado.
       if (findFirst(marker, true)) {
-        inline++;
+        alreadyOpen++;
         continue;
       }
       const content = c.body.includes(marker) ? c.body : `${c.body}\n\n${marker}`;
@@ -341,7 +343,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
         }),
       });
     }
-    return { published_inline: inline };
+    return { published_inline: inline, already_open: alreadyOpen };
   }
 
   /** Pasa a `fixed` los threads de los hallazgos `keys`; los demás no se tocan. */

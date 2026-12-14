@@ -3,6 +3,7 @@ import type {
   CommentableLines,
   PrDetails,
   PublishReviewInput,
+  PublishReviewResult,
   FindingComment,
   PullRequestAdapter,
   PullRequestRef,
@@ -220,13 +221,13 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
   async publishReview(
     input: PublishReviewInput,
     _ctx: TenantCtx,
-  ): Promise<{ published_inline: number }> {
+  ): Promise<PublishReviewResult> {
     const base = this.base(input.pr_ref);
     const marker = reviewMarker(input.review_key);
 
     // Reintento: si el review ya está publicado no se hace nada.
     const reviews = await this.listAll<{ body?: string | null }>(`${base}/reviews`);
-    if (reviews.some((r) => r.body?.includes(marker))) return { published_inline: 0 };
+    if (reviews.some((r) => r.body?.includes(marker))) return { published_inline: 0, already_open: input.comments.length };
 
     // Un hallazgo que sigue abierto ya tiene su hilo: no se vuelve a publicar. Si su hilo
     // está resuelto y el hallazgo reapareció en otra ronda, se publica de nuevo en línea
@@ -251,6 +252,8 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       if (!withThread.includes(c)) return true;
       return openMarkers !== undefined && !openMarkers.has(findingMarker(c.key));
     });
+
+    const already_open = input.comments.length - fresh.length;
 
     const post = async (inline: FindingComment[], moved: FindingComment[]) => {
       const event = input.as_author
@@ -291,7 +294,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     let first422: PrApiError;
     try {
       await post(fresh, []);
-      return { published_inline: fresh.length };
+      return { published_inline: fresh.length, already_open };
     } catch (err) {
       if (!(err instanceof PrApiError) || err.status !== 422 || fresh.length === 0) throw err;
       first422 = err;
@@ -306,12 +309,12 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     const inline = fresh.filter((c) => !moved.includes(c));
     try {
       await post(inline, moved);
-      return { published_inline: inline.length };
+      return { published_inline: inline.length, already_open };
     } catch (err) {
       if (!(err instanceof PrApiError) || err.status !== 422 || inline.length === 0) throw err;
     }
     await post([], fresh);
-    return { published_inline: 0 };
+    return { published_inline: 0, already_open };
   }
 
   /** Marcadores (de `markers`) que tienen un hilo sin resolver en el PR. */

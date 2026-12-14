@@ -70,7 +70,7 @@ function fakeAdapter(
         throw Object.assign(new Error('GitHub 502'), { status: 502 });
       }
       published.push(input);
-      return { published_inline: input.comments.length };
+      return { published_inline: input.comments.length, already_open: 0 };
     },
     resolveFindingThreads: async (_ref: unknown, keys: string[]) => {
       if (state.resolveFails) throw new Error('graphql down');
@@ -392,7 +392,9 @@ describe('submit_review_outcome v2 (#393)', () => {
     adapter.adapter.publishReview = async (input, ctx) => {
       await base(input, ctx);
       // Ronda 2: el hallazgo ya tiene su hilo, el adapter no publica nada en línea.
-      return { published_inline: ++calls === 1 ? input.comments.length : 0 };
+      return ++calls === 1
+        ? { published_inline: input.comments.length, already_open: 0 }
+        : { published_inline: 0, already_open: input.comments.length };
     };
     const { submit, requestReview, store, story, flow } = await setup({
       process: ENABLED,
@@ -408,6 +410,51 @@ describe('submit_review_outcome v2 (#393)', () => {
       (e) => e.type === 'review.outcome.submitted',
     );
     expect((evs[1]!.payload as any).stats.in_summary).toBe(0);
+  });
+
+  it('in_summary: un hilo ya abierto más un hallazgo que el provider movió al resumen da 1 (#520)', async () => {
+    const adapter = fakeAdapter();
+    // Como ADO: uno de los dos hallazgos en línea ya tenía hilo activo y el otro recibió un 400.
+    adapter.adapter.publishReview = async () => ({ published_inline: 0, already_open: 1 });
+    const { submit, store, story, flow } = await setup({ process: ENABLED, adapter });
+    const out = await submit({
+      outcome: 'changes_requested',
+      comment: 'x',
+      review: v2({ correctness: axis('blocking', [f('sigue'), f('rechazado', { line: 4 })]) }),
+    });
+    expect(out.ok, out.error).toBe(true);
+    const ev = (await store.listEvents(flow.flow_id)).find(
+      (e) => e.type === 'review.outcome.submitted',
+    )!;
+    expect((ev.payload as any).stats).toMatchObject({ published_inline: 0, in_summary: 1 });
+    expect(story.story_id).toBeTruthy();
+  });
+
+  it('in_summary: un hallazgo que estaba en el resumen y pasa a línea no se resta dos veces (#520)', async () => {
+    const adapter = fakeAdapter();
+    const { submit, requestReview, store, story, flow } = await setup({
+      process: ENABLED,
+      adapter,
+    });
+    // Ronda 1: el hallazgo está fuera del diff, va al resumen.
+    await submit({
+      outcome: 'changes_requested',
+      comment: 'x',
+      review: v2({ correctness: axis('blocking', [f('migra', { line: 500 })]) }),
+    });
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+    await requestReview();
+    // Ronda 2: la línea ahora entra en el diff y se publica en línea (hilo nuevo).
+    const out = await submit({
+      outcome: 'changes_requested',
+      comment: 'x',
+      review: v2({ correctness: axis('blocking', [f('migra', { line: 3 })]) }),
+    });
+    expect(out.ok, out.error).toBe(true);
+    const evs = (await store.listEvents(flow.flow_id)).filter(
+      (e) => e.type === 'review.outcome.submitted',
+    );
+    expect((evs[1]!.payload as any).stats).toMatchObject({ published_inline: 1, in_summary: 0 });
   });
 
   it('AC4: una falla del provider deja la historia como estaba, registra review.publish_failed y el reintento publica', async () => {
