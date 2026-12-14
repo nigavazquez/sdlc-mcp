@@ -139,7 +139,7 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
 
 - Con `https://` suma Caddy y saca el certificado solo (Let's Encrypt): el DNS del dominio
   tiene que apuntar al servidor y los puertos 80 y 443 estar abiertos al mundo.
-- Cada credencial se puede cargar después con `sdlc server credentials google|drive|github|jira`. Jira (sólo lectura) valida el token contra el sitio antes de guardar `SECRET_JIRA_{WORKSPACE}` y muestra el `secret_ref` a usar (por ejemplo `aws-sm://jira-prj`); sin preguntas: `--site`, `--project`, `--email`, `--workspace` y `--token-stdin`.
+- Cada credencial se puede cargar después con `sdlc server credentials google|drive|github|jira|notion`. Jira (sólo lectura) valida el token contra el sitio antes de guardar `SECRET_JIRA_{WORKSPACE}` y muestra el `secret_ref` a usar (por ejemplo `aws-sm://jira-prj`); sin preguntas: `--site`, `--project`, `--email`, `--workspace` y `--token-stdin`. Notion valida el token (y que la base esté compartida si pasás `--data-source`) antes de guardar `SECRET_NOTION_{WORKSPACE}`; sin preguntas: `--workspace`, `--data-source` y `--token-stdin`.
 - La configuración de integraciones de los workspaces se carga con
   `sdlc server integrations validate|apply|export|check` (CLI 0.1.0 o mayor), que corre dentro
   del contenedor del server y acepta el mismo archivo que `seed:integrations`
@@ -159,7 +159,7 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
   [docs/runbook-organizacion.md](docs/runbook-organizacion.md).
 
 Paso a paso, flags y operación: [docs/runbook-server-docker.md](docs/runbook-server-docker.md).
-Cómo sacar las credenciales de Google, Drive, GitHub y Jira: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
+Cómo sacar las credenciales de Google, Drive, GitHub, Jira y Notion: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
 
 ## C. Instancia propia desde el repo
 
@@ -431,6 +431,7 @@ documentos (en Drive, dentro de `_sdlc-check`); sale con 1 si algo falla.
 | | `linear` | `teamId` (y opcional `projectId`) |
 | | `azure-devops` | `org`, `project` |
 | | `jira` | `site`, `project_key`, `component_map` (y opcionales `component_field`, `capabilities`, `children`, `spec`, `qa_comment`); [tabla de settings](docs/runbook-credenciales.md#settings-de-jira) |
+| | `notion` | `data_source_id` (y opcionales `properties`, `type_values`, `state_map`, `component_map`, `capabilities`, `children`, `spec`, `qa_comment`); [tabla de settings](docs/runbook-credenciales.md#settings-de-notion) |
 | Documentos | `google-drive` | `rootFolderId` (Mi unidad, cuenta personal) **o** `sharedDriveId` (unidad compartida, service account) |
 | | `github-repo` | `owner`, `repo` (y opcional `branch`): commitea los documentos en `docs/sdlc/…` |
 | | varios destinos | `doc_store` como lista: el primero es el principal y los demás son copias |
@@ -447,6 +448,7 @@ Los nombres que usa la guía:
 | Pull requests | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
 | Documentos | `google-drive` | `aws-sm://gdrive-user` | `SECRET_GDRIVE_USER` |
 | Backlog (Jira) | `jira` | `aws-sm://jira-prj` | `SECRET_JIRA_PRJ` |
+| Backlog (Notion) | `notion` | `aws-sm://notion-prj` | `SECRET_NOTION_PRJ` |
 
 Con `SECRETS_BACKEND=aws` (producción, camino D) se lee de AWS Secrets Manager con el rol
 de la instancia; `#clave` toma un campo del JSON.
@@ -461,6 +463,14 @@ ticket es opcional (`capabilities: ["read", "comment"]` y `qa_comment: true`; si
 `email:token` en `SECRET_JIRA_{WORKSPACE}` (`sdlc server credentials jira` lo carga y lo valida);
 el runbook de credenciales trae el paso a paso:
 [docs/runbook-credenciales.md](docs/runbook-credenciales.md#4-jira-sólo-lectura).
+
+**Notion (lectura y escritura).** Una integración interna con las capabilities *Read content*,
+*Update content* e *Insert content*, y *Read comments* e *Insert comments* (sin las de comentarios,
+leer o crear comentarios da `403 restricted_resource`). *User information* no hace falta. Se
+comparte con la integración sólo la base del backlog, que tiene que tener las propiedades que
+lista el runbook. El secreto es el token en `SECRET_NOTION_{WORKSPACE}` (`sdlc server credentials
+notion` lo valida y lo carga). Paso a paso:
+[docs/runbook-credenciales.md](docs/runbook-credenciales.md#5-notion-lectura-y-escritura).
 
 **GitHub:** un token fine-grained de la organización, sobre los repos del workspace, con
 **Issues** y **Pull requests** en *Read and write*, y **Contents** en *Read*. Las firmas
@@ -619,12 +629,17 @@ elige queda fijo en el flow aunque después cambie la configuración del workspa
 estándar con `creation: external` y el borrador aprobado, `export_backlog` entrega el backlog
 (JSON `sdlc.backlog-export/v1` o markdown) para crear los tickets en la otra herramienta.
 
-Al guardar se valida todo junto y cada error nombra el campo y el valor permitido: `ticket`
-exige `task_system.kind = "jira"` o `"notion"` con `component_map` no vacío, `default_origin` tiene que
-estar en `flow_origins`, y con Jira `creation.default` tiene que ser `external` (con Notion no hay esa regla). Con Notion, `validate` también rechaza claves que el esquema no conoce (por ejemplo `properties.statuss`), y `check` informa cada propiedad que falta o tiene otro tipo, cada opción de `state_map` que la base no tiene y si la base está compartida con la integración. Con `ticket`
-en `flow_origins`, `start_flow` acepta `external_ref` (la clave del ticket ancla, por ejemplo
-`PRJ-101`; con Notion, el id o la URL de la página ancla, y cualquier otra cosa se rechaza sin hacer ningún request): rechaza el flow, sin crear nada, si un ticket de trabajo no tiene Component o
-tiene uno que no está en `component_map`, y también con `creation: "managed"`. Con `creation: "external"` (siempre en un flow ticket), `create_epic` y `create_stories` no crean
+Al guardar se valida todo junto y cada error nombra el campo y el valor permitido.
+`ticket` exige `task_system.kind` `"jira"` o `"notion"` con `component_map` no vacío, y
+`default_origin` tiene que estar en `flow_origins`. Con Jira, `creation.default` tiene que ser
+`external`; con Notion no hay esa regla. Sólo con Notion, `validate` rechaza las claves que el
+esquema no conoce (por ejemplo `properties.statuss`); en Jira y en los demás se ignoran sin
+avisar. `check` informa cada propiedad que falta o tiene otro tipo, cada opción de `state_map`
+que la base no tiene, si los comentarios no están permitidos y si la base está compartida con la
+integración. Con `ticket` en `flow_origins`, `start_flow` acepta `external_ref`: la clave del
+ticket ancla (por ejemplo `PRJ-101`) o, con Notion, el id o la URL de la página ancla. Cualquier
+otra cosa se rechaza sin hacer ningún request. `start_flow` rechaza el flow, sin crear nada, si un
+ticket de trabajo no tiene Component o tiene uno que no está en `component_map`, y también con `creation: "managed"`. Con `creation: "external"` (siempre en un flow ticket), `create_epic` y `create_stories` no crean
 nada en el sistema de tareas: reciben `external_ref` (o `from_draft` en un flow ticket), leen
 las claves en una sola llamada y rechazan todo si algún ticket no es del proyecto, no cuelga de
 la épica o el ancla, no tiene un único Component que resuelva al repo, cambió respecto de lo
@@ -734,6 +749,7 @@ por eje.
 | `submit_qa_results` o `submit_review_outcome` rechazan "no-op" | El workspace no tiene `pr_provider`: sin un PR real no hay nada que firmar. Configurá la integración. |
 | El gate bloquea todo con el server caído | Es a propósito: falla cerrado. `sdlc bypass --reason "…"` mientras tanto. |
 | Una integración falla con `Env var SECRET_… not set` | Falta la variable del secreto en el contenedor. Agregala a `infra/.env.local` y recreá el server (`up -d server`). |
+| Notion: `doctor` marca `notion base` en fallo | 404: la base no está compartida con la integración o `data_source_id` está mal (en Notion, ••• de la base → *Conexiones*; usá el id de la fuente de datos). 403: faltan capabilities en la integración (*Read/Update/Insert content*). 401: el token no vale; corré `sdlc server credentials notion`. |
 | Jira responde 401 o 403 (`Jira no disponible (status 401)`) | 401: el email o el API token no valen; generá un token nuevo y corré `sdlc server credentials jira`. 403: el usuario no tiene *Browse projects* en el proyecto, o el `project_key` o el `site` están mal. `sdlc server integrations check {workspace}` lo reproduce. |
 | `start_flow` o `create_stories` rechaza un ticket por Component | El ticket no tiene Component, tiene más de uno o el que tiene no está en `component_map`. Si en tu Jira el Component vive en un campo custom y no en el estándar, configurá `component_field` (`customfield_10334`) en los settings de Jira; el mensaje nombra el campo cuando no es el estándar. Corregilo en Jira (un Component, el del repo donde se implementa) o sumá el Component a `component_map`, y volvé a llamar: no se registró nada. |
 | `claim_story` bloqueado por `PROPUESTO` o por `is blocked by` | El ticket ancla todavía tiene puntos marcados `PROPUESTO` (se resuelven en Jira), o la historia está bloqueada por un ticket que no está terminado. Resolvelo en Jira y reintentá. |

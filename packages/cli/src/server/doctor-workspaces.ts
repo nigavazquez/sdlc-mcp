@@ -1,4 +1,5 @@
 import { envValue, JIRA_WRITE_PERMISSIONS, secretEnvName } from './secrets.js';
+import { NOTION_VERSION } from './credentials.js';
 import { byRepoIdentity } from './repo-identity.js';
 import type { DockerOps } from './types.js';
 
@@ -11,7 +12,7 @@ export interface CheckResult {
 
 /**
  * Chequeos de `sdlc server doctor` por workspace con configuración nueva (RFC
- * jira-y-flujo-configurable, "Diagnóstico de la instancia"): Jira como task_system, `process`
+ * jira-y-flujo-configurable, "Diagnóstico de la instancia"): Jira o Notion como task_system, `process`
  * o varios destinos de documentos. Un workspace sin nada de eso no suma ninguna línea: la
  * salida de una instancia sin configuración nueva es la de siempre (REQ-19).
  *
@@ -95,7 +96,7 @@ const str = (v: unknown): v is string => typeof v === 'string' && v !== '';
 
 /** ¿Tiene configuración de los tres ejes? Si no, el doctor no dice nada de él. */
 export function hasNewConfig(w: WorkspaceRow): boolean {
-  return w.task_system?.kind === 'jira' || Boolean(w.process) || Array.isArray(w.doc_store);
+  return w.task_system?.kind === 'jira' || w.task_system?.kind === 'notion' || Boolean(w.process) || Array.isArray(w.doc_store);
 }
 
 /** Por qué un destino de documentos no resolvería (lo que exige el factory del server), o undefined. */
@@ -189,6 +190,95 @@ async function checkJira(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<Check
   return out;
 }
 
+const NOTION_DEFAULT_PROPS: Record<string, [string, string]> = {
+  title: ['Name', 'title'],
+  type: ['Tipo', 'select'],
+  status: ['Estado', 'status'],
+  parent: ['Padre', 'relation'],
+  component: ['Componente', 'select'],
+  blocked_by: ['Bloqueado por', 'relation'],
+  labels: ['Etiquetas', 'multi_select'],
+  estimate: ['', 'number'],
+};
+
+/** Propiedades que el adapter de Notion necesita, con los nombres de settings.properties o los default. */
+function notionExpected(s: Record<string, unknown>): Array<[string, string]> {
+  const p = typeof s.properties === 'object' && s.properties !== null ? (s.properties as Record<string, unknown>) : {};
+  const out: Array<[string, string]> = [];
+  for (const [key, [def, type]] of Object.entries(NOTION_DEFAULT_PROPS)) {
+    const name = typeof p[key] === 'string' && p[key] !== '' ? (p[key] as string) : def;
+    if (name) out.push([name, type]);
+  }
+  return out;
+}
+
+async function checkNotion(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<CheckResult[]> {
+  const ts = w.task_system!;
+  const name = `${label(w)}: notion`;
+  const s = ts.settings ?? {};
+  const cmd = `\`sdlc server credentials notion --workspace ${w.project}\``;
+  if (!ts.secret_ref) {
+    return [{ name, status: 'fail', detail: `task_system.secret_ref: falta. Corré ${cmd} y poné el secret_ref que muestra.` }];
+  }
+  const variable = secretEnvName(ts.secret_ref);
+  const secret = envValue(ctx.env, variable);
+  if (secret === undefined || secret === '') {
+    return [{ name, status: 'fail', detail: `task_system.secret_ref ${ts.secret_ref}: falta ${variable} en el .env. Corré ${cmd}.` }];
+  }
+  const out: CheckResult[] = [{ name, status: 'ok', detail: `secret_ref ${ts.secret_ref} (${variable} en el .env)` }];
+  const dsId = typeof s.data_source_id === 'string' ? s.data_source_id.trim() : '';
+  if (!/^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dsId)) {
+    out.push({ name: `${label(w)}: notion base`, status: 'fail', detail: `task_system.settings.data_source_id "${dsId}": tiene que ser el id de la base (32 hex o UUID).` });
+    return out;
+  }
+  const headers = { authorization: `Bearer ${secret}`, 'notion-version': NOTION_VERSION, accept: 'application/json', 'user-agent': 'sdlc-cli' };
+  const get = (path: string) =>
+    ctx.withTimeout(ctx.fetch(`https://api.notion.com${path}`, { headers, redirect: 'manual' }), ctx.checkMs, `Notion ${path.split('/').slice(0, 3).join('/')}`);
+  try {
+    const me = await get('/v1/users/me');
+    if (me.status === 401) {
+      out.push({ name: `${label(w)}: notion responde`, status: 'fail', detail: `Notion rechazó el token (401). Copiá el token de la integración de nuevo: ${cmd}.` });
+      return out;
+    }
+    if (!me.ok) {
+      out.push({ name: `${label(w)}: notion responde`, status: 'fail', detail: `Notion respondió ${me.status} en /v1/users/me.` });
+      return out;
+    }
+    out.push({ name: `${label(w)}: notion responde`, status: 'ok', detail: 'api.notion.com responde y acepta el token' });
+
+    const base = `${label(w)}: notion base`;
+    const ds = await get(`/v1/data_sources/${encodeURIComponent(dsId)}`);
+    if (ds.status === 404) {
+      out.push({ name: base, status: 'fail', detail: `la base ${dsId} no está compartida con la integración, o el id está mal (404). En Notion: ••• en la base → Conexiones.` });
+      return out;
+    }
+    if (ds.status === 403) {
+      out.push({ name: base, status: 'fail', detail: `faltan capabilities de la integración para leer la base ${dsId} (403): activá "Read content".` });
+      return out;
+    }
+    if (!ds.ok) {
+      out.push({ name: base, status: 'fail', detail: `Notion respondió ${ds.status} en /v1/data_sources/${dsId}.` });
+      return out;
+    }
+    out.push({ name: base, status: 'ok', detail: `la base ${dsId} está compartida con la integración` });
+
+    const props = ((await ds.json().catch(() => ({}))) as { properties?: Record<string, { type?: string }> }).properties ?? {};
+    const problems = notionExpected(s).flatMap(([prop, type]) => {
+      const found = props[prop]?.type;
+      if (found === undefined) return [`falta "${prop}" (tiene que ser ${type})`];
+      return found === type ? [] : [`"${prop}" es ${found} y tiene que ser ${type}`];
+    });
+    out.push(
+      problems.length > 0
+        ? { name: `${label(w)}: notion propiedades`, status: 'fail', detail: `${problems.join('; ')}. Corregí la base o settings.properties.` }
+        : { name: `${label(w)}: notion propiedades`, status: 'ok', detail: 'todas las propiedades existen con su tipo' },
+    );
+  } catch (e) {
+    out.push({ name: `${label(w)}: notion responde`, status: 'fail', detail: `no pude conectar con Notion: ${(e as Error).message}` });
+  }
+  return out;
+}
+
 /** `standard (deep en org/core)`: el nivel del workspace y los overrides por repo; undefined sin process.review. */
 export function reviewLine(w: WorkspaceRow): string | undefined {
   const r = w.process?.review;
@@ -237,17 +327,18 @@ export async function checkWorkspaces(rows: WorkspaceRow[], ctx: WorkspaceCheckC
   const out: CheckResult[] = [];
   for (const w of rows.filter(hasNewConfig)) {
     if (w.task_system?.kind === 'jira') out.push(...(await checkJira(w, ctx)));
+    if (w.task_system?.kind === 'notion') out.push(...(await checkNotion(w, ctx)));
 
     if (w.process?.flow_origins?.includes('ticket')) {
       const map = w.task_system?.settings?.component_map;
       const ok = typeof map === 'object' && map !== null && !Array.isArray(map) && Object.keys(map).length > 0;
-      if (w.task_system?.kind !== 'jira') {
-        out.push({ name: `${label(w)}: flow_origins`, status: 'fail', detail: 'process.flow_origins incluye ticket pero task_system.kind no es jira.' });
+      if (w.task_system?.kind !== 'jira' && w.task_system?.kind !== 'notion') {
+        out.push({ name: `${label(w)}: flow_origins`, status: 'fail', detail: 'process.flow_origins incluye ticket pero task_system.kind no es jira ni notion.' });
       } else if (!ok) {
         out.push({
           name: `${label(w)}: component_map`,
           status: 'fail',
-          detail: 'task_system.settings.component_map: está vacío y process.flow_origins incluye ticket. Mapeá cada Component de Jira a { repo, base_branch }.',
+          detail: 'task_system.settings.component_map: está vacío y process.flow_origins incluye ticket. Mapeá cada componente a { repo, base_branch }.',
         });
       } else {
         out.push({ name: `${label(w)}: component_map`, status: 'ok', detail: `${Object.keys(map as object).length} component(s) mapeados` });
