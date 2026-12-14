@@ -1,0 +1,117 @@
+/* Pantalla Configuración. Usa los tokens de theme.css. */
+.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 16px 0;
+  border-bottom: 1px solid var(--border);
+}
+.settings-tabs a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 14px;
+  color: var(--muted);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.settings-tabs a:hover {
+  color: var(--ink);
+}
+.settings-tabs a[aria-current='page'] {
+  color: var(--accent-fg);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.settings-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.settings-tool {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 40px;
+  padding: 10px 12px;
+  text-align: left;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.settings-tool small {
+  font-weight: 400;
+  color: var(--muted);
+}
+.settings-tool[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+.settings-fieldset {
+  border: 0;
+  padding: 0;
+}
+.settings-fieldset legend {
+  font-weight: 500;
+  padding: 0;
+  margin-bottom: 4px;
+}
+.settings-dest {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 0 0 16px;
+}
+.settings-diff {
+  margin-top: 16px;
+}
+.settings-diff .diff {
+  font-family: var(--mono);
+  font-size: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  overflow-x: auto;
+}
+.settings-diff .diff .a {
+  color: var(--ok);
+}
+.settings-diff .diff .d {
+  color: var(--bad);
+}
+.settings-diff .diff .same {
+  color: var(--muted);
+  white-space: normal;
+}
+.settings-actions {
+  gap: 10px;
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+.settings-issues {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.settings-readonly {
+  margin: 4px 0 12px;
+  padding-left: 18px;
+}
+.settings-repo {
+  margin-top: 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
