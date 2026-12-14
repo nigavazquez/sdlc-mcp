@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PullRequestAdapter, PullRequestRef, TenantCtx } from '@sdlc/adapters-contracts';
-import { ProcessConfig, type ReviewLevel } from '../integrations/types.js';
+import { ProcessConfig, ReviewLevel } from '../integrations/types.js';
 import { prRepoIdentity } from '../repos/identity.js';
 
 /** Un paso del plan de pasadas del review: qué eje, qué pasada y con qué modelo. */
@@ -13,6 +13,21 @@ export interface ReviewPass {
 /** Lo único del catálogo que necesita el plan: los niveles de `review_levels`. */
 export interface ReviewLevelsSource {
   readonly reviewLevels: Readonly<Record<string, readonly ReviewPass[]>>;
+}
+
+/**
+ * Chequeo de arranque: el catálogo (sobre todo uno propio vía CATALOG_ROOT) declara los tres
+ * niveles con al menos una pasada. Se hace acá y no en `Catalog.load` porque el loader lo usan
+ * consumidores que no hacen review (CLI, fixtures) y un catálogo mínimo les tiene que cargar.
+ */
+export function assertReviewLevelsDeclared(catalog: ReviewLevelsSource): void {
+  const missing = ReviewLevel.options.filter((l) => (catalog.reviewLevels[l]?.length ?? 0) === 0);
+  if (missing.length > 0) {
+    throw new Error(
+      `catalog.yaml: review_levels tiene que declarar quick, standard y deep con al menos una pasada cada uno; ` +
+        `falta${missing.length > 1 ? 'n' : ''}: ${missing.join(', ')}`,
+    );
+  }
 }
 
 /**

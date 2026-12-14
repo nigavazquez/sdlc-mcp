@@ -132,7 +132,7 @@ organizaciones, equipos ni proyectos concretos. Hay un test que lo verifica
 (`apps/server/test/catalog.smoke.test.ts`). Para contenido propio de tu
 organización, apuntá `CATALOG_ROOT` a tu propio catálogo en vez de editar el
 bundleado. Ese catálogo tiene que cumplir el mismo frontmatter (`id` = la clave del índice,
-`version` = la de `catalog.yaml`, `description` en las skills): si no, no carga. Convenciones de redacción en
+`version` = la de `catalog.yaml`, `description` en las skills): si no, no carga. También tiene que declarar `review_levels` en `catalog.yaml` con los tres niveles (`quick`, `standard` y `deep`, al menos una pasada cada uno): el server toma de ahí el plan del review y si falta alguno, no arranca. Convenciones de redacción en
 [docs/PROMPT_AUTHORING.md](docs/PROMPT_AUTHORING.md).
 
 El catálogo está **sellado**: `catalog.yaml` declara el digest del contenido bajo la
