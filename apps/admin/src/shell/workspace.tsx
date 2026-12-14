@@ -22,18 +22,16 @@ export function requestWorkspaceNames(
 ): () => void {
   if (!id || requested.has(id)) return () => undefined;
   requested.add(id);
-  let live = true;
+  // La respuesta se aplica aunque el efecto ya se haya limpiado (StrictMode en dev lo monta dos
+  // veces y la segunda no vuelve a pedir): `apply` sólo mezcla nombres, no pisa nada.
   list()
-    .then((r) => {
-      if (live)
-        apply(
-          Object.fromEntries(r.workspaces.map((w) => [w.workspace_id, w.name || w.workspace_id])),
-        );
-    })
+    .then((r) =>
+      apply(
+        Object.fromEntries(r.workspaces.map((w) => [w.workspace_id, w.name || w.workspace_id])),
+      ),
+    )
     .catch(() => undefined);
-  return () => {
-    live = false;
-  };
+  return () => undefined;
 }
 
 export function WorkspaceProvider({

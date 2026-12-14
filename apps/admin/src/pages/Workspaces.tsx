@@ -1,23 +1,182 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError, cap, type WorkspaceSummary, type Labels } from '../api';
-import { selfSignoffOf } from '../self-signoff';
 import { Page } from '../shell/Page';
+import {
+  Button,
+  Card,
+  EmptyState,
+  ErrorState,
+  Field,
+  Loading,
+  Table,
+  Tag,
+  Td,
+  useToast,
+} from '../ui';
+import { configState } from './workspaces-view';
+import './workspaces.css';
+
+export type WorkspacesState =
+  | { kind: 'loading' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready'; workspaces: WorkspaceSummary[] };
+
+export function ConfigTag({ missing }: { missing: WorkspaceSummary['missing_config'] }) {
+  const c = configState(missing);
+  if (c.kind === 'complete') return <Tag tone="ok">Completa</Tag>;
+  if (c.kind === 'none') return <Tag tone="bad">Sin herramientas</Tag>;
+  return <Tag tone="warn">{c.text}</Tag>;
+}
+
+export function WorkspacesTable({ workspaces }: { workspaces: WorkspaceSummary[] }) {
+  return (
+    <Table head={['Nombre', 'Gente', 'Flows activos', 'Configuración']}>
+      {workspaces.map((ws) => (
+        <tr key={ws.workspace_id}>
+          <Td label="Nombre">
+            <Link to={`/workspaces/${ws.workspace_id}`}>{ws.name || ws.workspace_id}</Link>
+            <span className="ws-id">{ws.workspace_id}</span>
+          </Td>
+          <Td label="Gente">{ws.members}</Td>
+          <Td label="Flows activos">{ws.active_flows}</Td>
+          <Td label="Configuración">
+            <ConfigTag missing={ws.missing_config} />
+          </Td>
+        </tr>
+      ))}
+    </Table>
+  );
+}
+
+export function NewWorkspaceForm({
+  workspaceId,
+  name,
+  error,
+  fieldErrors,
+  busy,
+  onId,
+  onName,
+  onSubmit,
+  onCancel,
+  singular,
+}: {
+  workspaceId: string;
+  name: string;
+  error?: string | null;
+  fieldErrors?: { id?: string; name?: string };
+  busy?: boolean;
+  onId: (v: string) => void;
+  onName: (v: string) => void;
+  onSubmit: (e: FormEvent) => void;
+  onCancel: () => void;
+  singular: string;
+}) {
+  return (
+    <Card title={`Nuevo ${singular}`}>
+      <form className="ws-form" onSubmit={onSubmit} noValidate>
+        <Field
+          label="Identificador"
+          help="Minúsculas, números, guiones y guiones bajos. No se puede cambiar después."
+          error={fieldErrors?.id}
+        >
+          {(p) => (
+            <input
+              {...p}
+              value={workspaceId}
+              onChange={(e) => onId(e.target.value)}
+              placeholder="mi-proyecto"
+            />
+          )}
+        </Field>
+        <Field label="Nombre" help="Cómo lo ve la gente en el panel." error={fieldErrors?.name}>
+          {(p) => (
+            <input
+              {...p}
+              value={name}
+              onChange={(e) => onName(e.target.value)}
+              placeholder="Mi proyecto"
+            />
+          )}
+        </Field>
+        {error && (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="row">
+          <Button type="submit" variant="primary" disabled={busy}>
+            Crear
+          </Button>
+          <Button onClick={onCancel}>Cancelar</Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+export function WorkspacesView({
+  state,
+  labels,
+  onRetry,
+  onNew,
+}: {
+  state: WorkspacesState;
+  labels: Labels;
+  onRetry: () => void;
+  onNew: () => void;
+}) {
+  if (state.kind === 'loading') return <Loading>Cargando {labels.workspace.plural}…</Loading>;
+  if (state.kind === 'error')
+    return (
+      <ErrorState title={`No se pudieron cargar los ${labels.workspace.plural}`} onRetry={onRetry}>
+        <p>{state.message}. Reintentá; si sigue igual, revisá que la sesión no haya vencido.</p>
+      </ErrorState>
+    );
+  if (state.workspaces.length === 0)
+    return (
+      <EmptyState
+        title={`Todavía no hay ${labels.workspace.plural}`}
+        action={
+          <Button variant="primary" onClick={onNew}>
+            Nuevo {labels.workspace.singular}
+          </Button>
+        }
+      >
+        <p>Creá el primero para empezar a cargar gente, herramientas y flows.</p>
+      </EmptyState>
+    );
+  return (
+    <Card>
+      <WorkspacesTable workspaces={state.workspaces} />
+    </Card>
+  );
+}
+
+const ID_RE = /^[a-z0-9_-]+$/;
 
 export function Workspaces({ labels }: { labels: Labels }) {
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [state, setState] = useState<WorkspacesState>({ kind: 'loading' });
+  const [open, setOpen] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ id?: string; name?: string }>({});
+  const [busy, setBusy] = useState(false);
+  const { toast, show } = useToast();
 
   const wsPlural = cap(labels.workspace.plural);
-  const wsSingular = cap(labels.workspace.singular);
 
   const reload = () => {
     api
       .workspaces()
-      .then((r) => setWorkspaces(r.workspaces))
-      .catch((err) => setError(err instanceof ApiError ? err.message : 'error'));
+      .then((r) => setState({ kind: 'ready', workspaces: r.workspaces }))
+      .catch((err) =>
+        setState({
+          kind: 'error',
+          message: err instanceof ApiError ? err.message : 'Error de red',
+        }),
+      );
   };
 
   useEffect(reload, []);
@@ -25,13 +184,28 @@ export function Workspaces({ labels }: { labels: Labels }) {
   const create = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    const fe: { id?: string; name?: string } = {};
+    if (!ID_RE.test(workspaceId.trim()))
+      fe.id = 'Usá sólo minúsculas, números, guiones y guiones bajos.';
+    if (!name.trim()) fe.name = 'Escribí un nombre.';
+    setFieldErrors(fe);
+    if (fe.id || fe.name) return;
+    setBusy(true);
     try {
       await api.createWorkspace(workspaceId.trim(), name.trim());
+      show(`${cap(labels.workspace.singular)} "${name.trim()}" creado`);
       setWorkspaceId('');
       setName('');
+      setOpen(false);
       reload();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'error');
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'No se pudo crear. Revisá la conexión y probá de nuevo.',
+      );
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -40,60 +214,34 @@ export function Workspaces({ labels }: { labels: Labels }) {
       title={wsPlural}
       rootLabel={wsPlural}
       sub={`Cada ${labels.workspace.singular} es un proyecto con su gente, sus flows y sus herramientas.`}
+      actions={
+        !open && (
+          <Button variant="primary" onClick={() => setOpen(true)}>
+            Nuevo {labels.workspace.singular}
+          </Button>
+        )
+      }
     >
-      <div className="card">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>{wsSingular}</th>
-              <th>Nombre</th>
-              <th>Miembros</th>
-              <th>Integración</th>
-              <th>QA y review propios</th>
-            </tr>
-          </thead>
-          <tbody>
-            {workspaces.map((ws) => (
-              <tr key={ws.workspace_id}>
-                <td>
-                  <Link to={`/workspaces/${ws.workspace_id}`}>{ws.workspace_id}</Link>
-                </td>
-                <td>{ws.name}</td>
-                <td>{ws.members}</td>
-                <td>{ws.integrations ? 'sí' : <span className="muted">no</span>}</td>
-                <td>{selfSignoffOf(ws) ? 'permitidos' : <span className="muted">no</span>}</td>
-              </tr>
-            ))}
-            {workspaces.length === 0 && (
-              <tr>
-                <td colSpan={5} className="muted">
-                  Sin {labels.workspace.plural} todavía.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-      <div className="card">
-        <h2>Nuevo {labels.workspace.singular}</h2>
-        <form className="inline" onSubmit={create}>
-          <input
-            placeholder="workspace_id (kebab-case)"
-            value={workspaceId}
-            onChange={(e) => setWorkspaceId(e.target.value)}
-            pattern="[a-z0-9_-]+"
-            required
-          />
-          <input
-            placeholder="Nombre"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
-          />
-          <button className="btn">Crear</button>
-        </form>
-        {error && <p className="error">{error}</p>}
-      </div>
+      {toast}
+      {open && (
+        <NewWorkspaceForm
+          workspaceId={workspaceId}
+          name={name}
+          error={error}
+          fieldErrors={fieldErrors}
+          busy={busy}
+          onId={setWorkspaceId}
+          onName={setName}
+          onSubmit={create}
+          onCancel={() => {
+            setOpen(false);
+            setError(null);
+            setFieldErrors({});
+          }}
+          singular={labels.workspace.singular}
+        />
+      )}
+      <WorkspacesView state={state} labels={labels} onRetry={reload} onNew={() => setOpen(true)} />
     </Page>
   );
 }
