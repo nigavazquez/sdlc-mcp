@@ -29,15 +29,7 @@ export interface MemberRecord {
   created_at: string;
 }
 
-export const ROLE_IDS = [
-  'product-manager',
-  'tech-lead',
-  'pmo',
-  'developer',
-  'qa',
-  'reviewer',
-  'release-manager',
-] as const;
+export const ROLE_IDS = ['product-manager', 'tech-lead', 'pmo', 'developer', 'qa', 'reviewer', 'release-manager'] as const;
 
 export interface IntegrationRef {
   kind: string;
@@ -68,12 +60,7 @@ export interface FlowSummary {
 }
 
 export interface FlowDetail {
-  flow: Record<string, unknown> & {
-    flow_id: string;
-    title: string;
-    status: string;
-    current_phase: string;
-  };
+  flow: Record<string, unknown> & { flow_id: string; title: string; status: string; current_phase: string };
   stories: Array<
     Record<string, unknown> & {
       story_id: string;
@@ -131,41 +118,24 @@ export const api = {
   logout: () => request<{ ok: true }>('/admin/api/logout', { method: 'POST' }),
   workspaces: () => request<{ workspaces: WorkspaceSummary[] }>('/admin/api/workspaces'),
   putSettings: (s: string, settings: { self_signoff: boolean }) =>
-    request<{ workspace_id: string; self_signoff: boolean }>(
-      `/admin/api/workspaces/${s}/settings`,
-      {
-        method: 'PUT',
-        body: JSON.stringify(settings),
-      },
-    ),
-  createWorkspace: (workspace_id: string, name: string) =>
-    request('/admin/api/workspaces', {
-      method: 'POST',
-      body: JSON.stringify({ workspace_id, name }),
-    }),
-  members: (s: string) =>
-    request<{ members: MemberRecord[] }>(`/admin/api/workspaces/${s}/members`),
-  putMember: (s: string, email: string, roles: string[]) =>
-    request<{ member: MemberRecord }>(
-      `/admin/api/workspaces/${s}/members/${encodeURIComponent(email)}`,
-      {
-        method: 'PUT',
-        body: JSON.stringify({ roles }),
-      },
-    ),
-  removeMember: (s: string, email: string) =>
-    request(`/admin/api/workspaces/${s}/members/${encodeURIComponent(email)}`, {
-      method: 'DELETE',
-    }),
-  integration: (s: string) =>
-    request<{ integration: IntegrationRow | null }>(`/admin/api/workspaces/${s}/integration`),
-  putIntegration: (s: string, config: unknown) =>
-    request(`/admin/api/workspaces/${s}/integration`, {
+    request<{ workspace_id: string; self_signoff: boolean }>(`/admin/api/workspaces/${s}/settings`, {
       method: 'PUT',
-      body: JSON.stringify(config),
+      body: JSON.stringify(settings),
     }),
-  deleteIntegration: (s: string) =>
-    request(`/admin/api/workspaces/${s}/integration`, { method: 'DELETE' }),
+  createWorkspace: (workspace_id: string, name: string) =>
+    request('/admin/api/workspaces', { method: 'POST', body: JSON.stringify({ workspace_id, name }) }),
+  members: (s: string) => request<{ members: MemberRecord[] }>(`/admin/api/workspaces/${s}/members`),
+  putMember: (s: string, email: string, roles: string[]) =>
+    request<{ member: MemberRecord }>(`/admin/api/workspaces/${s}/members/${encodeURIComponent(email)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ roles }),
+    }),
+  removeMember: (s: string, email: string) =>
+    request(`/admin/api/workspaces/${s}/members/${encodeURIComponent(email)}`, { method: 'DELETE' }),
+  integration: (s: string) => request<{ integration: IntegrationRow | null }>(`/admin/api/workspaces/${s}/integration`),
+  putIntegration: (s: string, config: unknown) =>
+    request(`/admin/api/workspaces/${s}/integration`, { method: 'PUT', body: JSON.stringify(config) }),
+  deleteIntegration: (s: string) => request(`/admin/api/workspaces/${s}/integration`, { method: 'DELETE' }),
   flows: (s: string) => request<{ flows: FlowSummary[] }>(`/admin/api/workspaces/${s}/flows`),
   metrics: (path: string) => request<WorkspaceMetrics>(path),
   flow: (id: string) => request<FlowDetail>(`/admin/api/flows/${encodeURIComponent(id)}`),

@@ -104,11 +104,7 @@ export interface DocFormState {
 }
 
 function draftOf(ref: DocRef): DocDraft {
-  return {
-    kind: ref.kind,
-    secret_ref: ref.secret_ref ?? '',
-    settings: JSON.stringify(ref.settings ?? {}, null, 2),
-  };
+  return { kind: ref.kind, secret_ref: ref.secret_ref ?? '', settings: JSON.stringify(ref.settings ?? {}, null, 2) };
 }
 
 /** `doc_store` guardado (objeto o lista, el principal primero) al estado del formulario. */
@@ -134,9 +130,7 @@ export function setPrimaryDoc(state: DocFormState, index: number): DocFormState 
   return { ...state, primary: index };
 }
 
-export type DocBuild =
-  | { ok: true; value: DocRef | DocRef[] | undefined }
-  | { ok: false; errors: Record<string, string> };
+export type DocBuild = { ok: true; value: DocRef | DocRef[] | undefined } | { ok: false; errors: Record<string, string> };
 
 /**
  * Arma el `doc_store` a guardar: sin destinos, nada; con uno, el objeto de siempre; con
@@ -152,8 +146,7 @@ export function buildDocStore(state: DocFormState): DocBuild {
     let settings: Record<string, unknown> = {};
     try {
       const parsed: unknown = d.settings.trim() ? JSON.parse(d.settings) : {};
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
-        throw new Error('no es un objeto');
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('no es un objeto');
       settings = parsed as Record<string, unknown>;
     } catch {
       errors[`doc_store[${i}].settings`] = 'settings tiene que ser un objeto JSON válido';
@@ -176,12 +169,9 @@ export function buildDocStore(state: DocFormState): DocBuild {
 export function remapDocIssues(issues: ServerIssue[], state: DocFormState): ServerIssue[] {
   const n = state.drafts.length;
   const primary = Math.min(state.primary, n - 1);
-  const order =
-    n > 1 ? [primary, ...state.drafts.map((_, i) => i).filter((i) => i !== primary)] : [0];
+  const order = n > 1 ? [primary, ...state.drafts.map((_, i) => i).filter((i) => i !== primary)] : [0];
   const fix = (t: string) =>
-    t.replace(/^doc_store\[(\d+)\]/, (m, d: string) =>
-      order[Number(d)] === undefined ? m : `doc_store[${order[Number(d)]}]`,
-    );
+    t.replace(/^doc_store\[(\d+)\]/, (m, d: string) => (order[Number(d)] === undefined ? m : `doc_store[${order[Number(d)]}]`));
   return issues.map((i) => ({ path: fix(i.path), message: fix(i.message) }));
 }
 
@@ -214,11 +204,7 @@ export function normalizeIssues(raw: unknown): ServerIssue[] {
     const { path, message } = i as { path?: unknown; message?: unknown };
     if (typeof message !== 'string') continue;
     const p = Array.isArray(path)
-      ? path.reduce<string>(
-          (acc, seg) =>
-            typeof seg === 'number' ? `${acc}[${seg}]` : acc ? `${acc}.${seg}` : String(seg),
-          '',
-        )
+      ? path.reduce<string>((acc, seg) => (typeof seg === 'number' ? `${acc}[${seg}]` : acc ? `${acc}.${seg}` : String(seg)), '')
       : typeof path === 'string'
         ? path
         : '';
@@ -253,11 +239,7 @@ export interface DocStoreBadge {
 export function docStoreBadges(saved: DocRef | DocRef[] | undefined | null): DocStoreBadge[] {
   if (!saved) return [];
   const list = Array.isArray(saved) ? saved : [saved];
-  return list.map((r, i) => ({
-    kind: r.kind,
-    ...(r.secret_ref ? { secret_ref: r.secret_ref } : {}),
-    primary: i === 0,
-  }));
+  return list.map((r, i) => ({ kind: r.kind, ...(r.secret_ref ? { secret_ref: r.secret_ref } : {}), primary: i === 0 }));
 }
 
 /** Textos de la sección con el nombre configurado de `flow` (no hay "flow" fijo). */
