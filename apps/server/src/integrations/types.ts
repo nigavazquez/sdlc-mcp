@@ -177,4 +177,15 @@ export interface IntegrationConfigAdmin {
   /** La fila es canónica: providers omitidos quedan NULL (no merge). */
   upsertIntegration(row: IntegrationRow): Promise<void>;
   deleteIntegration(tenantId: string, project: string): Promise<boolean>;
+  /**
+   * Lee la config del workspace (vacía si no hay fila), la pasa a `compute` y escribe lo que
+   * devuelve, todo como una sola operación: nada se escribe entre la lectura y la escritura
+   * (Postgres: transacción con lock del workspace; memoria: sin `await` en medio). Si `compute`
+   * devuelve `null` no se escribe y la fila queda como estaba. Devuelve la fila escrita o `null`.
+   */
+  mergeIntegration(
+    tenantId: string,
+    project: string,
+    compute: (current: IntegrationConfig) => IntegrationConfig | null,
+  ): Promise<IntegrationRow | null>;
 }

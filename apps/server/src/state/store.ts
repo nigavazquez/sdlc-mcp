@@ -211,6 +211,11 @@ export interface FlowStore {
     blockedFrom: readonly FlowStatus[],
   ): Promise<FlowStatusWriteResult>;
   listFlows(tenantId: string, project?: string): Promise<Flow[]>;
+  /**
+   * Flows activos (status distinto de `merged` y `aborted`) por workspace, en una sola
+   * consulta agregada. Los workspaces sin flows activos no aparecen en el mapa.
+   */
+  countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>>;
   appendEvent(input: AppendEventInput): Promise<FlowEvent>;
   listEvents(flowId: string): Promise<FlowEvent[]>;
   /**

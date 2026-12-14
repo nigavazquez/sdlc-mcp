@@ -21,6 +21,10 @@ export interface WorkspaceSummary {
   created_at: string;
   members: number;
   integrations: number;
+  /** Flows con status distinto de merged y aborted. */
+  active_flows: number;
+  /** Subconjunto ordenado de task_system, doc_store, pr_provider sin configurar. */
+  missing_config: Array<'task_system' | 'doc_store' | 'pr_provider'>;
 }
 
 export interface MemberRecord {
@@ -136,6 +140,12 @@ export const api = {
   integration: (s: string) => request<{ integration: IntegrationRow | null }>(`/admin/api/workspaces/${s}/integration`),
   putIntegration: (s: string, config: unknown) =>
     request(`/admin/api/workspaces/${s}/integration`, { method: 'PUT', body: JSON.stringify(config) }),
+  /** Guardado parcial: el server mezcla las claves presentes; `null` borra una clave de primer nivel. */
+  patchIntegration: (s: string, partial: unknown) =>
+    request<{ ok: true; integration: IntegrationRow; warnings: string[] }>(`/admin/api/workspaces/${s}/integration`, {
+      method: 'PATCH',
+      body: JSON.stringify(partial),
+    }),
   deleteIntegration: (s: string) => request(`/admin/api/workspaces/${s}/integration`, { method: 'DELETE' }),
   flows: (s: string) => request<{ flows: FlowSummary[] }>(`/admin/api/workspaces/${s}/flows`),
   metrics: (path: string) => request<WorkspaceMetrics>(path),
