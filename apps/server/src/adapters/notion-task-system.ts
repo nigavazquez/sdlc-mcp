@@ -27,6 +27,7 @@ import {
   parseSchema,
   schemaProblems,
   type NotionSchema,
+  type NotionSchemaProblem,
   type NotionSettings,
   type StatusCategory,
 } from './notion-settings.js';
@@ -164,6 +165,28 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     return this.schemaPromise;
   }
 
+  /**
+   * Diagnóstico para `integrations check`: lee la base y devuelve cada propiedad que falta o es
+   * de otro tipo, y cada opción de `state_map` que la base no tiene. No tira por problemas del
+   * esquema (los reporta); sí tira `NotionUnavailableError` si la base no se puede leer (404:
+   * no está compartida con la integración o el id está mal; 401: token inválido).
+   */
+  async inspect(): Promise<{ problems: NotionSchemaProblem[]; missingStates: Array<{ state: string; option: string }> }> {
+    const raw = await this.client.json<Parameters<typeof parseSchema>[0]>(
+      'get_schema',
+      this.settings.data_source_id,
+      `/v1/data_sources/${this.settings.data_source_id}`,
+    );
+    const schema = parseSchema(raw);
+    const hasStatus = schema.types.get(this.settings.properties.status) === 'status';
+    const missingStates = hasStatus
+      ? Object.entries(this.settings.state_map)
+          .filter(([, option]) => !schema.statusOptions.includes(option))
+          .map(([state, option]) => ({ state, option }))
+      : [];
+    return { problems: schemaProblems(schema, this.settings), missingStates };
+  }
+
   private async loadSchema(): Promise<NotionSchema> {
     const raw = await this.client.json<Parameters<typeof parseSchema>[0]>(
       'get_schema',
@@ -234,7 +257,11 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     this.require('create', 'createStory');
     return this.createPage('create_story', 'story', {
       title: input.title,
-      markdown: withCriteria(input.description, input.acceptance_criteria),
+      markdown: withCriteria(
+        input.description,
+        input.acceptance_criteria,
+        this.settings.spec?.criteria_headings?.[0] ?? CRITERIA_HEADING,
+      ),
       parent: normalizeNotionId(input.epic_id),
       ...(input.labels ? { labels: input.labels } : {}),
       ...(input.estimate !== undefined ? { estimate: input.estimate } : {}),
@@ -278,7 +305,11 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     if (!annotation.body) return;
     await this.addLabels(page, annotation.labels);
     const marker = findAnnotationMarker(annotation.body);
-    if (marker && (await this.hasComment(page, marker))) return;
+    // Idempotente por marcador Y contenido: un reintento (mismo texto) no repite el comentario,
+    // pero un veredicto nuevo con el mismo marcador (QA falló y después pasó) se agrega como
+    // comentario nuevo. La API de comentarios que usamos no edita: el último comentario con el
+    // marcador es el vigente.
+    if (marker && (await this.hasComment(page, marker, visibleBody(annotation.body, marker)))) return;
     await this.client.json('add_comment', page, '/v1/comments', 'POST', {
       parent: { page_id: page },
       rich_text: commentRichText(annotation.body, marker),
@@ -345,7 +376,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
   }
 
   /** ¿Algún comentario de la página lleva el marcador? Recorre todas las páginas de comentarios. */
-  private async hasComment(page: string, marker: string): Promise<boolean> {
+  private async hasComment(page: string, marker: string, visible: string): Promise<boolean> {
     let cursor: string | undefined;
     for (let n = 0; n < MAX_COMMENT_PAGES; n++) {
       const qs = `block_id=${page}&page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ''}`;
@@ -356,7 +387,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
       }>('list_comments', page, `/v1/comments?${qs}`);
       for (const c of res.results ?? []) {
         const text = (c.rich_text ?? []).map((t) => t.plain_text ?? '').join('');
-        if (findAnnotationMarker(text) === marker) return true;
+        if (findAnnotationMarker(text) === marker && visibleBody(text, marker) === visible) return true;
       }
       if (!res.has_more || !res.next_cursor) return false;
       cursor = res.next_cursor;
@@ -566,16 +597,23 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise
 }
 
 /** Descripción + sección de criterios como lista (una línea por criterio), para `criteriaOf`. */
-function withCriteria(description: string, criteria: string[]): string {
+function withCriteria(description: string, criteria: string[], heading: string): string {
+  // Un criterio por ítem de lista, en una línea: `criteriaOf` lee sólo la primera línea de cada
+  // ítem, así que las líneas de un criterio de varias líneas se unen con espacio para no perder texto.
   const items = criteria.map((c) => c.replace(/\s*\n\s*/g, ' ').trim()).filter((c) => c !== '');
   if (items.length === 0) return description;
   const head = description.trim() === '' ? '' : `${description.trimEnd()}\n\n`;
-  return `${head}## ${CRITERIA_HEADING}\n\n${items.map((c) => `- ${c}`).join('\n')}\n`;
+  return `${head}## ${heading}\n\n${items.map((c) => `- ${c}`).join('\n')}\n`;
+}
+
+/** El texto del comentario sin el marcador, sin espacios de más: lo que se compara entre reintentos. */
+function visibleBody(body: string, marker: string): string {
+  return body.split(marker).join('').trim();
 }
 
 /** rich_text del comentario en ítems de <= 2000 caracteres; el marcador va aparte, en gris. */
 function commentRichText(body: string, marker: string | undefined): unknown[] {
-  const visible = (marker ? body.split(marker).join('') : body).trim();
+  const visible = marker ? visibleBody(body, marker) : body.trim();
   const out: unknown[] = [];
   for (let i = 0; i < visible.length; i += RICH_TEXT_MAX) {
     out.push({ text: { content: visible.slice(i, i + RICH_TEXT_MAX) } });

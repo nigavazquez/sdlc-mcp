@@ -1,7 +1,7 @@
 import type { ExternalRef, TaskItem, TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow, StoryInput } from '@sdlc/core';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
-import { ticketSourceFor } from '../../adapters/task-system-provider.js';
+import { isRetryableTaskSystemError, ticketSourceFor } from '../../adapters/task-system-provider.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { FlowStore } from '../../state/index.js';
 import {
@@ -43,7 +43,7 @@ export async function readAndVerify(
   if (!source.ok && source.reason === 'invalid') {
     return {
       ok: false,
-      error: `No se registró nada: la config de Jira del workspace es inválida; corregila con sdlc server integrations validate.`,
+      error: `No se registró nada: la config de ${source.label} del workspace es inválida; corregila con sdlc server integrations validate.`,
     };
   }
   const settings = source.ok ? source.source.settings : undefined;
@@ -53,9 +53,7 @@ export async function readAndVerify(
     const adapter = await deps.taskSystemProvider.resolve(ctx, flow);
     found = await adapter.getItems(keys, ctx);
   } catch (err) {
-    const status = (err as { status?: unknown }).status;
-    const retryable =
-      (err as Error).name === 'JiraUnavailableError' && (typeof status !== 'number' || status >= 500 || status === 429);
+    const retryable = isRetryableTaskSystemError(err);
     return {
       ok: false,
       error:

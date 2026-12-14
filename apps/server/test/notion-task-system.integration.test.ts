@@ -127,3 +127,25 @@ cycle('NotionTaskSystemAdapter - ciclo de escritura real', () => {
     }
   }, 60_000);
 });
+
+const checkSuite = token && dataSource ? describe : describe.skip;
+
+checkSuite('NotionTaskSystemAdapter - diagnóstico de la base (#456)', () => {
+  it('inspect() lee la base compartida y devuelve la lista de problemas (vacía o por propiedad)', async () => {
+    const adapter = new NotionTaskSystemAdapter({
+      token: token!,
+      settings: NotionSettings.parse({ data_source_id: dataSource }),
+    });
+    const report = await adapter.inspect();
+    expect(Array.isArray(report.problems)).toBe(true);
+    for (const p of report.problems) expect(typeof p.property).toBe('string');
+  }, 30_000);
+
+  it('una base inexistente da 404 (no compartida), sin tirar otra cosa', async () => {
+    const adapter = new NotionTaskSystemAdapter({
+      token: token!,
+      settings: NotionSettings.parse({ data_source_id: '0'.repeat(32) }),
+    });
+    await expect(adapter.inspect()).rejects.toMatchObject({ name: 'NotionUnavailableError' });
+  }, 30_000);
+});

@@ -309,6 +309,42 @@ describe('annotate', () => {
     expect(p.props['Etiquetas'].multi_select).toEqual([{ name: 'otra' }, { name: 'qa-passed' }]);
   });
 
+  it('un veredicto nuevo con el mismo marcador (QA falló y después pasó) agrega el comentario vigente; reintentarlo no repite', async () => {
+    const { pages } = fakeNotion();
+    const a = build();
+    const r = await a.createEpic({ project_key: '', title: 'E', description: '' }, ctx);
+    const failed = { labels: [], body: `QA falló\n\n${marker}` };
+    const passed = { labels: [], body: `QA aprobado\n\n${marker}` };
+    await a.annotate(r.external_id, failed, ctx);
+    await a.annotate(r.external_id, passed, ctx);
+    await a.annotate(r.external_id, passed, ctx);
+    await a.annotate(r.external_id, failed, ctx);
+    const texts = pages.get(r.external_id)!.comments.map((c) => c.rich_text.map((t) => t.plain_text).join(''));
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toContain('QA falló');
+    expect(texts[1]).toContain('QA aprobado');
+  });
+
+  it('el encabezado de criterios sale de spec.criteria_headings y los criterios de varias líneas no pierden texto', async () => {
+    const { pages } = fakeNotion();
+    const a = build({ spec: { criteria_headings: ['Acceptance criteria'] } });
+    const epic = await a.createEpic({ project_key: '', title: 'E', description: '' }, ctx);
+    const story = await a.createStory(
+      {
+        project_key: '',
+        epic_id: epic.external_id,
+        title: 'H',
+        description: 'Desc',
+        acceptance_criteria: ['Primero\ncontinúa acá', 'Segundo'],
+      },
+      ctx,
+    );
+    const md = pages.get(story.external_id)!.markdown;
+    expect(md).toContain('## Acceptance criteria');
+    expect(md).not.toContain('Criterios de aceptación');
+    expect(criteriaOf(md, ['Acceptance criteria'])).toEqual(['Primero continúa acá', 'Segundo']);
+  });
+
   it('otro marcador agrega otro comentario; sin marcador, uno por llamada', async () => {
     const { pages } = fakeNotion();
     const a = build();

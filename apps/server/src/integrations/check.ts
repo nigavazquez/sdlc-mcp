@@ -3,6 +3,7 @@ import type { Flow } from '@sdlc/core';
 import { ConfigBackedDocStoreProvider, type DocStoreProvider, isNoOpDocStoreAdapter } from '../adapters/doc-store-provider.js';
 import { ConfigBackedTaskSystemProvider, type TaskSystemProvider } from '../adapters/task-system-provider.js';
 import { InMemoryTaskSystemAdapter } from '../adapters/in-memory-task-system.js';
+import { NotionTaskSystemAdapter } from '../adapters/notion-task-system.js';
 import { isTicketSourceKind } from '../adapters/ticket-source.js';
 import { adoRepoIdentity, githubRepoIdentity } from '../repos/identity.js';
 import type { IntegrationConfigStore } from './types.js';
@@ -78,11 +79,14 @@ export async function checkWorkspace(tenantId: string, workspace: string, deps: 
           status: 'ok',
           detail: `lee el proyecto ${key} (${items.length === 0 ? 'sin tickets todavía' : `ve ${items[0]!.external_id}`})`,
         });
+      } else if (taskCfg.kind === 'notion' && adapter instanceof NotionTaskSystemAdapter) {
+        out.push(...(await checkNotion(label, adapter, ms)));
       } else {
         out.push({ name: `${label}: task_system`, status: 'ok', detail: `${taskCfg.kind} resuelve` });
       }
     } catch (e) {
-      out.push({ name: `${label}: ${taskCfg.kind === 'jira' ? 'jira proyecto' : 'task_system'}`, status: 'fail', detail: msg(e) });
+      const name = taskCfg.kind === 'jira' ? 'jira proyecto' : taskCfg.kind === 'notion' ? 'notion base' : 'task_system';
+      out.push({ name: `${label}: ${name}`, status: 'fail', detail: msg(e) });
     }
   }
 
@@ -198,4 +202,56 @@ async function checkRepo(
   } catch (e) {
     return { name, status: 'fail', detail: msg(e) };
   }
+}
+
+/**
+ * Notion: la base se lee con el token de la integración (404 = no está compartida con ella o el
+ * data_source_id está mal) y cada propiedad que falta o tiene otro tipo, y cada opción de
+ * `state_map` que la base no tiene, sale como una línea con el nombre de la propiedad.
+ */
+async function checkNotion(label: string, adapter: NotionTaskSystemAdapter, ms: number): Promise<CheckLine[]> {
+  const base = `${label}: notion base`;
+  let report: Awaited<ReturnType<NotionTaskSystemAdapter['inspect']>>;
+  try {
+    report = await withTimeout(adapter.inspect(), ms, 'Notion');
+  } catch (e) {
+    const status = (e as { status?: unknown }).status;
+    if (status === 404) {
+      return [
+        {
+          name: base,
+          status: 'fail',
+          detail:
+            'la base no está compartida con la integración de Notion, o data_source_id no existe (404). ' +
+            'Compartila desde ••• > Conexiones en Notion.',
+        },
+      ];
+    }
+    if (status === 401 || status === 403) {
+      return [{ name: base, status: 'fail', detail: `Notion rechazó el token (${status}): revisá el secret_ref y que la integración esté activa.` }];
+    }
+    return [{ name: base, status: 'fail', detail: msg(e) }];
+  }
+  const out: CheckLine[] = [{ name: base, status: 'ok', detail: 'el token ve la base (compartida)' }];
+  for (const p of report.problems) {
+    out.push({
+      name: `${label}: notion propiedad "${p.property}"`,
+      status: 'fail',
+      detail:
+        p.found === undefined
+          ? `falta en la base (tiene que ser ${p.expected}).`
+          : `es ${p.found} en la base y tiene que ser ${p.expected}.`,
+    });
+  }
+  for (const m of report.missingStates) {
+    out.push({
+      name: `${label}: notion estado "${m.option}"`,
+      status: 'fail',
+      detail: `state_map.${m.state} apunta a una opción que la propiedad de estado no tiene: agregala en la base o corregí state_map.`,
+    });
+  }
+  if (report.problems.length === 0 && report.missingStates.length === 0) {
+    out.push({ name: `${label}: notion propiedades`, status: 'ok', detail: 'todas existen con su tipo y las opciones de state_map están' });
+  }
+  return out;
 }

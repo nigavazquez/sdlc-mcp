@@ -1,4 +1,5 @@
 import { validateJiraSettings } from '../adapters/jira-task-system.js';
+import { validateNotionSettings } from '../adapters/notion-settings.js';
 import { isTicketSourceKind } from '../adapters/ticket-source.js';
 import { sameRepo } from '../repos/identity.js';
 import { docStoreList, ProcessConfig, type IntegrationConfig } from './types.js';
@@ -45,11 +46,12 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
   const isJira = taskSystem?.kind === 'jira';
 
   if (isJira) errors.push(...validateJiraSettings(taskSystem?.settings ?? {}));
+  if (taskSystem?.kind === 'notion') errors.push(...validateNotionSettings(taskSystem.settings ?? {}));
 
   if (process.flow_origins.includes('ticket')) {
     if (!isTicketSourceKind(taskSystem?.kind)) {
       errors.push(
-        err('process.flow_origins', 'standard (ticket exige task_system.kind = "jira")', 'ticket sin Jira como task_system'),
+        err('process.flow_origins', 'standard (ticket exige task_system.kind = "jira" o "notion")', 'ticket sin Jira ni Notion como task_system'),
       );
     } else {
       const map = taskSystem?.settings?.component_map;
@@ -58,7 +60,7 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
         errors.push(
           err(
             'task_system.settings.component_map',
-            'un objeto con al menos un Component de Jira → { repo, base_branch }',
+            'un objeto con al menos un componente → { repo, base_branch } (el Component de Jira o el valor de la propiedad de componente de Notion)',
             'ticket exige component_map no vacío',
           ),
         );

@@ -506,7 +506,7 @@ para que un workspace mal configurado falle en vez de publicar en el de otro.
 
 Además de las integraciones, cada workspace puede elegir tres cosas, con el campo `process`
 y con `doc_store` como lista: **desde dónde arranca un flow** (el flujo estándar o un ticket
-de Jira), **dónde quedan los documentos** (Drive, el repo o los dos) y **quién crea las
+de Jira o una página de Notion), **dónde quedan los documentos** (Drive, el repo o los dos) y **quién crea las
 tareas** (sdlc-mcp u otra herramienta). Sin nada de esto el workspace se comporta como
 siempre. Se carga desde el panel (pestaña *Integración*, sección *Proceso*, con los destinos
 de documentos y la marca de cuál es el principal), con `seed:integrations`, con
@@ -610,10 +610,10 @@ estándar con `creation: external` y el borrador aprobado, `export_backlog` entr
 (JSON `sdlc.backlog-export/v1` o markdown) para crear los tickets en la otra herramienta.
 
 Al guardar se valida todo junto y cada error nombra el campo y el valor permitido: `ticket`
-exige `task_system.kind = "jira"` con `component_map` no vacío, `default_origin` tiene que
-estar en `flow_origins`, y con Jira `creation.default` tiene que ser `external`. Con `ticket`
+exige `task_system.kind = "jira"` o `"notion"` con `component_map` no vacío, `default_origin` tiene que
+estar en `flow_origins`, y con Jira `creation.default` tiene que ser `external` (con Notion no hay esa regla). Con Notion, `validate` también rechaza claves que el esquema no conoce (por ejemplo `properties.statuss`), y `check` informa cada propiedad que falta o tiene otro tipo, cada opción de `state_map` que la base no tiene y si la base está compartida con la integración. Con `ticket`
 en `flow_origins`, `start_flow` acepta `external_ref` (la clave del ticket ancla, por ejemplo
-`PRJ-101`): rechaza el flow, sin crear nada, si un ticket de trabajo no tiene Component o
+`PRJ-101`; con Notion, el id o la URL de la página ancla, y cualquier otra cosa se rechaza sin hacer ningún request): rechaza el flow, sin crear nada, si un ticket de trabajo no tiene Component o
 tiene uno que no está en `component_map`, y también con `creation: "managed"`. Con `creation: "external"` (siempre en un flow ticket), `create_epic` y `create_stories` no crean
 nada en el sistema de tareas: reciben `external_ref` (o `from_draft` en un flow ticket), leen
 las claves en una sola llamada y rechazan todo si algún ticket no es del proyecto, no cuelga de
