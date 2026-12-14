@@ -122,7 +122,7 @@ function pagesDefault(): P[] {
 }
 
 /** Notion de mentira: esquema, páginas, markdown y query por relación padre. Cuenta los requests. */
-function fakeNotion(opts: { pages?: P[]; schema?: unknown; status?: number } = {}) {
+function fakeNotion(opts: { pages?: P[]; schema?: unknown; status?: number; commentsStatus?: number } = {}) {
   const pages = new Map((opts.pages ?? pagesDefault()).map((p) => [p.id, p]));
   const calls: string[] = [];
   const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
@@ -134,15 +134,33 @@ function fakeNotion(opts: { pages?: P[]; schema?: unknown; status?: number } = {
     if (u.pathname === `/v1/data_sources/${DS}`) return out(opts.schema ?? schema());
     if (u.pathname === `/v1/data_sources/${DS}/query`) {
       const f = JSON.parse(init.body as string).filter;
+      if (f === undefined) return out({ results: [...pages.values()].slice(0, 1).map(render) });
       const ids: string[] = [];
       const walk = (n: any): void => {
         if (n?.relation?.contains) ids.push(n.relation.contains);
         for (const c of n?.or ?? n?.and ?? []) walk(c);
       };
       walk(f);
+      // Como la API real: la query devuelve sólo title salvo las propiedades de filter_properties[].
+      const asked = u.searchParams.getAll('filter_properties[]');
+      const idOf = new Map(Object.entries(schema().properties).map(([n, v]) => [n, (v as { id: string }).id]));
+      const slim = (p: P) => {
+        const full = render(p);
+        return {
+          ...full,
+          properties: Object.fromEntries(
+            Object.entries(full.properties).filter(([n]) => n === 'Name' || asked.includes(idOf.get(n)!)),
+          ),
+        };
+      };
       return out({
-        results: [...pages.values()].filter((p) => p.parent && ids.includes(p.parent)).map(render),
+        results: [...pages.values()].filter((p) => p.parent && ids.includes(p.parent)).map(slim),
       });
+    }
+    if (u.pathname === '/v1/comments') {
+      return opts.commentsStatus
+        ? out({ code: 'restricted_resource' }, opts.commentsStatus)
+        : out({ results: [], has_more: false });
     }
     let m = /^\/v1\/pages\/([0-9a-f]{32})\/markdown$/.exec(u.pathname);
     if (m) return out({ markdown: pages.get(m[1]!)?.markdown ?? '' });
@@ -271,6 +289,27 @@ describe('start_flow con Notion como origen ticket', () => {
   });
 });
 
+describe('lecturas por query de la base (filter_properties)', () => {
+  const ctx: TenantCtx = testCtx({ tenantId: 't1', userId: 'u', roles: [], workspaces: ['prj'] });
+
+  it('getItem ve los hijos aunque la query devuelva sólo title sin filter_properties', async () => {
+    const { calls } = fakeNotion();
+    const item = await adapter().getItem(ANCHOR, ctx);
+    expect(item.children).toEqual([S1, S2]);
+    const q = calls.find((c) => c.includes('/query'))!;
+    expect(q).toContain('POST');
+  });
+
+  it('search devuelve tipo, estado y padre de cada ítem', async () => {
+    fakeNotion();
+    const found = await adapter().search({ parent_id: ANCHOR }, ctx);
+    expect(found.map((i) => [i.external_id, i.type, i.status, i.parent_id])).toEqual([
+      [S1, 'subtask', 'Pendiente', ANCHOR],
+      [S2, 'subtask', 'Pendiente', ANCHOR],
+    ]);
+  });
+});
+
 describe('notionPageId, isRetryableTaskSystemError y ticketSourceFor', () => {
   it('acepta id, UUID y URLs de notion.so y notion.site', () => {
     expect(notionPageId(ANCHOR)).toBe(ANCHOR);
@@ -357,10 +396,11 @@ describe('integrations validate con Notion', () => {
 });
 
 describe('integrations check con Notion', () => {
-  async function run(over: { schema?: unknown; status?: number; settings?: Record<string, unknown> } = {}) {
+  async function run(over: { schema?: unknown; status?: number; commentsStatus?: number; settings?: Record<string, unknown> } = {}) {
     fakeNotion({
       ...(over.schema ? { schema: over.schema } : {}),
       ...(over.status ? { status: over.status } : {}),
+      ...(over.commentsStatus ? { commentsStatus: over.commentsStatus } : {}),
     });
     const configStore = new InMemoryIntegrationConfigStore();
     configStore.seed('t1', 'prj', {
@@ -397,6 +437,13 @@ describe('integrations check con Notion', () => {
   it('una opción de state_map que la base no tiene sale como fallo', async () => {
     const lines = await run({ settings: { state_map: { in_progress: 'En curso' } } });
     expect(line(lines, 'estado "En curso"')).toMatchObject({ status: 'fail' });
+  });
+
+  it('sin las capabilities de comentarios (403) lo reporta con un mensaje claro; con acceso, no dice nada', async () => {
+    const lines = await run({ commentsStatus: 403 });
+    expect(line(lines, 'notion comentarios')).toMatchObject({ status: 'fail' });
+    expect(line(lines, 'notion comentarios')!.detail).toContain('Read comments');
+    expect(line(await run(), 'notion comentarios')).toBeUndefined();
   });
 
   it('una base no compartida (404) se reporta como tal; un 401, como token rechazado', async () => {

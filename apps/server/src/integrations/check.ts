@@ -250,6 +250,14 @@ async function checkNotion(label: string, adapter: NotionTaskSystemAdapter, ms: 
       detail: `state_map.${m.state} apunta a una opción que la propiedad de estado no tiene: agregala en la base o corregí state_map.`,
     });
   }
+  if (report.comments === 'forbidden') {
+    out.push({
+      name: `${label}: notion comentarios`,
+      status: 'fail',
+      detail:
+        'la integración no puede leer ni crear comentarios (403 restricted_resource): activá las capabilities "Read comments" e "Insert comments" en la integración de Notion, o sacá "comment" de capabilities.',
+    });
+  }
   if (report.problems.length === 0 && report.missingStates.length === 0) {
     out.push({ name: `${label}: notion propiedades`, status: 'ok', detail: 'todas existen con su tipo y las opciones de state_map están' });
   }
