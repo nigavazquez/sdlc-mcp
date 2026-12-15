@@ -1,6 +1,6 @@
 ---
 id: skill-approval-link
-version: 0.1.0
+version: 0.1.1
 description: "Cuando el workspace exige aprobación de fases: mostrarle a la persona el link de aprobación que devuelven submit_prd, submit_rfc o request_approval, y no abrirlo nunca."
 ---
 
@@ -25,8 +25,9 @@ Qué hacés:
    `request_approval({flow_id, artifact})`. No aprueba nada: emite un link nuevo para
    la versión vigente.
 4. Antes de seguir a la fase siguiente, mirá `get_flow_state`:
-   - `pending_approval` en `null` y `approvals.<artefacto>` presente quiere decir que
-     está aprobado.
+   - `approvals.<artefacto>` presente y sin `pending_approval` quiere decir que está
+     aprobado. El compacto omite los `null` y los vacíos: con `verbose:true`
+     `pending_approval` viene en `null`.
    - Si una transición se rechaza por falta de aprobación, no la reintentes ni la
      esquives: mostrá el link y esperá.
 5. Si reenviás el documento, la aprobación anterior deja de valer: hace falta un link
@@ -34,5 +35,7 @@ Qué hacés:
    también se invalida.
 
 `approvals.<artefacto>.doc_status` dice si el documento en Drive ya muestra el estado
-Aprobado (`updated`) o si falló la actualización (`failed`). Un `failed` no deshace la
-aprobación: avisale a la persona para que lo vea.
+Aprobado (`updated`) o si falló la actualización (`failed`). El compacto lo trae sólo
+cuando su `status` no es `updated` (`failed`, `pending`); si falta, el documento está
+marcado. `verbose:true` lo trae siempre. Un `failed` no deshace la aprobación: avisale a
+la persona para que lo vea.
