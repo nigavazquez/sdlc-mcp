@@ -38,7 +38,7 @@ describe('ProcessConfig', () => {
       docs: { allow_override: false },
       functional_qa: 'off',
       review: { enabled: false, inline: true, level: 'standard', by_repo: {} },
-      gate: { lock_repro_tests: false, by_repo: {} },
+      gate: { lock_repro_tests: false, git_hook: 'off', audit: 'off', agents: ['claude', 'opencode', 'codex', 'cursor-agent'], audit_ignore_committers: [], by_repo: {} },
     });
   });
 
@@ -377,9 +377,34 @@ describe('process.gate (#427)', () => {
   });
 
   it('criterio 1: sin gate todo queda apagado y approver_roles default es tech-lead', () => {
-    expect(proc().gate).toEqual({ lock_repro_tests: false, by_repo: {} });
+    expect(proc().gate).toEqual({ lock_repro_tests: false, git_hook: 'off', audit: 'off', agents: ['claude', 'opencode', 'codex', 'cursor-agent'], audit_ignore_committers: [], by_repo: {} });
     const g = proc({ gate: { by_repo: { 'o/r': { release: { tag_patterns: ['v*'] } } } } }).gate;
     expect(g.by_repo['o/r']).toEqual({ protected_paths: [], release: { tag_patterns: ['v*'], approver_roles: ['tech-lead'] } });
+  });
+
+  it('claves nuevas (#545): acepta el ejemplo del RFC y rechaza valores inválidos con el campo que falla', () => {
+    const g = proc({
+      gate: {
+        lock_repro_tests: true,
+        git_hook: 'enforce',
+        audit: 'warn',
+        agents: ['claude', 'opencode'],
+        audit_ignore_committers: ['web-flow'],
+      },
+    }).gate;
+    expect(g).toMatchObject({
+      git_hook: 'enforce',
+      audit: 'warn',
+      agents: ['claude', 'opencode'],
+      audit_ignore_committers: ['web-flow'],
+    });
+    const bad = (gate: unknown) => paths({ process: { gate } as never });
+    expect(bad({ git_hook: 'maybe' })).toEqual(['process.gate.git_hook']);
+    expect(bad({ audit: 'strict' })).toEqual(['process.gate.audit']);
+    expect(bad({ agents: ['Claude Code'] })).toEqual(['process.gate.agents.0']);
+    expect(bad({ audit_ignore_committers: Array.from({ length: 21 }, (_, i) => `c${i}`) })).toEqual([
+      'process.gate.audit_ignore_committers',
+    ]);
   });
 
   it('rechaza roles inexistentes, reason vacío, tag_patterns vacío y más de 100 rutas', () => {

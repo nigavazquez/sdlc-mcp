@@ -17,11 +17,22 @@ import { GATE_EVENT_KINDS, type GateEventRow, type GateLease, type GateStore } f
  */
 
 /** Statuses en los que se trabaja sobre la story; fuera de estos el lease no vale. */
-const ACTIVE_STORY_STATUSES: ReadonlySet<StoryStatus> = new Set([
+export const ACTIVE_STORY_STATUSES: ReadonlySet<StoryStatus> = new Set([
   'claimed',
   'in_progress',
   'in_review',
 ]);
+
+/**
+ * Kinds que el cliente puede mandar a `/events`. `ref.allowed`, `ref.blocked` y `audit.unrecorded` los
+ * escribe sólo el server (la auditoría busca `ref.allowed`); `ref.unattended` lo manda el hook de git
+ * en sesiones de persona, sin esperar al server.
+ */
+const SERVER_ONLY_KINDS: readonly string[] = ['ref.allowed', 'ref.blocked', 'audit.unrecorded'];
+const CLIENT_EVENT_KINDS = GATE_EVENT_KINDS.filter((k) => !SERVER_ONLY_KINDS.includes(k)) as [
+  (typeof GATE_EVENT_KINDS)[number],
+  ...(typeof GATE_EVENT_KINDS)[number][],
+];
 
 export const MAX_EVENTS_PER_BATCH = 50;
 
@@ -46,7 +57,7 @@ export const EventsRequest = z
       .array(
         z
           .object({
-            kind: z.enum(GATE_EVENT_KINDS),
+            kind: z.enum(CLIENT_EVENT_KINDS),
             branch: shortText.optional(),
             lease_id: z.string().min(1).max(200).optional(),
             reason: z.string().max(500).optional(),
@@ -73,7 +84,7 @@ export type CheckResult =
   | { valid: true; kind: 'story' | 'bypass'; story_id?: string; valid_until: string }
   | { valid: false; reason: CheckReason; next_step: string };
 
-const NEXT_STEP: Record<CheckReason, string> = {
+export const NEXT_STEP: Record<CheckReason, string> = {
   expired: 'el lease venció: volvé a reclamar la historia con claim_story',
   revoked: 'el lease fue reemplazado por otro claim: volvé a reclamar la historia con claim_story',
   story_inactive:
@@ -169,7 +180,7 @@ async function evaluate(
   };
 }
 
-async function storyIsActive(flowStore: FlowStore, lease: GateLease): Promise<boolean> {
+export async function storyIsActive(flowStore: FlowStore, lease: GateLease): Promise<boolean> {
   if (!lease.story_id) return false;
   const story = await flowStore.getStory(lease.story_id);
   if (!story || !ACTIVE_STORY_STATUSES.has(story.status)) return false;

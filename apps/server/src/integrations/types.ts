@@ -96,6 +96,16 @@ export type GateRepo = z.infer<typeof GateRepo>;
 
 export const GateProcess = z.object({
   lock_repro_tests: z.boolean().default(false),
+  /** Hook `reference-transaction` de git (RFC gate-valida-desde-git): off no consulta, observe registra sin negar. */
+  git_hook: z.enum(['off', 'observe', 'enforce']).default('off'),
+  /** Auditoría de commits sin registrar al pedir el review. */
+  audit: z.enum(['off', 'warn', 'enforce']).default('off'),
+  /** Binarios que cuentan como agente al recorrer el árbol de procesos. */
+  agents: z
+    .array(z.string().regex(/^[a-z0-9-]+$/))
+    .default(['claude', 'opencode', 'codex', 'cursor-agent']),
+  /** Committers que la auditoría ignora, ej. `web-flow` (botón "Update branch" de GitHub). */
+  audit_ignore_committers: z.array(z.string()).max(20).default([]),
   /** Clave = repo normalizado (minúsculas), igual que `review.by_repo`. */
   by_repo: repoKeyed(GateRepo),
 });

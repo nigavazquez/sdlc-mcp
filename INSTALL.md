@@ -572,7 +572,47 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.review.enabled`, `process.review.inline` | Activan el review nuevo y la publicación en línea del PR (`false`: todo va al resumen) | `false`, `true` |
 | `process.review.level`, `process.review.by_repo` | Profundidad del review: `quick`, `standard` o `deep`; `by_repo` pisa el nivel por repo (clave `owner/repo`, se guarda en minúsculas y no admite dos claves que difieran sólo en mayúsculas) | `standard`, `{}` |
 | `process.gate.lock_repro_tests` | Puerta del workspace (vale para todos sus repos): bloquea el test del repro de un flow fix una vez commiteado (ver abajo) | `false` |
+| `process.gate.git_hook` | Chequeo de refs del hook `reference-transaction` de git (`POST /gate/v1/check` con `op: "ref"`): `off` no consulta ni registra, `observe` registra lo que habría negado y permite, `enforce` niega | `off` |
+| `process.gate.audit` | Auditoría de commits sin `ref.allowed` al pedir el review: `off`, `warn` o `enforce` | `off` |
+| `process.gate.agents` | Binarios que cuentan como agente al recorrer el árbol de procesos (minúsculas, números y guiones) | `["claude", "opencode", "codex", "cursor-agent"]` |
+| `process.gate.audit_ignore_committers` | Committers que la auditoría ignora (hasta 20), por ejemplo `web-flow` (botón "Update branch" de GitHub) | `[]` |
 | `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas; dos claves que son el mismo repo, por mayúsculas, URL o forma corta, se rechazan): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `{}` (apagado) |
+
+Ejemplo completo de `process` con las claves del hook de git y la auditoría:
+
+```json
+{
+  "process": {
+    "flow_origins": ["standard"],
+    "review": { "enabled": true, "default_level": "standard" },
+    "gate": {
+      "lock_repro_tests": true,
+      "git_hook": "enforce",
+      "audit": "warn",
+      "agents": ["claude", "opencode"],
+      "audit_ignore_committers": ["web-flow"],
+      "by_repo": {
+        "nigavazquez/sdlc-mcp": {
+          "protected_paths": [{ "path": "apps/server/migrations/**", "reason": "migraciones revisadas aparte" }],
+          "release": { "tag_patterns": ["cli-v*"], "approver_roles": ["tech-lead"] }
+        }
+      }
+    }
+  }
+}
+```
+
+Con `git_hook` en `enforce`, el chequeo de refs niega (`deny`) con `default_branch`, `branch_mismatch`,
+`no_lease`, `expired`, `story_inactive`, `invalid_ref` (la ref no tiene la forma canónica `refs/heads/…` o `refs/tags/…` en ASCII) o `release_unapproved` y el próximo paso; en `observe` responde
+`allow` con lo que habría negado en `observed`. Cada decisión queda como `ref.allowed` o `ref.blocked`
+en `gate_events`. `sdlc server integrations validate|apply` rechazan valores inválidos indicando el campo
+(por ejemplo `process.gate.git_hook`). Borrar un tag (sha nuevo en ceros) no pasa por la puerta de release.
+
+Contrato para el hook de git: el hook saltea solo namespaces seguros escritos en ASCII exacto (`refs/remotes/`,
+`refs/stash`, `refs/notes/`, `refs/bisect/`, `refs/rewritten/`, `refs/worktree/`, `refs/prefetch/`, `HEAD`,
+`ORIG_HEAD`, `FETCH_HEAD`) y manda todo lo demás al server, que responde `invalid_ref` a cualquier ref que no sea
+exactamente `refs/heads/…` o `refs/tags/…` en ASCII. `default_branch` tiene que salir de la config del CLI, no de
+`refs/remotes/origin/HEAD`.
 
 **Puertas del gate.** `process.gate` es opcional: sin él nada cambia. El gate aplica
 `protected_paths` (edits y commits; ver el README del CLI), `lock_repro_tests` (más abajo) y

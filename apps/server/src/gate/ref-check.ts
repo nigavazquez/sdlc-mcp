@@ -1,0 +1,351 @@
+import { z } from 'zod';
+import type { TenantCtx } from '@sdlc/adapters-contracts';
+import type { ProcessConfig } from '../integrations/types.js';
+import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
+import { lazyCounter, lazyHistogram } from '../telemetry/meter.js';
+import { COMMIT_SHA_RE, foldRef, tagMatches, releaseConfigOf } from '../approvals/release.js';
+import { hashLeaseId, STORY_LEASE_TTL_MS } from './lease.js';
+import { repoConfig, type RepoConfigDeps } from './repo-config.js';
+import { releaseCheck } from './release-check.js';
+import { NEXT_STEP as LEASE_NEXT_STEP, storyIsActive, type GateCheckDeps } from './check.js';
+import type { GateEventRow, GateLease, RefEventDetail } from './types.js';
+
+/**
+ * `POST /gate/v1/check` con `op: "ref"` (RFC gate-valida-desde-git, historia #545): el hook
+ * `reference-transaction` de git pregunta si una sesión de agente puede actualizar estas refs.
+ * La regla de rama es la de `location` del CLI (no se escribe en la rama default ni en las
+ * protegidas; el lease se ata a una rama), evaluada sobre el worktree real, más la puerta de
+ * release para los tags de `release.tag_patterns`.
+ *
+ * Modo (`process.gate.git_hook`): `off` permite sin evaluar ni registrar; `observe` evalúa y registra
+ * lo que habría negado, pero responde allow; `enforce` niega de verdad.
+ */
+
+const sha = z.string().trim().toLowerCase().regex(COMMIT_SHA_RE);
+const shortText = z.string().trim().min(1).max(300);
+
+export const MAX_REFS_PER_CHECK = 100;
+export const REF_OPS = [
+  'commit',
+  'tag',
+  'branch',
+  'reset',
+  'merge',
+  'rebase',
+  'receive',
+  'other',
+] as const;
+
+export const RefCheckRequest = z
+  .object({
+    op: z.literal('ref'),
+    workspace: shortText,
+    /** Sin lease el hook igual pregunta: la respuesta es `no_lease`. */
+    lease_id: z.string().min(1).max(200).optional(),
+    repo: shortText,
+    /** Rama del HEAD del worktree (puede ser `HEAD` si está detached). */
+    worktree_branch: shortText,
+    /** Toplevel real del worktree. */
+    worktree: z.string().max(1000),
+    /** Rama default del repo que conoce el CLI; sin ella rigen `main` y `master`. */
+    default_branch: shortText.optional(),
+    refs: z
+      .array(
+        z
+          .object({
+            ref: z.string().min(1).max(500).refine(isValidRefName, { message: 'nombre de ref inválido (git check-ref-format)' }),
+            old_sha: sha,
+            new_sha: sha,
+            op: z.enum(REF_OPS),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(MAX_REFS_PER_CHECK),
+    agent: shortText.optional(),
+    agent_source: z.enum(['env', 'ancestry']).optional(),
+  })
+  .strict();
+export type RefCheckRequest = z.infer<typeof RefCheckRequest>;
+
+export type RefDenyReason =
+  | 'no_lease'
+  | 'expired'
+  | 'story_inactive'
+  | 'branch_mismatch'
+  | 'invalid_ref'
+  | 'default_branch'
+  | 'release_unapproved';
+
+export type RefCheckMode = 'off' | 'observe' | 'enforce';
+
+export type RefCheckResult =
+  | {
+      decision: 'allow';
+      mode: RefCheckMode;
+      /** En `observe`: lo que habría negado. */
+      observed?: { reason: RefDenyReason; next_step: string };
+    }
+  | { decision: 'deny'; mode: 'enforce'; reason: RefDenyReason; next_step: string };
+
+const NEXT_STEP = {
+  no_lease:
+    'no hay un lease vigente para este worktree: reclamá una historia con claim_story (o pedí un bypass a una persona) y reintentá',
+  expired: LEASE_NEXT_STEP.expired,
+  story_inactive: LEASE_NEXT_STEP.story_inactive,
+  branch_mismatch: LEASE_NEXT_STEP.branch_mismatch,
+} as const;
+
+const refDecisions = lazyCounter('gate_ref_decisions_total', {
+  description: 'Decisiones del chequeo de refs del gate, por decisión, operación y fuente del agente',
+});
+const refDuration = lazyHistogram('gate_ref_check_duration_ms', {
+  description: 'Duración del chequeo de refs del gate (ms)',
+  unit: 'ms',
+});
+
+export interface RefCheckDeps extends GateCheckDeps, RepoConfigDeps {
+  logger?: { info: (obj: Record<string, unknown>, msg: string) => void };
+}
+
+type Verdict = { ok: true } | { ok: false; reason: RefDenyReason; next_step: string };
+
+const ZERO_SHA = '0'.repeat(40);
+
+/**
+ * Subconjunto estricto de `git check-ref-format`: lo que no cumple se rechaza (400) y el hook niega.
+ * Evita formas que git normaliza o resuelve a otra ref (`refs/heads//main`, `refs/heads/./main`).
+ */
+function isValidRefName(ref: string): boolean {
+  if (/[\u0000-\u0020\u007f~^:?*[\\]/.test(ref)) return false;
+  // HFS+ ignora ciertos invisibles (U+200C–200F, U+202A–202E, U+206A–206F, U+FEFF): `ma\u200Cin` mueve `main`.
+  if (/[\p{Default_Ignorable_Code_Point}\p{Cf}]/u.test(ref)) return false;
+  if (ref.startsWith('/') || ref.endsWith('/') || ref.includes('..')) return false;
+  if (ref.includes('@{') || ref === '@') return false;
+  return ref.split('/').every((c) => c !== '' && !c.startsWith('.') && !c.endsWith('.') && !c.endsWith('.lock'));
+}
+
+/**
+ * Sólo se permite lo que tiene forma canónica: el prefijo exacto `refs/heads/` o `refs/tags/` en ASCII.
+ * Todo lo demás (otro namespace, o un texto que un FS que no distingue mayúsculas plegaría a esos
+ * prefijos: `refs/HEADS/`, `refs/headſ/`) se niega: `invalid_ref`.
+ */
+function refSuffix(ref: string, prefix: 'refs/heads/' | 'refs/tags/'): string | undefined {
+  return ref.startsWith(prefix) ? ref.slice(prefix.length) : undefined;
+}
+const headsBranch = (ref: string) => refSuffix(ref, 'refs/heads/');
+const tagName = (ref: string) => refSuffix(ref, 'refs/tags/');
+const isCanonicalRef = (ref: string) => headsBranch(ref) !== undefined || tagName(ref) !== undefined;
+
+/** Lease de esta persona y workspace; uno ajeno se trata como inexistente (no se revela que existe). */
+function ownLeaseOf(lease: GateLease | undefined, ctx: TenantCtx, workspace: string): GateLease | undefined {
+  return lease &&
+    lease.tenant_id === ctx.tenantId &&
+    lease.user_id === ctx.userId &&
+    lease.workspace_id === workspace
+    ? lease
+    : undefined;
+}
+
+export async function checkRef(
+  deps: RefCheckDeps,
+  ctx: TenantCtx,
+  req: RefCheckRequest,
+): Promise<{ error: string } | { result: RefCheckResult }> {
+  const denied = assertWorkspaceAccess(ctx, req.workspace);
+  if (denied) return { error: denied };
+
+  const started = performance.now();
+  const now = (deps.now ?? (() => new Date()))();
+  const process = await deps.integrations?.getProcessConfig(ctx.tenantId, req.workspace);
+  const mode: RefCheckMode = process?.gate?.git_hook ?? 'off';
+  if (mode === 'off') return { result: { decision: 'allow', mode } };
+
+  const cfg = await repoConfig(deps, ctx, {
+    workspace: req.workspace,
+    repo: req.repo,
+    ...(req.default_branch ? { default_branch: req.default_branch } : {}),
+  });
+  // Git en un FS que no distingue mayúsculas mueve `main` con `refs/heads/MAIN`: se compara en minúsculas.
+  const protectedBranches = new Set<string>(
+    ('config' in cfg ? cfg.config.protected_branches : []).map((b) => foldRef(b)),
+  );
+  if (!req.default_branch) {
+    protectedBranches.add('main');
+    protectedBranches.add('master');
+  }
+  const hasTagGate = !!releaseConfigOf(process?.gate, req.repo);
+
+  const lease = req.lease_id ? await deps.gateStore.getLease(hashLeaseId(req.lease_id)) : undefined;
+  const ownLease = ownLeaseOf(lease, ctx, req.workspace);
+  const leaseVerdict = await validateLease(deps, ownLease, now);
+
+  // Primero se decide cada ref; el lease se ata (o no) recién con la transacción completa decidida.
+  const verdicts: Verdict[] = [];
+  for (const r of req.refs) {
+    const branch = headsBranch(r.ref);
+    if (!isCanonicalRef(r.ref)) {
+      verdicts.push({
+        ok: false,
+        reason: 'invalid_ref',
+        next_step:
+          'la ref no tiene la forma canónica refs/heads/<rama> o refs/tags/<tag> (minúsculas ASCII en el prefijo): usá el nombre exacto de la rama o del tag',
+      });
+    } else if (branch !== undefined && protectedBranches.has(foldRef(branch))) {
+      verdicts.push({
+        ok: false,
+        reason: 'default_branch',
+        next_step: `no se escribe en la rama default o protegida (${branch}): creá una branch (\`git switch -c feat/…\`) o trabajá en un worktree en .claude/worktrees/`,
+      });
+    } else if (!leaseVerdict.ok) {
+      verdicts.push(leaseVerdict);
+    } else if (tagName(r.ref) !== undefined && hasTagGate) {
+      verdicts.push(await releaseVerdict(deps, ctx, req, process, tagName(r.ref)!, r.new_sha));
+    } else {
+      verdicts.push({ ok: true });
+    }
+  }
+
+  // El lease se ata a la rama que se escribe (una creación con `git switch -c` fija la rama nueva).
+  // No se ata si algo se niega ni al borrar una rama, y el resultado no depende del orden de las refs.
+  if (ownLease && !verdicts.some((v) => !v.ok)) {
+    const written = req.refs
+      .map((r, i) => ({ i, branch: headsBranch(r.ref), del: r.new_sha === ZERO_SHA }))
+      .filter((x) => x.branch !== undefined && !x.del);
+    const names = new Set(written.map((x) => foldRef(x.branch!)));
+    if (names.size > 0) {
+      const mismatch =
+        names.size > 1 ||
+        (ownLease.branch !== null && !names.has(foldRef(ownLease.branch))) ||
+        !(await bindBranch(deps, ownLease, req, written[0]!.branch!, now));
+      if (mismatch) {
+        for (const x of written)
+          verdicts[x.i] = { ok: false, reason: 'branch_mismatch', next_step: NEXT_STEP.branch_mismatch };
+      }
+    }
+  }
+
+  const anyDeny = verdicts.some((v) => !v.ok);
+  const rows: GateEventRow[] = [];
+  const decided: Array<{ op: string; decision: 'allow' | 'deny' }> = [];
+  const denials: Array<{ reason: RefDenyReason; next_step: string }> = [];
+  req.refs.forEach((r, i) => {
+    const v = verdicts[i]!;
+    if (!v.ok) denials.push({ reason: v.reason, next_step: v.next_step });
+    // Una transacción de git es atómica: si una ref se niega, ninguna se registra como permitida.
+    if (v.ok && anyDeny) return;
+    decided.push({ op: r.op, decision: v.ok ? 'allow' : 'deny' });
+    const detail: RefEventDetail & { mode: RefCheckMode; at: string } = {
+      op: r.op,
+      ref: r.ref,
+      old_sha: r.old_sha,
+      new_sha: r.new_sha,
+      worktree: req.worktree,
+      ...(req.agent ? { agent: req.agent } : {}),
+      ...(req.agent_source ? { agent_source: req.agent_source } : {}),
+      mode,
+      at: now.toISOString(),
+    };
+    rows.push({
+      tenant_id: ctx.tenantId,
+      workspace_id: req.workspace,
+      user_id: ctx.userId,
+      repo: req.repo,
+      branch: headsBranch(r.ref) ?? req.worktree_branch,
+      kind: v.ok ? 'ref.allowed' : 'ref.blocked',
+      lease_kind: ownLease?.kind ?? null,
+      story_id: ownLease?.story_id ?? null,
+      reason: v.ok ? null : v.reason,
+      detail: { ...detail },
+      created_at: now.toISOString(),
+    });
+  });
+  await deps.gateStore.insertEvents(rows);
+
+  const first = denials[0];
+  const result: RefCheckResult =
+    first && mode === 'enforce'
+      ? { decision: 'deny', mode, reason: first.reason, next_step: first.next_step }
+      : { decision: 'allow', mode, ...(first ? { observed: first } : {}) };
+
+  const duration = performance.now() - started;
+  for (const d of decided) {
+    refDecisions.add(1, { decision: d.decision, op: d.op, agent_source: req.agent_source ?? 'none', mode });
+  }
+  refDuration.record(duration, { repo: req.repo });
+  deps.logger?.info(
+    {
+      evt: 'gate.ref.check',
+      workspace: req.workspace,
+      repo: req.repo,
+      ref: req.refs.slice(0, 5).map((r) => r.ref.slice(0, 200)).join(','),
+      refs_count: req.refs.length,
+      op: [...new Set(req.refs.map((r) => r.op))].join(','),
+      decision: result.decision,
+      mode,
+      ...(first ? { reason: first.reason } : {}),
+      ...(req.agent ? { agent: req.agent } : {}),
+      ...(req.agent_source ? { agent_source: req.agent_source } : {}),
+      duration_ms: Math.round(duration),
+    },
+    'gate ref check',
+  );
+  return { result };
+}
+
+/** Lease vigente, sin atarlo todavía a ninguna rama. */
+async function validateLease(
+  deps: GateCheckDeps,
+  lease: GateLease | undefined,
+  now: Date,
+): Promise<Verdict> {
+  const fail = (reason: keyof typeof NEXT_STEP): Verdict => ({
+    ok: false,
+    reason,
+    next_step: NEXT_STEP[reason],
+  });
+  if (!lease || lease.revoked_at !== null) return fail('no_lease');
+  if (Date.parse(lease.expires_at) <= now.getTime()) return fail('expired');
+  if (lease.kind === 'story' && !(await storyIsActive(deps.flowStore, lease))) return fail('story_inactive');
+  return { ok: true };
+}
+
+async function bindBranch(
+  deps: GateCheckDeps,
+  lease: GateLease,
+  req: RefCheckRequest,
+  branch: string,
+  now: Date,
+): Promise<boolean> {
+  const expiresAt =
+    lease.kind === 'story'
+      ? new Date(now.getTime() + STORY_LEASE_TTL_MS).toISOString()
+      : lease.expires_at;
+  const bound = await deps.gateStore.bindAndRenew(lease.lease_hash, {
+    repo: req.repo,
+    branch: lease.branch !== null && foldRef(lease.branch) === foldRef(branch) ? lease.branch : branch,
+    expires_at: expiresAt,
+  });
+  return !!bound;
+}
+
+async function releaseVerdict(
+  deps: RefCheckDeps,
+  ctx: TenantCtx,
+  req: RefCheckRequest,
+  process: ProcessConfig | undefined,
+  tag: string,
+  newSha: string,
+): Promise<Verdict> {
+  if (newSha === ZERO_SHA) return { ok: true }; // borrar un tag no publica nada
+  const release = releaseConfigOf(process?.gate, req.repo);
+  if (!release || !release.tag_patterns.some((p) => tagMatches(p, tag))) return { ok: true };
+  const out = await releaseCheck(
+    { flowStore: deps.flowStore, integrations: deps.integrations },
+    ctx,
+    { workspace: req.workspace, repo: req.repo, tag, commit_sha: newSha },
+  );
+  if ('error' in out) return { ok: false, reason: 'release_unapproved', next_step: out.error };
+  if (out.result.valid) return { ok: true };
+  return { ok: false, reason: 'release_unapproved', next_step: out.result.next_step };
+}

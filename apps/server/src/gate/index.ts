@@ -7,3 +7,4 @@ export * from './check.js';
 export * from './routes.js';
 export * from './bypass.js';
 export * from './repo-config.js';
+export * from './ref-check.js';
