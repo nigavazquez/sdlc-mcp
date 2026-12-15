@@ -81,8 +81,33 @@ export const GATE_EVENT_KINDS = [
   'protected.blocked',
   'release.allowed',
   'release.blocked',
+  'ref.allowed',
+  'ref.blocked',
+  'ref.unattended',
+  'audit.unrecorded',
 ] as const;
 export type GateEventKind = (typeof GATE_EVENT_KINDS)[number];
+
+/** Detalle de `ref.allowed`, `ref.blocked` y `ref.unattended` (RFC gate-valida-desde-git). */
+export interface RefEventDetail {
+  op: 'commit' | 'tag' | 'branch' | 'reset' | 'merge' | 'rebase' | 'receive' | 'other';
+  /** `refs/heads/feat/x`. */
+  ref: string;
+  /** 40 hex; ceros si la ref es nueva. */
+  old_sha: string;
+  new_sha: string;
+  /** Toplevel real del worktree. */
+  worktree: string;
+  /** Valor de SDLC_AGENT o binario ancestro. */
+  agent?: string;
+  agent_source?: 'env' | 'ancestry';
+}
+
+/** Detalle de `audit.unrecorded`: commits de un PR sin `ref.allowed`. */
+export interface AuditDetail {
+  pr_url: string;
+  unrecorded: Array<{ sha: string; author: string; committer: string; unattended: boolean }>;
+}
 
 export interface GateEventRow {
   tenant_id: string;

@@ -78,6 +78,26 @@ maybe('PostgresGateStore', () => {
     expect(rows[0]).toMatchObject({ kind: 'commit.allowed', detail: { tool: 'Bash' } });
   });
 
+  it('el CHECK de kind acepta ref.allowed, ref.blocked, ref.unattended y audit.unrecorded (migración 0023) y rechaza otros', async () => {
+    const row = (kind: string) => ({
+      tenant_id: 'it-tenant',
+      workspace_id: 'it-ws',
+      user_id: 'alice',
+      repo: 'r',
+      branch: 'feat/a',
+      kind: kind as never,
+      lease_kind: null,
+      story_id: null,
+      reason: null,
+      detail: { ref: 'refs/heads/feat/a', new_sha: 'b'.repeat(40) },
+      created_at: new Date().toISOString(),
+    });
+    await store.insertEvents(
+      ['ref.allowed', 'ref.blocked', 'ref.unattended', 'audit.unrecorded'].map(row),
+    );
+    await expect(store.insertEvents([row('ref.inventado')])).rejects.toThrow();
+  });
+
   it('issueBypassLease guarda lease y evento juntos, y countEvents los cuenta por workspace y fecha', async () => {
     const created = new Date().toISOString();
     const lease = await store.issueBypassLease(
