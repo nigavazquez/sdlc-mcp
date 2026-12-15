@@ -227,6 +227,8 @@ describe('detección de la sesión de agente', () => {
         expect(c.get(80, 'a')).toEqual({ agent: 'claude', source: 'ancestry' });
         expect(c.get(81, 'b')).toBeNull();
         expect(c.get(80, 'otra')).toBeUndefined();
+        // Otra lista de agentes: el veredicto de antes no vale.
+        expect(fileVerdictCache(dir, ['claude'])!.get(80, 'a')).toBeUndefined();
         expect(c.get(99, 'a')).toBeUndefined();
         writeFileSync(join(dir, 'sdlc-agent.json'), 'no es json');
         expect(c.get(80, 'a')).toBeUndefined();

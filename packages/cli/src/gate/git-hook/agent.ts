@@ -144,8 +144,13 @@ function fromPs(pid: number): ProcInfo | undefined {
 const CACHE_FILE = 'sdlc-agent.json';
 const CACHE_MAX_ENTRIES = 20;
 
-/** Caché en el gitdir del worktree (el gate protege `.git/` de escrituras del agente). */
-export function fileVerdictCache(gitDir: string | undefined): VerdictCache | undefined {
+/** Caché en el directorio común del repo, resuelto por quien llama (el gate protege `.git/` de escrituras del agente). */
+/** `agents` entra en la clave: si cambia la lista del config, el veredicto de antes no vale. */
+export function fileVerdictCache(
+  gitDir: string | undefined,
+  agents: readonly string[] = [],
+): VerdictCache | undefined {
+  const tag = agents.join(',');
   if (!gitDir) return undefined;
   try {
     if (!statSync(gitDir).isDirectory()) return undefined;
@@ -153,7 +158,7 @@ export function fileVerdictCache(gitDir: string | undefined): VerdictCache | und
     return undefined;
   }
   const path = join(gitDir, CACHE_FILE);
-  type Entry = { started: string; verdict: AgentSession | null; at: number };
+  type Entry = { started: string; tag?: string; verdict: AgentSession | null; at: number };
   const read = (): Record<string, Entry> => {
     try {
       const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown;
@@ -167,12 +172,12 @@ export function fileVerdictCache(gitDir: string | undefined): VerdictCache | und
   return {
     get(pid, started) {
       const e = read()[String(pid)];
-      return e && e.started === started ? e.verdict : undefined;
+      return e && e.started === started && (e.tag ?? '') === tag ? e.verdict : undefined;
     },
     set(pid, started, verdict) {
       try {
         const all = read();
-        all[String(pid)] = { started, verdict, at: Date.now() };
+        all[String(pid)] = { started, tag, verdict, at: Date.now() };
         const keep = Object.entries(all)
           .sort((a, b) => b[1].at - a[1].at)
           .slice(0, CACHE_MAX_ENTRIES);

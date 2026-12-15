@@ -556,6 +556,35 @@ describe('el toplevel lo elige quien corre git: no es de fiar', () => {
     expect(seen.checks).toEqual([]);
   });
 
+  it('GIT_DIR falso fuera del repo (commondir al real) con una caché de "persona" forjada: no se lee', async () => {
+    // Quien lanza a git es este proceso; el config lo lista como agente. El gitdir falso trae una caché que dice "persona".
+    await run(L.repo, ['switch', '-q', '-c', 'feat/cache']);
+    const cfg = JSON.parse(readFileSync(join(L.repo, '.claude', 'sdlc', 'config.json'), 'utf8'));
+    writeFileSync(
+      join(L.repo, '.claude', 'sdlc', 'config.json'),
+      JSON.stringify({ ...cfg, agents: [selfName] }),
+    );
+    const real = join(L.repo, '.git');
+    const fakeGit = join(root, `fakegitdir${n}`);
+    mkdirSync(join(fakeGit, 'refs'), { recursive: true });
+    mkdirSync(join(fakeGit, 'objects'));
+    writeFileSync(join(fakeGit, 'commondir'), `${real}\n`);
+    writeFileSync(join(fakeGit, 'HEAD'), 'ref: refs/heads/feat/cache\n');
+    const me = lookupProc(process.pid)!;
+    const forged = JSON.stringify({
+      [String(process.pid)]: { started: me.started, verdict: null, at: Date.now() },
+    });
+    writeFileSync(join(fakeGit, 'sdlc-agent.json'), forged);
+    await new Promise((r) => setTimeout(r, 500)); // el ref.unattended del switch de arriba
+    seen.events.length = 0;
+    const sha = await orphan();
+    const res = await run(L.repo, ['update-ref', 'refs/heads/evil', sha], { GIT_DIR: fakeGit });
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/claim_story/);
+    expect(await L.rev('refs/heads/evil')).toBe('');
+    expect(seen.events).toEqual([]);
+  });
+
   it('un worktree registrado con git worktree add sí es de fiar', async () => {
     const wt = join(L.repo, '.claude', 'worktrees', 'ok');
     const added = await run(L.repo, ['worktree', 'add', '-q', '-b', 'feat/ok', wt]);

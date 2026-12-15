@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { CONFIG_PATH, readConfig } from '../config.js';
 import { readLease } from '../session-files.js';
@@ -49,23 +49,34 @@ function loadConfig(tree: HookTree | undefined, cwd: string) {
 }
 
 /**
- * Raíz del repo sin lanzar git. Con `GIT_DIR` (git lo exporta en worktrees enlazados y con `--work-tree`),
- * la del repo que ese gitdir indica; sin él, git descubrió el repo desde el cwd, que es de fiar.
+ * Directorio común (`.git`) del repo que git está modificando, sin lanzar git y con un solo resolver
+ * para todo lo que se lee de ahí (config, agentes, caché): `GIT_COMMON_DIR` del entorno, si no el
+ * `commondir` de `GIT_DIR` (git lo exporta en worktrees enlazados y con `--work-tree`), si no el
+ * `<cwd>/.git` que git descubrió. Siempre con realpath: un gitdir falso fuera del repo con un
+ * `commondir` que apunta al repo real da el directorio real, y la caché no se lee del falso.
  */
-function trustedRoot(cwd: string, env: Record<string, string | undefined>): string {
-  if (!env.GIT_DIR) return cwd;
-  const gitDir = resolve(cwd, env.GIT_DIR);
+function trustedCommonDir(
+  cwd: string,
+  env: Record<string, string | undefined>,
+): string | undefined {
   try {
-    const common = readFileSync(join(gitDir, 'commondir'), 'utf8').trim();
-    return dirname(resolve(gitDir, common));
+    if (env.GIT_COMMON_DIR) return realpathSync(resolve(cwd, env.GIT_COMMON_DIR));
+    if (!env.GIT_DIR) return realpathSync(join(cwd, '.git'));
+    const gitDir = realpathSync(resolve(cwd, env.GIT_DIR));
+    try {
+      return realpathSync(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()));
+    } catch {
+      return gitDir;
+    }
   } catch {
-    return dirname(gitDir);
+    return undefined;
   }
 }
 
-/** Gitdir de este repo sin lanzar git (para la caché de veredictos). */
-function gitDirOf(cwd: string, env: Record<string, string | undefined>): string {
-  return env.GIT_DIR ? resolve(cwd, env.GIT_DIR) : join(cwd, '.git');
+/** Raíz del repo (el checkout principal) desde el mismo directorio común. */
+function trustedRoot(cwd: string, env: Record<string, string | undefined>): string {
+  const common = trustedCommonDir(cwd, env);
+  return common ? dirname(common) : cwd;
 }
 
 /** Binarios que cuentan como agente: los del config del repo (de la raíz de confianza) o los de siempre. */
@@ -135,7 +146,7 @@ function realDeps(): RefCheckDeps {
         pid: process.ppid,
         agents,
         lookup: lookupProc,
-        cache: fileVerdictCache(gitDirOf(process.cwd(), process.env)),
+        cache: fileVerdictCache(trustedCommonDir(process.cwd(), process.env), agents),
       }),
     tree: hookTree,
     sequencer: sequencerState,
