@@ -1,6 +1,6 @@
 ---
 id: skill-catalogo-local
-version: 0.4.3
+version: 0.4.4
 description: "En toda fase, cuando get_role_prompt devuelve un índice o una respuesta trae refs al catálogo o un detail: cómo leer los archivos locales por path, qué hacer si falta uno, qué releer después de compactar el contexto y dónde está lo que una respuesta compacta no trae."
 ---
 
@@ -82,7 +82,10 @@ pide ahí, no se deduce:
   `description`). Con resultados de QA trae `qa_summary` (`verdict`, `acceptance_criteria`
   cubiertos/total y `failed`, los `case_id` que fallaron); los `qa_results` completos sólo con
   la historia en `qa_passed`, y el `review_envelope` sólo en `in_progress` y `qa_passed`.
-  Con `for:"review"` o `for:"review_plan"` la respuesta no cambia. Si necesitás lo que se
+  Con `for:"review"` la story sale con esta misma proyección (con la historia en `qa_passed`
+  trae `qa_results` y `review_envelope` enteros), el bloque `review` va completo y no vienen
+  `skills` ni `base_path` (las del review las da `get_role_prompt`); su `next_actions` es
+  `submit_review_outcome`. `for:"review_plan"` no cambia. Si necesitás lo que se
   sacó (evidencia de un caso fallido, `qa_envelope`, fechas, descripción de los casos),
   repetí la llamada con `verbose:true`.
 - El flow, sus aprobaciones y los últimos eventos sin payload: `get_flow_state({flow_id})`.

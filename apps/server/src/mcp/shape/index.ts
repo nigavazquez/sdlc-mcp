@@ -56,6 +56,8 @@ interface ToolProjection {
   project: (data: Data, input: Data) => Data;
   /** Dónde está el resto de la información; con función, `undefined` omite el `detail`. */
   detail: string | ((input: Data) => string | undefined);
+  /** Pisa los `next_actions` del handler en compacto (con función, `undefined` los deja). */
+  nextActions?: (input: Data) => string[] | undefined;
 }
 
 const COMPACT_EVENTS = 5;
@@ -144,14 +146,16 @@ function compactQaCase(c: unknown): Data {
 }
 
 /**
- * `get_implementation_context` compacto (historia #577). Con `for` sale tal cual (el bloque
- * `review` lo arma el handler y ya tiene su tope propio). Sin `for`: la story sin los datos
+ * `get_implementation_context` compacto (historias #577 y #616). Con `for:"review_plan"` sale tal
+ * cual (sólo el bloque `review`). Con `for:"review"` el bloque `review` lo arma el handler y ya
+ * tiene su tope propio: queda como está, la story recibe esta misma proyección y se van `skills`
+ * y `base_path` (el bundle de QA, que el reviewer no lee). Sin `for`: la story sin los datos
  * de destino que están en la raíz ni lo que el envelope de QA ya resume, `qa_summary` en
  * lugar de `qa_results` (que sólo vuelve con la historia en `qa_passed`), `review_envelope`
  * sólo donde se lo necesita (`in_progress` y `qa_passed`) y `rfc_ref` como `{url, repo_path}`.
  */
 function compactImplementationContext(data: Data, input: Data): Data {
-  if (input.for !== undefined) return data;
+  if (input.for === 'review_plan') return data;
   const s = asRecord(data.story);
   if (!s) return data;
   const {
@@ -166,7 +170,9 @@ function compactImplementationContext(data: Data, input: Data): Data {
   const planRec = asRecord(plan);
   const rfc = asRecord(data.rfc_ref);
   // Un null no dice nada: sin PR todavía o sin extracto de RFC el campo no viaja.
-  const root = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== null));
+  const root = Object.fromEntries(
+    Object.entries(data).filter(([k, v]) => v !== null && !(input.for === 'review' && (k === 'skills' || k === 'base_path'))),
+  );
   return {
     ...root,
     story: {
@@ -302,8 +308,15 @@ const COMPACT: Record<string, ToolProjection> = {
   },
   get_implementation_context: {
     project: compactImplementationContext,
-    // Con `for` la respuesta ya es la completa: `verbose:true` no agrega nada y no se sugiere.
-    detail: (input) => (input.for === undefined ? 'get_implementation_context({verbose:true})' : undefined),
+    // `for:"review_plan"` ya es la completa: `verbose:true` no agrega nada y no se sugiere.
+    detail: (input) =>
+      input.for === undefined
+        ? 'get_implementation_context({verbose:true})'
+        : input.for === 'review'
+          ? 'get_implementation_context({for:"review",verbose:true})'
+          : undefined,
+    // El reviewer no genera un plan de QA: su próximo paso es el outcome.
+    nextActions: (input) => (input.for === 'review' ? ['submit_review_outcome'] : undefined),
   },
   submit_qa_results: {
     project: (data) => ({ ...storyIdAndStatus(data), ...pick({ verdict: data.verdict }) }),
@@ -474,12 +487,13 @@ export function shapeResponse(
   const { ok: _ok, data: _data, next_actions, ...rest } = r;
   const input = asRecord(opts.input) ?? {};
   const detail = typeof projection.detail === 'function' ? projection.detail(input) : projection.detail;
+  const nextOverride = projection.nextActions?.(input);
   return {
     response: {
       ...rest,
       ok: true,
       data: projection.project(data, input),
-      next_actions: Array.isArray(next_actions) ? next_actions : [],
+      next_actions: nextOverride ?? (Array.isArray(next_actions) ? next_actions : []),
       ...(detail === undefined ? {} : { detail }),
     },
     mode,

@@ -1,6 +1,6 @@
 ---
 id: roles.reviewer.phases.review
-version: 0.8.2
+version: 0.8.3
 role: reviewer
 phase: review
 delegate:
@@ -63,9 +63,8 @@ verifica que sean coherentes: un `approved` sobre un eje que bloquea se rechaza.
 1. El review ya fue pedido: QA (o el tech lead) llamó a `request_code_review` al pasar QA y
    te sumó como reviewer del PR. No lo llamás vos — tu rol no puede.
 2. Llamá `get_implementation_context({story_id, for:"review"})` (agregá `rfc_markdown` si lo tenés). Devuelve la historia con sus
-   AC (con `for` la respuesta es la misma que con `verbose:true`: la story viene completa, con `qa_results` y `qa_envelope` enteros y sin `qa_summary`; `AC-n` de los resultados es `acceptance_criteria[n-1]`), el `pr_url`, el `rfc_ref`, el excerpt del RFC si le pasás el markdown y el bloque `review`
-   (`envelope`, `plan`, `instructions` de la base del PR, `previous` y `candidates`). Las skills que
-   trae son las de QA: las del review te las da
+   AC en compacto, igual que sin `for`: `story` sin `target_repo`, `component`, `pr_url` ni fechas (el destino y el `pr_url` van en la raíz), con `qa_results` y `review_envelope` enteros porque la historia está en `qa_passed`, y los casos `AC-n` del plan sin texto (`AC-n`, también en `qa_results`, es `acceptance_criteria[n-1]`). Si necesitás lo que se sacó (`qa_envelope`, fechas, descripción de los casos), repetí la llamada con `verbose:true`. Trae además el `rfc_ref`, el excerpt del RFC si le pasás el markdown y el bloque `review`
+   (`envelope`, `plan`, `instructions` de la base del PR, `previous` y `candidates`). No trae `skills`: las del review te las da
    `get_role_prompt({role:"reviewer", phase:"review", flow_id})`, que con el `flow_id` suma las
    de escenario según `architecture_mode`/`codebase_status` (ej: `skill-reuse-review-checklist`,
    `skill-codebase-consistency-review`).
