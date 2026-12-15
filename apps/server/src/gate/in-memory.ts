@@ -62,6 +62,25 @@ export class InMemoryGateStore implements GateStore {
     this.events.push(...rows.map((r) => ({ ...r, detail: { ...r.detail } })));
   }
 
+  async findRefShas(
+    tenantId: string,
+    workspaceId: string,
+    storyId: string,
+    shas: string[],
+  ): Promise<{ recorded: Set<string>; unattended: Set<string> }> {
+    const wanted = new Set(shas);
+    const recorded = new Set<string>();
+    const unattended = new Set<string>();
+    for (const e of this.events) {
+      if (e.tenant_id !== tenantId || e.workspace_id !== workspaceId) continue;
+      const sha = typeof e.detail['new_sha'] === 'string' ? e.detail['new_sha'].toLowerCase() : '';
+      if (!wanted.has(sha)) continue;
+      if (e.kind === 'ref.allowed' && (e.story_id === storyId || e.lease_kind === 'bypass')) recorded.add(sha);
+      else if (e.kind === 'ref.unattended') unattended.add(sha);
+    }
+    return { recorded, unattended };
+  }
+
   async issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease> {
     const lease: GateLease = {
       ...input,

@@ -2,6 +2,7 @@ import type { Flow } from '@sdlc/core';
 import type {
   Annotation,
   CommentableLines,
+  ListCommitsResult,
   PrDetails,
   PublishReviewInput,
   PublishReviewResult,
@@ -159,6 +160,14 @@ export class NoOpPullRequestAdapter implements PullRequestAdapter {
     _ctx: TenantCtx,
   ): Promise<{ resolved: number }> {
     return { resolved: 0 };
+  }
+
+  async listCommits(
+    ref: PullRequestRef,
+    _ctx: TenantCtx,
+    _opts?: { limit?: number },
+  ): Promise<ListCommitsResult> {
+    throw new Error(`No pr_provider configured; cannot list commits of ${ref.url}.`);
   }
 
   async getPullRequest(ref: PullRequestRef, _ctx: TenantCtx): Promise<PrDetails> {

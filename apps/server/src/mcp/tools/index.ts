@@ -159,7 +159,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeDiscardStoryTool(store, taskSystemProvider, capabilityLogger) as unknown as ToolDef,
     makeSubmitAdrTool(store, docStoreProvider, adminStore) as unknown as ToolDef,
     makeVerifyArtifactTool(store, docStoreProvider) as unknown as ToolDef,
-    makeRequestCodeReviewTool(store, pullRequestProvider, signoff, deps.integrationConfig, signoffLogger) as unknown as ToolDef,
+    makeRequestCodeReviewTool(store, pullRequestProvider, signoff, deps.integrationConfig, signoffLogger, gate) as unknown as ToolDef,
     makeSubmitReviewOutcomeTool(store, pullRequestProvider, { catalog, taskSystemProvider, signoff, ...(deps.integrationConfig ? { integrations: deps.integrationConfig } : {}) }) as unknown as ToolDef,
     makeSubmitReviewCandidatesTool(store, catalog, deps.integrationConfig) as unknown as ToolDef,
     makeAbortFlowTool(store) as unknown as ToolDef,
