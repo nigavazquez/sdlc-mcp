@@ -2,13 +2,19 @@
  * #538: con linksAreWork false (Notion) y un ancla sin hijos, los links del ancla no cuentan como
  * pertenencia de la historia; con Jira (linksAreWork true) siguen contando.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
 import { ProcessConfig } from '../src/integrations/types.js';
 import type { TaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { InMemoryFlowStore } from '../src/state/index.js';
 import { checkTicketClaim } from '../src/shaping/ticket-claim.js';
 import { testCtx } from './helpers/tenant-ctx.js';
+
+// La aprobación vigente no es lo que se prueba acá: se da por buena para llegar al final del claim.
+vi.mock('../src/approvals/policy.js', async (orig) => ({
+  ...(await orig<typeof import('../src/approvals/policy.js')>()),
+  missingApproval: async () => undefined,
+}));
 
 const dev = testCtx({ tenantId: 't1', userId: 'dev@x.com', roles: ['developer'], workspaces: ['prj'] });
 const REPO = 'https://github.com/org/app';
@@ -54,6 +60,7 @@ describe('checkTicketClaim: links del ancla sin hijos', () => {
 
   it('Jira (linksAreWork true): los links siguen contando como pertenencia', async () => {
     const r = await run(JIRA, 'PRJ-101', 'PRJ-102');
-    expect(r.ok === false && r.error.includes('ya no está en el ticket')).toBe(false);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    expect((r as { spec: { ticket?: { external_id: string } } }).spec.ticket?.external_id).toBe('PRJ-102');
   });
 });

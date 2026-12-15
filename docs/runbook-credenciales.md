@@ -231,7 +231,7 @@ Pide el token sin eco (o `--token-stdin`). Lo valida con `GET /v1/users/me` y, s
 
 `sdlc server integrations validate` rechaza las claves que el esquema no conoce (por ejemplo `properties.statuss`) **sólo en Notion**: en Jira y en los demás, una clave desconocida se ignora sin avisar.
 
-**Comentarios.** En Notion un marcador de anotación (QA, review) no actualiza el comentario anterior: con el mismo texto no hace nada, con texto nuevo agrega otro comentario, y vale el último.
+**Comentarios.** En Notion un marcador de anotación (QA, review) edita el último comentario con ese marcador (`PATCH /v1/comments/{id}`): con el mismo texto no hace nada. Sólo si Notion rechaza el edit (400/403/404/405) agrega otro comentario, y vale el último.
 
 ## Cómo se resuelven los `secret_ref`
 

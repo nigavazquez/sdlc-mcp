@@ -354,10 +354,12 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
       // contra la base real el 2026-12-14, Notion-Version 2026-12-01). Un veredicto igual a uno
       // anterior que no es el último (falla, pasa, vuelve a fallar con el mismo texto) también
       // se publica. Si el edit se rechaza (400/403/404/405), se agrega un comentario nuevo.
+      // Si no se pudo ubicar el último (id ausente o más de MAX_COMMENT_PAGES páginas), no se edita
+      // a ciegas: se agrega uno nuevo.
       const last = await this.lastComment(page, marker);
       const visible = visibleBody(annotation.body, marker);
       if (last && last.visible === visible) return;
-      if (last && (await this.editComment(page, last.id, rich_text))) return;
+      if (last?.id && (await this.editComment(page, last.id, rich_text))) return;
     }
     await this.client.json('add_comment', page, '/v1/comments', 'POST', {
       parent: { page_id: page },
@@ -442,8 +444,8 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
   private async lastComment(
     page: string,
     marker: string,
-  ): Promise<{ id: string; visible: string } | undefined> {
-    let found: { id: string; visible: string } | undefined;
+  ): Promise<{ id: string | undefined; visible: string } | undefined> {
+    let found: { id: string | undefined; visible: string } | undefined;
     let cursor: string | undefined;
     for (let n = 0; n < MAX_COMMENT_PAGES; n++) {
       const qs = `block_id=${page}&page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ''}`;
@@ -455,13 +457,13 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
       for (const c of res.results ?? []) {
         const text = (c.rich_text ?? []).map((t) => t.plain_text ?? '').join('');
         if (findAnnotationMarker(text) === marker) {
-          found = { id: c.id ?? '', visible: visibleBody(text, marker) };
+          found = { id: c.id, visible: visibleBody(text, marker) };
         }
       }
       if (!res.has_more || !res.next_cursor) return found;
       cursor = res.next_cursor;
     }
-    return found;
+    return undefined; // más páginas de las que se recorren: el último no es confiable
   }
 
   /** Lee los ítems con sus hijos y los links con la categoría del destino. `ids` ya son 32 hex. */

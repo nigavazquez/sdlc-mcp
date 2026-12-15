@@ -66,7 +66,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 /** Notion con estado: POST /pages crea, PATCH /pages/{id} mezcla propiedades, comentarios listan. */
-function fakeNotion(opts: { editableComments?: boolean } = {}): { calls: Call[]; pages: Map<string, FakePage> } {
+function fakeNotion(opts: { editableComments?: boolean; patchStatus?: number } = {}): { calls: Call[]; pages: Map<string, FakePage> } {
   const calls: Call[] = [];
   const pages = new Map<string, FakePage>();
   let seq = 0;
@@ -127,6 +127,7 @@ function fakeNotion(opts: { editableComments?: boolean } = {}): { calls: Call[];
       }
       const edit = /^\/v1\/comments\/(.+)$/.exec(u.pathname);
       if (edit && call.method === 'PATCH') {
+        if (opts.patchStatus) return json({ code: 'internal_server_error' }, opts.patchStatus);
         if (opts.editableComments === false) return json({ code: 'validation_error' }, 400);
         for (const p of pages.values()) {
           const c = p.comments.find((x) => x.id === edit[1]);
@@ -367,6 +368,18 @@ describe('annotate', () => {
     expect(texts[0]).toContain('QA falló');
     expect(texts[1]).toContain('QA aprobado');
     expect(texts[2]).toContain('QA falló');
+  });
+
+  it('un error del edit fuera de 400/403/404/405 (500) se propaga y no deja un comentario duplicado', async () => {
+    const { pages } = fakeNotion({ patchStatus: 500 });
+    const a = build();
+    const r = await a.createEpic({ project_key: '', title: 'E', description: '' }, ctx);
+    await a.annotate(r.external_id, { labels: [], body: `QA falló\n\n${marker}` }, ctx);
+    await expect(
+      a.annotate(r.external_id, { labels: [], body: `QA aprobado\n\n${marker}` }, ctx),
+    ).rejects.toMatchObject({ name: 'NotionUnavailableError' });
+    expect(textsOf(pages, r.external_id)).toHaveLength(1);
+    expect(textsOf(pages, r.external_id)[0]).toContain('QA falló');
   });
 
   it('un emoji en el borde de 2000 unidades queda entero en un solo ítem', async () => {
