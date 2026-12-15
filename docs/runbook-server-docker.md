@@ -159,6 +159,8 @@ npx @nigav/sdlc server integrations check prj --name nigav                    # 
 
 ## Actualizar
 
+Antes de actualizar, leé la sección "Al actualizar" de esa versión en `apps/server/CHANGELOG.md` o en el Release `server-vX.Y.Z`.
+
 ```
 npx @nigav/sdlc server upgrade 0.0.3 --name nigav     # sin versión: la última de GHCR
 ```
