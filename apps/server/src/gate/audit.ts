@@ -20,6 +20,13 @@ export interface UnrecordedCommit {
   unattended: boolean;
 }
 
+/** Commit cuyo único registro es de una actualización bajo bypass (cuenta como registrado; se informa aparte). */
+export interface BypassedCommit {
+  sha: string;
+  author: string;
+  committer: string;
+}
+
 /** Commit que la auditoría no miró, con el motivo. */
 export interface IgnoredCommit {
   sha: string;
@@ -30,6 +37,8 @@ export interface IgnoredCommit {
 export interface AuditResult {
   status: 'ok' | 'unrecorded';
   unrecorded: UnrecordedCommit[];
+  /** Commits registrados sólo bajo bypass: no cambian el status ni la decisión de enforce. */
+  bypassed: BypassedCommit[];
   /** Commits ignorados por `audit_ignore_committers`. */
   ignored: IgnoredCommit[];
   /** El PR tiene más de `AUDIT_MAX_COMMITS` commits: se auditaron sólo los primeros. */
@@ -48,7 +57,7 @@ export interface AuditDeps {
 }
 
 /** Login que GitHub firma en los commits de su web (botón "Update branch", merge desde la UI y API de contenidos). */
-const WEB_FLOW = 'web-flow';
+export const WEB_FLOW_LOGIN = 'web-flow';
 
 /**
  * Motivo por el que el commit se ignora, o `undefined` si se audita. Sólo cuenta el login que el
@@ -58,7 +67,7 @@ const WEB_FLOW = 'web-flow';
  */
 function ignoreReason(c: PrCommit, ignore: ReadonlySet<string>): string | undefined {
   if (ignore.size === 0 || !c.committer_login || !ignore.has(c.committer_login)) return undefined;
-  if (c.committer_login === WEB_FLOW) {
+  if (c.committer_login === WEB_FLOW_LOGIN) {
     return c.merges_base ? 'merge de la rama base en la rama del PR (Update branch) de web-flow' : undefined;
   }
   return `committer ${c.committer_login} en audit_ignore_committers`;
@@ -93,9 +102,13 @@ export async function auditPrCommits(
       committer: c.committer,
       unattended: found.unattended.has(c.sha.toLowerCase()),
     }));
+  const bypassed: BypassedCommit[] = candidates
+    .filter((c) => found.bypassed.has(c.sha.toLowerCase()))
+    .map((c) => ({ sha: c.sha.toLowerCase(), author: c.author, committer: c.committer }));
   return {
     status: unrecorded.length > 0 ? 'unrecorded' : 'ok',
     unrecorded,
+    bypassed,
     ignored,
     truncated,
     checked: commits.length,
@@ -146,8 +159,8 @@ const SHOWN = 20;
  * sin emails (en Azure DevOps el nombre puede ser un email) y con el `@` partido por un espacio de
  * ancho cero, para que no mencione a nadie.
  */
-export function escapeIdentity(name: string): string {
-  const clean = name
+export function escapeIdentity(name: string | undefined): string {
+  const clean = (name ?? '')
     .replace(/[\r\n`]+/g, ' ')
     .replace(/<[^>]*>/g, '')
     .replace(/\S+@\S+\.\S+/g, '[email]')
@@ -172,5 +185,14 @@ export function formatUnrecorded(unrecorded: readonly UnrecordedCommit[]): strin
 export function formatIgnored(ignored: readonly IgnoredCommit[]): string {
   const lines = ignored.slice(0, SHOWN).map((c) => `- ${c.sha.slice(0, 12)} (${c.reason})`);
   if (ignored.length > SHOWN) lines.push(`- ... y ${ignored.length - SHOWN} más`);
+  return lines.join('\n');
+}
+
+/** Texto de los commits registrados sólo bajo bypass. */
+export function formatBypassed(bypassed: readonly BypassedCommit[]): string {
+  const lines = bypassed
+    .slice(0, SHOWN)
+    .map((c) => `- ${c.sha.slice(0, 12)} (autor: ${escapeIdentity(c.author)}, committer: ${escapeIdentity(c.committer)})`);
+  if (bypassed.length > SHOWN) lines.push(`- ... y ${bypassed.length - SHOWN} más`);
   return lines.join('\n');
 }

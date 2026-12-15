@@ -15,6 +15,7 @@ import type {
 import { findingMarker, reviewMarker } from '@sdlc/adapters-contracts';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 export { PrApiError, PrAuthError, PrRateLimitError } from './pull-request-errors.js';
+import { WEB_FLOW_LOGIN } from '../gate/audit.js';
 import { PrApiError, PrAuthError, PrRateLimitError } from './pull-request-errors.js';
 import { annotateGitHubIssue } from './github-annotation.js';
 
@@ -259,7 +260,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
           !!baseRef &&
           // Una sola llamada a compare por commit de web-flow con firma verificada: el resto no puede ser Update branch.
           verified &&
-          login.toLowerCase() === 'web-flow' &&
+          login.toLowerCase() === WEB_FLOW_LOGIN &&
           c.parents?.length === 2 &&
           firstLine.startsWith(`Merge branch '${baseRef}' into `) &&
           (await this.isAncestorOfBase(ref, baseRef, c.parents?.[1]?.sha)),

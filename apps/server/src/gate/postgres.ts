@@ -104,31 +104,57 @@ export class PostgresGateStore implements GateStore {
     workspaceId: string,
     storyId: string,
     shas: string[],
-  ): Promise<{ recorded: Set<string>; unattended: Set<string> }> {
+  ): Promise<{ recorded: Set<string>; unattended: Set<string>; bypassed: Set<string> }> {
     const recorded = new Set<string>();
     const unattended = new Set<string>();
-    if (shas.length === 0) return { recorded, unattended };
+    const bypassed = new Set<string>();
+    if (shas.length === 0) return { recorded, unattended, bypassed };
+    // Dos consultas, no un OR entre kinds: con el OR el planner no usa el índice parcial de `ref.allowed`.
+    const allowed = await this.refEventRows(tenantId, workspaceId, 'ref.allowed', shas);
+    const ownStory = new Set<string>();
+    const viaBypass = new Set<string>();
+    for (const r of allowed) {
+      if (r.lease_kind === 'bypass') {
+        recorded.add(r.sha);
+        viaBypass.add(r.sha);
+      } else if (r.story_id === storyId) {
+        recorded.add(r.sha);
+        ownStory.add(r.sha);
+      }
+    }
+    for (const s of viaBypass) if (!ownStory.has(s)) bypassed.add(s);
+    // `ref.unattended` no tiene índice: se busca sólo por los shas sin registro.
+    const pending = shas.filter((s) => !recorded.has(s.toLowerCase()));
+    if (pending.length > 0) {
+      for (const r of await this.refEventRows(tenantId, workspaceId, 'ref.unattended', pending)) unattended.add(r.sha);
+    }
+    return { recorded, unattended, bypassed };
+  }
+
+  private refEventRows(tenantId: string, workspaceId: string, kind: 'ref.allowed' | 'ref.unattended', shas: string[]) {
+    return this.refEventsQuery(tenantId, workspaceId, kind, shas);
+  }
+
+  /**
+   * Consulta de eventos de un kind de ref por `new_sha`; el filtro es el del índice parcial
+   * `gate_events_ref_allowed_sha_idx`. Pública para que el test de integración le haga EXPLAIN.
+   */
+  refEventsQuery(tenantId: string, workspaceId: string, kind: 'ref.allowed' | 'ref.unattended', shas: string[]) {
     const sha = sql<string>`lower(${gate_events.detail}->>'new_sha')`;
-    // `ref.allowed` usa el índice parcial por new_sha; `ref.unattended` busca sólo los shas dudosos.
-    const rows = await this.db
-      .select({ kind: gate_events.kind, sha, story_id: gate_events.story_id, lease_kind: gate_events.lease_kind })
+    return this.db
+      .select({ sha, story_id: gate_events.story_id, lease_kind: gate_events.lease_kind })
       .from(gate_events)
       .where(
         and(
           eq(gate_events.tenant_id, tenantId),
           eq(gate_events.workspace_id, workspaceId),
-          or(eq(gate_events.kind, 'ref.allowed'), eq(gate_events.kind, 'ref.unattended')),
+          eq(gate_events.kind, kind),
           sql`${gate_events.detail}->>'new_sha' in (${sql.join(
             shas.flatMap((s) => [sql`${s}`, sql`${s.toUpperCase()}`]),
             sql`, `,
           )})`,
         ),
       );
-    for (const r of rows) {
-      if (r.kind === 'ref.allowed' && (r.story_id === storyId || r.lease_kind === 'bypass')) recorded.add(r.sha);
-      else if (r.kind === 'ref.unattended') unattended.add(r.sha);
-    }
-    return { recorded, unattended };
   }
 
   async issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease> {

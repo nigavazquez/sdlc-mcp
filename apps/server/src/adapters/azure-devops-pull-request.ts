@@ -36,6 +36,8 @@ const API_VERSION = 'api-version=7.1';
 
 export interface AzureDevOpsPrAdapterOptions {
   pat: string;
+  /** Logger estilo pino; sin él, el aviso va a stderr (stdout es el canal MCP). */
+  logger?: { warn(obj: Record<string, unknown>, msg?: string): void };
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +140,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
     const seenTokens = new Set<string>();
     const pageSize = 100;
     let token: string | undefined;
+    let incomplete = false;
     // El endpoint pagina con `$top` y `continuationToken` (header `x-ms-continuationtoken` en la respuesta);
     // no documenta `$skip`. Una página repetida o un token que no avanza falla cerrado.
     while (raw.length <= limit) {
@@ -157,8 +160,18 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       }
       raw.push(...items);
       const next = headers.get('x-ms-continuationtoken');
-      if (!next) break;
-      if (items.length === 0 || next === token || seenTokens.has(next)) {
+      if (!next) {
+        // Página llena sin token: puede haber más y el endpoint no lo dice. No se corta en silencio.
+        if (items.length >= pageSize) {
+          incomplete = true;
+          const info = { evt: 'ado.commits_pagination', pr_url: ref.url, commits: raw.length };
+          const msg = 'ADO devolvió una página llena de commits sin x-ms-continuationtoken: la lista puede estar incompleta';
+          if (this.opts.logger) this.opts.logger.warn(info, msg);
+          else console.warn(msg, info);
+        }
+        break;
+      }
+      if (items.length === 0 || seenTokens.has(next)) {
         throw new Error('ADO devolvió un continuationToken que no avanza al paginar commits');
       }
       seenTokens.add(next);
@@ -172,7 +185,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       committer_login: '',
       merges_base: false,
     }));
-    return { commits, truncated: raw.length > limit };
+    return { commits, truncated: incomplete || raw.length > limit };
   }
 
   async getFileAtRef(

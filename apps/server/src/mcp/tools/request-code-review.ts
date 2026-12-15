@@ -16,10 +16,12 @@ import type { IntegrationConfigStore } from '../../integrations/types.js';
 import {
   AUDIT_MAX_COMMITS,
   auditPrCommits,
+  formatBypassed,
   formatIgnored,
   formatUnrecorded,
   recordAuditUnrecorded,
   type AuditMode,
+  type BypassedCommit,
   type IgnoredCommit,
   type UnrecordedCommit,
 } from '../../gate/audit.js';
@@ -330,6 +332,7 @@ export function makeRequestCodeReviewTool(
             mode: AuditMode;
             unrecorded: UnrecordedCommit[];
             ignored: IgnoredCommit[];
+            bypassed: BypassedCommit[];
             truncated: boolean;
             checked: number;
           }
@@ -337,6 +340,9 @@ export function makeRequestCodeReviewTool(
       // Ronda ok tras una ronda con avisos: el comentario viejo del PR se actualiza.
       let auditOkIgnored: IgnoredCommit[] | undefined;
       let auditPartial = false;
+      // Lista del último aviso: una ronda parcial no la pierde.
+      let previousUnrecorded: UnrecordedCommit[] = [];
+      let roundBypassed: BypassedCommit[] = [];
       if (auditMode !== 'off') {
         const failAudit = (why: string) => ({
           ok: false as const,
@@ -421,30 +427,40 @@ export function makeRequestCodeReviewTool(
               `el PR tiene más de ${AUDIT_MAX_COMMITS} commits: la auditoría sólo cubrió los primeros ${AUDIT_MAX_COMMITS}`,
             );
           }
-          if (unrecorded.length > 0 || result.truncated) {
+          if (unrecorded.length > 0 || result.truncated || result.bypassed.length > 0) {
             audit = {
               mode: auditMode,
               unrecorded,
               ignored: result.ignored,
+              bypassed: result.bypassed,
               truncated: result.truncated,
               checked: result.checked,
             };
           }
-          const hadNotice = previousEvents.some(
+          const noticed = previousEvents.filter(
             (e) =>
               e.type === 'review.requested' &&
               e.payload['story_id'] === story.story_id &&
               e.payload['pr_url'] === story.pr_url &&
               ((e.payload['audit'] as { unrecorded?: unknown[] } | undefined)?.unrecorded?.length ?? 0) > 0,
           );
+          const hadNotice = noticed.length > 0;
+          if (hadNotice) {
+            previousUnrecorded =
+              (noticed[noticed.length - 1]!.payload['audit'] as { unrecorded: UnrecordedCommit[] }).unrecorded;
+          }
           if (unrecorded.length === 0 && hadNotice) {
             // Con más commits que el tope sólo se auditaron los primeros: no se puede decir que ya no hay sin registrar.
             if (result.truncated) auditPartial = true;
             else auditOkIgnored = result.ignored;
           }
+          roundBypassed = result.bypassed;
         }
         if (audit && audit.unrecorded.length > 0) {
           warnings.push(`auditoría (warn): ${audit.unrecorded.length} commit(s) del PR sin ref.allowed`);
+        }
+        if (audit && audit.bypassed.length > 0) {
+          warnings.push(`auditoría: ${audit.bypassed.length} commit(s) del PR registrados sólo bajo bypass`);
         }
       }
 
@@ -478,6 +494,9 @@ export function makeRequestCodeReviewTool(
       // PR, idempotente por marcador. Best-effort: el review ya se pidió y el evento lleva la misma lista.
       const noticeBody = (text: string, ignored: readonly IgnoredCommit[]) =>
         `${annotationMarker(`audit:${story.story_id}`)}\n${text}` +
+        (roundBypassed.length > 0
+          ? `\n\nCommits registrados sólo bajo bypass (cuentan como registrados; los pidió una persona, conviene revisarlos):\n${formatBypassed(roundBypassed)}`
+          : '') +
         (ignored.length > 0 ? `\n\nCommits ignorados por audit_ignore_committers:\n${formatIgnored(ignored)}` : '');
       let noticeText: string | undefined;
       if (audit && audit.unrecorded.length > 0) {
@@ -491,7 +510,10 @@ export function makeRequestCodeReviewTool(
       } else if (auditPartial) {
         noticeText = noticeBody(
           `**Auditoría de commits (parcial)**: el PR tiene más de ${AUDIT_MAX_COMMITS} commits y esta ronda sólo ` +
-            'auditó los primeros; no se puede dar por resuelto el aviso anterior.',
+            'auditó los primeros; no se puede dar por resuelto el aviso anterior.' +
+            (previousUnrecorded.length > 0
+              ? `\n\nCommits sin registrar del aviso anterior:\n${formatUnrecorded(previousUnrecorded)}`
+              : ''),
           [],
         );
       } else if (auditOkIgnored) {
@@ -499,6 +521,8 @@ export function makeRequestCodeReviewTool(
           '**Auditoría de commits (resuelto)**: en esta ronda ya no hay commits del PR sin registrar.',
           auditOkIgnored,
         );
+      } else if (roundBypassed.length > 0) {
+        noticeText = noticeBody('**Auditoría de commits (informativo)**: hay commits registrados sólo bajo bypass.', []);
       }
       if (noticeText) {
         try {

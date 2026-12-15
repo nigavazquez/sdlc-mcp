@@ -164,4 +164,40 @@ maybe('PostgresGateStore', () => {
     expect([...found.unattended]).toEqual([sha(5)]);
     expect((await store.findRefShas('it-tenant', 'it-ws', 'it-story', [])).recorded.size).toBe(0);
   });
+  it('findRefShas: distingue lo registrado sólo bajo bypass; si la story también lo registró, no es bypassed', async () => {
+    const sha = (n: number) => (n + 100).toString(16).padStart(40, '0');
+    const row = (kind: string, n: number, o: Record<string, unknown> = {}) => ({
+      tenant_id: 'it-tenant', workspace_id: 'it-ws', user_id: 'alice', repo: 'r', branch: 'f',
+      kind: kind as never, lease_kind: 'story' as const, story_id: 'it-story', reason: null,
+      detail: { op: 'commit', ref: 'refs/heads/f', old_sha: sha(0), new_sha: sha(n) },
+      created_at: new Date().toISOString(), ...o,
+    });
+    await store.insertEvents([
+      row('ref.allowed', 1),
+      row('ref.allowed', 2, { lease_kind: 'bypass', story_id: null }),
+      row('ref.allowed', 3),
+      row('ref.allowed', 3, { lease_kind: 'bypass', story_id: null }),
+    ]);
+    const found = await store.findRefShas('it-tenant', 'it-ws', 'it-story', [1, 2, 3, 4].map(sha));
+    expect([...found.recorded].sort()).toEqual([sha(1), sha(2), sha(3)]);
+    expect([...found.bypassed]).toEqual([sha(2)]);
+  });
+  it('la búsqueda por sha usa el índice parcial de ref.allowed (sin Seq Scan sobre gate_events)', async () => {
+    // Con una tabla chica el planner elige otro camino: se carga un volumen realista (muchos eventos del
+    // workspace, pocos ref.allowed) y se analiza, y se le quita el Seq Scan para ver si el índice es utilizable.
+    await client`
+      INSERT INTO gate_events (tenant_id, workspace_id, user_id, repo, kind, detail, created_at)
+      SELECT 'it-tenant', 'it-ws', 'u', 'r', CASE WHEN g % 20 = 0 THEN 'ref.allowed' ELSE 'commit.allowed' END,
+             jsonb_build_object('new_sha', md5(g::text) || md5((g + 1)::text)), now()
+      FROM generate_series(1, 20000) g`;
+    await client`ANALYZE gate_events`;
+    const q = store.refEventsQuery('it-tenant', 'it-ws', 'ref.allowed', ['a'.repeat(40), 'b'.repeat(40)]).toSQL();
+    const plan = await client.begin(async (tx) => {
+      await tx`SET LOCAL enable_seqscan = off`;
+      const rows = await tx.unsafe(`EXPLAIN ${q.sql}`, q.params as never[]);
+      return rows.map((r) => String(r['QUERY PLAN'])).join('\n');
+    });
+    expect(plan).toContain('gate_events_ref_allowed_sha_idx');
+    expect(plan).not.toMatch(/Seq Scan on gate_events/);
+  });
 });

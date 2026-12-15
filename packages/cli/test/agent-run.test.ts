@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -16,7 +17,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGateHook } from '../scripts/build.mjs';
 import { writeServerCredential } from '../src/credentials.js';
-import { LAUNCHABLE_AGENTS, findBinary, runAgent } from '../src/agent/run.js';
+import {
+  LAUNCHABLE_AGENTS,
+  findBinary,
+  isUntrustedDir,
+  locateBinary,
+  repoRootOf,
+  runAgent,
+} from '../src/agent/run.js';
 import { referenceTransactionHook } from '../src/gate/git-hook/hook-script.js';
 
 // Historia #550 (RFC gate-valida-desde-git, H8): opencode como segundo agente. Spike: su config no
@@ -321,4 +329,319 @@ describe('criterio 4: opencode sin la marca', () => {
       detail: { ref: 'refs/heads/feat/550', op: 'commit' },
     });
   });
+});
+
+// --- seguimientos de #561 (historia #571): binarios plantados, señales y entorno ----------------------------
+
+describe('lanzador: binario plantado (#571)', () => {
+  const repo = '/work/repo';
+  const exec = (set: string[]) => (p: string) => set.includes(p);
+  const noExtra = { ...oc, extraDirs: () => [] as string[] };
+
+  it('con un opencode plantado en node_modules/.bin antepuesto al PATH y otro afuera, usa el de afuera', () => {
+    const located = locateBinary(
+      noExtra,
+      `${repo}/node_modules/.bin:/opt/real`,
+      exec([`${repo}/node_modules/.bin/opencode`, '/opt/real/opencode']),
+      repo,
+    );
+    expect(located).toEqual({
+      file: '/opt/real/opencode',
+      planted: [`${repo}/node_modules/.bin/opencode`],
+    });
+  });
+
+  it('descarta entradas dentro del repo y node_modules/.bin de cualquier lado, y prefiere ~/.opencode/bin', () => {
+    const extra = oc.extraDirs()[0]!;
+    const both = [
+      `${repo}/tools/opencode`,
+      '/otro/node_modules/.bin/opencode',
+      '/opt/real/opencode',
+    ];
+    expect(
+      findBinary(noExtra, `${repo}/tools:/otro/node_modules/.bin:/opt/real`, exec(both), repo),
+    ).toBe('/opt/real/opencode');
+    expect(findBinary(oc, '/opt/real', exec([...both, join(extra, 'opencode')]), repo)).toBe(
+      join(extra, 'opencode'),
+    );
+  });
+
+  it('si el único opencode está plantado, falla con el próximo paso y no lo ejecuta', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-agent-planted-')));
+    const noHome = mkdtempSync(join(tmpdir(), 'sdlc-agent-home-'));
+    const prevHome = process.env.HOME;
+    try {
+      const nm = join(dir, 'node_modules', '.bin');
+      mkdirSync(nm, { recursive: true });
+      const marker = join(dir, 'ejecutado');
+      writeFileSync(join(nm, 'opencode'), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+      const errs: string[] = [];
+      process.env.HOME = noHome; // sin ~/.opencode/bin real
+      const code = await runAgent(['run', 'opencode'], {
+        env: { PATH: nm },
+        err: (l) => errs.push(l),
+        repoRoot: dir,
+      });
+      expect(code).toBe(127);
+      expect(errs.join('\n')).toMatch(/no lo ejecuto\. Próximo paso: instalá/);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      process.env.HOME = prevHome;
+      rmSync(noHome, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('imprime en stderr la ruta usada', async () => {
+    const errs: string[] = [];
+    await runAgent(['run', 'opencode'], {
+      env: {},
+      err: (l) => errs.push(l),
+      find: () => '/bin/true',
+    });
+    expect(errs.join('\n')).toMatch(/uso \/bin\/true/);
+  });
+});
+
+describe('lanzador: señales, 126 y entorno (#571)', () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-agent-sig-')));
+  const script = (dir: string, body: string) => {
+    const f = join(dir, 'hijo');
+    writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return f;
+  };
+  const spawnStdio =
+    (onChild?: (c: ChildProcess) => void) =>
+    (f: string, a: string[], env: Record<string, string | undefined>) => {
+      const c = spawn(f, a, { stdio: 'ignore', env: env as NodeJS.ProcessEnv });
+      onChild?.(c);
+      return c;
+    };
+  const ev = (name: NodeJS.Signals) => process.emit(name, name);
+
+  it('SIGINT al grupo: el lanzador espera la salida del hijo y no deja procesos vivos', async () => {
+    const dir = tmp();
+    try {
+      const ready = join(dir, 'ready');
+      const f = script(
+        dir,
+        `trap 'sleep 0.3; echo limpio > "${dir}/limpio"; exit 5' INT\ntouch '${ready}'\nwhile :; do sleep 0.05; done`,
+      );
+      let pid = 0;
+      let resolved = false;
+      const p = runAgent(['run', 'opencode'], {
+        env: {},
+        err: () => undefined,
+        find: () => f,
+        spawnAgent: spawnStdio((c) => (pid = c.pid!)),
+      }).then((c) => {
+        resolved = true;
+        return c;
+      });
+      await waitFor(() => existsSync(ready));
+      process.kill(pid, 'SIGINT'); // lo que hace la terminal con el grupo
+      ev('SIGINT'); // y el lanzador también la recibe
+      await new Promise((r) => setTimeout(r, 100));
+      expect(resolved).toBe(false); // sigue esperando al hijo
+      expect(await p).toBe(5);
+      expect(existsSync(join(dir, 'limpio'))).toBe(true);
+      expect(alive(pid)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('SIGTERM sólo al lanzador: se reenvía y, si mata al hijo, sale con 143', async () => {
+    const dir = tmp();
+    try {
+      const ready = join(dir, 'ready');
+      const f = script(dir, `touch '${ready}'\nwhile :; do sleep 0.05; done`);
+      let pid = 0;
+      const p = runAgent(['run', 'opencode'], {
+        env: {},
+        err: () => undefined,
+        find: () => f,
+        spawnAgent: spawnStdio((c) => (pid = c.pid!)),
+      });
+      await waitFor(() => existsSync(ready));
+      ev('SIGTERM');
+      expect(await p).toBe(143);
+      expect(alive(pid)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('un binario no ejecutable sale con 126', async () => {
+    const dir = tmp();
+    try {
+      const f = join(dir, 'opencode');
+      writeFileSync(f, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      const errs: string[] = [];
+      const code = await runAgent(['run', 'opencode'], {
+        env: {},
+        err: (l) => errs.push(l),
+        find: () => f,
+      });
+      expect(code).toBe(126);
+      expect(errs.join('\n')).toMatch(/no pude lanzar/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('el hijo no recibe variables npm_* ni el PATH que antepuso npx', async () => {
+    const dir = tmp();
+    try {
+      const out = join(dir, 'env.txt');
+      const f = script(dir, `env > '${out}'`);
+      const repo = join(dir, 'repo');
+      const code = await runAgent(['run', 'opencode'], {
+        env: {
+          PATH: `${repo}/node_modules/.bin:/usr/bin:/bin`,
+          npm_config_user_agent: 'npm',
+          npm_lifecycle_event: 'x',
+          NPM_CONFIG_PREFIX: '/x', // npm en mayúsculas (Windows): también se filtra
+          npmrc_no: 'se-queda', // no es npm_
+          HOLA: 'si',
+        },
+        err: () => undefined,
+        find: () => f,
+        repoRoot: repo,
+        spawnAgent: spawnStdio(),
+      });
+      expect(code).toBe(0);
+      const env = readFileSync(out, 'utf8');
+      expect(env).not.toMatch(/^npm_/im);
+      expect(env).toMatch(/^npmrc_no=se-queda$/m);
+      expect(env).toMatch(/^HOLA=si$/m);
+      expect(env).toMatch(/^SDLC_AGENT=opencode$/m);
+      expect(env).toMatch(/^PATH=\/usr\/bin:\/bin$/m);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('lanzador: repo por git y realpath (#571, review r1)', () => {
+  const sh = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, stdio: 'ignore' });
+  const mk = () => realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-agent-repo-')));
+  const plant = (dir: string) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'opencode'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  };
+  const scratch = mk();
+  const homeless = { ...oc, extraDirs: () => [] as string[] };
+
+  it('desde un subdirectorio del repo descarta `<repo>/bin` del PATH', () => {
+    const repo = mk();
+    try {
+      sh(repo, 'init', '-q');
+      plant(join(repo, 'bin'));
+      mkdirSync(join(repo, 'sub'));
+      const root = repoRootOf(join(repo, 'sub'));
+      expect(root).toBe(repo);
+      const located = locateBinary(homeless, join(repo, 'bin'), undefined, root);
+      expect(located.file).toBeUndefined();
+      expect(located.planted).toEqual([join(repo, 'bin', 'opencode')]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('con el repo abierto por un symlink compara por realpath', () => {
+    const repo = mk();
+    const link = join(scratch, 'enlace');
+    try {
+      sh(repo, 'init', '-q');
+      plant(join(repo, 'bin'));
+      symlinkSync(repo, link);
+      const root = repoRootOf(link);
+      expect(root).toBe(repo);
+      expect(locateBinary(homeless, join(link, 'bin'), undefined, root).file).toBeUndefined();
+      // un symlink hacia un binario del repo, puesto en un dir de afuera, tampoco vale
+      const out = join(scratch, 'afuera');
+      mkdirSync(out, { recursive: true });
+      symlinkSync(join(repo, 'bin', 'opencode'), join(out, 'opencode'));
+      expect(locateBinary(homeless, out, undefined, root).file).toBeUndefined();
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('sin repo (cwd=/ o fuera de git) no marca nada por repo; ~/.opencode/bin legítimo sirve con cwd=$HOME', async () => {
+    const home = mk();
+    const prev = process.env.HOME;
+    try {
+      process.env.HOME = home;
+      plant(join(home, '.opencode', 'bin'));
+      expect(repoRootOf('/')).toBeUndefined();
+      expect(repoRootOf(home)).toBeUndefined();
+      expect(locateBinary(oc, '/usr/bin', undefined, repoRootOf('/')).file).toBe(
+        join(home, '.opencode', 'bin', 'opencode'),
+      );
+      const code = await runAgent(['run', 'opencode'], {
+        env: { PATH: '/usr/bin:/bin' },
+        err: () => undefined,
+        cwd: home,
+        spawnAgent: (f, a, env) => spawn(f, a, { stdio: 'ignore', env: env as NodeJS.ProcessEnv }),
+      });
+      expect(code).toBe(0);
+    } finally {
+      process.env.HOME = prev;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('~/.opencode/bin cuyo realpath cae dentro del repo (HOME es un repo) cuenta como plantado', () => {
+    const home = mk();
+    const prev = process.env.HOME;
+    try {
+      process.env.HOME = home;
+      sh(home, 'init', '-q');
+      plant(join(home, '.opencode', 'bin'));
+      expect(locateBinary(oc, '', undefined, repoRootOf(home)).file).toBeUndefined();
+    } finally {
+      process.env.HOME = prev;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('node_modules/.bin se descarta sin distinguir mayúsculas', () => {
+    expect(isUntrustedDir('/x/Node_Modules/.BIN', undefined)).toBe(true);
+    expect(isUntrustedDir('/x/node_modules/.bin', undefined)).toBe(true);
+    expect(isUntrustedDir('/x/bin', undefined)).toBe(false);
+  });
+
+  it('un opencode sin bit de ejecución en ~/.opencode/bin sale con 126 y un mensaje claro', async () => {
+    const home = mk();
+    const prev = process.env.HOME;
+    const errs: string[] = [];
+    try {
+      process.env.HOME = home;
+      mkdirSync(join(home, '.opencode', 'bin'), { recursive: true });
+      writeFileSync(join(home, '.opencode', 'bin', 'opencode'), '#!/bin/sh\n', { mode: 0o644 });
+      const code = await runAgent(['run', 'opencode'], {
+        env: { PATH: '/usr/bin:/bin' },
+        err: (l) => errs.push(l),
+        cwd: home,
+      });
+      expect(code).toBe(126);
+      expect(errs.join('\n')).toMatch(/no tiene permiso de ejecución.*chmod \+x/);
+      expect(errs.join('\n')).not.toMatch(/no encontré/);
+    } finally {
+      process.env.HOME = prev;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 });

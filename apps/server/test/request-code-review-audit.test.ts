@@ -194,6 +194,33 @@ describe('request_code_review audita los commits del PR (process.gate.audit)', (
     expect(limpio.annotations).toHaveLength(0);
   });
 
+  it('commits registrados sólo bajo bypass: lista aparte en el aviso, el payload y el plan; no cambian enforce', async () => {
+    const adapter = new FakeAdapter([commit(1), commit(2, { committer: 'beto' })]);
+    const t = await setup({ adapter, gate: { audit: 'enforce' }, recorded: [1] });
+    await t.gateStore.insertEvents([allowed(2, { story_id: null, lease_kind: 'bypass' })]);
+    const out = await call(t);
+    expect(out.ok).toBe(true);
+    expect(out.data.audit.unrecorded).toEqual([]);
+    expect(out.data.audit.bypassed).toEqual([{ sha: hex(2), author: 'ana', committer: 'beto' }]);
+    expect(out.data.warnings.join(' ')).toMatch(/sólo bajo bypass/);
+    expect(adapter.annotations).toHaveLength(1);
+    expect(adapter.annotations[0]).toContain('sólo bajo bypass');
+    expect(adapter.annotations[0]).toContain('committer: `beto`');
+    const plan = (await t.context.handler({ story_id: t.story.story_id, for: 'review_plan' } as never, qa())) as Out;
+    expect(plan.data.review.audit.bypassed).toEqual([{ sha: hex(2), author: 'ana', committer: 'beto' }]);
+    expect(plan.data.review.audit.unrecorded).toEqual([]);
+  });
+
+  it('con sin registrar y bypass a la vez, el aviso lleva las dos listas por separado', async () => {
+    const adapter = new FakeAdapter([commit(1), commit(2, { committer: 'porbypass' }), commit(3, { committer: 'sinregistro' })]);
+    const t = await setup({ adapter, gate: { audit: 'warn' }, recorded: [1] });
+    await t.gateStore.insertEvents([allowed(2, { story_id: null, lease_kind: 'bypass' })]);
+    expect((await call(t)).ok).toBe(true);
+    const body = adapter.annotations[0]!;
+    expect(body.indexOf('sinregistro')).toBeLessThan(body.indexOf('sólo bajo bypass'));
+    expect(body.indexOf('sólo bajo bypass')).toBeLessThan(body.indexOf('porbypass'));
+  });
+
   it('ronda truncada tras un aviso: el comentario dice que la auditoría fue parcial, no "resuelto"', async () => {
     const first = new FakeAdapter([commit(1), commit(2)]);
     const t = await setup({ adapter: first, gate: { audit: 'warn' }, recorded: [1] });
@@ -209,6 +236,8 @@ describe('request_code_review audita los commits del PR (process.gate.audit)', (
     expect(second.annotations).toHaveLength(1);
     expect(second.annotations[0]).toMatch(/parcial/);
     expect(second.annotations[0]).not.toContain("(resuelto)");
+    // La lista de commits sin registrar del aviso anterior se conserva.
+    expect(second.annotations[0]).toContain('Commits sin registrar del aviso anterior');
   });
 
   it('el aviso previo cuenta sólo si es del mismo PR (pr_url)', async () => {
