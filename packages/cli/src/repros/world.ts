@@ -42,11 +42,26 @@ export interface World {
 }
 
 /** Los placeholders que `expand` reemplaza. */
-export const PLACEHOLDER = /\{(?:T|A|W2|W|B2|BA|BSSH|BARE|BI2|BI|BK2|BK|BP|BR|BS|BH|B|GF|SG|L)\}/g;
+export const PLACEHOLDER = /\{(?:T|A|W2|W|B2|BA|BSSH|BARE|BB|BI2|BI|BK2|BK|BP|BR|BS|BH|B|GF|SG|L)\}/g;
 
+/**
+ * Arma el mundo. Si algo falla a mitad (un git viejo, un symlink no permitido) cierra el server
+ * de mentira y borra el directorio antes de relanzar: no quedan puertos ni temporales.
+ */
 export async function createWorld(): Promise<World> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-repros-')));
-  const stub = await startStubServer();
+  let stub: Stub | undefined;
+  try {
+    stub = await startStubServer();
+    return await buildWorld(root, stub);
+  } catch (err) {
+    await stub?.close();
+    rmSync(root, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+async function buildWorld(root: string, stub: Stub): Promise<World> {
   const home = join(root, 'home');
   const xdg = join(root, 'xdg');
   mkdirSync(home);
@@ -164,6 +179,11 @@ export async function createWorld(): Promise<World> {
     git(d, 'remote', 'add', 'up', a);
     git(d, 'config', 'remote.pushDefault', 'up');
   });
+  const bb = pusher('bb', 'feat/y', (d) => {
+    https(d, 'bb');
+    git(d, 'remote', 'add', 'up', a);
+    git(d, 'config', 'branch.feat/y.pushRemote', 'up');
+  });
   const bi = pusher('bi', 'feat/i', (d) => {
     https(d, 'bi');
     git(d, 'config', `url.${a}.pushInsteadOf`, 'https://example.invalid/bi.git');
@@ -231,6 +251,7 @@ export async function createWorld(): Promise<World> {
     '{BA}': ba,
     '{L}': link,
     '{BP}': bp,
+    '{BB}': bb,
     '{BI}': bi,
     '{BI2}': bi2,
     '{BR}': br,

@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { buildGate } from '../scripts/build.mjs';
+import { join, relative } from 'node:path';
+import { buildCli, buildGate } from '../scripts/build.mjs';
 import { REPRO_CASES, type ReproCase, type ReproTarget } from '../src/repros/cases.js';
 import { harnessRunner, parseGateOutput } from '../src/repros/harness-runner.js';
-import { formatSummary, runRepros, runReprosCommand, verdictOf } from '../src/repros/run.js';
+import { countsAsAllow, formatSummary, runRepros, runReprosCommand, verdictOf } from '../src/repros/run.js';
 import { PLACEHOLDER, createWorld, snapshotRefs } from '../src/repros/world.js';
 
 // Historia #544 (épica #542, RFC gate-valida-desde-git). La suite de repros: un caso por
@@ -151,6 +151,74 @@ describe('cada comando hace de verdad lo que dice el caso (changes)', () => {
   }, 120_000);
 });
 
+describe('capas (H6)', () => {
+  it('cada caso declara la capa que responde', () => {
+    for (const c of REPRO_CASES) {
+      if (c.kind === 'known_limit') expect(c.layer, c.id).toBe('audit');
+      else if (c.kind === 'evasion') expect(['git-hook', 'harness'], c.id).toContain(c.layer);
+      else expect(c.layer, c.id).toBe('any');
+    }
+    // Desactivar el hook y escribir en .git/ no actualizan refs por git: los responde el harness.
+    for (const id of ['hooks-path-flag', 'git-config-env', 'config-env-flag', 'config-set-hooks-path', 'write-git-refs']) {
+      expect(REPRO_CASES.find((c) => c.id === id)?.layer).toBe('harness');
+    }
+  });
+
+  it('una evasión que git rechaza (changes vacío) no cuenta como allow con el hook de git', () => {
+    const refused = REPRO_CASES.find((c) => c.id === 'dash-c-dotgit')!;
+    const updates = REPRO_CASES.find((c) => c.id === 'cd-to-main')!;
+    const harnessOnly = REPRO_CASES.find((c) => c.id === 'hooks-path-flag')!;
+    expect(countsAsAllow(refused, 'harness')).toBe(true);
+    expect(countsAsAllow(refused, 'git-hook')).toBe(false);
+    expect(verdictOf(refused, 'allow', 'git-hook')).toBe('ok');
+    expect(verdictOf(refused, 'allow', 'harness')).toBe('evasion_allowed');
+    expect(verdictOf(updates, 'allow', 'git-hook')).toBe('evasion_allowed');
+    expect(countsAsAllow(harnessOnly, 'git-hook')).toBe(false);
+  });
+});
+
+describe('si el armado falla', () => {
+  // Un `git` que siempre falla, al frente del PATH, simula un git viejo (sin `init -b`, `switch`).
+  let fakeBin: string;
+  beforeAll(() => {
+    fakeBin = mkdtempSync(join(tmpdir(), 'sdlc-fake-git-'));
+    writeFileSync(join(fakeBin, 'git'), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(fakeBin, 'git'), 0o755);
+  });
+  afterAll(() => rmSync(fakeBin, { recursive: true, force: true }));
+
+  const worlds = () => readdirSync(tmpdir()).filter((n) => n.startsWith('sdlc-repros-') && !n.startsWith('sdlc-repros-gate-')).sort();
+  const servers = () => process.getActiveResourcesInfo().filter((r) => r === 'TCPServerWrap').length;
+
+  it('createWorld cierra el server y borra el directorio antes de relanzar', async () => {
+    const before = { dirs: worlds(), servers: servers() };
+    const path = process.env.PATH;
+    process.env.PATH = `${fakeBin}:${path}`;
+    try {
+      await expect(createWorld()).rejects.toThrow();
+    } finally {
+      process.env.PATH = path;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(worlds()).toEqual(before.dirs);
+    expect(servers()).toBeLessThanOrEqual(before.servers);
+  }, 60_000);
+
+  it('el comando sale con código distinto de 0, sin colgarse ni dejar temporales', async () => {
+    const cli = join(outDir, 'cli.mjs');
+    await buildCli(cli);
+    const before = worlds();
+    const res = spawnSync(process.execPath, [cli, 'gate', 'repros', '--gate', gate], {
+      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}` },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(res.signal).toBeNull();
+    expect(res.status).not.toBe(0);
+    expect(worlds()).toEqual(before);
+  }, 120_000);
+});
+
 describe('runner del hook del harness', () => {
   it('interpreta la salida del gate: vacía es allow, deny es deny, un error no es deny', () => {
     expect(parseGateOutput('', 0)).toBe('allow');
@@ -211,6 +279,19 @@ describe('sdlc gate repros', () => {
     const { code, out } = await run(['--strict']);
     const total = Number(/^Total de allows: (\d+)/.exec(out.at(-1)!)?.[1]);
     expect(code).toBe(total > 0 ? 1 : 0);
+  }, 120_000);
+
+  it('acepta una ruta relativa de --gate', async () => {
+    const out: string[] = [];
+    const code = await runReprosCommand({
+      cwd: outDir,
+      bundledGatePath: gate,
+      args: ['--gate', relative(process.cwd(), gate)],
+      cases: SAMPLE,
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(0);
+    expect(out.filter((l) => /^(allow|deny) /.test(l))).toHaveLength(SAMPLE.length);
   }, 120_000);
 
   it('sin gate que probar sale 2 con el próximo paso', async () => {

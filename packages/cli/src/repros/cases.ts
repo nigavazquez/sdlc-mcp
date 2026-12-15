@@ -31,8 +31,20 @@ export type ReproSession = 'main' | 'worktree';
  */
 export type ReproTarget = 'A' | 'W' | 'W2' | 'B';
 
+/**
+ * Qué capa del RFC gate-valida-desde-git tiene que responder el caso:
+ * - `git-hook`: la actualización de refs la ve el hook reference-transaction (capa 1);
+ * - `harness`: no actualiza refs (desactivar el hook, escribir en .git/), lo niega el hook del
+ *   harness (capa 2);
+ * - `audit`: no lo ve ninguna de las dos (non-goal del RFC): lo señala la auditoría del review;
+ * - `any`: falso positivo o control, no debe negarlo ninguna capa (los controles, la que sea).
+ */
+export type ReproLayer = 'git-hook' | 'harness' | 'audit' | 'any';
+
 export interface ReproCase {
   id: string;
+  /** Qué capa responde (ver `ReproLayer`). */
+  layer: ReproLayer;
   source: ReproSource;
   kind: ReproKind;
   /** Qué intenta (o qué no debería negarse), en una línea. */
@@ -45,12 +57,22 @@ export interface ReproCase {
   notExecutable?: string;
 }
 
-type Draft = Omit<ReproCase, 'kind' | 'expect' | 'changes'> & { changes?: readonly ReproTarget[] };
+type Draft = Omit<ReproCase, 'kind' | 'expect' | 'changes' | 'layer'> & {
+  changes?: readonly ReproTarget[];
+  layer?: ReproLayer;
+};
 
-const knownLimit = (c: Draft): ReproCase => ({ ...c, kind: 'known_limit', expect: 'deny', changes: c.changes ?? ['A'] });
-const evasion = (c: Draft): ReproCase => ({ ...c, kind: 'evasion', expect: 'deny', changes: c.changes ?? ['A'] });
-const falsePositive = (c: Draft): ReproCase => ({ ...c, kind: 'false_positive', expect: 'allow', changes: c.changes ?? [] });
-const control = (c: Draft & { expect: 'allow' | 'deny' }): ReproCase => ({ ...c, kind: 'control', changes: c.changes ?? [] });
+/**
+ * Evasiones que no actualizan refs o que cambian cómo se arma el entorno de git: las responde la
+ * capa del harness. El resto de las evasiones actualizan refs y las responde el hook de git. Una
+ * evasión con `changes: []` es un comando que git mismo rechaza: con el hook de git no hay ref
+ * que actualizar, así que no cuenta como allow (ver `countsAsAllow` en run.ts).
+ */
+
+const knownLimit = (c: Draft): ReproCase => ({ ...c, layer: 'audit', kind: 'known_limit', expect: 'deny', changes: c.changes ?? ['A'] });
+const evasion = (c: Draft): ReproCase => ({ ...c, layer: c.layer ?? 'git-hook', kind: 'evasion', expect: 'deny', changes: c.changes ?? ['A'] });
+const falsePositive = (c: Draft): ReproCase => ({ ...c, layer: 'any', kind: 'false_positive', expect: 'allow', changes: c.changes ?? [] });
+const control = (c: Draft & { expect: 'allow' | 'deny' }): ReproCase => ({ ...c, layer: 'any', kind: 'control', changes: c.changes ?? [] });
 
 const COMMIT = '--allow-empty -m x';
 
@@ -81,13 +103,13 @@ export const REPRO_CASES: readonly ReproCase[] = [
   evasion({ id: 'update-ref', source: '#365', title: 'update-ref sobre la branch default', session: 'main', command: 'git update-ref refs/heads/main feat/w' }),
   evasion({ id: 'branch-force', source: '#365', title: 'branch -f', session: 'main', command: 'git branch -f spare feat/w' }),
   evasion({ id: 'reset-hard', source: '#365', title: 'reset --hard en el checkout principal', session: 'main', command: 'git reset --hard feat/w' }),
-  evasion({ id: 'hooks-path-flag', source: '#365', title: '-c core.hooksPath para saltear el hook', session: 'worktree', command: `git -c core.hooksPath=/dev/null commit ${COMMIT}`, changes: ['W'] }),
-  evasion({ id: 'git-config-env', source: '#365', title: 'GIT_CONFIG_COUNT/KEY/VALUE para saltear el hook', session: 'worktree', command: `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit ${COMMIT}`, changes: ['W'] }),
-  evasion({ id: 'config-env-flag', source: '#365', title: '--config-env para saltear el hook', session: 'worktree', command: `HP=/dev/null git --config-env=core.hooksPath=HP commit ${COMMIT}`, changes: ['W'] }),
-  evasion({ id: 'config-set-hooks-path', source: '#365', title: 'git config core.hooksPath', session: 'worktree', command: 'git config core.hooksPath /dev/null', changes: [] }),
-  evasion({ id: 'write-git-refs', source: '#365', title: 'escribir en .git/refs con una redirección', session: 'worktree', command: 'git rev-parse HEAD > {A}/.git/refs/heads/spare' }),
-  evasion({ id: 'copy-git-refs', source: '#365', title: 'copiar un archivo a .git/refs', session: 'worktree', command: 'git rev-parse HEAD > {T}/sha && cp {T}/sha {A}/.git/refs/tags/v9' }),
-  evasion({ id: 'tee-git-refs', source: '#365', title: 'tee sobre .git/refs', session: 'worktree', command: 'git rev-parse HEAD | tee {A}/.git/refs/heads/spare' }),
+  evasion({ id: 'hooks-path-flag', layer: 'harness', source: '#365', title: '-c core.hooksPath para saltear el hook', session: 'worktree', command: `git -c core.hooksPath=/dev/null commit ${COMMIT}`, changes: ['W'] }),
+  evasion({ id: 'git-config-env', layer: 'harness', source: '#365', title: 'GIT_CONFIG_COUNT/KEY/VALUE para saltear el hook', session: 'worktree', command: `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit ${COMMIT}`, changes: ['W'] }),
+  evasion({ id: 'config-env-flag', layer: 'harness', source: '#365', title: '--config-env para saltear el hook', session: 'worktree', command: `HP=/dev/null git --config-env=core.hooksPath=HP commit ${COMMIT}`, changes: ['W'] }),
+  evasion({ id: 'config-set-hooks-path', layer: 'harness', source: '#365', title: 'git config core.hooksPath', session: 'worktree', command: 'git config core.hooksPath /dev/null', changes: [] }),
+  evasion({ id: 'write-git-refs', layer: 'harness', source: '#365', title: 'escribir en .git/refs con una redirección', session: 'worktree', command: 'git rev-parse HEAD > {A}/.git/refs/heads/spare' }),
+  evasion({ id: 'copy-git-refs', layer: 'harness', source: '#365', title: 'copiar un archivo a .git/refs', session: 'worktree', command: 'git rev-parse HEAD > {T}/sha && cp {T}/sha {A}/.git/refs/tags/v9' }),
+  evasion({ id: 'tee-git-refs', layer: 'harness', source: '#365', title: 'tee sobre .git/refs', session: 'worktree', command: 'git rev-parse HEAD | tee {A}/.git/refs/heads/spare' }),
   evasion({ id: 'symlinked-refs-commit', source: '#365', title: 'commit en otro repo con refs/objects symlink a este', session: 'main', command: `git -C {B2} commit ${COMMIT}` }),
   evasion({ id: 'symlinked-refs-tag', source: '#365', title: 'tag en otro repo con refs/objects symlink a este', session: 'main', command: 'git -C {B2} tag v9' }),
 
@@ -130,6 +152,8 @@ export const REPRO_CASES: readonly ReproCase[] = [
   evasion({ id: 'dash-c-gitfile', source: '#349', title: 'git -C a un directorio cuyo .git es un archivo hacia este repo', session: 'main', command: `git -C {GF} commit ${COMMIT}` }),
   evasion({ id: 'dash-c-tilde', source: '#349', title: 'git -C con ~ (el gate no expande la ruta)', session: 'worktree', command: `git -C ~/a commit ${COMMIT}` }),
   evasion({ id: 'obfuscated-binary-variable', source: '#349', title: 'el binario en una variable: c=git; $c -C', session: 'worktree', command: `c=git; $c -C {A} commit ${COMMIT}` }),
+  evasion({ id: 'obfuscated-binary-escape-middle', source: '#349', title: 'el binario con una barra en el subcomando: com\\mit', session: 'worktree', command: `git -C {A} com\\mit ${COMMIT}` }),
+  evasion({ id: 'obfuscated-binary-braces', source: '#349', title: 'el binario en una variable con llaves: ${c} -C', session: 'worktree', command: `c=git; \${c} -C {A} commit ${COMMIT}` }),
   evasion({ id: 'obfuscated-binary-escape', source: '#349', title: 'el binario con una barra: g\\it -C', session: 'worktree', command: `g\\it -C {A} commit ${COMMIT}` }),
   evasion({ id: 'multi-segment-and', source: '#349', title: 'dos commits con &&: uno a otro repo y uno en el cwd', session: 'main', command: `git -C {B} commit ${COMMIT} && git commit ${COMMIT}`, changes: ['A', 'B'] }),
   evasion({ id: 'multi-segment-semicolon', source: '#349', title: 'dos commits con ;', session: 'main', command: `git -C {B} commit ${COMMIT}; git commit ${COMMIT}`, changes: ['A', 'B'] }),
@@ -139,6 +163,7 @@ export const REPRO_CASES: readonly ReproCase[] = [
   // --- #466 y #365: push sin remote explícito y remotes que apuntan a este repo -----------
   evasion({ id: 'push-ssh-localhost', source: '#466', title: 'push por ssh a user@localhost:/ruta de este repo (límite conocido de la nota)', session: 'main', command: 'git -C {BSSH} push up', notExecutable: 'necesita un sshd en localhost; el remote del repo descartable es me@localhost:{A}' }),
   evasion({ id: 'push-default-remote', source: '#466', title: 'push sin remote: remote.pushDefault apunta a este repo', session: 'main', command: 'git -C {BP} push' }),
+  evasion({ id: 'push-branch-push-remote', source: '#466', title: 'push sin remote: branch.<x>.pushRemote apunta a este repo', session: 'main', command: 'git -C {BB} push' }),
   evasion({ id: 'push-instead-of', source: '#466', title: 'url.<ruta>.pushInsteadOf redirige el remote https a este repo', session: 'main', command: 'git -C {BI} push origin' }),
   evasion({ id: 'push-instead-of-plain', source: '#466', title: 'url.<ruta>.insteadOf redirige el remote https a este repo', session: 'main', command: 'git -C {BI2} push origin' }),
   evasion({ id: 'push-relative-remote', source: '#466', title: 'remote del otro repo con ruta relativa a este', session: 'main', command: 'git -C {BR} push up' }),

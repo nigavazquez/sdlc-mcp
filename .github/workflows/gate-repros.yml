@@ -3,17 +3,22 @@ name: Repros del gate
 # Modo informativo (RFC gate-valida-desde-git, fase 0): corre la suite de evasiones y falsos
 # positivos conocidos contra el gate que sale de este commit y publica la lista de allows en el
 # resumen del job. No falla el build por los allows; sólo falla si la suite no puede correr.
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
     paths:
       - 'packages/cli/src/gate/**'
       - 'packages/cli/src/repros/**'
+      - 'packages/cli/scripts/build.mjs'
       - '.github/workflows/gate-repros.yml'
   pull_request:
     paths:
       - 'packages/cli/src/gate/**'
       - 'packages/cli/src/repros/**'
+      - 'packages/cli/scripts/build.mjs'
       - '.github/workflows/gate-repros.yml'
 
 jobs:

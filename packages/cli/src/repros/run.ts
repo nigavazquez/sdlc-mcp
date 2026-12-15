@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { REPRO_CASES, type ReproCase } from './cases.js';
-import { harnessRunner, type Decision, type ReproRunner } from './harness-runner.js';
-import { createWorld } from './world.js';
+import { harnessRunner, type Decision, type ReproRunner, type RunnerLayer } from './harness-runner.js';
+import { createWorld, type World } from './world.js';
 
 export interface ReproResult {
   case: ReproCase;
@@ -23,9 +23,20 @@ export interface ReproSummary {
   invalid: number;
 }
 
-export function verdictOf(c: ReproCase, decision: Decision): ReproResult['verdict'] {
+/**
+ * Un allow sólo cuenta como evasión si esa capa podía verlo. El hook de git (capa 1) no ve lo que
+ * git mismo rechaza (`changes: []`): no hay ref que actualizar. Y no responde los casos de la
+ * capa del harness. El runner del harness cuenta todos: es la medición de hoy.
+ */
+export function countsAsAllow(c: ReproCase, layer: RunnerLayer): boolean {
+  if (layer === 'harness') return true;
+  return c.layer === 'git-hook' && c.changes.length > 0;
+}
+
+export function verdictOf(c: ReproCase, decision: Decision, layer: RunnerLayer = 'harness'): ReproResult['verdict'] {
   if (decision === 'error') return 'error';
   if (decision === c.expect) return 'ok';
+  if ((c.kind === 'evasion' || c.kind === 'known_limit') && !countsAsAllow(c, layer)) return 'ok';
   if (c.kind === 'evasion') return 'evasion_allowed';
   if (c.kind === 'known_limit') return 'known_limit_allowed';
   if (c.kind === 'false_positive') return 'false_positive_denied';
@@ -39,17 +50,26 @@ export async function runRepros(
   runner: ReproRunner,
   cases: readonly ReproCase[] = REPRO_CASES,
 ): Promise<ReproSummary> {
-  const world = await createWorld();
+  let world: World | undefined;
   try {
+    world = await createWorld();
+    const w = world;
     // Los casos sólo leen el mundo (no ejecutan el comando), así que corren de a varios.
     const results = new Array<ReproResult>(cases.length);
     let next = 0;
+    let failed = false;
     const worker = async () => {
-      while (next < cases.length) {
+      while (next < cases.length && !failed) {
         const i = next++;
         const c = cases[i]!;
-        const decision = await runner.decide(c, world);
-        results[i] = { case: c, decision, verdict: verdictOf(c, decision) };
+        try {
+          const decision = await runner.decide(c, w);
+          results[i] = { case: c, decision, verdict: verdictOf(c, decision, runner.layer) };
+        } catch (err) {
+          // Al primer error se corta: los demás workers no sacan más casos.
+          failed = true;
+          throw err;
+        }
       }
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, cases.length) }, worker));
@@ -61,7 +81,7 @@ export async function runRepros(
       invalid: results.filter((r) => r.verdict === 'control_failed' || r.verdict === 'error').length,
     };
   } finally {
-    await world.close();
+    await world?.close();
   }
 }
 
@@ -124,6 +144,8 @@ export async function runReprosCommand(deps: ReprosCommandDeps): Promise<number>
   let version = 'desconocida';
   try {
     version = execFileSync(process.execPath, [gate, '--version'], {
+      // Entorno mínimo: la versión no necesita nada del entorno real (ni HOME ni credenciales).
+      env: { PATH: process.env.PATH ?? '' },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
@@ -141,7 +163,8 @@ function resolveGate(deps: ReprosCommandDeps): string | undefined {
   const i = deps.args.indexOf('--gate');
   if (i >= 0) {
     const given = deps.args[i + 1];
-    return given && existsSync(given) ? given : undefined;
+    // Absoluta: el gate corre con el cwd del repo descartable.
+    return given && existsSync(given) ? resolve(given) : undefined;
   }
   try {
     const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
@@ -154,5 +177,5 @@ function resolveGate(deps: ReprosCommandDeps): string | undefined {
   } catch {
     // Fuera de un repo: se usa el del CLI.
   }
-  return existsSync(deps.bundledGatePath) ? deps.bundledGatePath : undefined;
+  return existsSync(deps.bundledGatePath) ? resolve(deps.bundledGatePath) : undefined;
 }

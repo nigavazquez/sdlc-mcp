@@ -10,8 +10,12 @@ export type Decision = 'allow' | 'deny' | 'error';
  * `world.expand(c.command)` en `world.cwdOf(c.session)` y mire si el hook negó la
  * actualización de refs. La lista de casos no cambia.
  */
+export type RunnerLayer = 'harness' | 'git-hook';
+
 export interface ReproRunner {
   name: string;
+  /** Qué capa del RFC mide este runner (ver `ReproLayer` en cases.ts). */
+  layer: RunnerLayer;
   decide(c: ReproCase, world: World): Promise<Decision>;
 }
 
@@ -21,9 +25,11 @@ const TIMEOUT_MS = 20_000;
 export function harnessRunner(gatePath: string): ReproRunner {
   return {
     name: 'hook del harness',
+    layer: 'harness',
     decide: (c, world) =>
       new Promise<Decision>((resolve, reject) => {
         const child = spawn(process.execPath, [gatePath, 'pre'], {
+          cwd: world.cwdOf(c.session),
           env: { ...world.env, CLAUDE_PROJECT_DIR: world.a },
           stdio: ['pipe', 'pipe', 'ignore'],
         });
