@@ -123,7 +123,14 @@ function event(
     ...(e.reason ? { reason: e.reason } : {}),
     detail: d.protected
       ? { rule: 'path', path: d.protected.path, glob: d.protected.glob }
-      : { action: d.action, ...(d.path ? { path: d.path } : {}) },
+      : {
+          action: d.action,
+          ...(d.path ? { path: d.path } : {}),
+          // Sólo el bloqueo: un commit permitido no es un falso positivo que medir.
+          ...(e.kind === 'commit.blocked' && d.trigger
+            ? { rule: 'commit_regex', trigger: d.trigger }
+            : {}),
+        },
     at: now.toISOString(),
   };
 }
