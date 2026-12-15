@@ -145,6 +145,41 @@ describe('config y selección', () => {
     const report = JSON.parse(out.join('\n'));
     expect(report.targets[0].cases.map((c: { id: string }) => c.id)).toEqual(['qa']);
   });
+
+  it('criterio 1 (#564): desde un subdirectorio con --dir, el YAML del caso y evals/config.yaml siguen seleccionando', async () => {
+    const repo = mk();
+    const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'a@b.c');
+    git('config', 'user.name', 'x');
+    mkdirSync(join(repo, 'evals'));
+    mkdirSync(join(repo, 'packages/cli'), { recursive: true });
+    writeFileSync(join(repo, 'evals/config.yaml'), CONFIG);
+    writeFileSync(join(repo, 'evals/qa.yaml'), caseYaml('qa', ['packages/catalog/roles/qa/**']));
+    writeFileSync(join(repo, 'evals/rfc.yaml'), caseYaml('rfc', ['packages/catalog/roles/tech-lead/**']));
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    git('checkout', '-qb', 'pr');
+    const run = async (): Promise<string[]> => {
+      const out: string[] = [];
+      const code = await runEvalCommand({
+        cwd: join(repo, 'packages/cli'),
+        args: ['--dir', '../../evals', '--changed-since', 'main', '--target', 'claude', '--json', '--server-cmd', 'x'],
+        log: (l) => out.push(l),
+        err: () => {},
+        adapters: () => fake(() => of(pass)),
+        startServer: async () => ({ ...server, stop: async () => {} }),
+      });
+      expect(code).toBe(0);
+      return JSON.parse(out.join('\n')).targets[0].cases.map((c: { id: string }) => c.id);
+    };
+    writeFileSync(join(repo, 'evals/qa.yaml'), caseYaml('qa', ['packages/catalog/roles/qa/**']) + '\n# cambio\n');
+    git('commit', '-qam', 'yaml del caso');
+    expect(await run()).toEqual(['qa']);
+    writeFileSync(join(repo, 'evals/config.yaml'), CONFIG + '\n# cambio\n');
+    git('commit', '-qam', 'config');
+    expect((await run()).sort()).toEqual(['qa', 'rfc']);
+  });
 });
 
 describe('runner', () => {
