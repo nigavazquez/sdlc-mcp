@@ -1,0 +1,32 @@
+{
+  "_comment": "Validez de globs de protected_paths. Lo leen el test del CLI (gate/glob.ts) y el del server (integrations/glob-valid.ts): si difieren, falla el que corresponda (#599).",
+  "cases": [
+    { "glob": "**", "valid": true },
+    { "glob": "migrations/**", "valid": true },
+    { "glob": "src/**/*.sql", "valid": true },
+    { "glob": "a?c", "valid": true },
+    { "glob": "[abc]", "valid": true },
+    { "glob": "[a-z]", "valid": true },
+    { "glob": "[0-9]*.ts", "valid": true },
+    { "glob": "[!a-z]", "valid": true },
+    { "glob": "[^a-z]", "valid": true },
+    { "glob": "[]a]", "valid": true },
+    { "glob": "[a-]", "valid": true },
+    { "glob": "[", "valid": true },
+    { "glob": "a[", "valid": true },
+    { "glob": "[]", "valid": true },
+    { "glob": "[!]", "valid": true },
+    { "glob": "[abc", "valid": true },
+    { "glob": "a[z-a", "valid": true },
+    { "glob": "[a-a]", "valid": true },
+    { "glob": "[\\]", "valid": true },
+    { "glob": "[[]", "valid": true },
+    { "glob": "[z-a]", "valid": false },
+    { "glob": "[!z-a]", "valid": false },
+    { "glob": "[^z-a]", "valid": false },
+    { "glob": "src/[9-0]*.ts", "valid": false },
+    { "glob": "[a-\\]", "valid": false },
+    { "glob": "ok/[a-c]/[z-a]", "valid": false },
+    { "glob": "[b-a][c-d]", "valid": false }
+  ]
+}
