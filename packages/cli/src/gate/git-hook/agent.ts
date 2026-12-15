@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 /**
@@ -125,8 +125,11 @@ function fromProcfs(pid: number): ProcInfo {
   return { ppid: Number(rest[1]), comm: stat.slice(open + 1, close), started: rest[19] ?? '' };
 }
 
+/** El `ps` del sistema: uno en el PATH lo puede reemplazar quien corre git. */
+const PS = existsSync('/bin/ps') ? '/bin/ps' : existsSync('/usr/bin/ps') ? '/usr/bin/ps' : 'ps';
+
 function fromPs(pid: number): ProcInfo | undefined {
-  const out = execFileSync('ps', ['-o', 'ppid=,lstart=,comm=', '-p', String(pid)], {
+  const out = execFileSync(PS, ['-o', 'ppid=,lstart=,comm=', '-p', String(pid)], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
     timeout: 1000,

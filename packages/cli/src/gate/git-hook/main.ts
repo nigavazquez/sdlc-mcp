@@ -34,53 +34,51 @@ import {
 
 export const HARD_TIMEOUT_MS = 3500;
 
+/**
+ * El config que decide el modo, la rama default y los agentes sale del checkout principal del repo que
+ * git está modificando (`commonDir`), nunca del toplevel que llegó: quien corre git lo elige con
+ * `--work-tree`, `GIT_WORK_TREE` o `core.worktree`. Sin árbol (repo sin worktree), de la raíz de confianza.
+ */
 function loadConfig(tree: HookTree | undefined, cwd: string) {
-  // El config está versionado: cada worktree tiene el suyo; un worktree de una rama vieja usa el del checkout principal.
-  const roots = [tree?.top ?? cwd, ...(tree ? [tree.mainRoot] : [])];
-  let last = `no se pudo leer ${CONFIG_PATH}`;
-  for (const root of roots) {
-    try {
-      return { config: readConfig(root) };
-    } catch (err) {
-      last = err instanceof Error ? err.message : String(err);
-    }
-  }
-  return { error: last };
-}
-
-/** Gitdir del worktree sin lanzar git: git exporta `GIT_DIR` en un worktree enlazado; en el checkout principal es `<cwd>/.git`. */
-function gitDirOf(cwd: string, env: Record<string, string | undefined>): string | undefined {
-  if (env.GIT_DIR && env.GIT_DIR !== '.') return resolve(cwd, env.GIT_DIR);
-  return join(cwd, '.git');
-}
-
-/** Dónde buscar el config del gate sin lanzar git: el cwd del hook, y el checkout principal (worktree enlazado o push local). */
-function hintRoots(cwd: string, env: Record<string, string | undefined>): string[] {
-  const roots = [cwd];
+  const root = tree?.mainRoot ?? trustedRoot(cwd, process.env);
   try {
-    if (env.GIT_DIR === '.') roots.push(dirname(cwd));
-    else if (env.GIT_DIR) {
-      const gitDir = resolve(cwd, env.GIT_DIR);
-      const common = readFileSync(join(gitDir, 'commondir'), 'utf8').trim();
-      roots.push(dirname(resolve(gitDir, common)));
+    return { config: readConfig(root) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : `no se pudo leer ${CONFIG_PATH}` };
+  }
+}
+
+/**
+ * Raíz del repo sin lanzar git. Con `GIT_DIR` (git lo exporta en worktrees enlazados y con `--work-tree`),
+ * la del repo que ese gitdir indica; sin él, git descubrió el repo desde el cwd, que es de fiar.
+ */
+function trustedRoot(cwd: string, env: Record<string, string | undefined>): string {
+  if (!env.GIT_DIR) return cwd;
+  const gitDir = resolve(cwd, env.GIT_DIR);
+  try {
+    const common = readFileSync(join(gitDir, 'commondir'), 'utf8').trim();
+    return dirname(resolve(gitDir, common));
+  } catch {
+    return dirname(gitDir);
+  }
+}
+
+/** Gitdir de este repo sin lanzar git (para la caché de veredictos). */
+function gitDirOf(cwd: string, env: Record<string, string | undefined>): string {
+  return env.GIT_DIR ? resolve(cwd, env.GIT_DIR) : join(cwd, '.git');
+}
+
+/** Binarios que cuentan como agente: los del config del repo (de la raíz de confianza) o los de siempre. */
+function agentsHint(cwd: string): readonly string[] {
+  try {
+    const raw = JSON.parse(
+      readFileSync(join(trustedRoot(cwd, process.env), CONFIG_PATH), 'utf8'),
+    ) as { agents?: unknown };
+    if (Array.isArray(raw.agents) && raw.agents.every((a) => typeof a === 'string')) {
+      return raw.agents as string[];
     }
   } catch {
-    // Sin commondir no es un worktree enlazado.
-  }
-  return roots;
-}
-
-function agentsHint(cwd: string): readonly string[] {
-  for (const root of hintRoots(cwd, process.env)) {
-    try {
-      const raw = JSON.parse(readFileSync(join(root, CONFIG_PATH), 'utf8')) as { agents?: unknown };
-      if (Array.isArray(raw.agents) && raw.agents.every((a) => typeof a === 'string')) {
-        return raw.agents as string[];
-      }
-      return DEFAULT_AGENTS;
-    } catch {
-      // Probar el siguiente.
-    }
+    // Sin config legible rige la lista de siempre.
   }
   return DEFAULT_AGENTS;
 }

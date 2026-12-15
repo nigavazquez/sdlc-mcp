@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { GitTree } from '../git.js';
 import { normalizeRemote, repoId } from '../remote.js';
@@ -7,6 +7,33 @@ import { normalizeRemote, repoId } from '../remote.js';
 /** El árbol real donde corre el hook, más el gitdir propio (de un worktree si es uno). */
 export interface HookTree extends GitTree {
   gitDir: string;
+  /**
+   * El toplevel es el checkout principal o un worktree registrado en `<commonDir>/worktrees/*`. Quien corre
+   * git lo puede apuntar a otro lado (`--work-tree`, `GIT_WORK_TREE`, `core.worktree`): ese árbol no es de fiar.
+   */
+  registered: boolean;
+}
+
+/** Worktrees enlazados del repo, por `<commonDir>/worktrees/<n>/gitdir` (apunta a `<worktree>/.git`). */
+function registeredWorktrees(commonDir: string): string[] {
+  const out: string[] = [];
+  try {
+    for (const name of readdirSync(join(commonDir, 'worktrees'))) {
+      try {
+        const file = readFileSync(join(commonDir, 'worktrees', name, 'gitdir'), 'utf8').trim();
+        out.push(realpathSync(dirname(file)));
+      } catch {
+        // Un worktree borrado a mano: no cuenta.
+      }
+    }
+  } catch {
+    // Sin worktrees enlazados.
+  }
+  return out;
+}
+
+function isRegistered(commonDir: string, top: string): boolean {
+  return top === dirname(commonDir) || registeredWorktrees(commonDir).includes(top);
 }
 
 function git(cwd: string, args: string[]): string {
@@ -32,12 +59,14 @@ export function hookTree(cwd: string): HookTree | undefined {
   // Del lado que recibe un push, `--show-toplevel` devuelve el propio gitdir (git corre el hook con cwd en `.git`).
   if (realpathSync(top) === realGitDir || realpathSync(top) === commonDir)
     return receiveSideTree(cwd);
+  const realTop = realpathSync(top);
   return {
-    top: realpathSync(top),
+    top: realTop,
     commonDir,
     mainRoot: dirname(commonDir),
     branch: currentBranch(realGitDir),
     gitDir: realGitDir,
+    registered: isRegistered(commonDir, realTop),
   };
 }
 
@@ -65,6 +94,7 @@ function receiveSideTree(cwd: string): HookTree | undefined {
     mainRoot,
     branch: currentBranch(realGitDir),
     gitDir: realGitDir,
+    registered: true,
   };
 }
 

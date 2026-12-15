@@ -73,22 +73,22 @@ export interface GateServer {
   events(req: { workspace: string; repo: string; events: GateEvent[] }): Promise<void>;
 }
 
-/**
- * El server respondió 400: el pedido es inválido (en el chequeo de refs, una ref que no tiene la
- * forma canónica). Llega en cualquier modo del hook, antes de que el server lea `git_hook`.
- */
-export class ServerRejectedError extends Error {
-  constructor(detail: string) {
-    super(detail);
-    this.name = 'ServerRejectedError';
-  }
-}
-
 /** Server caído, lento o respondiendo algo que no se entiende. */
 export class ServerUnavailableError extends Error {
   constructor(detail: string) {
     super(detail);
     this.name = 'ServerUnavailableError';
+  }
+}
+
+/**
+ * El server respondió 400: el pedido es inválido (en el chequeo de refs, una ref que no tiene la
+ * forma canónica). Llega en cualquier modo del hook, antes de que el server lea `git_hook`.
+ */
+export class ServerRejectedError extends ServerUnavailableError {
+  constructor(detail: string) {
+    super(detail);
+    this.name = 'ServerRejectedError';
   }
 }
 

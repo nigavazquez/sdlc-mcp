@@ -135,6 +135,12 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
     ]);
   }
   const config = loaded.config;
+  if (tree && !tree.registered) {
+    return deny([
+      `sdlc: el árbol de trabajo ${tree.top} no es el checkout principal ni un worktree de este repo (¿--work-tree, GIT_WORK_TREE o core.worktree?).`,
+      'Próximo paso: trabajá desde el checkout principal o desde un worktree creado con `git worktree add` en .claude/worktrees/.',
+    ]);
+  }
   if (!tree) {
     return deny([
       'sdlc: el hook corrió sin un worktree (repo bare o gitdir suelto): no se puede leer el lease.',

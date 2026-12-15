@@ -24,6 +24,11 @@ export interface HookScriptOptions {
    * `entry` el hook corre `node <entry> --stdin`; sin él, `sdlc gate ref-check --stdin`. Mismo código.
    */
   entry?: string;
+  /**
+   * Ruta absoluta de `node` (con `entry`). `sdlc init` escribe `process.execPath`: un `node` en el PATH lo
+   * puede reemplazar un agente por uno que salga 0. Sin la opción se busca `node` en el PATH.
+   */
+  node?: string;
   /** Binarios que cuentan como agente (`process.gate.agents`); minúsculas, números y guiones. */
   agents?: readonly string[];
   /** Directorio del `core.hooksPath` anterior, cuyo `reference-transaction` se ejecuta después. */
@@ -44,9 +49,10 @@ export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
   }
   const cli = shQuote(opts.cli ?? 'sdlc');
   const entry = opts.entry ? shQuote(opts.entry) : undefined;
-  const run = entry ? `node ${entry} --stdin` : `${cli} gate ref-check --stdin`;
+  const node = shQuote(opts.node ?? 'node');
+  const run = entry ? `${node} ${entry} --stdin` : `${cli} gate ref-check --stdin`;
   const present = entry
-    ? `[ -f ${entry} ] && command -v node >/dev/null 2>&1`
+    ? `[ -f ${entry} ] && command -v ${node} >/dev/null 2>&1`
     : `command -v ${cli} >/dev/null 2>&1`;
   const prev = opts.previousHooksDir ? shQuote(opts.previousHooksDir) : undefined;
   const pattern = agents.length ? agents.join('|') : '-';
@@ -54,6 +60,8 @@ export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
   return `#!/bin/sh
 # sdlc gate: hook reference-transaction. Lo escribe \`sdlc init\`; no se edita a mano.
 state=$1
+# Las utilidades del sistema ganan sobre un PATH que armó quien corre git (ps, tr, mktemp, cat).
+PATH=/usr/bin:/bin:$PATH
 ${
   prev
     ? `prev=${prev}
@@ -90,7 +98,7 @@ is_agent() {
 broken() {
   if is_agent; then
     echo "sdlc: el hook de git no pudo correr el CLI ($1): en una sesión de agente se niega." >&2
-    echo "Próximo paso: verificá que \`sdlc\` esté instalado (\`sdlc doctor\`) o pedile a una persona que lo arregle desde su terminal." >&2
+    echo 'Próximo paso: verificá que sdlc esté instalado (corré sdlc doctor) o pedile a una persona que lo arregle desde su terminal.' >&2
     exit 1
   fi
   chain

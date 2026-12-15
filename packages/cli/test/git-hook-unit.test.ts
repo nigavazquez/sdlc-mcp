@@ -12,6 +12,7 @@ import {
   type ProcInfo,
   type VerdictCache,
 } from '../src/gate/git-hook/agent.js';
+import { ServerRejectedError, ServerUnavailableError } from '../src/gate/server.js';
 import { referenceTransactionHook, shQuote } from '../src/gate/git-hook/hook-script.js';
 import {
   classifyOp,
@@ -253,6 +254,12 @@ describe('detección de la sesión de agente', () => {
   });
 });
 
+describe('errores del cliente HTTP', () => {
+  it('el 400 tipado es un "server no disponible" para el hook del harness (mensaje correcto, no error interno)', () => {
+    expect(new ServerRejectedError('x')).toBeInstanceOf(ServerUnavailableError);
+  });
+});
+
 describe('script del hook', () => {
   it('es sh válido en todas las variantes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sdlc-hook-sh-'));
@@ -284,7 +291,7 @@ describe('script del hook', () => {
   it('entrecomilla rutas con comillas simples', () => {
     expect(shQuote("a'b")).toBe(`'a'\\''b'`);
     expect(referenceTransactionHook({ entry: "/o'k/x.mjs" })).toContain(
-      `node '/o'\\''k/x.mjs' --stdin`,
+      `'node' '/o'\\''k/x.mjs' --stdin`,
     );
   });
 

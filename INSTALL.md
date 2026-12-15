@@ -624,6 +624,13 @@ transacción y aborta si el CLI niega. El CLI decide así:
   (tope de 32 niveles); si no, persona. La persona commitea sin esperar al server y el CLI registra
   `ref.unattended` (sólo ref, shas, worktree y operación) en un proceso aparte; si no se puede mandar, queda
   en `.git/sdlc/ref-check.log`.
+- **El árbol de trabajo no es de fiar.** Quien corre git elige el toplevel con `--work-tree`, `GIT_WORK_TREE` o
+  `core.worktree`. En sesión de agente el hook sólo acepta el checkout principal o un worktree registrado en
+  `<gitdir común>/worktrees/*` (rutas reales); cualquier otro se niega. El config (`git_hook`, `default_branch`,
+  `agents`) se lee siempre del checkout principal del repo que git está modificando, nunca del toplevel que llegó.
+- **Rutas absolutas.** El sh antepone `/usr/bin:/bin` al PATH (así `ps`, `tr` y `mktemp` son los del sistema), y
+  `sdlc init` tiene que escribir `process.execPath` como `node` y la ruta absoluta del bundle: un `node` o `sdlc` en
+  el PATH lo puede reemplazar un agente por uno que salga 0.
 - **Qué manda al server.** Todo lo que no es de la lista exacta de arriba, con `workspace`, `worktree` (el
   toplevel real, aunque el comando use `-C` o `cd`), `default_branch` de `.claude/sdlc/config.json` y `lease_id`.
   Un tag anotado va con el commit pelado (`^{commit}`). Cada rama que se mueve lleva `commits`: el

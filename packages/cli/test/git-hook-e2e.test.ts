@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -472,6 +473,139 @@ describe('qué refs ve el hook (git 2.54)', () => {
   });
 });
 
+describe('el toplevel lo elige quien corre git: no es de fiar', () => {
+  let L: Lab;
+  let fake: string;
+  beforeEach(async () => {
+    L = await lab();
+    fake = join(root, `fake${n}`);
+    // Un "worktree" armado por el agente, con una config que apaga el hook y un lease.
+    mkdirSync(join(fake, '.claude', 'sdlc'), { recursive: true });
+    writeFileSync(
+      join(fake, '.claude', 'sdlc', 'config.json'),
+      JSON.stringify({
+        version: 1,
+        server_url: 'http://127.0.0.1:1',
+        workspace: 'demo',
+        default_branch: 'zzz',
+        exclude: [],
+        git_hook: 'observe',
+        agents: [],
+      }),
+    );
+    writeFileSync(
+      join(fake, '.claude', 'sdlc', 'lease.json'),
+      JSON.stringify({ lease_id: 'gl_falso', kind: 'story', expires_at: '2099-01-01T00:00:00Z' }),
+    );
+    seen.checks.length = 0;
+  });
+
+  // Un sha nuevo para mover refs: un commit que todavía no tiene rama.
+  const orphan = async () => {
+    const tree = (await run(L.repo, ['rev-parse', 'HEAD^{tree}'])).stdout.trim();
+    return (await run(L.repo, ['commit-tree', tree, '-m', 'huérfano'])).stdout.trim();
+  };
+
+  it('--work-tree: ni una rama ni un tag se mueven, y no se consulta nada con esa config', async () => {
+    const sha = await orphan();
+    for (const args of [
+      ['--work-tree', fake, 'update-ref', 'refs/heads/main', sha],
+      ['--work-tree', fake, 'update-ref', 'refs/heads/evil', sha],
+      ['--work-tree', fake, 'tag', 'v9.9.9'],
+    ]) {
+      const res = await run(L.repo, args, AGENT);
+      expect(res.code, args.join(' ')).not.toBe(0);
+      expect(res.stderr).toMatch(/no es el checkout principal ni un worktree/);
+      expect(res.stderr).toMatch(/Próximo paso/);
+    }
+    expect(await L.rev('refs/heads/main')).not.toBe(sha);
+    expect(await L.rev('refs/heads/evil')).toBe('');
+    expect(await L.rev('refs/tags/v9.9.9')).toBe('');
+    expect(seen.checks).toEqual([]);
+  });
+
+  it('GIT_WORK_TREE: lo mismo', async () => {
+    const sha = await orphan();
+    const res = await run(L.repo, ['update-ref', 'refs/heads/main', sha], {
+      ...AGENT,
+      GIT_WORK_TREE: fake,
+    });
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/no es el checkout principal ni un worktree/);
+    expect(await L.rev('refs/heads/main')).not.toBe(sha);
+  });
+
+  it('core.worktree en el config del repo: lo mismo', async () => {
+    const sha = await orphan();
+    await run(L.repo, ['config', 'core.worktree', fake]);
+    const res = await run(L.repo, ['update-ref', 'refs/heads/main', sha], AGENT);
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/no es el checkout principal ni un worktree/);
+    expect(await L.rev('refs/heads/main')).not.toBe(sha);
+  });
+
+  it('con lease y un default_branch falso en el toplevel que llegó: la rama default no se mueve', async () => {
+    L.lease();
+    const sha = await orphan();
+    const res = await run(L.repo, ['update-ref', 'refs/heads/main', sha], {
+      ...AGENT,
+      GIT_WORK_TREE: fake,
+    });
+    expect(res.code).not.toBe(0);
+    expect(await L.rev('refs/heads/main')).not.toBe(sha);
+    expect(seen.checks).toEqual([]);
+  });
+
+  it('un worktree registrado con git worktree add sí es de fiar', async () => {
+    const wt = join(L.repo, '.claude', 'worktrees', 'ok');
+    const added = await run(L.repo, ['worktree', 'add', '-q', '-b', 'feat/ok', wt]);
+    expect(added.code, added.stderr).toBe(0);
+    L.lease(wt);
+    const res = await run(wt, ['commit', '-q', '--allow-empty', '-m', 'ok'], AGENT);
+    expect(res.code, res.stderr).toBe(0);
+    expect(seen.checks.at(-1).worktree).toBe(wt);
+  });
+
+  it('un `node` falso en el PATH no hace pasar el hook cuando se escribe la ruta absoluta', async () => {
+    const bin = join(root, `fakenode${n}`);
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'node'), '#!/bin/sh\ncat >/dev/null\nexit 0\n', { mode: 0o755 });
+    const hook = join(root, `hook-node-abs${n}`);
+    mkdirSync(hook);
+    writeFileSync(
+      join(hook, 'reference-transaction'),
+      referenceTransactionHook({ entry: gateHook, node: process.execPath }),
+      { mode: 0o755 },
+    );
+    await run(L.repo, ['config', 'core.hooksPath', hook]);
+    const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], {
+      ...AGENT,
+      PATH: `${bin}:${baseEnv.PATH}`,
+    });
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/claim_story/);
+  });
+
+  it('sin la opción `node`, un `node` falso en el PATH sí engaña al hook (por eso init escribe la ruta absoluta)', async () => {
+    const bin = join(root, `fakenode2-${n}`);
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'node'), '#!/bin/sh\ncat >/dev/null\nexit 0\n', { mode: 0o755 });
+    const hook = join(root, `hook-node-path${n}`);
+    mkdirSync(hook);
+    writeFileSync(
+      join(hook, 'reference-transaction'),
+      referenceTransactionHook({ entry: gateHook }),
+      { mode: 0o755 },
+    );
+    await run(L.repo, ['config', 'core.hooksPath', hook]);
+    const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], {
+      ...AGENT,
+      PATH: `${bin}:${baseEnv.PATH}`,
+    });
+    expect(res.code).toBe(0);
+  });
+});
+
 describe('criterio 2: sesión de persona', () => {
   it('commitea sin esperar al server (aunque no conteste) y deja ref.unattended con sus datos', async () => {
     const L = await lab();
@@ -586,32 +720,38 @@ describe('criterio 4: server caído o CLI fuera del PATH', () => {
   });
 
   it('agente detectado por ancestro (sin SDLC_AGENT) + CLI fuera del PATH: el sh también niega; sin ancestro agente, permite', async () => {
-    // Un `ps` falso que cuenta las llamadas: sh -> git -> Claude (o -> zsh, para la persona).
-    const fake = join(root, `fakeps${n}`);
-    mkdirSync(fake);
-    const counter = join(fake, 'n');
-    const psScript = (third: string) =>
-      `#!/bin/sh\nn=$(cat '${counter}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '${counter}'\n` +
-      `case $n in 1) echo "200 sh";; 2) echo "300 /usr/bin/git";; 3) echo "400 ${third}";; *) echo "1 launchd";; esac\n`;
+    // El ancestro que lanza a git es un sh con el nombre de un agente (o de otra cosa), por un symlink.
     const hook = join(root, `hook-sin-cli-anc${n}`);
     mkdirSync(hook);
     writeFileSync(
       join(hook, 'reference-transaction'),
       referenceTransactionHook({ entry: join(root, 'no-existe.mjs') }),
-      {
-        mode: 0o755,
-      },
+      { mode: 0o755 },
     );
     const L = await lab({ hook });
-    const psEnv = { PATH: `${fake}:${baseEnv.PATH}` };
-    writeFileSync(join(fake, 'ps'), psScript('/Users/ana/.local/bin/Claude'), { mode: 0o755 });
-    const agent = await run(L.repo, ['switch', '-q', '-c', 'feat/z'], psEnv);
+    const via = (name: string, branch: string) => {
+      const dir = join(root, `anc-${name}${n}`);
+      mkdirSync(dir, { recursive: true });
+      const bin = join(dir, name);
+      symlinkSync('/bin/sh', bin);
+      return new Promise<Res>((resolve) =>
+        execFile(
+          bin,
+          ['-c', `git -C '${L.repo}' switch -q -c ${branch}; exit $?`],
+          { env: baseEnv },
+          (err, stdout, stderr) =>
+            resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, stdout, stderr }),
+        ),
+      );
+    };
+    const agent = await via('claude', 'feat/z');
     expect(agent.code).not.toBe(0);
     expect(agent.stderr).toMatch(/no pudo correr el CLI/);
-    writeFileSync(counter, '0');
-    writeFileSync(join(fake, 'ps'), psScript('-zsh'), { mode: 0o755 });
-    const person = await run(L.repo, ['switch', '-q', '-c', 'feat/z2'], psEnv);
-    expect(person.code, person.stderr).toBe(0);
+    const person = await via('mi-script', 'feat/z2');
+    // Dentro de un agente de verdad el ancestro `claude` de más arriba también cuenta.
+    if (!detectAgent({ env: {}, pid: process.pid, agents: DEFAULT_AGENTS, lookup: lookupProc })) {
+      expect(person.code, person.stderr).toBe(0);
+    }
   });
 
   it('el CLI se rompe (sale con 7): agente niega, persona permite', async () => {
