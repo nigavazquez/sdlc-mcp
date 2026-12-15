@@ -39,6 +39,10 @@ jobs:
         run: |
           set -o pipefail
           node packages/cli/dist/cli.mjs gate repros --gate packages/cli/dist/gate.mjs | tee repros.txt
+      - name: Correr la suite de repros con el hook de git (enforce)
+        run: |
+          set -o pipefail
+          node packages/cli/dist/cli.mjs gate repros --enforce --gate packages/cli/dist/gate.mjs --gate-hook packages/cli/dist/gate-hook.mjs | tee repros-enforce.txt
       - name: Publicar los allows
         if: always()
         run: |
@@ -49,5 +53,11 @@ jobs:
             echo
             echo '```'
             cat repros.txt
+            echo '```'
+            echo
+            echo '## Repros del gate con el hook de git (enforce)'
+            echo
+            echo '```'
+            cat repros-enforce.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

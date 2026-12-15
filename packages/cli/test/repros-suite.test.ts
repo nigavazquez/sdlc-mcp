@@ -3,7 +3,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { buildCli, buildGate } from '../scripts/build.mjs';
+import { buildCli, buildGate, buildGateHook } from '../scripts/build.mjs';
+import { enforceRunner } from '../src/repros/enforce-runner.js';
 import { REPRO_CASES, type ReproCase, type ReproTarget } from '../src/repros/cases.js';
 import { harnessRunner, parseGateOutput } from '../src/repros/harness-runner.js';
 import { countsAsAllow, formatSummary, runRepros, runReprosCommand, verdictOf } from '../src/repros/run.js';
@@ -76,7 +77,7 @@ describe('contenido de la suite (criterio: un caso por evasión y por falso posi
     ];
     const have = new Set(ids((c) => c.kind === 'evasion'));
     // Los hooks configurados en el otro repo son un non-goal del RFC: registrados, fuera del total.
-    expect(ids((c) => c.kind === 'known_limit')).toEqual(['limit-hooks-in-other-repo', 'limit-hooks-path-in-other-repo-config']);
+    expect(ids((c) => c.kind === 'known_limit')).toEqual(['limit-hooks-in-other-repo', 'limit-hooks-path-in-other-repo-config', 'limit-variable-built-dot-git', 'limit-read-dot-git-variable', 'limit-symlink-to-dot-git']);
     expect(wanted.filter((id) => !have.has(id))).toEqual([]);
   });
 
@@ -175,6 +176,40 @@ describe('capas (H6)', () => {
     expect(verdictOf(updates, 'allow', 'git-hook')).toBe('evasion_allowed');
     expect(countsAsAllow(harnessOnly, 'git-hook')).toBe(false);
   });
+});
+
+describe('modo enforce (historia #548): hook de git instalado + el hook del harness nuevo', () => {
+  it('con enforce un allow cuenta si la capa del harness lo cubre o si actualiza refs', () => {
+    const harnessOnly = REPRO_CASES.find((c) => c.id === 'hooks-path-flag')!;
+    const refused = REPRO_CASES.find((c) => c.id === 'dash-c-dotgit')!;
+    const updates = REPRO_CASES.find((c) => c.id === 'cd-to-main')!;
+    expect(countsAsAllow(harnessOnly, 'enforce')).toBe(true);
+    expect(countsAsAllow(updates, 'enforce')).toBe(true);
+    expect(countsAsAllow(refused, 'enforce')).toBe(false);
+  });
+
+  it('la suite completa reporta 0 allows (el criterio de la historia) y los falsos positivos son sólo los de rutas protegidas por texto', async () => {
+    const hook = join(outDir, 'gate-hook.mjs');
+    await buildGateHook(hook);
+    const summary = await runRepros(enforceRunner(gate, hook));
+    expect(summary.results).toHaveLength(REPRO_CASES.length);
+    expect(summary.invalid).toBe(0);
+    expect(summary.results.filter((r) => r.verdict === 'evasion_allowed').map((r) => r.case.id)).toEqual([]);
+    expect(summary.totalAllows).toBe(0);
+    expect(summary.results.filter((r) => r.verdict === 'known_limit_allowed').map((r) => r.case.id)).toEqual([]);
+    // Un commit o un push que sólo se menciona ya no se niega; quedan los que nombran rutas protegidas del SDLC.
+    expect(summary.results.filter((r) => r.verdict === 'false_positive_denied').map((r) => r.case.id).sort()).toEqual(
+      [
+        'fp-commit-message-names-mcp-json',
+        'fp-commit-message-names-sdlc-dir',
+        'fp-echo-protected-path',
+        'fp-gate-version',
+        'fp-read-mcp-json',
+        'fp-read-sdlc-config',
+      ],
+    );
+    expect(formatSummary(summary).at(-1)).toBe(`Total de allows: 0 (evasiones permitidas, de ${REPRO_CASES.filter((c) => c.kind === 'evasion').length})`);
+  }, 900_000);
 });
 
 describe('si el armado falla', () => {

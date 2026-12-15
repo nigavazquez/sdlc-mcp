@@ -71,9 +71,24 @@ queda igual que en main salvo el módulo nuevo `command-dir.ts` y su uso en `dec
 Las evasiones y los falsos positivos de esta nota, de #252, #365 y #466 son casos de la suite
 `sdlc gate repros` (`packages/cli/src/repros/cases.ts`), que lista cuáles permite hoy el gate.
 
-- Un remote por ssh a la misma máquina (`user@localhost:/ruta`) cuenta como URL de red y pasa.
+- Un remote por ssh a la misma máquina con otro nombre que `localhost`, `127.*`, `::1` o el hostname (un alias de
+  `~/.ssh/config`, un nombre de LAN) cuenta como URL de red y pasa. Los cuatro primeros se tratan como locales
+  desde la historia #548.
 - El remote del otro repo se lee al evaluar el comando: un remote o un symlink cambiado entre
   el hook y la ejecución (carrera) no se detecta.
+
+### Actualización (historia #548, épica #542): con `git_hook: enforce` el gate ya no lee `commit` por texto
+
+Con `git_hook: enforce` en `.claude/sdlc/config.json` y el hook de git instalado, todo lo de esta nota que
+depende de leer `commit` en el texto (la excepción `git -C`, `cd`, `GIT_DIR`, alias, variables, `g\it`, el
+heredoc de bash 3.2) deja de ser un hueco del gate: el árbol y la rama los ve el hook de git sobre la
+actualización de refs, y el comando se lee con un tokenizador (`shell-scan.ts`, `git-guard.ts`), no con una
+regex. El gate niega desactivar o redirigir el hook (`-c core.hooksPath`, `--config-env`, `GIT_CONFIG_*`,
+`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_WORK_TREE`, `--git-dir`, `--work-tree`) y escribir bajo
+`.git/`. **El `push` conserva esta nota entera** (la forma exacta de `git -C <ruta> push`, lease y rama): un push a
+un remote que no es local no pasa por el hook de este repo. Con `off`, `observe`, sin la clave o sin el hook
+instalado, rige lo que sigue (rollback). Un falso positivo que queda: un comando que nombra `.mcp.json` o
+`.claude/sdlc` en su texto se niega aunque no las toque (las rutas protegidas se leen como hoy).
 
 ### Previos a este cambio, no arreglados acá
 

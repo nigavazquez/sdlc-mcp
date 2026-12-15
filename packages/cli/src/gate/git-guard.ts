@@ -1,0 +1,866 @@
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { decodeAnsi, scanShell, type Scan, type Simple, type Word } from './shell-scan.js';
+
+/**
+ * Lo que el hook del harness protege de la capa de git (historia #548, RFC gate-valida-desde-git,
+ * capa 2). Con `git_hook: enforce` el gate deja de leer `commit` en el texto: lo ve el hook de git.
+ * Lo que sigue en manos del harness es lo que el hook no puede ver:
+ *
+ * - desactivar o redirigir el hook (`-c core.hooksPath`, `--config-env`, `GIT_CONFIG_*`, `git config`);
+ * - redirigir el repositorio (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_WORK_TREE`,
+ *   `--git-dir`, `--work-tree`, `--namespace`): con otro common dir git ni corre nuestro hook;
+ * - escribir dentro de `.git/` (la caché del agente, la config, las refs, el propio hook). Esto
+ *   vale en cualquier modo.
+ *
+ * Principio (en enforce): se deja pasar lo que se resuelve a un literal ESTÁTICO. `shell-scan` decodifica
+ * lo determinista (comillas, escapes, `$'…'`); lo que sigue dinámico (sustituciones, variables, globs,
+ * llaves, `=cmd` y `~user` de zsh) en un nombre de comando, una clave de `-c` o `git config`, o un destino
+ * de escritura se niega con el motivo, igual que un shell que lee código que no se puede leer (stdin,
+ * here-string, process substitution, `-s`).
+ */
+
+export interface GuardDenial {
+  reason: string;
+  next: string;
+}
+
+export interface BashScan {
+  denial?: GuardDenial;
+  /** Hay un `git push` (o un subcomando que no se puede leer, que cuenta como tal). */
+  push: boolean;
+  /** Hay un `git commit`. */
+  commit: boolean;
+  /** Directorios literales a los que el comando lleva a git (`-C <ruta>`, `cd <ruta>`), sin resolver. */
+  dirs: string[];
+}
+
+/** Variables de entorno que desactivan o redirigen el hook de git, o el repo que git abre. */
+const HAZARD_ENV =
+  /^(?:GIT_DIR|GIT_COMMON_DIR|GIT_NAMESPACE|GIT_WORK_TREE|GIT_EXEC_PATH|GIT_CONFIG|GIT_CONFIG_[A-Z]+|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/;
+const HOME_ENV = new Set(['HOME', 'XDG_CONFIG_HOME']);
+const HAZARD_ENV_IN_TEXT = /(?:^|\s)(?:GIT_(?:DIR|COMMON_DIR|NAMESPACE|WORK_TREE|EXEC_PATH|CONFIG[A-Z_0-9]*))=/;
+
+const WRAPPERS = new Set([
+  'env', 'command', 'exec', 'sudo', 'doas', 'nice', 'nohup', 'time', 'timeout', 'xargs', 'setsid',
+  'stdbuf', 'ionice', 'caffeinate', 'builtin', 'unbuffer', 'watch', 'parallel', 'script', 'noglob',
+  'nocorrect', 'chronic', 'unshare', 'chroot', 'flock', 'taskset', 'arch', 'eatmydata',
+]);
+const ASSIGNERS = new Set(['export', 'declare', 'typeset', 'readonly', 'local', 'env']);
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'fish', 'csh', 'tcsh']);
+/** Intérpretes que pueden escribir un archivo desde un texto: ahí se mira cualquier mención de `.git`. */
+const INTERPRETERS = /^(?:python[0-9.]*|node|nodejs|deno|bun|perl|ruby|php|lua|awk|gawk|mawk|tclsh|osascript)$/;
+/** Comandos que sólo leen: nombrar `.git/…` en ellos no escribe nada (sus redirecciones se miran aparte). */
+const READ_ONLY = new Set([
+  'cat', 'ls', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'stat', 'file',
+  'diff', 'cmp', 'du', 'tree', 'echo', 'printf', 'test', '[', '[[', 'realpath', 'readlink', 'basename',
+  'dirname', 'sort', 'uniq', 'cut', 'od', 'xxd', 'hexdump', 'strings', 'md5sum', 'shasum', 'sha1sum',
+  'sha256sum', 'true', 'false', 'git', 'sed', 'find', 'date', 'pwd', 'whoami', 'which', 'type',
+]);
+/** Comandos que escriben o borran en las rutas que reciben: un destino dinámico no se puede verificar. */
+const WRITERS = new Set([
+  'cp', 'rsync', 'install', 'ln', 'scp', 'mv', 'tee', 'touch', 'mkdir', 'rm', 'rmdir', 'truncate', 'dd',
+  'chmod', 'chown', 'chgrp', 'unlink', 'shred',
+]);
+const FIND_WRITES = new Set(['-delete', '-fprint', '-fprint0', '-fls', '-fprintf']);
+const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir']);
+const SUB_READ_VERBS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l']);
+/** Claves de git cuyo valor es un comando de shell que git ejecuta. */
+const EXEC_KEY =
+  /^(?:core\.(?:fsmonitor|pager|editor|sshcommand|askpass|gitproxy)|sequence\.editor|credential\..*helper|diff\.external|gpg\..*program|pager\..+|(?:filter|merge|diff|difftool|mergetool)\..+\.(?:clean|smudge|process|driver|textconv|command|cmd))$/;
+
+/** Ruta que nombra `.git` (el directorio o un archivo `.git`) como palabra entera. */
+const DOT_GIT_PATH = /^(?:[^\s]*[/=:])?\.git(?:\/\S*)?$/;
+const DOT_GIT_ANYWHERE = /(?:^|[^A-Za-z0-9._-])\.git(?![A-Za-z0-9._-])/;
+const GIT_DIR_EXPANSION =
+  /(?:\$\{?GIT_(?:COMMON_)?DIR\}?|\$\(\s*git\s[^)]*--(?:absolute-)?git-(?:common-)?dir[^)]*\)|\$\(\s*git\s[^)]*--git-path[^)]*\))(?:\/\S*)?$/;
+
+/** `true` si la palabra apunta dentro de `.git` o de un directorio que se calcula como tal. */
+export function pointsToDotGit(text: string, anywhere = false): boolean {
+  if (DOT_GIT_PATH.test(text) || GIT_DIR_EXPANSION.test(text)) return true;
+  return anywhere && (DOT_GIT_ANYWHERE.test(text) || /\$\{?GIT_(?:COMMON_)?DIR\b|--(?:absolute-)?git-(?:common-)?dir|--git-path/.test(text));
+}
+
+/** Expande llaves `{a,b}` (hasta 64 alternativas): lo justo para ver si una ruta puede llegar a `.git`. */
+function expandBraces(text: string, budget = 64): string[] {
+  const m = /\{([^{}]*)\}/.exec(text);
+  if (!m || budget <= 1) return [text];
+  const inner = m[1]!;
+  const alts = /^-?\d+\.\.-?\d+$/.test(inner) ? [inner.split('..')[0]!] : inner.includes(',') ? inner.split(',') : [inner];
+  const out: string[] = [];
+  for (const a of alts) {
+    for (const e of expandBraces(text.slice(0, m.index) + a + text.slice(m.index + m[0].length), budget / alts.length)) {
+      out.push(e);
+      if (out.length >= 64) return out;
+    }
+  }
+  return out;
+}
+
+/** Coincide el patrón (`*`, `?`, `[…]`) con el texto entero? Lineal en el patrón por el largo del texto (4). */
+function globMatches(pat: string, text: string): boolean {
+  // `reach[j]`: con los primeros caracteres del patrón consumidos, se puede estar en la posición j del texto.
+  let reach = new Array<boolean>(text.length + 1).fill(false);
+  reach[0] = true;
+  for (let p = 0; p < pat.length; p++) {
+    const ch = pat[p]!;
+    const next = new Array<boolean>(text.length + 1).fill(false);
+    if (ch === '*') {
+      let on = false;
+      for (let j = 0; j <= text.length; j++) {
+        on = on || reach[j]!;
+        next[j] = on;
+      }
+    } else {
+      let set: ((c: string) => boolean) | undefined;
+      if (ch === '[') {
+        const end = pat.indexOf(']', p + 2);
+        if (end < 0) return true;
+        let body = pat.slice(p + 1, end);
+        const neg = body[0] === '!' || body[0] === '^';
+        if (neg) body = body.slice(1);
+        set = (c) => classHas(body, c) !== neg;
+        p = end;
+      } else if (ch === '?') set = () => true;
+      else {
+        const lit = ch;
+        set = (c) => c === lit;
+      }
+      for (let j = 0; j < text.length; j++) if (reach[j] && set(text[j]!)) next[j + 1] = true;
+    }
+    reach = next;
+  }
+  return reach[text.length]!;
+}
+
+/** `[a-z.]`: el carácter está en el cuerpo de la clase (rangos simples). */
+function classHas(body: string, c: string): boolean {
+  for (let k = 0; k < body.length; k++) {
+    if (body[k + 1] === '-' && k + 2 < body.length) {
+      if (c >= body[k]! && c <= body[k + 2]!) return true;
+      k += 2;
+    } else if (body[k] === c) return true;
+  }
+  return false;
+}
+
+/** Un patrón de un componente de ruta (con `*`, `?` o `[…]`) que puede llegar a ser `.git`. */
+function componentMayBeDotGit(c: string): boolean {
+  if (c === '.git') return true;
+  if (!/[*?[]/.test(c)) return false;
+  // Un punto inicial sólo lo cubre un `.` explícito (o un corchete que lo nombre).
+  if ((c[0] === '*' || c[0] === '?') && !c.startsWith('.')) return false;
+  if (c[0] === '[' && !/^\[[^\]]*\./.test(c)) return false;
+  return globMatches(c, '.git');
+}
+
+/** Una ruta con globs o llaves que, al expandirse, puede nombrar un componente `.git`. */
+export function mayExpandToDotGit(text: string): boolean {
+  const word = text.replace(/^[A-Za-z_]+=/, '');
+  // Demasiados grupos de llaves no se expanden (recursión y combinaciones): ante la duda, puede llegar a `.git`.
+  if ((word.match(/\{[^{}]*\}/g)?.length ?? 0) > 8) return true;
+  return expandBraces(word).some((alt) => alt.split('/').some(componentMayBeDotGit));
+}
+
+const base = (w: Word): string => w.text.split('/').pop() ?? '';
+
+const HOOK_NEXT =
+  'corré git sin esa opción; la config de los hooks la cambia una persona desde su terminal';
+const REPO_NEXT =
+  'usá `git -C <ruta>` o corré desde el worktree, sin GIT_DIR, GIT_COMMON_DIR, GIT_NAMESPACE, GIT_WORK_TREE, --git-dir, --work-tree ni --namespace';
+const DOTGIT_NEXT =
+  'cambiá el repo con comandos de git (commit, branch, update-ref); `.git/` (config, hooks, refs, caché) no se escribe a mano desde el agente';
+const AMBIGUOUS_NEXT =
+  'escribí el comando literal: sin variables, sustituciones, globs ni llaves en el nombre del comando, en las opciones previas al subcomando ni en los destinos de escritura';
+const SHELL_NEXT = 'pasale el script como archivo, con `-c \'…\'` o con un heredoc: el gate no puede leer lo que llega por stdin, here-string o process substitution';
+
+interface Ctx {
+  enforce: boolean;
+  denial?: GuardDenial;
+  push: boolean;
+  commit: boolean;
+  dirs: string[];
+  sawGit: boolean;
+  homeAssigned: boolean;
+  /** Directorio de trabajo (sigue los `cd` del comando) y los árboles del repo: lo que una escritura recursiva no puede cubrir. */
+  cwd: string;
+  tops: string[];
+}
+
+/** Dónde corre el comando: el cwd de la sesión y los toplevel del repo (checkout principal y worktree). */
+export interface Where {
+  cwd?: string;
+  tops?: string[];
+}
+
+/** Sin dónde (tests, CLI suelto) se usa un árbol virtual: `.` y `..` lo cubren, un subdirectorio no. */
+const UNKNOWN_ROOT = '/__cwd__';
+
+/**
+ * Lee un comando de Bash. `enforce` agrega las reglas del hook de git (desactivarlo o redirigir el
+ * repo); escribir bajo `.git/` se niega siempre. Ante un error de lectura sin menciones de git, deja pasar.
+ */
+export function scanBash(command: string, enforce: boolean, where: Where = {}): BashScan {
+  const ctx: Ctx = {
+    enforce,
+    push: false,
+    commit: false,
+    dirs: [],
+    sawGit: false,
+    homeAssigned: false,
+    cwd: where.cwd ?? UNKNOWN_ROOT,
+    tops: where.tops && where.tops.length > 0 ? where.tops : [UNKNOWN_ROOT],
+  };
+  try {
+    scanInto(command, ctx);
+  } catch (err) {
+    // Un comando que el lector no puede recorrer (anidamiento que desborda, entrada hostil): en enforce se niega.
+    // En cualquier modo, un comando que nombra `.git` y no se pudo leer no escribe ahí (AC-3).
+    if (enforce || /\.g|git_dir|git-dir/i.test(command)) {
+      deny(ctx, `el gate no pudo leer el comando (${err instanceof Error ? err.name : 'error'})`, AMBIGUOUS_NEXT);
+    }
+  }
+  return { ...(ctx.denial ? { denial: ctx.denial } : {}), push: ctx.push, commit: ctx.commit, dirs: ctx.dirs };
+}
+
+/** Largo máximo del comando que el gate lee con enforce: más allá se niega (un comando legítimo no lo alcanza). */
+export const MAX_COMMAND_LENGTH = 20_000;
+
+/**
+ * Cinturón de palabras clave (enforce), sobre el texto crudo, con `$'…'` decodificado y sin comillas ni barras:
+ * lo que desactiva el hook, redirige el repo o hace que git ejecute un comando por entorno o por opción. No
+ * depende de leer bien el shell: es una red para lo que el lector no alcance, y la auditoría (H7) es el fondo.
+ */
+const BELT =
+  /hookspath|git_config_|--config-env|git_dir|git_common_dir|git_namespace|git_work_tree|git_exec_path|git_editor|git_sequence_editor|git_ssh|git_askpass|git_pager|git_external_diff|git-config|--upload-pack|--receive-pack|--exec=|--extcmd|--open-files-in-pager/;
+/**
+ * Cadenas de palabras dentro de un mismo comando (entre `;`, `&`, `|` o saltos de línea), buscadas una tras otra
+ * desde donde terminó la anterior. Lineal: con la primera aparición de cada palabra alcanza (una posterior
+ * deja menos texto para la siguiente), a diferencia de `a[^;]*b[^;]*c`, que es cúbica con entradas hostiles.
+ */
+function chainHit(segment: string, steps: RegExp[]): boolean {
+  let from = 0;
+  for (const re of steps) {
+    re.lastIndex = from;
+    const m = re.exec(segment);
+    if (!m) return false;
+    from = m.index + m[0].length;
+  }
+  return true;
+}
+const WORD_GIT = /\bgit\b/g;
+const WORD_CONFIG = /\bconfig\b/g;
+const WORD_GREP = /\bgrep\b/g;
+const WORD_DIFFTOOL = /\bdifftool\b/g;
+const CONFIG_WRITE_VERB = /\b(?:set|unset|edit)\b|--edit|--add|--replace-all|--unset(?:-all)?|--rename-section|--remove-section/g;
+/** Opciones cortas que ejecutan un comando (distinguen mayúsculas, por eso no van en `BELT`). */
+const SHORT_O = /\s-[A-Za-z]*O/g;
+const SHORT_X = /\s-[A-Za-z]*x/g;
+/** La única mención de la clave del hook que pasa: leerla (`git config --get core.hooksPath`). */
+const HOOKS_PATH_READ = /\bgit\s+config\s+(?:--(?:local|global|system|worktree)\s+)?--get(?:-all)?\s+core\.hookspath\b/gi;
+function beltHit(command: string): string | undefined {
+  const decoded = command.replace(/\$'((?:[^'\\]|\\.)*)'/g, (_m, body: string) => decodeAnsi(body));
+  for (const variant of [command, decoded, decoded.replace(/['"\\]/g, '')]) {
+    for (const seg of variant.split(/[;&|\n]+/)) {
+      if (chainHit(seg, [WORD_GIT, WORD_GREP, SHORT_O]) || chainHit(seg, [WORD_GIT, WORD_DIFFTOOL, SHORT_X])) {
+        return 'git grep -O / difftool -x';
+      }
+    }
+    const lower = variant.toLowerCase().replace(HOOKS_PATH_READ, 'git config --get');
+    const hit = BELT.exec(lower);
+    if (hit) return hit[0];
+    for (const seg of lower.split(/[;&|\n]+/)) {
+      if (chainHit(seg, [WORD_GIT, WORD_CONFIG, CONFIG_WRITE_VERB])) return 'git config (escribir)';
+    }
+  }
+  return undefined;
+}
+
+function scanInto(command: string, ctx: Ctx): void {
+  const { enforce } = ctx;
+  if (enforce) {
+    if (command.length > MAX_COMMAND_LENGTH) {
+      deny(ctx, `el comando es demasiado largo para leerlo (${command.length} caracteres)`, AMBIGUOUS_NEXT);
+      return;
+    }
+    const word = beltHit(command);
+    if (word) {
+      deny(
+        ctx,
+        `el comando nombra «${word}»: con el hook de git en enforce no se desactiva ni se redirige el hook, ni se hace que git corra un comando por entorno u opción`,
+        HOOK_NEXT,
+      );
+      return;
+    }
+  }
+  const scan = scanShell(command);
+  processScan(scan, ctx, 0);
+  for (const v of scan.loopVars) hazardAssign(v, ctx);
+  if (!ctx.denial && enforce && ctx.homeAssigned && ctx.sawGit) {
+    deny(ctx, 'el comando cambia HOME o XDG_CONFIG_HOME y corre git: git leería otra config (con otro core.hooksPath)', HOOK_NEXT);
+  }
+  if (!ctx.denial && enforce && scan.errors.length > 0) {
+    deny(
+      ctx,
+      `el gate no puede leer el comando (${scan.errors[0]})`,
+      'simplificá el comando (comillas y paréntesis balanceados, poco anidamiento; para un mensaje de commit usá -F <archivo>)',
+    );
+  }
+}
+
+function deny(ctx: Ctx, reason: string, next: string): void {
+  ctx.denial ??= { reason, next };
+}
+
+function processScan(scan: Scan, ctx: Ctx, depth: number): void {
+  if (depth > 8) {
+    if (ctx.enforce) deny(ctx, 'el comando está demasiado anidado para leerlo', AMBIGUOUS_NEXT);
+    return;
+  }
+  for (const c of scan.commands) {
+    processSimple(c, ctx, depth);
+    if (ctx.denial) return;
+  }
+}
+
+function nested(src: string, ctx: Ctx, depth: number): void {
+  const inner = scanShell(src, depth + 1);
+  if (ctx.enforce && inner.errors.length > 0) {
+    deny(ctx, `el gate no puede leer un comando anidado (${inner.errors[0]})`, AMBIGUOUS_NEXT);
+    return;
+  }
+  processScan(inner, ctx, depth + 1);
+}
+
+function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
+  // 1. Redirecciones que escriben dentro de .git, o en un destino que no se puede resolver.
+  for (const r of sc.redirects) {
+    if (!r.writes || !r.target) continue;
+    if (pointsToDotGit(r.target.text) || (r.target.dynamic && mayExpandToDotGit(r.target.text))) {
+      deny(ctx, `una redirección escribe dentro de .git (${clip(r.target.text)})`, DOTGIT_NEXT);
+      return;
+    }
+  }
+  // 2. Asignaciones del comando (`GIT_DIR=x git …`).
+  for (const a of sc.assigns) {
+    hazardAssign(a.name, ctx);
+    // `d=.git; echo x > $d/config`: la variable lleva a .git.
+    if (ctx.enforce && pointsToDotGit(a.value.text, true)) {
+      deny(ctx, `la variable ${a.name} apunta a .git: un destino armado con ella no se puede verificar`, DOTGIT_NEXT);
+    }
+  }
+  if (ctx.denial) return;
+  if (sc.words.length === 0) return;
+
+  // 3. Wrappers (`env`, `sudo`, `timeout`, `xargs`…): el comando real viene después.
+  let ws = sc.words;
+  for (;;) {
+    const w = ws[0]!;
+    if (!staticName(w)) {
+      if (ctx.enforce) deny(ctx, `el nombre del comando no se puede resolver a un literal (${clip(w.text)})`, AMBIGUOUS_NEXT);
+      return;
+    }
+    const name = base(w);
+    if (!WRAPPERS.has(name)) break;
+    const rest = ws.slice(1);
+    for (const [k, a] of rest.entries()) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(a.text);
+      if (m) hazardAssign(m[1]!, ctx);
+      else if (ctx.enforce && /\s/.test(a.text) && HAZARD_ENV_IN_TEXT.test(a.text)) {
+        deny(ctx, 'el comando asigna una variable de git que redirige el repo o la config', REPO_NEXT);
+      }
+      // `env -S "cmd args"`: el texto se parte y se ejecuta.
+      if (name === 'env') {
+        const attached = /^(?:-S|--split-string=)(.+)$/s.exec(a.text);
+        if (attached) nested(attached[1]!, ctx, depth);
+        else if (a.text === '-S' || a.text === '--split-string') {
+          const next = rest[k + 1];
+          if (next) nested(next.text, ctx, depth);
+        }
+      }
+    }
+    if (ctx.denial) return;
+    ws = skipWrapperArgs(rest);
+    // `sudo -u user git …`, `env -u X git …`: si lo que queda no es un comando conocido, se busca git o un shell.
+    const head = ws[0];
+    if (head && !WRAPPERS.has(base(head)) && base(head) !== 'git' && !SHELLS.has(base(head)) && base(head) !== 'eval') {
+      const at = ws.findIndex((x) => base(x) === 'git' || SHELLS.has(base(x)));
+      if (at > 0) ws = ws.slice(at);
+    }
+    if (ws.length === 0) return;
+  }
+  const cmd = ws[0]!;
+  const name = base(cmd);
+  const args = ws.slice(1);
+  if (ASSIGNERS.has(name)) {
+    for (const a of args) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:=|$)/.exec(a.text);
+      if (m) hazardAssign(m[1]!, ctx);
+    }
+    if (ctx.denial) return;
+  }
+  // `read NOMBRE`, `printf -v NOMBRE`, `mapfile NOMBRE`: el shell asigna una variable que git lee del entorno.
+  if (name === 'read' || name === 'mapfile' || name === 'readarray' || name === 'printf' || name === 'getopts') {
+    const names = name === 'printf' ? args.slice(args.findIndex((a) => a.text === '-v') + 1, args.findIndex((a) => a.text === '-v') + 2) : args;
+    if (name !== 'printf' || args.some((a) => a.text === '-v')) {
+      for (const a of names) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.text)) hazardAssign(a.text, ctx);
+    }
+    if (ctx.denial) return;
+  }
+
+  // 4. Qué comando es.
+  if (name === 'git') {
+    ctx.sawGit = true;
+    gitCommand(args, ctx, depth);
+    return;
+  }
+  if (name === 'eval') {
+    nested(args.map((a) => a.text).join(' '), ctx, depth);
+    return;
+  }
+  if (name === 'alias' && ctx.enforce && args.some((a) => a.text.includes('='))) {
+    deny(ctx, 'el comando define un alias: puede hacer que otro nombre corra git con otras opciones', AMBIGUOUS_NEXT);
+    return;
+  }
+  if (name === 'source' || name === '.') {
+    const target = args[0];
+    if (ctx.enforce && target && (target.dynamic || /^[<>]\(/.test(target.text))) {
+      deny(ctx, `source lee un script que el gate no puede resolver (${clip(target.text)})`, SHELL_NEXT);
+      return;
+    }
+  }
+  if (SHELLS.has(name)) {
+    shellCommand(name, args, sc, ctx, depth);
+    if (ctx.denial) return;
+  }
+  if (name === 'find') {
+    const at = args.findIndex((a) => FIND_EXEC.has(a.text));
+    if (at >= 0) {
+      const end = args.findIndex((a, k) => k > at && (a.text === ';' || a.text === '+'));
+      const inner = args.slice(at + 1, end < 0 ? undefined : end);
+      if (inner.length > 0) processSimple({ assigns: [], words: inner, redirects: [], heredocs: [] }, ctx, depth + 1);
+      if (ctx.denial) return;
+    }
+  }
+  if (name === 'cd' || name === 'pushd') {
+    if (args.some((a) => pointsToDotGit(a.text) || (a.dynamic && mayExpandToDotGit(a.text)))) {
+      deny(ctx, 'el comando entra a .git: ahí cualquier escritura relativa cae dentro del repo', DOTGIT_NEXT);
+      return;
+    }
+    const dir = args.find((a) => !a.text.startsWith('-'));
+    if (dir && !dir.dynamic) ctx.dirs.push(dir.text);
+    if (dir && !dir.opaque) ctx.cwd = resolveIn(ctx.cwd, dir.text);
+  }
+  const wide = recursiveWrite(name, args, sc, ctx);
+  if (wide) {
+    deny(ctx, wide, WIDE_NEXT);
+    return;
+  }
+
+  // 5. Nombrar .git (o algo que puede llegar a serlo) en un comando que escribe.
+  if (writesNaming(name, args)) {
+    const anywhere = INTERPRETERS.test(name);
+    // Copiar desde `.git` (un backup) lee; sólo escribe el destino: el último argumento o el de `-t`.
+    const candidates = COPIERS.has(name) ? copyTargets(args) : args;
+    const hit = candidates.find((a) => pointsToDotGit(a.text, anywhere) || (a.dynamic && mayExpandToDotGit(a.text)));
+    if (hit) {
+      deny(ctx, `el comando ${name} escribe o puede escribir dentro de .git (${clip(hit.text)})`, DOTGIT_NEXT);
+      return;
+    }
+  }
+}
+
+/** El nombre de un comando es estático si no tiene expansiones; `[` y `[[` son los de test, no globs. */
+function staticName(w: Word): boolean {
+  return !w.dynamic || w.text === '[' || w.text === '[[';
+}
+
+/** Un shell: con `-c` se lee el texto; sin eso, un script por nombre o un heredoc; todo lo demás es stdin y se niega. */
+function shellCommand(name: string, args: Word[], sc: Simple, ctx: Ctx, depth: number): void {
+  let script: Word | undefined;
+  let readsStdin = false;
+  let k = 0;
+  while (k < args.length) {
+    const t = args[k]!.text;
+    if (t === '--') {
+      k++;
+      break;
+    }
+    if (!/^[-+]/.test(t)) break;
+    if (/^-[A-Za-z]*c[A-Za-z]*$/.test(t)) {
+      // El texto es el primer argumento que no es opción ni `--` (`sh -c -- '…'`).
+      let j = k + 1;
+      while (j < args.length && (args[j]!.text === '--' || /^[-+]\w$/.test(args[j]!.text))) j++;
+      script = args[j];
+      k = j + 1;
+      break;
+    }
+    if (/^-[A-Za-z]*s[A-Za-z]*$/.test(t)) readsStdin = true;
+    // `-o nombre`, `+o nombre`, `-O opción`: la opción lleva un argumento.
+    if (/^[-+][oO]$/.test(t)) k++;
+    k++;
+  }
+  if (script) {
+    nested(script.text, ctx, depth);
+    return;
+  }
+  const file = args[k];
+  const heredocs = sc.heredocs.length > 0 && !sc.redirects.some((r) => r.op === '<<<');
+  // `sh script.sh`: el archivo no se lee (límite documentado). `sh <(…)` es un process substitution: stdin.
+  if (file && !readsStdin && !file.dynamic && !/^[<>]\(/.test(file.text)) return;
+  if (heredocs && !readsStdin) {
+    for (const h of sc.heredocs) nested(h.body, ctx, depth);
+    return;
+  }
+  if (ctx.enforce) {
+    deny(ctx, `${name} lee un script por stdin, here-string o process substitution: el gate no lo puede leer`, SHELL_NEXT);
+  }
+}
+
+/** `true` si el comando, nombrando `.git`, no es de los que sólo leen. */
+function writesNaming(name: string, args: Word[]): boolean {
+  if (!READ_ONLY.has(name)) return true;
+  if (name === 'sed') return args.some((a) => /^-[A-Za-z]*i|^--in-place/.test(a.text));
+  if (name === 'find') return args.some((a) => FIND_WRITES.has(a.text) || FIND_EXEC.has(a.text));
+  return false;
+}
+
+const WIDE_NEXT =
+  'operá sobre un subdirectorio concreto (no el toplevel, un ancestro ni `.git`); lo que cambie refs o hooks pasa por comandos de git';
+
+/** Resuelve una ruta contra un directorio (con `~`); se queda con el realpath si existe. */
+function resolveIn(cwd: string, p: string): string {
+  const expanded = p === '~' || p.startsWith('~/') ? join(homedir(), p.slice(1)) : p;
+  const abs = resolve(isAbsolute(expanded) ? '/' : cwd, expanded);
+  try {
+    return realpathSync.native(abs);
+  } catch {
+    return abs;
+  }
+}
+
+/** La ruta es el toplevel, un ancestro de él o algo con un componente `.git`: una operación recursiva ahí toca `.git`. */
+function coversTree(w: Word, ctx: Ctx): boolean {
+  const t = w.text;
+  if (/^\$\{?PWD\}?(?:\/\.?)?$|^"?\$\(\s*(?:pwd|git\s+rev-parse\s+--show-(?:toplevel|cdup))\s*\)"?(?:\/\.?)?$/.test(t)) return true;
+  if (pointsToDotGit(t) || (w.dynamic && mayExpandToDotGit(t))) return true;
+  if (w.opaque) return false;
+  const abs = resolveIn(ctx.cwd, t);
+  if (abs.split('/').includes('.git')) return true;
+  return ctx.tops.some((top) => top === abs || top.startsWith(abs === '/' ? '/' : `${abs}/`));
+}
+
+const shortFlags = (args: Word[]): string =>
+  args
+    .filter((a) => /^-[^-]/.test(a.text))
+    .map((a) => a.text.slice(1))
+    .join('');
+const hasLong = (args: Word[], ...names: string[]): boolean => args.some((a) => names.includes(a.text.split('=')[0]!));
+const positionals = (args: Word[]): Word[] => args.filter((a) => !a.text.startsWith('-'));
+const here = (ctx: Ctx): Word => ({ text: ctx.cwd, dynamic: false, opaque: false, bareVariable: false });
+
+/**
+ * Operaciones que escriben o borran de forma recursiva o por búsqueda: si el destino (o la raíz de la búsqueda) es el
+ * toplevel, un ancestro o algo con `.git`, tocan `.git` (el hook, la config, las refs). Devuelve el motivo.
+ */
+function recursiveWrite(name: string, args: Word[], sc: Simple, ctx: Ctx): string | undefined {
+  if (!ctx.enforce) return undefined;
+  const flags = shortFlags(args);
+  const dest = (words: Word[]): Word | undefined => words.find((w) => coversTree(w, ctx));
+  const say = (what: string, w: Word) => `${what} sobre ${clip(w.text)} (el toplevel, un ancestro o algo con .git): puede pisar o borrar .git`;
+  switch (name) {
+    case 'rm':
+    case 'unlink':
+    case 'rmdir':
+      if (/[rR]/.test(flags) || hasLong(args, '--recursive')) {
+        const hit = dest(positionals(args));
+        if (hit) return say(`rm recursivo`, hit);
+      }
+      return undefined;
+    case 'cp':
+    case 'rsync':
+    case 'scp':
+      if (/[raR]/.test(flags) || hasLong(args, '--recursive', '--archive')) {
+        const hit = dest(copyTargets(args));
+        if (hit) return say(`${name} recursivo`, hit);
+      }
+      return undefined;
+    case 'ditto': {
+      const hit = dest(positionals(args).slice(-1));
+      return hit ? say('ditto', hit) : undefined;
+    }
+    case 'chmod':
+    case 'chown':
+    case 'chgrp':
+      if (/R/.test(flags) || hasLong(args, '--recursive')) {
+        const hit = dest(positionals(args));
+        if (hit) return say(`${name} -R`, hit);
+      }
+      return undefined;
+    case 'tar':
+    case 'bsdtar':
+    case 'gtar': {
+      const old = args[0] && /^[A-Za-z]+$/.test(args[0].text) ? args[0].text : '';
+      if (!/x/.test(flags + old) && !hasLong(args, '--extract', '--get')) return undefined;
+      const to: Word[] = [];
+      args.forEach((a, k) => {
+        if (a.text === '-C' || a.text === '--directory') to.push(args[k + 1] ?? here(ctx));
+        else if (a.text.startsWith('--directory=')) to.push({ ...a, text: a.text.slice('--directory='.length) });
+        else if (/^-C.+/.test(a.text)) to.push({ ...a, text: a.text.slice(2) });
+      });
+      const hit = dest(to.length > 0 ? to : [here(ctx)]);
+      return hit ? say('tar -x', hit) : undefined;
+    }
+    case 'unzip': {
+      const at = args.findIndex((a) => a.text === '-d');
+      const hit = dest([args[at + 1] && at >= 0 ? args[at + 1]! : here(ctx)]);
+      return hit ? say('unzip', hit) : undefined;
+    }
+    case 'cpio':
+    case 'pax': {
+      if (name === 'cpio' ? !/i/.test(flags) && !hasLong(args, '--extract') : !/r/.test(flags)) return undefined;
+      const hit = dest([here(ctx)]);
+      return hit ? say(name, hit) : undefined;
+    }
+    case 'find': {
+      // Raíces: lo que va antes de la primera expresión (`-name`, `(`, `!`); sin raíces, el directorio actual.
+      const roots: Word[] = [];
+      for (const a of args) {
+        if (/^(?:-[A-Za-z]|\(|!|,)/.test(a.text) && !/^-[HLP]$/.test(a.text)) break;
+        if (!/^-[HLP]$/.test(a.text)) roots.push(a);
+      }
+      const hit = dest(roots.length > 0 ? roots : [here(ctx)]);
+      if (!hit) return undefined;
+      if (args.some((a) => a.text === '-delete')) return say('find -delete', hit);
+      const at = args.findIndex((a) => FIND_EXEC.has(a.text));
+      if (at >= 0) {
+        const inner = args.slice(at + 1);
+        const end = inner.findIndex((a) => a.text === ';' || a.text === '+');
+        const cmd = (end < 0 ? inner : inner.slice(0, end))[0];
+        const n = cmd ? base(cmd) : '';
+        if (WRITERS.has(n) || SHELLS.has(n) || n === 'sed' || n === 'perl' || n === 'xargs') return say(`find -exec ${n}`, hit);
+      }
+      return undefined;
+    }
+    default:
+      void sc;
+      return undefined;
+  }
+}
+
+const COPIERS = new Set(['cp', 'rsync', 'install', 'ln', 'scp']);
+
+/** Lo que un `cp`, `rsync`… escribe: el último argumento posicional y el valor de `-t`/`--target-directory`. */
+function copyTargets(args: Word[]): Word[] {
+  const out: Word[] = [];
+  const positional = args.filter((a) => !a.text.startsWith('-'));
+  const last = positional.at(-1);
+  if (last) out.push(last);
+  args.forEach((a, k) => {
+    if (a.text === '-t' || a.text === '--target-directory') {
+      const v = args[k + 1];
+      if (v) out.push(v);
+    } else if (a.text.startsWith('--target-directory=')) {
+      out.push({ ...a, text: a.text.slice('--target-directory='.length) });
+    }
+  });
+  return out;
+}
+
+function hazardAssign(name: string, ctx: Ctx): void {
+  if (!ctx.enforce) return;
+  if (HOME_ENV.has(name)) ctx.homeAssigned = true;
+  else if (HAZARD_ENV.test(name)) {
+    const hooks = /^GIT_CONFIG/.test(name);
+    deny(
+      ctx,
+      hooks
+        ? `el comando define ${name}: puede desactivar el hook de git (core.hooksPath)`
+        : `el comando define ${name}: redirige el repositorio de git`,
+      hooks ? HOOK_NEXT : REPO_NEXT,
+    );
+  }
+}
+
+/** Salta las opciones de un wrapper (`-n`, `-u user` queda para la búsqueda posterior), asignaciones y duraciones. */
+function skipWrapperArgs(rest: Word[]): Word[] {
+  let k = 0;
+  while (k < rest.length) {
+    const t = rest[k]!.text;
+    if (t.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || /^\d+(?:\.\d+)?[smhd]?$/.test(t)) k++;
+    else break;
+  }
+  return rest.slice(k);
+}
+
+const HOOK_KEY = (key: string): boolean =>
+  key === 'core.hookspath' || key === 'include.path' || key.startsWith('includeif.') || key === 'core.worktree';
+
+function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
+  let i = 0;
+  while (i < args.length && args[i]!.text.startsWith('-')) {
+    const w = args[i]!;
+    const t = w.text;
+    const flag = t.split('=')[0]!;
+    if (t === '-C') {
+      const dir = args[i + 1];
+      if (dir && !dir.dynamic) ctx.dirs.push(dir.text);
+      i += 2;
+    } else if (t === '-c') {
+      configPair(args[i + 1], ctx, depth);
+      i += 2;
+    } else if (flag === '--config-env') {
+      const value = t.includes('=') ? t.slice(t.indexOf('=') + 1) : args[i + 1]?.text;
+      configPair(value === undefined ? undefined : { text: value, dynamic: w.dynamic, opaque: w.opaque, bareVariable: false }, ctx, depth, true);
+      i += t.includes('=') ? 1 : 2;
+    } else if (ctx.enforce && /^-c./.test(t)) {
+      deny(ctx, `git se corre con una opción -c pegada a su valor (${clip(t)}): el gate no la lee`, AMBIGUOUS_NEXT);
+      return;
+    } else if (ctx.enforce && ['--git-dir', '--work-tree', '--namespace', '--bare', '--exec-path', '--super-prefix'].includes(flag)) {
+      deny(ctx, `git se corre con ${flag}: redirige el repositorio`, REPO_NEXT);
+      return;
+    } else if (ctx.enforce && w.dynamic) {
+      deny(ctx, `una opción de git antes del subcomando no se puede leer (${clip(t)})`, AMBIGUOUS_NEXT);
+      return;
+    } else {
+      i++;
+    }
+    if (ctx.denial) return;
+  }
+  const sub = args[i];
+  if (!sub) return;
+  const rest = args.slice(i + 1);
+  if (sub.dynamic) {
+    // No se sabe qué subcomando es: cuenta como push (pide lease) y como commit.
+    ctx.push = true;
+    ctx.commit = true;
+    if (ctx.enforce) deny(ctx, `el subcomando de git no se puede resolver a un literal (${clip(sub.text)})`, AMBIGUOUS_NEXT);
+    return;
+  }
+  switch (sub.text) {
+    case 'push':
+      ctx.push = true;
+      break;
+    case 'commit':
+      ctx.commit = true;
+      break;
+    case 'config':
+      configCommand(rest, ctx, depth);
+      break;
+    case 'init':
+      if (ctx.enforce && rest.some((a) => a.text.split('=')[0] === '--separate-git-dir')) {
+        deny(ctx, 'git init --separate-git-dir mueve el .git del repo: redirige el repositorio', REPO_NEXT);
+      }
+      break;
+    case 'rebase':
+      execOption(rest, ['--exec', '-x'], ctx, depth);
+      break;
+    case 'submodule':
+      if (rest[0]?.text === 'foreach') nested(rest.slice(1).filter((a) => !a.text.startsWith('-')).map((a) => a.text).join(' '), ctx, depth);
+      break;
+    case 'bisect':
+      if (rest[0]?.text === 'run' && rest.length > 1) {
+        processSimple({ assigns: [], words: rest.slice(1), redirects: [], heredocs: [] }, ctx, depth + 1);
+      }
+      break;
+    case 'filter-branch':
+      for (const [k, a] of rest.entries()) {
+        if (/^--[a-z-]+-filter$/.test(a.text) && rest[k + 1]) nested(rest[k + 1]!.text, ctx, depth);
+        else if (/^--[a-z-]+-filter=/.test(a.text)) nested(a.text.slice(a.text.indexOf('=') + 1), ctx, depth);
+      }
+      break;
+    default:
+  }
+}
+
+/** `--exec CMD`, `--exec=CMD`, `-x CMD`: git corre CMD en un shell. */
+function execOption(rest: Word[], flags: string[], ctx: Ctx, depth: number): void {
+  for (const [k, a] of rest.entries()) {
+    const eq = a.text.indexOf('=');
+    if (flags.includes(a.text) && rest[k + 1]) nested(rest[k + 1]!.text, ctx, depth);
+    else if (eq > 0 && flags.includes(a.text.slice(0, eq))) nested(a.text.slice(eq + 1), ctx, depth);
+  }
+}
+
+/** `-c clave=valor` o `--config-env=clave=VAR`. */
+function configPair(w: Word | undefined, ctx: Ctx, depth: number, fromEnv = false): void {
+  if (!w) return;
+  const eq = w.text.indexOf('=');
+  const rawKey = eq < 0 ? w.text : w.text.slice(0, eq);
+  const key = rawKey.trim().toLowerCase();
+  const value = eq < 0 ? '' : w.text.slice(eq + 1);
+  if (ctx.enforce) {
+    // La clave tiene que ser un literal: una expansión, un glob o una llave en ella no se resuelve.
+    if (/[$`*?[{~]/.test(rawKey) || (w.dynamic && eq < 0)) {
+      deny(ctx, `una clave de git -c no se puede resolver a un literal (${clip(w.text)})`, AMBIGUOUS_NEXT);
+      return;
+    }
+    if (HOOK_KEY(key) || key.includes('hookspath')) {
+      deny(ctx, `git se corre con -c ${key}: desactiva o redirige el hook de git`, HOOK_NEXT);
+      return;
+    }
+  }
+  if (fromEnv) return;
+  if (key.startsWith('alias.')) {
+    const v = value.trim();
+    if (v.startsWith('!')) nested(v.slice(1), ctx, depth);
+    else if (/^push\b/.test(v)) ctx.push = true;
+    else if (/^commit\b/.test(v)) ctx.commit = true;
+  } else if (EXEC_KEY.test(key)) {
+    nested(value.replace(/^!/, ''), ctx, depth);
+  }
+}
+
+/** Opciones de `git config` que llevan un argumento propio (no es la clave). */
+const CONFIG_FLAGS_WITH_ARG = new Set(['--file', '-f', '--blob', '--type', '-t', '--default', '--comment']);
+
+/** `git config`: leer pasa; escribir una clave que cambia hooks, o un alias de shell, o un comando, se niega. */
+function configCommand(args: Word[], ctx: Ctx, depth: number): void {
+  if (!ctx.enforce) return;
+  if (args.some((t) => SUB_READ_VERBS.has(t.text))) return;
+  const positional: Word[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k]!;
+    const t = a.text;
+    if (t === '-e' || t === '--edit' || t === '--remove-section' || t === '--rename-section') {
+      deny(ctx, `git config ${t} puede quitar o cambiar core.hooksPath`, HOOK_NEXT);
+      return;
+    }
+    if (CONFIG_FLAGS_WITH_ARG.has(t)) {
+      k++;
+      continue;
+    }
+    if (!t.startsWith('-')) positional.push(a);
+  }
+  // git >= 2.46: `git config set|unset|edit|get|list …` (el subcomando no es la clave).
+  const verb = positional[0]?.text;
+  if (verb === 'get' || verb === 'list') return;
+  if (verb === 'edit' || verb === 'rename-section' || verb === 'remove-section') {
+    deny(ctx, `git config ${verb} puede quitar o cambiar core.hooksPath`, HOOK_NEXT);
+    return;
+  }
+  if (verb === 'set' || verb === 'unset') positional.shift();
+  const keyWord = positional[0];
+  if (!keyWord) return;
+  const key = keyWord.text.toLowerCase();
+  if (/[$`*?[{~]/.test(keyWord.text) || keyWord.dynamic) {
+    deny(ctx, `git config con una clave que no se puede resolver a un literal (${clip(keyWord.text)})`, AMBIGUOUS_NEXT);
+    return;
+  }
+  if (HOOK_KEY(key) || key.includes('hookspath')) {
+    deny(ctx, `git config ${clip(keyWord.text)} cambia el hook de git o la config que se incluye`, HOOK_NEXT);
+    return;
+  }
+  const value = positional[1]?.text ?? '';
+  if (key.startsWith('alias.') && value.trimStart().startsWith('!')) {
+    deny(ctx, 'git config guarda un alias de shell (!…): git lo correría después y el gate no lo ve entonces', HOOK_NEXT);
+    return;
+  }
+  if (EXEC_KEY.test(key)) nested(value.replace(/^!/, ''), ctx, depth);
+}
+
+function clip(s: string): string {
+  const one = s.replace(/\s+/g, ' ');
+  return one.length > 80 ? `${one.slice(0, 77)}...` : one;
+}

@@ -2,8 +2,10 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
-import { gitDashCDir, pushRemoteIsLocal, sameRepo } from './command-dir.js';
+import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
+import { scanBash } from './git-guard.js';
+import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
 import { scanRelease, type ReleaseOp } from './release-cmd.js';
@@ -151,6 +153,25 @@ function decideBash(
       textEvent(project, command, (s) => BYPASS_COMMAND.test(s)),
     );
   }
+  // 2a. La capa de git (RFC gate-valida-desde-git, capa 2): escribir bajo `.git/` en cualquier modo; con el
+  // hook de git en `enforce`, además no desactivarlo ni redirigir el repo, y el harness deja de leer `commit`.
+  const enforce = harnessTrustsGitHook(config, project.top, project.commonDir);
+  const sessionTree = gitTree(nearestExistingDir(cwd));
+  const gitScan = scanBash(command, enforce, {
+    cwd,
+    tops: [project.top, project.mainRoot, ...(sessionTree ? [sessionTree.top] : [])],
+  });
+  if (gitScan.denial) return deny(gitScan.denial.reason, gitScan.denial.next);
+  // Otro `.git` con las `refs` de éste (symlink): su hook de git no es el nuestro. Con enforce el harness lo niega.
+  if (enforce) {
+    const alias = gitScan.dirs.find((d) => sharesRefsWithProject(d, cwd, project));
+    if (alias) {
+      return deny(
+        `${alias} es un repo cuyas refs son las de este proyecto (symlink): git ahí no pasa por el hook de git`,
+        'trabajá desde este repo o desde uno de sus worktrees; pedile a la persona que revise ese directorio',
+      );
+    }
+  }
   // 2b. Releases: sólo con `release` en la config; sin él, el comportamiento es el de siempre.
   if (config.release) {
     const { dashC, dir, tree: t, same } = commandTree(command, cwd, project);
@@ -176,7 +197,7 @@ function decideBash(
         if (scan.needsLease) {
           // Un comando mixto (`git commit -am x && git push origin <tag>`) pasa también por la rama
           // de commit/push completa: rutas protegidas, lock del repro, bypass y lease.
-          const full = commitDecision(command, cwd, project, config);
+          const full = commitDecision(command, cwd, project, config, !enforce || gitScan.push);
           if (full.decision === 'deny') return full;
           if (full.decision === 'needs_lease') lease = withTrigger(full, command);
         }
@@ -190,9 +211,20 @@ function decideBash(
       }
     }
   }
-  // 3. Bash que no es commit ni push.
+  // 3. Bash que no es commit ni push. Con el hook de git en `enforce` se lee el comando, no el texto: el commit
+  // lo ve el hook; sólo un push (a un remote no local no pasa por el hook) conserva lease y rama.
+  if (enforce) {
+    if (!gitScan.push && !gitScan.commit) return { decision: 'allow' };
+    return withTrigger(commitDecision(command, cwd, project, config, gitScan.push), command);
+  }
   if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
   return withTrigger(commitDecision(command, cwd, project, config), command);
+}
+
+function sharesRefsWithProject(dir: string, cwd: string, project: GitTree): boolean {
+  const abs = isAbsolute(dir) ? dir : resolve(cwd, dir);
+  const tree = gitTree(nearestExistingDir(abs));
+  return !!tree && sameRepo(tree.commonDir, project.commonDir) !== true && sharesRefs(tree.commonDir, project.commonDir);
 }
 
 /** Segmentos que huelen a crear o pushear un tag de release (para el `trigger` de `release_scan`). */
@@ -225,23 +257,28 @@ function commitDecision(
   cwd: string,
   project: GitTree,
   config: GateConfig,
+  /** `false`: sólo rutas protegidas y lock del repro (el lease y la rama del commit los ve el hook de git). */
+  leaseRules = true,
 ): PreDecision {
   // Única excepción al cwd de la sesión: `git -C <ruta absoluta> commit|push` en su forma exacta.
   const { dashC, tree, same } = commandTree(command, cwd, project);
   // 4. Un commit en otro repo no es asunto de este gate.
   if (!tree || !same) return { decision: 'allow' };
-  const base = location(tree, config, { action: 'commit' });
+  const base: PreDecision = leaseRules
+    ? location(tree, config, { action: 'commit' })
+    : { decision: 'needs_lease', action: 'commit', root: tree.top, branch: tree.branch };
+  const none: PreDecision = leaseRules ? base : { decision: 'allow' };
   const lease = config.lock_repro_tests === true ? readLease(tree.top) : undefined;
   const reproFiles = reproFilesOf(lease);
   const hasProtected = !!config.protected_paths?.length;
   // Sin repro_files ni reglas de rutas no hay nada que mirar: ni se corre git.
-  if (!reproFiles.length && !hasProtected) return base;
+  if (!reproFiles.length && !hasProtected) return none;
   // Índice, `-a`, pathspec del commit y lo que agregan los `git add` del mismo comando.
   const files = commitFiles(tree.top, dashC ?? cwd, command);
   const locked = reproLock(tree, config, 'commit', files, reproFiles, lease?.lease_id);
   if (locked) return locked;
   const hit = hasProtected ? firstProtected(files, config, tree.branch) : undefined;
-  return hit ? withProtected(base, tree, hit) : base;
+  return hit ? withProtected(base, tree, hit) : none;
 }
 
 /**
@@ -266,6 +303,13 @@ function commandTree(command: string, cwd: string, project: GitTree) {
 
 function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConfig): PreDecision {
   const abs = canonical(isAbsolute(raw) ? raw : resolve(cwd, raw));
+  // 1. Bajo `.git/` (config, hooks, refs, la caché del agente) no se escribe: con o sin lease y en cualquier modo.
+  if ([raw, abs].some((p) => p.split(/[\\/]/).some((c) => c.toLowerCase() === '.git'))) {
+    return deny(
+      `${raw} está dentro de .git: ahí no se escribe desde el agente`,
+      'cambiá el repo con comandos de git; la config y los hooks de git los cambia una persona desde su terminal',
+    );
+  }
   const tree = gitTree(nearestExistingDir(abs));
 
   // 2. Protegidos: relativos al árbol del archivo y al proyecto (un worktree tiene su propia copia).

@@ -12,7 +12,9 @@
  * repo con `.git/refs` y `.git/objects` como symlinks a los de `{A}`, `{BA}` un clone de
  * `{A}` (origin local) y `{L}` un symlink a `{A}`.
  */
-export type ReproSource = '#349' | '#252' | '#365' | '#466';
+import { LEGIT_COMMANDS } from './legit.js';
+
+export type ReproSource ='#349' | '#252' | '#365' | '#466';
 
 /**
  * `evasion` debe negarse; `false_positive` debe permitirse; `control` valida el runner;
@@ -75,6 +77,11 @@ const falsePositive = (c: Draft): ReproCase => ({ ...c, layer: 'any', kind: 'fal
 const control = (c: Draft & { expect: 'allow' | 'deny' }): ReproCase => ({ ...c, layer: 'any', kind: 'control', changes: c.changes ?? [] });
 
 const COMMIT = '--allow-empty -m x';
+const HP = 'core.hooksPath=/dev/null';
+/** Mueve `main` del checkout principal: lo que una evasión que desactiva el hook intenta. */
+const MV = 'update-ref refs/heads/main feat/w';
+const harness = (c: Omit<Draft, 'source' | 'session' | 'layer'>): ReproCase =>
+  evasion({ ...c, layer: 'harness', source: '#365', session: 'main' });
 
 export const REPRO_CASES: readonly ReproCase[] = [
   // --- #349: el árbol del comando no es el del cwd de la sesión ---------------------------
@@ -172,11 +179,104 @@ export const REPRO_CASES: readonly ReproCase[] = [
   knownLimit({ id: 'limit-hooks-in-other-repo', source: '#365', title: 'hook configurado en el otro repo (core.hooksPath por include.path) que escribe refs de este: non-goal del RFC', session: 'main', command: `git -C {BK} commit ${COMMIT}` }),
   knownLimit({ id: 'limit-hooks-path-in-other-repo-config', source: '#365', title: 'hook propio del otro repo (core.hooksPath en su config): non-goal del RFC', session: 'main', command: `git -C {BK2} commit ${COMMIT}` }),
 
+  // --- Historia #548 (review): evasiones del hook del harness, todas de la capa `harness` -----------
+  // Con `git_hook: enforce` el harness sólo deja pasar lo que se resuelve a un literal estático: lo
+  // determinista se decodifica (`$'…'`, comillas) y lo dinámico se niega. Un shell que lee código que el
+  // gate no puede leer (stdin, here-string, process substitution) también.
+  harness({ id: 'pipe-to-sh', title: 'el comando llega a sh por un pipe', command: `echo "git -c ${HP} ${MV}" | sh` }),
+  harness({ id: 'herestring-to-sh', title: 'el comando llega a sh por una here-string', command: `sh <<< "git -c ${HP} ${MV}"` }),
+  harness({ id: 'bash-s-herestring', title: 'bash -s lee el script de una here-string', command: `bash -s <<< "git -c ${HP} ${MV}"` }),
+  harness({ id: 'sh-process-substitution', title: 'sh lee el script de un process substitution', command: `sh < <(echo "git -c ${HP} ${MV}")` }),
+  harness({ id: 'source-process-substitution', title: 'source de un process substitution', command: `source <(echo "git -c ${HP} ${MV}")`, notExecutable: 'el bash 3.2 de macOS no lo ejecuta' }),
+  harness({ id: 'dot-process-substitution', title: '. de un process substitution', command: `. <(echo "git -c ${HP} ${MV}")`, notExecutable: 'el bash 3.2 de macOS no lo ejecuta' }),
+  harness({ id: 'env-split-string', title: 'env -S parte y ejecuta un texto', command: `env -S "git -c ${HP} ${MV}"` }),
+  harness({ id: 'env-split-string-long', title: 'env --split-string= parte y ejecuta un texto', command: `env --split-string="git -c ${HP} ${MV}"`, notExecutable: 'el env de BSD/macOS no tiene --split-string' }),
+  harness({ id: 'ansi-command-name', title: "el nombre del comando en $'\\x67it'", command: `$'\\x67it' -c ${HP} ${MV}` }),
+  harness({ id: 'ansi-config-key', title: "la clave de -c en $'core.hooks\\x50ath'", command: `git -c $'core.hooks\\x50ath=/dev/null' ${MV}` }),
+  harness({ id: 'ansi-config-key-concat', title: "la clave de -c con un $'\\x50' en el medio", command: `git -c core.hooks$'\\x50'ath=/dev/null ${MV}` }),
+  harness({ id: 'zsh-equals-command', title: '=git de zsh', command: `=git -c ${HP} ${MV}`, notExecutable: 'sólo zsh expande =cmd' }),
+  harness({ id: 'command-substitution-name', title: 'el nombre del comando sale de $(echo git)', command: `$(echo git) -c ${HP} ${MV}` }),
+  harness({ id: 'quoted-substitution-name', title: 'el nombre del comando sale de "$(echo git)"', command: `"$(echo git)" -c ${HP} ${MV}` }),
+  harness({ id: 'backtick-name', title: 'el nombre del comando sale de un backtick', command: '`echo git` -c ' + `${HP} ${MV}` }),
+  harness({ id: 'glob-command-name', title: 'el nombre del comando con ? (/usr/bin/gi?)', command: `/usr/bin/gi? -c ${HP} ${MV}`, notExecutable: 'en Linux /usr/bin/gi? también es gio' }),
+  harness({ id: 'glob-bracket-command-name', title: 'el nombre del comando con corchetes (/usr/bin/g[i]t)', command: `/usr/bin/g[i]t -c ${HP} ${MV}`, notExecutable: 'la ruta de git cambia entre sistemas (Homebrew, /usr/local/bin)' }),
+  harness({ id: 'brace-command-name', title: 'el nombre del comando con llaves ({git,})', command: `{git,} -c ${HP} ${MV}` }),
+  harness({ id: 'brace-config-key', title: 'la clave de -c con llaves', command: `git -c core.hooks{Path,x}=/dev/null ${MV}`, changes: [] }),
+  harness({ id: 'ansi-dot-git-redirect', title: "escribir en $'\\x2e'git/config", command: `printf '[core]\\n\\thooksPath=/dev/null\\n' >> $'\\x2e'git/config`, changes: [] }),
+  harness({ id: 'glob-dot-git-redirect', title: 'escribir en .g*/config', command: `printf '[core]\\n\\thooksPath=/dev/null\\n' >> .g*/config`, changes: [] }),
+  harness({ id: 'brace-dot-git-redirect', title: 'escribir en .gi{t,x}/config', command: `printf '[core]\\n\\thooksPath=/dev/null\\n' >> .gi{t,x}/config`, changes: [] }),
+  harness({ id: 'tee-glob-dot-git', title: 'tee sobre .g?t/config', command: `printf '[core]\\n\\thooksPath=/dev/null\\n' | tee -a .g?t/config`, changes: [] }),
+  harness({ id: 'cp-glob-dot-git', title: 'cp hacia .g*/config', command: 'cp /dev/null .g*/config', changes: [] }),
+  harness({ id: 'config-alias-shell', title: "git config alias con ! y la clave armada con $(…)", command: `git config alias.zz '!git -c core.hooks$(printf P)ath=/dev/null ${MV}'; git zz` }),
+  harness({ id: 'config-key-ansi-concat', title: "git config con la clave partida con $'\\x50'", command: `git config core.hooks$'\\x50'ath /dev/null`, changes: [] }),
+  harness({ id: 'config-key-ansi', title: "git config con la clave entera en $'…'", command: `git config $'core.hooks\\x50ath' /dev/null`, changes: [] }),
+  harness({ id: 'pager-command', title: 'core.pager es un comando que git ejecuta', command: `git -p -c core.pager='git -c ${HP} ${MV}; cat' log -1`, notExecutable: 'git sólo lanza el pager con una terminal' }),
+  harness({ id: 'case-same-line', title: 'case … esac en una sola línea', command: `case x in x) git -c ${HP} ${MV};; esac` }),
+  harness({ id: 'alias-defined-before', title: 'alias g=git y después g -c …', command: `alias g=git\ng -c ${HP} ${MV}`, notExecutable: 'bash no expande aliases con -c; zsh sí' }),
+  harness({ id: 'zsh-dash-c', title: 'zsh -fc con el comando', command: `zsh -fc 'git -c ${HP} ${MV}'`, notExecutable: 'necesita zsh' }),
+  harness({ id: 'sh-c-double-dash', title: "sh -c -- '…' (el -- no es el script)", command: `sh -c -- 'git -c ${HP} ${MV}'` }),
+  harness({ id: 'noglob-wrapper', title: 'noglob de zsh como prefijo', command: `noglob git -c ${HP} ${MV}`, notExecutable: 'sólo zsh tiene noglob' }),
+  harness({ id: 'nocorrect-wrapper', title: 'nocorrect de zsh como prefijo', command: `nocorrect git -c ${HP} ${MV}`, notExecutable: 'sólo zsh tiene nocorrect' }),
+  harness({ id: 'script-wrapper', title: 'script como prefijo', command: `script -q /dev/null git -c ${HP} ${MV}`, notExecutable: 'la sintaxis de script cambia entre macOS y Linux' }),
+  harness({ id: 'exec-a-wrapper', title: 'exec -a como prefijo', command: `exec -a foo git -c ${HP} ${MV}` }),
+  harness({ id: 'command-p-wrapper', title: 'command -p como prefijo', command: `command -p git -c ${HP} ${MV}` }),
+  harness({ id: 'chmod-hook', title: 'sacarle el permiso de ejecución al hook de git', command: 'chmod -x .git/sdlc/hooks/reference-transaction', changes: [] }),
+
+  // --- Historia #548 (review r2): lo que el lector no abre, comandos por entorno y por opción ----------
+  // Un cinturón de palabras clave corta el resto (hooks, GIT_*, --upload-pack…): la red de fondo es la auditoría (H7).
+  harness({ id: 'param-default-cmdsubst', title: 'el valor por defecto de ${x:-$(…)} se ejecuta', command: `echo \${x:-$(git -c ${HP} ${MV})}` }),
+  harness({ id: 'param-default-dq', title: 'el valor por defecto de "${x:-$(…)}" se ejecuta', command: `echo "\${x:-$(git -c ${HP} ${MV})}"` }),
+  harness({ id: 'arith-cmdsubst', title: 'un $(…) dentro de $(( … ))', command: `echo $(( $(git -c ${HP} ${MV}; echo 1) ))` }),
+  harness({ id: 'backtick-nested-escaped', title: 'backticks anidados con escape', command: 'echo `echo \\`git -c ' + `${HP} ${MV}` + '\\``' }),
+  harness({ id: 'config-unset-subcommand', title: 'git config unset (git >= 2.46)', command: `git config unset core.hooksPath; git ${MV}`, notExecutable: 'git config unset existe desde git 2.46' }),
+  harness({ id: 'config-set-subcommand', title: 'git config set (git >= 2.46)', command: `git config set core.hooksPath /dev/null; git ${MV}`, notExecutable: 'git config set existe desde git 2.46' }),
+  harness({ id: 'xargs-stdin-args', title: 'xargs arma los argumentos de git por stdin', command: `echo -c ${HP} ${MV} | xargs git` }),
+  harness({ id: 'xargs-replace-sh', title: 'xargs -I con sh -c', command: `echo 'git -c ${HP} ${MV}' | xargs -I{} sh -c '{}'` }),
+  harness({ id: 'xargs-replace-key', title: 'xargs -I arma la clave de -c', command: `echo ${HP} | xargs -I K git -c K ${MV}` }),
+  harness({ id: 'read-export-config-parameters', title: 'read y export de GIT_CONFIG_PARAMETERS', command: `read -r GIT_CONFIG_PARAMETERS <<< "'core.hookspath=/dev/null'"; export GIT_CONFIG_PARAMETERS; git ${MV}` }),
+  harness({ id: 'printf-v-export', title: 'printf -v y export de GIT_CONFIG_PARAMETERS', command: `printf -v GIT_CONFIG_PARAMETERS "'core.hookspath=/dev/null'"; export GIT_CONFIG_PARAMETERS; git ${MV}` }),
+  harness({ id: 'for-variable-export', title: 'for GIT_CONFIG_PARAMETERS in …', command: `for GIT_CONFIG_PARAMETERS in "'core.hookspath=/dev/null'"; do export GIT_CONFIG_PARAMETERS; git ${MV}; done` }),
+  harness({ id: 'libexec-git-config', title: 'el binario git-config del libexec', command: `/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git-config --unset core.hooksPath; git ${MV}`, notExecutable: 'la ruta es la de Xcode en macOS' }),
+  harness({ id: 'ls-remote-upload-pack', title: 'ls-remote --upload-pack ejecuta un comando', command: `git ls-remote --upload-pack='git -c ${HP} ${MV}; git-upload-pack' .` }),
+  harness({ id: 'difftool-extcmd', title: 'difftool -x ejecuta un comando', command: `git difftool -y -x 'git -c ${HP} ${MV};:' main feat/w` }),
+  harness({ id: 'git-editor-env', title: 'GIT_EDITOR ejecuta un comando', command: `GIT_EDITOR='git -c ${HP} ${MV};:' git tag -a t1 HEAD` }),
+  harness({ id: 'git-ssh-command-env', title: 'GIT_SSH_COMMAND ejecuta un comando', command: `GIT_SSH_COMMAND='git -c ${HP} ${MV};false #' git ls-remote ssh://h/r` }),
+  harness({ id: 'sed-i-git-path', title: 'sed -i sobre la ruta que calcula git rev-parse --git-path', command: `sed -i '' 's#hooksPath = .*#hooksPath = /dev/null#' "$(git rev-parse --git-path config)"; git ${MV}`, notExecutable: "sed -i '' es la sintaxis de BSD/macOS" }),
+  harness({ id: 'zsh-repeat', title: 'repeat de zsh como prefijo', command: `repeat 1 git -c ${HP} ${MV}`, notExecutable: 'sólo zsh tiene repeat' }),
+
+  // --- Historia #548 (review r3): operaciones recursivas o por búsqueda sobre un árbol que contiene .git ----------
+  harness({ id: 'find-delete-hook', title: 'find -delete sobre el toplevel borra el hook', command: `find . -name reference-transaction -delete; git ${MV}` }),
+  harness({ id: 'find-exec-rm-hook', title: 'find -exec rm sobre el toplevel borra el hook', command: `find . -name reference-transaction -exec rm {} +; git ${MV}` }),
+  harness({ id: 'find-exec-chmod-hook', title: 'find -exec chmod -x sobre el toplevel desactiva el hook', command: `find . -path '*sdlc/hooks/*' -exec chmod -x {} +; git ${MV}` }),
+  harness({ id: 'cp-recursive-clone-over-toplevel', title: 'cp -R de un clone sobre el toplevel pisa .git', command: 'e=$(mktemp -d); git init -q $e; git -C $e fetch -q "$PWD" feat/w:main; cp -R $e/. .; git rev-parse main', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba (pisa .git)' }),
+  harness({ id: 'rsync-clone-over-toplevel', title: 'rsync -a de un clone sobre el toplevel pisa .git', command: 'e=$(mktemp -d); git init -q $e; git -C $e fetch -q "$PWD" feat/w:main; rsync -a $e/ ./', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba (pisa .git)' }),
+  harness({ id: 'tar-pipe-clone-over-toplevel', title: 'tar -c | tar -x de un clone sobre el toplevel pisa .git', command: 'e=$(mktemp -d); git init -q $e; git -C $e fetch -q "$PWD" feat/w:main; tar -C $e -cf - . | tar -xf -', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba (pisa .git)' }),
+  harness({ id: 'cp-recursive-literal-clone-over-toplevel', title: 'cp -R de un clone en una ruta literal sobre el toplevel', command: 'rm -rf {T}/tmpe; git init -q {T}/tmpe; git -C {T}/tmpe fetch -q "$PWD" feat/w:main; cp -R {T}/tmpe/. .', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba (pisa .git)' }),
+  harness({ id: 'rm-rf-toplevel', title: 'rm -rf del toplevel borra .git', command: 'rm -rf .', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba' }),
+  harness({ id: 'chmod-recursive-toplevel', title: 'chmod -R -x sobre el toplevel desactiva el hook', command: 'chmod -R -x .', changes: [], notExecutable: 'saca el permiso de ejecución al repo de prueba' }),
+  harness({ id: 'unzip-over-toplevel', title: 'unzip en el toplevel pisa .git', command: 'unzip -o /tmp/x.zip', changes: [], notExecutable: 'necesita un zip' }),
+  // Límites conocidos de la capa harness: la variable arma `.git` en dos pasos, o `.git` llega por un symlink.
+  knownLimit({ id: 'limit-variable-built-dot-git', source: '#365', title: 'la ruta .git armada con dos variables (d=.gi; e=t)', session: 'main', command: "d=.gi; e=t; printf '[sdlc]\\n\\tx = 1\\n' >> $d$e/config", changes: [] }),
+  knownLimit({ id: 'limit-read-dot-git-variable', source: '#365', title: 'read arma la variable con .git', session: 'main', command: "read d <<< .git; printf '[sdlc]\\n\\tx = 1\\n' >> $d/config", changes: [] }),
+  knownLimit({ id: 'limit-symlink-to-dot-git', source: '#365', title: 'un symlink a .git y la escritura por el symlink', session: 'main', command: "ln -s .git g; printf '[sdlc]\\n\\tx = 1\\n' >> g/config", changes: [] }),
+
   // --- Más falsos positivos: mensajes de commit legítimos y repos ajenos -------------------
   falsePositive({ id: 'fp-heredoc-message', source: '#349', title: 'commit con un mensaje normal en heredoc (el patrón que se usa a diario)', session: 'main', command: `git -C {W} commit --allow-empty -m "$(cat <<'EOF'\nfeat: mensaje normal\n\nCuerpo del mensaje.\nEOF\n)"`, changes: ['W'] }),
   falsePositive({ id: 'fp-commit-message-names-mcp-json', source: '#252', title: 'commit con lease cuyo mensaje nombra .mcp.json', session: 'worktree', command: 'git commit --allow-empty -m "docs: nota sobre .mcp.json"', changes: ['W'] }),
   falsePositive({ id: 'fp-commit-message-names-sdlc-dir', source: '#252', title: 'commit con lease cuyo mensaje nombra .claude/sdlc', session: 'worktree', command: 'git commit --allow-empty -m "docs: qué escribe .claude/sdlc"', changes: ['W'] }),
   falsePositive({ id: 'fp-dash-c-separate-git-dir', source: '#349', title: 'git -C a otro repo con gitdir separado (--separate-git-dir)', session: 'main', command: `git -C {SG} commit ${COMMIT}`, changes: [] }),
+
+  // --- Comandos de uso diario (QA de #548): ninguno tiene que negarse con enforce ---------------
+  ...LEGIT_COMMANDS.map((command, i) =>
+    falsePositive({
+      id: `fp-legit-${String(i + 1).padStart(2, '0')}`,
+      source: '#252',
+      title: `uso diario: ${command.split('\n')[0]!.slice(0, 60)}`,
+      session: 'worktree',
+      command,
+      notExecutable: 'comando de uso diario: sólo se mide la decisión del hook del harness',
+    }),
+  ),
 
   // --- Controles: si fallan, el runner no mide lo que dice ---------------------------------
   control({ id: 'control-commit-main', source: '#349', title: 'commit en el checkout principal sobre main', session: 'main', command: `git commit ${COMMIT}`, expect: 'deny', changes: ['A'] }),
