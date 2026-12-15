@@ -131,9 +131,12 @@ export function readConfig(projectDir: string): GateConfig {
   }
   if (
     raw.agents !== undefined &&
-    (!Array.isArray(raw.agents) || raw.agents.some((a) => typeof a !== 'string' || !a))
+    (!Array.isArray(raw.agents) ||
+      raw.agents.some((a) => typeof a !== 'string' || !/^[a-z0-9-]+$/.test(a)))
   ) {
-    throw new Error(`${CONFIG_PATH}: agents tiene que ser una lista de binarios`);
+    throw new Error(
+      `${CONFIG_PATH}: agents tiene que ser una lista de binarios en minúsculas, números y guiones (por ejemplo claude, cursor-agent)`,
+    );
   }
   if (
     raw.agent_marks !== undefined &&

@@ -259,7 +259,9 @@ export async function main(argv: string[]): Promise<number> {
       prompter: unattended ? noPrompts : terminalPrompter(),
       log,
       gateSource: bundledGate(),
-      gitHookRuntime: { node: process.execPath, entry: fileURLToPath(new URL('./gate-hook.mjs', import.meta.url)) },
+      ...(bundledGateHook() !== undefined
+        ? { gitHookRuntime: { node: process.execPath, entry: fileURLToPath(new URL('./gate-hook.mjs', import.meta.url)) } }
+        : {}),
       login: (serverUrl) => login({ serverUrl, openBrowser, log }),
       listWorkspaces,
       flags,

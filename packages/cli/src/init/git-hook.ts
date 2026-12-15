@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -171,18 +173,25 @@ function wrapperTargets(prevAbs: string): string[] {
  * y los hooks sueltos viven ahí, y con otro hooks path git dejaría de mirarlos). Es siempre el mismo valor
  * para un estado dado: `doctor` regenera el hook con él y compara el sha.
  */
-export function chainDirOf(root: string, state: GitHookState): string {
-  if (state.previous !== undefined) return resolveHooksPath(root, state.previous);
+export function chainDirOf(_root: string, state: GitHookState): string {
+  // Un previo relativo (`.husky`) se deja relativo: git lo resuelve contra el árbol de trabajo donde corre el
+  // hook, así un worktree enlazado encadena SUS hooks y no los del checkout principal.
+  if (state.previous !== undefined) return expand(state.previous);
   return join(dirname(dirname(state.hooksDir)), 'hooks');
 }
 
-export function wrapperScript(prevAbs: string, name: string): string {
-  return `#!/bin/sh\n# sdlc gate: delega en el hook que había antes de \`sdlc init --git-hook\`. No se edita a mano.\nexec ${shQuote(join(prevAbs, name))} "$@"\n`;
+/** Para recorrer el directorio encadenado al instalar (los relativos, contra el checkout principal). */
+export function chainDirAbs(root: string, state: GitHookState): string {
+  return resolveHooksPath(root, chainDirOf(root, state));
+}
+
+export function wrapperScript(prevDir: string, name: string): string {
+  return `#!/bin/sh\n# sdlc gate: delega en el hook que había antes de \`sdlc init --git-hook\`. No se edita a mano.\nexec ${shQuote(`${prevDir.replace(/\/+$/, '')}/${name}`)} "$@"\n`;
 }
 
 /** Hooks del directorio previo a los que les falta el wrapper (lo usa doctor). */
 export function missingWrappers(root: string, state: GitHookState): string[] {
-  return wrapperTargets(chainDirOf(root, state)).filter((n) => !existsSync(join(state.hooksDir, n)));
+  return wrapperTargets(chainDirAbs(root, state)).filter((n) => !existsSync(join(state.hooksDir, n)));
 }
 
 export function installGitHook(opts: InstallOptions): InstallResult {
@@ -203,23 +212,43 @@ export function installGitHook(opts: InstallOptions): InstallResult {
   // Un previo que ya es el del gate (instalación a medias) no se encadena a sí mismo.
   if (previous !== undefined && samePath(resolveHooksPath(root, previous), state.hooksDir)) previous = undefined;
   const chained = chainDirOf(root, { ...state, previous });
+  const chainAbs = chainDirAbs(root, { ...state, previous });
 
-  rmSync(state.hooksDir, { recursive: true, force: true });
-  mkdirSync(state.hooksDir, { recursive: true });
+  // Todo se arma en un directorio hermano y se intercambia al final: si algo falla (un agente inválido, disco
+  // lleno) lo instalado antes queda intacto y el hooks path nunca apunta a un directorio vacío.
+  const entry = copyBundle(opts.entry, state.hooksDir);
   const hook = referenceTransactionHook({
     node: opts.node,
-    entry: opts.entry,
+    entry,
     ...(opts.agents ? { agents: opts.agents } : {}),
-    ...(chained ? { previousHooksDir: chained } : {}),
+    previousHooksDir: chained,
   });
-  writeFileSync(state.hookFile, hook, { mode: 0o755 });
-  chmodSync(state.hookFile, 0o755);
+  const staging = `${state.hooksDir}.new-${process.pid}`;
+  rmSync(staging, { recursive: true, force: true });
+  mkdirSync(staging, { recursive: true });
   const wrappers: string[] = [];
-  for (const name of wrapperTargets(chained)) {
-    const f = join(state.hooksDir, name);
-    writeFileSync(f, wrapperScript(chained, name), { mode: 0o755 });
-    chmodSync(f, 0o755);
-    wrappers.push(name);
+  try {
+    writeFileSync(join(staging, HOOK_NAME), hook, { mode: 0o755 });
+    chmodSync(join(staging, HOOK_NAME), 0o755);
+    for (const name of wrapperTargets(chainAbs)) {
+      const f = join(staging, name);
+      writeFileSync(f, wrapperScript(chained, name), { mode: 0o755 });
+      chmodSync(f, 0o755);
+      wrappers.push(name);
+    }
+    const old = `${state.hooksDir}.old-${process.pid}`;
+    rmSync(old, { recursive: true, force: true });
+    if (existsSync(state.hooksDir)) renameSync(state.hooksDir, old);
+    try {
+      renameSync(staging, state.hooksDir);
+    } catch (err) {
+      if (existsSync(old)) renameSync(old, state.hooksDir);
+      throw err;
+    }
+    rmSync(old, { recursive: true, force: true });
+  } catch (err) {
+    rmSync(staging, { recursive: true, force: true });
+    throw err;
   }
 
   if (previous !== undefined) {
@@ -232,6 +261,21 @@ export function installGitHook(opts: InstallOptions): InstallResult {
   }
   git(root, ['config', '--local', HOOKS_KEY, state.hooksDir]);
   return { hooksDir: state.hooksDir, previous, wrappers };
+}
+
+/**
+ * Copia el bundle del hook a `<gitdir>/sdlc/gate-hook.mjs`: un directorio de nvm, el Cellar de Homebrew o la
+ * caché de npx se pueden borrar al actualizar Node o el CLI, y el hook se rompería. `doctor` compara el sha
+ * de la copia con el bundle del CLI instalado.
+ */
+function copyBundle(src: string, hooksDir: string): string {
+  const dest = join(dirname(hooksDir), 'gate-hook.mjs');
+  const tmp = `${dest}.${process.pid}.tmp`;
+  mkdirSync(dirname(dest), { recursive: true });
+  copyFileSync(src, tmp);
+  chmodSync(tmp, 0o644);
+  renameSync(tmp, dest);
+  return dest;
 }
 
 function unset(root: string, key: string): void {
@@ -272,6 +316,7 @@ export function uninstallGitHook(root: string): UninstallResult {
     rmSync(state.hooksDir, { recursive: true, force: true });
     removed = true;
   }
+  rmSync(join(dirname(state.hooksDir), 'gate-hook.mjs'), { force: true });
   return { restored, removed };
 }
 

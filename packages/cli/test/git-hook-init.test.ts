@@ -167,7 +167,10 @@ describe('criterio 1: sdlc init --git-hook observe con husky', () => {
     expect(config.default_branch).toBe('main');
     expect(config.agents).toEqual(['no-such-agent-binary']);
     const hook = read('.git/sdlc/hooks/reference-transaction');
-    expect(hook).toContain(`'${process.execPath}' '${gateHook}' --stdin`);
+    // El bundle se copia a .git/sdlc: no depende de nvm, Homebrew o la caché de npx.
+    const copy = join(repo, '.git', 'sdlc', 'gate-hook.mjs');
+    expect(hook).toContain(`'${process.execPath}' '${copy}' --stdin`);
+    expect(readFileSync(copy, 'utf8')).toBe(readFileSync(gateHook, 'utf8'));
   });
 
   it('correrlo otra vez no guarda el hook del gate como previo', async () => {
@@ -261,6 +264,116 @@ describe('criterio 3: sdlc init --agent claude y gate status', () => {
     const person: string[] = [];
     runGateStatus({ cwd: repo, log: (l) => person.push(l), env: {}, pid: 1 });
     expect(person.join('\n')).toContain('Marca de agente en esta sesión: ninguna');
+  });
+});
+
+describe('instalación atómica y config inválida (review r1)', () => {
+  it('un nombre de agente inválido no rompe lo instalado: el hook y los wrappers siguen', async () => {
+    withHusky();
+    await init({ gitHook: 'enforce' });
+    const dir = join(repo, '.git', 'sdlc', 'hooks');
+    const before = readFileSync(join(dir, 'reference-transaction'), 'utf8');
+    const { installGitHook } = await import('../src/init/git-hook.js');
+    expect(() =>
+      installGitHook({ root: repo, node: process.execPath, entry: gateHook, agents: ['Claude'] }),
+    ).toThrow(/agente inválido/);
+    expect(readFileSync(join(dir, 'reference-transaction'), 'utf8')).toBe(before);
+    expect(existsSync(join(dir, 'pre-commit'))).toBe(true);
+    expect(git('config', '--local', '--get', 'core.hooksPath')).toBe(dir);
+    expect(existsSync(`${dir}.new-${process.pid}`)).toBe(false);
+  });
+
+  it('readConfig rechaza agents con nombres que no sean minúsculas, números y guiones', async () => {
+    const { readConfig } = await import('../src/gate/config.js');
+    const cfg = join(repo, '.claude', 'sdlc', 'config.json');
+    const base = JSON.parse(readFileSync(cfg, 'utf8'));
+    writeFileSync(cfg, JSON.stringify({ ...base, agents: ['Claude'] }));
+    expect(() => readConfig(repo)).toThrow(/agents tiene que ser una lista de binarios en minúsculas/);
+    writeFileSync(cfg, JSON.stringify({ ...base, agents: ['x; rm'] }));
+    expect(() => readConfig(repo)).toThrow(/agents/);
+    writeFileSync(cfg, JSON.stringify({ ...base, agents: ['claude', 'cursor-agent'] }));
+    expect(readConfig(repo).agents).toEqual(['claude', 'cursor-agent']);
+  });
+
+  it('doctor con agents inválido en la config lo reporta como error con el comando, sin tirar', async () => {
+    await init({ gitHook: 'observe' });
+    const cfg = join(repo, '.claude', 'sdlc', 'config.json');
+    writeFileSync(cfg, JSON.stringify({ ...JSON.parse(readFileSync(cfg, 'utf8')), agents: ['Claude'] }));
+    const { checks } = await runDoctor({
+      cwd: repo,
+      log: () => undefined,
+      bundledGate: '// gate\n',
+      listWorkspaces: async () => [],
+      env: { XDG_CONFIG_HOME: xdg },
+      home: join(xdg, 'sin-catalogo'),
+      skipGitHookDryRun: true,
+      fetch: (async () => {
+        throw new Error('sin red');
+      }) as unknown as typeof fetch,
+    });
+    const c = checks.find((x) => x.name === 'config')!;
+    expect(c.ok).toBe(false);
+    expect(c.detail).toContain('agents');
+    expect(c.detail).toContain('sdlc init');
+  });
+
+  it('doctor con el hook generado a partir de una config que ya no es válida no se cae (hook instalado con otro agents)', async () => {
+    await init({ gitHook: 'observe' });
+    const { gitHookChecks } = await import('../src/doctor/git-hook-checks.js');
+    const out: Array<[string, boolean, string]> = [];
+    await gitHookChecks(
+      { skipGitHookDryRun: true },
+      repo,
+      { version: 1, server_url: SERVER, workspace: 'w', default_branch: 'main', exclude: [], git_hook: 'observe', agents: ['Claude'] },
+      (n, ok, d) => out.push([n, ok, d]),
+    );
+    const c = out.find(([n]) => n === 'hook de git: sha del hook')!;
+    expect(c[1]).toBe(false);
+    expect(c[2]).toContain('sdlc init --git-hook observe');
+  });
+
+  it('un .husky relativo en un worktree enlazado encadena los hooks de ESE worktree', async () => {
+    withHusky();
+    git('add', '-A');
+    git('commit', '-q', '-m', 'husky', '--no-verify');
+    await init({ gitHook: 'observe' });
+    const wt = join(repo, '..', 'wt');
+    git('worktree', 'add', '-q', '-b', 'feat/wt', wt);
+    writeFileSync(join(wt, '.husky', 'pre-commit'), '#!/bin/sh\necho wt >> "$PWD/who.log"\n');
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'en wt'], {
+      cwd: wt,
+      stdio: 'pipe',
+      env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' },
+    });
+    expect(readFileSync(join(wt, 'who.log'), 'utf8')).toContain('wt');
+    expect(existsSync(join(repo, 'who.log'))).toBe(false);
+  });
+
+  it('husky v9 reescribe el hooks path en cada install: doctor lo detecta y init --git-hook lo repara', async () => {
+    withHusky();
+    await init({ gitHook: 'enforce' });
+    git('config', '--local', 'core.hooksPath', '.husky/_');
+    const run = async () =>
+      (
+        await runDoctor({
+          cwd: repo,
+          log: () => undefined,
+          bundledGate: '// gate\n',
+          listWorkspaces: async () => [],
+          env: { XDG_CONFIG_HOME: xdg },
+          home: join(xdg, 'sin-catalogo'),
+          skipGitHookDryRun: true,
+          fetch: (async () => {
+            throw new Error('sin red');
+          }) as unknown as typeof fetch,
+        })
+      ).checks.find((c) => c.name === 'hook de git: hooks path')!;
+    const bad = await run();
+    expect(bad.ok).toBe(false);
+    expect(bad.detail).toContain('sdlc init --git-hook enforce');
+    await init({ gitHook: 'enforce' });
+    expect((await run()).ok).toBe(true);
+    expect(git('config', '--local', '--get', PREVIOUS_KEY)).toBe('.husky/_');
   });
 });
 

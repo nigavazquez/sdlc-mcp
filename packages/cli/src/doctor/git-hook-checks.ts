@@ -93,12 +93,22 @@ export async function gitHookChecks(
     return;
   }
   const chained = chainDirOf(root, state);
-  const expected = referenceTransactionHook({
-    node: paths.node,
-    entry: paths.entry,
-    ...(config.agents ? { agents: config.agents } : {}),
-    previousHooksDir: chained,
-  });
+  let expected: string;
+  try {
+    expected = referenceTransactionHook({
+      node: paths.node,
+      entry: paths.entry,
+      ...(config.agents ? { agents: config.agents } : {}),
+      previousHooksDir: chained,
+    });
+  } catch (err) {
+    add(
+      'hook de git: sha del hook',
+      false,
+      `no se puede generar el hook con esta config (${(err as Error).message}): corregí agents en config.json y ${fix}`,
+    );
+    return;
+  }
   const same = sha(script) === sha(expected);
   add(
     'hook de git: sha del hook',

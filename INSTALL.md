@@ -786,10 +786,19 @@ npx @nigav/sdlc init --git-hook enforce
   o lo deja sin definir si no había. Sin la flag no se toca el hook, salvo para refrescarlo si el modo ya es
   `observe` o `enforce` (por ejemplo después de actualizar el CLI o mover `node`). Hace falta git ≥ 2.28:
   con uno más viejo `init` deja el modo en `off` y avisa.
-- El sh del hook lleva rutas **absolutas**: `node` es el `process.execPath` de quien corrió `init` y el
-  bundle es el `dist/gate-hook.mjs` del paquete instalado (un `node` o un `sdlc` por PATH los puede falsear un
-  agente). Si movés o desinstalás ese Node o el paquete, el hook deja de andar (en sesión de agente niega):
-  corré `sdlc init --git-hook <modo>` de nuevo.
+- El sh del hook lleva rutas **absolutas**: `node` es el `process.execPath` de quien corrió `init`, y el
+  bundle es una **copia** de `dist/gate-hook.mjs` en `.git/sdlc/gate-hook.mjs` (así no depende de que el
+  paquete siga en la caché de npx o en el Cellar de Homebrew); un `node` o un `sdlc` por PATH los puede falsear un
+  agente. `sdlc doctor` compara el sha de la copia con el del CLI instalado. Si actualizás Node con nvm o
+  Homebrew (cambia la ruta de `node`) o actualizás el CLI, el hook queda desactualizado o roto (en sesión de
+  agente niega): corré `sdlc init --git-hook <modo>` de nuevo. La instalación es atómica: si falla, el hook anterior queda como estaba.
+- **husky v9** (y cualquier herramienta que reescriba `core.hooksPath`, como `husky install` en el script
+  `prepare`) pisa el hooks path en cada `npm install` y apaga el hook del gate sin avisar. `sdlc doctor` lo marca
+  (`hook de git: hooks path`); reinstalalo con `sdlc init --git-hook <modo>` (encadena de nuevo el directorio de
+  husky). Un `.husky` relativo se resuelve contra el árbol de trabajo donde corre git, así que cada worktree
+  encadena sus propios hooks.
+- `agents` en `config.json` sólo acepta minúsculas, números y guiones (`claude`, `cursor-agent`): con otro valor
+  `sdlc doctor` lo marca como error de la config y el hook ya instalado no se toca.
 - **Convivencia con husky, lefthook y otros hooks.** El `core.hooksPath` que había (por ejemplo `.husky`) se
   guarda en `sdlc.previousHooksPath` de la config local, y cada hook ejecutable de ese directorio se enlaza
   con un wrapper en `.git/sdlc/hooks` que delega en el original, así que `pre-commit`, `commit-msg` y el
