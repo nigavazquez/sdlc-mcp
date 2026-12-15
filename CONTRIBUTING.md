@@ -117,6 +117,17 @@ DATABASE_URL=... pnpm --filter @sdlc/server db:migrate
 
 Una migración ya mergeada **no se edita**: se agrega una nueva.
 
+## Publicar el server
+
+1. En el mismo PR que cambia el server, escribí la entrada `## X.Y.Z — AAAA-MM-DD` en `apps/server/CHANGELOG.md` y subí `version` en `apps/server/package.json`. El test `apps/server/test/changelog.test.ts` falla si la entrada de la versión no está.
+2. Después del merge, pusheá el tag `server-vX.Y.Z` sobre el commit de main. Con la puerta de release activa, pedí antes la aprobación con `request_release_approval`.
+3. Creá el Release con la entrada del changelog como notas:
+
+```bash
+awk '/^## X\.Y\.Z( |$)/{p=1;next} /^## /{p=0} p' apps/server/CHANGELOG.md > notes.md
+gh release create server-vX.Y.Z --title "sdlc-mcp: server X.Y.Z" --notes-file notes.md --verify-tag
+```
+
 ## Agregar un adapter
 
 Los adapters se resuelven en tiempo de llamada según la configuración del

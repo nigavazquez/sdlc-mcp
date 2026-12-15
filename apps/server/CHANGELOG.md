@@ -1,0 +1,49 @@
+# Changelog del server (sdlc-mcp)
+
+Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye el panel admin y el catálogo de prompts.
+
+## 0.2.0 — 2026-12-15
+
+### Al actualizar
+
+- **Migraciones `0020` a `0023`**: `0020_release_approvals`, `0021_eval_runs`, `0022_gate_release_kinds` y `0023_gate_ref_kinds`. Las aplica `sdlc server upgrade` después del backup. Agregan las tablas de aprobaciones de release y de corridas de evals, y amplían los tipos de evento del gate (con un índice por sha) (#442, #446, #445, #551).
+- **Variables nuevas, todas opcionales** (#434, #439, #565):
+  - `ADMIN_METRICS_ENABLED`: viene prendida (`true`). Con `false`, `GET /admin/api/workspaces/:id/metrics` responde 404 y el resto del panel sigue igual.
+  - `OTEL_METRICS_ENABLED`: viene apagada. Si la prendés sin `OTEL_EXPORTER_OTLP_ENDPOINT`, **el server no arranca**.
+  - `OTEL_METRIC_EXPORT_INTERVAL`: milisegundos entre exports, default `60000`. Un valor que no sea un número mayor a 0 también impide el arranque (sólo cuando las métricas están prendidas).
+- **Configuración nueva por workspace, apagada por default**: `process.review` (`enabled: false`) y `process.gate` (`lock_repro_tests: false`, `git_hook: off`, `audit: off`, sin rutas protegidas ni puerta de release). Un workspace que no la toca se comporta como antes (#396, #436, #551).
+- Antes de actualizar, si vas a cargar `process.review` o `process.gate`: un glob o una clave de `by_repo` inválidos descartan todo el `process` del workspace al leerlo. Validá con `sdlc server integrations validate`. Las claves de `by_repo` se normalizan a `owner/repo` en minúsculas y dos claves que son el mismo repo se rechazan (#396, #436, #527).
+- **Respuestas compactas**: `get_implementation_context` (también con `for: "review"`) y `get_flow_state` devuelven menos campos por default. Para la forma anterior, `verbose: true` en la llamada, o el workspace en `VERBOSE_RESPONSES`. Un cliente o prompt propio que lea campos como `target_repo`, `pr_url` o `tenant_id` de esas respuestas tiene que pasar a `verbose` (#580, #593, #611, #617).
+- **QA atado al head del PR**: `submit_qa_results` guarda el sha del PR, y `request_code_review` y la aprobación del review lo exigen. Si se pushea después del QA, hay que volver a correr el QA (#525).
+- **Rol nuevo `release-manager`**: aprueba los releases cuando un workspace configura la puerta de release. Se asigna como cualquier otro rol (#442).
+- **Por stdio**, `BACKLOG_APPROVAL_REQUIRED` ahora se lee igual que por HTTP: sin la variable, el default exige el borrador de backlog aprobado (#479).
+- El CLI y el server deben ir juntos: los comandos nuevos del CLI 0.2.x (`sdlc eval --report`, `eval-token`, `gate ref-check`, hook de git) usan endpoints que existen desde esta versión (#446, #445, #551).
+
+### Nuevo
+
+- **Review que busca bugs**: configuración `process.review` (nivel, `by_repo` e `inline`), envelope `sdlc.review/v2` y su validación, tool `submit_review_candidates`, `request_code_review` con nivel, ronda e instrucciones de `REVIEW.md`/`CLAUDE.md`/`AGENTS.md` de la base, y `submit_review_outcome` v2, que publica el review con comentarios en línea en GitHub y resuelve los hilos. Los adaptadores de PR suman `base_sha`, archivo en un ref y líneas cambiadas. El catálogo trae la fase de review con subagentes que buscan y verifican, y los niveles salen del catálogo (#396, #397, #398, #401, #402, #404, #405, #411, #489, #482, #508).
+- **Puertas del gate** (`process.gate`): rutas protegidas, bloqueo del test del repro en flows de fix (`lock_repro_tests`), puerta de release para tags y `gh release`, chequeo de refs para el hook de git (`POST /gate/v1/check` con `op: "ref"`) y auditoría de los commits del PR en `request_code_review` (`audit: off|warn|enforce`). El gate registra qué regla y qué segmento disparó cada bloqueo por texto (#436, #443, #444, #445, #551, #552, #555, #556, #558).
+- **Aprobación de release**: tool `request_release_approval`, rol `release-manager` y pantalla de aprobación con el tag, el commit y las notas (#442).
+- **Métricas del ciclo**: cálculo desde los eventos, endpoint por workspace, tab "Métricas" en el panel y exportación OTLP de métricas (histogramas y contadores del ciclo). `get_flow_state` acepta `event_types` (#433, #434, #437, #438, #439, #441).
+- **Evals**: registro de corridas (`POST /evals/v1/runs`) con tokens de reporte para el CI, y un set inicial de evals del catálogo con su workflow (#446, #447).
+- **Notion** como sistema de tareas y como origen `ticket`: adaptador con lectura y escritura, y validación de la configuración (#478, #487, #494, #528, #539, #540).
+- **Panel admin rediseñado**: base visual y shell, textos legibles, workspaces, resumen, flows, detalle de flow, Gente y roles, Configuración por formulario y métricas. Suma conteos por workspace y `PATCH /admin/api/workspaces/:id/integration` (#502, #503, #504, #509, #510, #511, #512, #513).
+
+### Cambios
+
+- `get_flow_state` devuelve `story_status` por historia y los ids de las historias también en compacto (#593, #483).
+- `claim_story` acepta una clave sola (`KAN-5`, `380`) si es única entre tus workspaces, y la misma persona puede reclamar de nuevo una historia en `in_review` que todavía no tiene resultado de QA (#483).
+- Lo común del origen `ticket` salió de Jira a un `TicketSource` compartido por Jira y Notion (#461).
+- El agente de review y el catálogo se ajustaron junto con el arreglo del claim desde un server MCP con otro nombre (la parte principal es del CLI) (#408).
+- La documentación de variables y puertas del gate se actualizó (`.env.example`, runbooks) (#565).
+
+### Arreglos
+
+- Jira: el comentario de QA sale con formato ADF (tablas, encabezados, links) en vez de markdown crudo; también URLs con paréntesis, código con backticks y capturas (#377, #464).
+- Review: redacción de secretos en v1, `in_summary` correcto, firma propia una sola vez, recorte de la respuesta a 40 KB, status 429 y paridad de identidad entre CLI y server (#480, #524, #526).
+- Auditoría de commits del PR: paginación en Azure DevOps, login verificado, `Update branch` de GitHub como única excepción de `web-flow`, commits bajo bypass en lista aparte y consulta por sha con índice (#572, #573, #579).
+- `create_stories` ya no rechaza un flow del track liviano cuando las aprobaciones están prendidas (#610).
+- `create_epic` en un flow de origen `ticket` explica que la épica es el ticket ancla (#479).
+- Métricas: la transición a `merged` no se pierde si falla la lectura del flow, no se cuenta dos veces, el motivo vacío no cuenta, y `catalog_version` del reporte de evals se valida como semver (#603, #600).
+- Panel: Gente y roles (foco, candado de pedido en curso, errores con próximo paso) y Configuración relee el server antes de guardar el review (#533, #534).
+- Tests: paridad de la validez de globs entre server y CLI, y un benchmark del gate que no depende de la carga de la máquina (#602).

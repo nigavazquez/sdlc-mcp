@@ -151,6 +151,8 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
   del server.
 - La operación se hace con `sdlc server upgrade`, `sdlc server rollback` y
   `sdlc server doctor`.
+  Antes de `upgrade`, leé la sección "Al actualizar" de la versión en
+  [apps/server/CHANGELOG.md](apps/server/CHANGELOG.md) o en el Release `server-vX.Y.Z`.
 - Por defecto, los admins van en `ADMIN_EMAILS` (`--admin`, separados por coma) y los
   workspaces se crean en el panel (`/admin`, con id y nombre). Los groups no se pueden crear
   desde ahí.
