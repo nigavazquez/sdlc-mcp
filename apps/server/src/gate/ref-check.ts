@@ -3,7 +3,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { ProcessConfig } from '../integrations/types.js';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
 import { lazyCounter, lazyHistogram } from '../telemetry/meter.js';
-import { COMMIT_SHA_RE, tagMatches, releaseConfigOf } from '../approvals/release.js';
+import { COMMIT_SHA_RE, foldRef, tagMatches, releaseConfigOf } from '../approvals/release.js';
 import { hashLeaseId, STORY_LEASE_TTL_MS } from './lease.js';
 import { repoConfig, type RepoConfigDeps } from './repo-config.js';
 import { releaseCheck } from './release-check.js';
@@ -73,6 +73,7 @@ export type RefDenyReason =
   | 'expired'
   | 'story_inactive'
   | 'branch_mismatch'
+  | 'invalid_ref'
   | 'default_branch'
   | 'release_unapproved';
 
@@ -122,12 +123,17 @@ function isValidRefName(ref: string): boolean {
   return ref.split('/').every((c) => c !== '' && !c.startsWith('.') && !c.endsWith('.lock'));
 }
 
-/** Un FS que no distingue mayúsculas resuelve `refs/HEADS/x` a `refs/heads/x`: el prefijo se compara en minúsculas. */
+/**
+ * Sólo se permite lo que tiene forma canónica: el prefijo exacto `refs/heads/` o `refs/tags/` en ASCII.
+ * Todo lo demás (otro namespace, o un texto que un FS que no distingue mayúsculas plegaría a esos
+ * prefijos: `refs/HEADS/`, `refs/headſ/`) se niega: `invalid_ref`.
+ */
 function refSuffix(ref: string, prefix: 'refs/heads/' | 'refs/tags/'): string | undefined {
-  return ref.slice(0, prefix.length).toLowerCase() === prefix ? ref.slice(prefix.length) : undefined;
+  return ref.startsWith(prefix) ? ref.slice(prefix.length) : undefined;
 }
 const headsBranch = (ref: string) => refSuffix(ref, 'refs/heads/');
 const tagName = (ref: string) => refSuffix(ref, 'refs/tags/');
+const isCanonicalRef = (ref: string) => headsBranch(ref) !== undefined || tagName(ref) !== undefined;
 
 /** Lease de esta persona y workspace; uno ajeno se trata como inexistente (no se revela que existe). */
 function ownLeaseOf(lease: GateLease | undefined, ctx: TenantCtx, workspace: string): GateLease | undefined {
@@ -160,7 +166,7 @@ export async function checkRef(
   });
   // Git en un FS que no distingue mayúsculas mueve `main` con `refs/heads/MAIN`: se compara en minúsculas.
   const protectedBranches = new Set<string>(
-    ('config' in cfg ? cfg.config.protected_branches : []).map((b) => b.toLowerCase()),
+    ('config' in cfg ? cfg.config.protected_branches : []).map((b) => foldRef(b)),
   );
   if (!req.default_branch) {
     protectedBranches.add('main');
@@ -176,7 +182,14 @@ export async function checkRef(
   const verdicts: Verdict[] = [];
   for (const r of req.refs) {
     const branch = headsBranch(r.ref);
-    if (branch !== undefined && protectedBranches.has(branch.toLowerCase())) {
+    if (!isCanonicalRef(r.ref)) {
+      verdicts.push({
+        ok: false,
+        reason: 'invalid_ref',
+        next_step:
+          'la ref no tiene la forma canónica refs/heads/<rama> o refs/tags/<tag> (minúsculas ASCII en el prefijo): usá el nombre exacto de la rama o del tag',
+      });
+    } else if (branch !== undefined && protectedBranches.has(foldRef(branch))) {
       verdicts.push({
         ok: false,
         reason: 'default_branch',
@@ -193,16 +206,16 @@ export async function checkRef(
 
   // El lease se ata a la rama que se escribe (una creación con `git switch -c` fija la rama nueva).
   // No se ata si algo se niega ni al borrar una rama, y el resultado no depende del orden de las refs.
-  if (lease && !verdicts.some((v) => !v.ok)) {
+  if (ownLease && !verdicts.some((v) => !v.ok)) {
     const written = req.refs
       .map((r, i) => ({ i, branch: headsBranch(r.ref), del: r.new_sha === ZERO_SHA }))
       .filter((x) => x.branch !== undefined && !x.del);
-    const names = new Set(written.map((x) => x.branch!.toLowerCase()));
+    const names = new Set(written.map((x) => foldRef(x.branch!)));
     if (names.size > 0) {
       const mismatch =
         names.size > 1 ||
-        (lease.branch !== null && !names.has(lease.branch.toLowerCase())) ||
-        !(await bindBranch(deps, lease, req, written[0]!.branch!, now));
+        (ownLease.branch !== null && !names.has(foldRef(ownLease.branch))) ||
+        !(await bindBranch(deps, ownLease, req, written[0]!.branch!, now));
       if (mismatch) {
         for (const x of written)
           verdicts[x.i] = { ok: false, reason: 'branch_mismatch', next_step: NEXT_STEP.branch_mismatch };
@@ -308,7 +321,7 @@ async function bindBranch(
       : lease.expires_at;
   const bound = await deps.gateStore.bindAndRenew(lease.lease_hash, {
     repo: req.repo,
-    branch: lease.branch !== null && lease.branch.toLowerCase() === branch.toLowerCase() ? lease.branch : branch,
+    branch: lease.branch !== null && foldRef(lease.branch) === foldRef(branch) ? lease.branch : branch,
     expires_at: expiresAt,
   });
   return !!bound;
@@ -324,7 +337,7 @@ async function releaseVerdict(
 ): Promise<Verdict> {
   if (newSha === ZERO_SHA) return { ok: true }; // borrar un tag no publica nada
   const release = releaseConfigOf(process?.gate, req.repo);
-  if (!release || !release.tag_patterns.some((p) => tagMatches(p.toLowerCase(), tag.toLowerCase()))) return { ok: true };
+  if (!release || !release.tag_patterns.some((p) => tagMatches(p, tag))) return { ok: true };
   const out = await releaseCheck(
     { flowStore: deps.flowStore, integrations: deps.integrations },
     ctx,

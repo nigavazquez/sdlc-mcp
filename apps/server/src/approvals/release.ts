@@ -11,13 +11,21 @@ import type { AdminStore } from '../admin/store.js';
 export const RELEASE_NOTES_MAX = 4000;
 export const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 
-/** Glob de tags: `*` es cualquier tramo (incluso con `/`) y `?` un carácter; el resto es literal. */
+/**
+ * Plegado para comparar nombres de refs como lo haría un FS que no distingue mayúsculas (APFS, NTFS):
+ * NFKC (`ſ`→`s`, ancho completo, Kelvin) y mayúsculas/minúsculas (`ß`→`ss`). Es el único plegado del gate.
+ */
+export function foldRef(s: string): string {
+  return s.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC');
+}
+
+/** Glob de tags (sin distinguir mayúsculas ni formas Unicode): `*` es cualquier tramo (incluso con `/`) y `?` un carácter; el resto es literal. */
 export function tagMatches(pattern: string, tag: string): boolean {
-  const re = pattern
+  const re = foldRef(pattern)
     .split('')
     .map((c) => (c === '*' ? '.*' : c === '?' ? '.' : c.replace(/[.+^${}()|[\]\\/-]/g, '\\$&')))
     .join('');
-  return new RegExp(`^${re}$`).test(tag);
+  return new RegExp(`^${re}$`).test(foldRef(tag));
 }
 
 /** La config de release del repo, o `undefined` si el repo no tiene `release`. */
