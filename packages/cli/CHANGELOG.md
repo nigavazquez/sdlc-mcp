@@ -1,0 +1,26 @@
+# Changelog de @nigav/sdlc
+
+## 0.2.0 — 2026-12-15
+
+### Nuevo
+
+- **Evals** (`sdlc eval`): corre los casos `sdlc.eval/v1` de `evals/` contra un server en memoria, con adaptadores para Claude Code y opencode. Incluye verificador de corridas, `--report` para registrar resultados en el server, `sdlc eval new --from-flow` para armar un caso desde un flow y variables `{{run}}`/`{{story_id}}` en el setup (#422, #423, #424, #425, #426).
+- **`sdlc server eval-token create|revoke`**: token de reporte con un único scope, para el CI (#424).
+- **Hook de git `reference-transaction`**: `sdlc init --git-hook observe|enforce` y `--agent`, `sdlc gate ref-check` y chequeos del hook en `doctor`. Valida contra el server los cambios de refs que hace un agente aunque salteen los hooks de Claude Code (#546, #547).
+- **`sdlc agent run opencode`**: opencode como segundo agente soportado (#550).
+- **`sdlc gate status`**: muestra el lease vigente de la sesión y el próximo paso (#467).
+- **`sdlc gate repros`**: suite de evasiones conocidas del gate; con `--enforce` mide el gate y el hook de git juntos (#544).
+- **Puertas del gate** (`process.gate`): rutas protegidas, bloqueo del test del repro en flows de fix (`lock_repro_tests`) y puerta de release para `git push` de tags y `gh release` (#427, #428, #429, #431).
+- **Notion**: `sdlc server credentials notion` y chequeos de Notion en `doctor` (#457, #537).
+- El gate registra qué regla y qué segmento disparó cada bloqueo por texto (#543).
+- `doctor` avisa `by_repo` sin repo, lo compara con la identidad del server y resume la salud del review del último día (#472).
+
+### Arreglos
+
+- Gate: el hook de git no confía en `GIT_DIR`, `GIT_COMMON_DIR` ni en el toplevel que elige quien corre git (#546).
+- Gate: `git push -C` hacia otro repo con lista blanca de opciones; un push sin remote cae al cwd (#466).
+- Gate: re-claim de una historia `in_review` sin QA, rama `qa_passed` del claim e id de historia legible en el lease (#467).
+- `doctor`: un paso previo que falla ya no oculta los chequeos de ramas protegidas ni de puertas del gate (#450).
+- Instalación atómica del hook de git; los wrappers no rompen el commit si el hook destino falta (#547).
+- `sdlc eval`: maneja SIGINT/SIGTERM, corta por `max_tokens` en vivo y selecciona casos desde un subdirectorio (#423, #564).
+- Notion: mensaje para el 401 y prompter con `--token-stdin` (#537).

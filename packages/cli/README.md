@@ -228,6 +228,8 @@ informativo en cada cambio de `packages/cli/src/gate/**` y publica la lista en e
 
 Se publica desde CI con trusted publishing al pushear un tag `cli-v<versión>`
 (`.github/workflows/release-cli.yml`).
+Antes de pushear el tag, escribí la entrada de la versión en `CHANGELOG.md` (`test/changelog.test.ts`
+falla si falta) y copiala al GitHub Release.
 
 ### Contrato de hooks de Claude Code
 
