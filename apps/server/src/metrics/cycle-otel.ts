@@ -11,8 +11,8 @@ import { phasesClosedBy } from './cycle.js';
 /**
  * Histogramas y contadores OTel del ciclo (RFC playbook-metricas-evals-puertas, Observability).
  *
- * Se enganchan envolviendo `FlowStore.appendEvent`: es el único punto por el que pasan
- * todos los eventos, así que ninguna tool se olvida. El registro corre **después** de que
+ * Se enganchan envolviendo `FlowStore.appendEvent` (el único punto por el que pasan todos
+ * los eventos, así que ninguna tool se olvida) y `FlowStore.updateFlowStatus` (para `total`). El registro corre **después** de que
  * el evento se guardó, fuera del camino de la respuesta (fire-and-forget): si falla,
  * queda en el log y la tool responde igual. `listEvents` se lee sólo ante los eventos que
  * cierran una fase, una firma de aprobación o un veredicto de QA/review.
@@ -137,36 +137,79 @@ async function recordTotal(store: FlowStore, flow: Flow): Promise<void> {
 }
 
 /**
- * Devuelve un store que registra las métricas del ciclo tras cada `appendEvent`. El resto
- * de los métodos van directo al store original.
+ * Escribe la transición y, si fue la real a `merged`, dispara `recordTotal`. El estado previo
+ * se lee sólo para eso: si `getFlow` falla, la transición se escribe igual, el error no se
+ * propaga y `total` se omite (queda en el log).
+ */
+async function transitionAndRecord(
+  target: FlowStore,
+  log: CycleOtelLog,
+  flowId: string,
+  transition: FlowStatusTransition,
+  blockedFrom: readonly FlowStatus[],
+): Promise<FlowStatusWriteResult> {
+  let before: Flow | undefined;
+  if (transition.status === 'merged') {
+    try {
+      before = await target.getFlow(flowId);
+    } catch (err) {
+      log(
+        {
+          event: 'otel.cycle_metrics.failed',
+          type: 'flow.merged',
+          error: err instanceof Error ? err.message : String(err),
+        },
+        'no se pudo leer el estado previo del flow: se omite la métrica total',
+      );
+    }
+  }
+  const out = await target.updateFlowStatus(flowId, transition, blockedFrom);
+  // Una sola vez por flow: sólo en la transición real a `merged`.
+  if (out.applied && out.flow.status === 'merged' && before && before.status !== 'merged') {
+    void recordTotal(target, out.flow).catch((err: unknown) =>
+      log(
+        {
+          event: 'otel.cycle_metrics.failed',
+          type: 'flow.merged',
+          error: err instanceof Error ? err.message : String(err),
+        },
+        'no se pudo registrar la métrica del ciclo',
+      ),
+    );
+  }
+  return out;
+}
+
+/**
+ * Devuelve un store que registra las métricas del ciclo. El Proxy intercepta dos métodos:
+ * `appendEvent` (fases, firmas y veredictos, tras guardar el evento) y `updateFlowStatus`
+ * (`phase=total`, sólo en la transición real a `merged`; las llamadas del mismo flow se
+ * serializan). El resto de los métodos van directo al store original.
  */
 export function instrumentCycleMetrics(store: FlowStore, log: CycleOtelLog): FlowStore {
+  const pending = new Map<string, Promise<void>>();
   return new Proxy(store, {
     get(target, prop) {
       const value: unknown = Reflect.get(target, prop, target);
       if (prop === 'updateFlowStatus') {
-        return async (
+        return (
           flowId: string,
           transition: FlowStatusTransition,
           blockedFrom: readonly FlowStatus[],
         ): Promise<FlowStatusWriteResult> => {
-          const before = transition.status === 'merged' ? await target.getFlow(flowId) : undefined;
-          const out = await target.updateFlowStatus(flowId, transition, blockedFrom);
-          // Una sola vez por flow: sólo en la transición real a `merged`.
-          if (out.applied && out.flow.status === 'merged' && before && before.status !== 'merged') {
-            const flow = out.flow;
-            void recordTotal(target, flow).catch((err: unknown) =>
-              log(
-                {
-                  event: 'otel.cycle_metrics.failed',
-                  type: 'flow.merged',
-                  error: err instanceof Error ? err.message : String(err),
-                },
-                'no se pudo registrar la métrica del ciclo',
-              ),
-            );
-          }
-          return out;
+          // Dos transiciones a `merged` en paralelo leerían las dos el estado previo antes de
+          // que se escriba alguna y registrarían `total` dos veces: se encolan por flow.
+          const prev = pending.get(flowId) ?? Promise.resolve();
+          const run = prev.then(() => transitionAndRecord(target, log, flowId, transition, blockedFrom));
+          const tail = run.then(
+            () => undefined,
+            () => undefined,
+          );
+          pending.set(flowId, tail);
+          void tail.then(() => {
+            if (pending.get(flowId) === tail) pending.delete(flowId);
+          });
+          return run;
         };
       }
       if (prop !== 'appendEvent') return typeof value === 'function' ? value.bind(target) : value;
