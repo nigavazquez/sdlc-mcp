@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline/promises';
 import { runBypass } from './bypass/bypass.js';
 import { runDoctor } from './doctor/doctor.js';
 import { runGateStatus } from './gate/status.js';
+import { runReprosCommand } from './repros/run.js';
 import { runUninstall } from './uninstall/uninstall.js';
 import { runEvalCommand } from './eval/command.js';
 import { runCatalogCommand } from './catalog/command.js';
@@ -34,6 +35,9 @@ Comandos:
          [--server URL] [--workspace W] [--exclude a,b] [--mcp-name NOMBRE] [--yes]
   doctor                 Diagnostica el repo habilitado y prueba el gate
   gate status            Muestra el lease vigente de esta sesión (historia, rama, vencimiento) y el próximo paso
+  gate repros [--gate RUTA] [--strict]
+                         Corre la suite de evasiones y falsos positivos conocidos contra el gate instalado, en repos temporales,
+                         y lista cada caso con allow o deny y el total de allows (--strict: sale 1 si hay allows o falsos positivos)
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
   uninstall [--yes] [--only catalog|agents]
@@ -163,8 +167,16 @@ export async function main(argv: string[]): Promise<number> {
     return runCatalogCommand({ cwd: process.cwd(), args, log });
   }
   if (command === 'gate') {
+    if (args[0] === 'repros') {
+      return runReprosCommand({
+        cwd: process.cwd(),
+        bundledGatePath: fileURLToPath(new URL('./gate.mjs', import.meta.url)),
+        args: args.slice(1),
+        log,
+      });
+    }
     if (args[0] !== 'status') {
-      process.stderr.write('Uso: sdlc gate status\n');
+      process.stderr.write('Uso: sdlc gate status | sdlc gate repros [--gate RUTA] [--strict]\n');
       return 2;
     }
     return runGateStatus({ cwd: process.cwd(), log });

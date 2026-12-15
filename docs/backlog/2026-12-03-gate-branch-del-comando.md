@@ -68,6 +68,9 @@ queda igual que en main salvo el módulo nuevo `command-dir.ts` y su uso en `dec
 
 ## Límites conocidos
 
+Las evasiones y los falsos positivos de esta nota, de #252, #365 y #466 son casos de la suite
+`sdlc gate repros` (`packages/cli/src/repros/cases.ts`), que lista cuáles permite hoy el gate.
+
 - Un remote por ssh a la misma máquina (`user@localhost:/ruta`) cuenta como URL de red y pasa.
 - El remote del otro repo se lee al evaluar el comando: un remote o un symlink cambiado entre
   el hook y la ejecución (carrera) no se detecta.
