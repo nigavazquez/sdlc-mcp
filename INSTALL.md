@@ -616,8 +616,8 @@ exactamente `refs/heads/…` o `refs/tags/…` en ASCII. `default_branch` tiene 
 con `allow`, el server registra cada uno como `ref.allowed` (con `detail.new_sha` = el commit y `detail.tip` = el
 sha nuevo de la rama), así la auditoría los encuentra por sha aunque un rebase o cherry-pick no los haya movido a una rama uno por uno.
 
-Lado del CLI (`sdlc gate ref-check --stdin`, historia #546; el hook se instala en un repo recién con
-`sdlc init --git-hook`, que llega aparte): el hook es un sh que en `prepared` le pasa a `sdlc` las refs de la
+Lado del CLI (`sdlc gate ref-check --stdin`, historia #546; el hook se instala en un repo con
+`sdlc init --git-hook`, ver la sección E): el hook es un sh que en `prepared` le pasa a `sdlc` las refs de la
 transacción y aborta si el CLI niega. El CLI decide así:
 
 - **Sesión.** Agente si `SDLC_AGENT` está definida o si un ancestro del proceso está en `process.gate.agents`
@@ -765,6 +765,53 @@ Para ver qué evasiones conocidas permite hoy el gate instalado, `npx @nigav/sdl
 las prueba en repos temporales (no toca el tuyo) y termina con el total de allows. Es informativo:
 sale 0 salvo con `--strict`.
 
+**Hook de git (`--git-hook` y `--agent`).** El gate también puede controlar las refs desde git, con un hook
+`reference-transaction` que no se saltea con `--no-verify` y no depende del texto del comando (RFC
+`gate-valida-desde-git`). Se prende por repo, en dos pasos:
+
+```bash
+# 1. fase observe: el hook registra lo que habría negado y deja pasar todo
+npx @nigav/sdlc init --git-hook observe --agent claude --agent opencode
+npx @nigav/sdlc doctor      # git, hooks path, sha del hook, SDLC_AGENT y un dry-run en un repo temporal
+npx @nigav/sdlc gate status # modo, hooks path, hook encadenado y marca de agente de esta sesión
+
+# 2. con los eventos ref.blocked revisados en el panel (Métricas > Gate por repo): enforce
+npx @nigav/sdlc init --git-hook enforce
+```
+
+- `--git-hook off|observe|enforce` instala el hook en `.git/sdlc/hooks/reference-transaction` (fuera del
+  árbol versionado), lo activa con el `core.hooksPath` **local** del repo (`.git/config`) y copia el modo a
+  `git_hook` en `.claude/sdlc/config.json` junto con `default_branch`, que es de donde el hook lee la rama
+  default (nunca de `refs/remotes/origin/HEAD`). `off` saca el hook y restaura el `core.hooksPath` previo,
+  o lo deja sin definir si no había. Sin la flag no se toca el hook, salvo para refrescarlo si el modo ya es
+  `observe` o `enforce` (por ejemplo después de actualizar el CLI o mover `node`). Hace falta git ≥ 2.28:
+  con uno más viejo `init` deja el modo en `off` y avisa.
+- El sh del hook lleva rutas **absolutas**: `node` es el `process.execPath` de quien corrió `init` y el
+  bundle es el `dist/gate-hook.mjs` del paquete instalado (un `node` o un `sdlc` por PATH los puede falsear un
+  agente). Si movés o desinstalás ese Node o el paquete, el hook deja de andar (en sesión de agente niega):
+  corré `sdlc init --git-hook <modo>` de nuevo.
+- **Convivencia con husky, lefthook y otros hooks.** El `core.hooksPath` que había (por ejemplo `.husky`) se
+  guarda en `sdlc.previousHooksPath` de la config local, y cada hook ejecutable de ese directorio se enlaza
+  con un wrapper en `.git/sdlc/hooks` que delega en el original, así que `pre-commit`, `commit-msg` y el
+  resto siguen corriendo; el `reference-transaction` de ese directorio lo encadena el hook del gate. Si no había
+  `core.hooksPath` (lefthook y los hooks sueltos viven en `.git/hooks`), se encadena `.git/hooks`. Un hook nuevo
+  que husky o lefthook agreguen después no tiene wrapper: `sdlc doctor` lo avisa y `sdlc init --git-hook <modo>` lo enlaza.
+- `--agent claude|opencode` (repetible; sin la flag, `claude`) declara a qué agentes se les marca la sesión.
+  Para `claude` escribe `env.SDLC_AGENT: "claude-code"` en `.claude/settings.json` (el resto del `env` queda
+  como está) y la lista queda en `agent_marks` de `config.json`. Para `opencode` su config todavía no admite
+  variables de entorno por proyecto (queda para una historia aparte): lanzalo con `SDLC_AGENT=opencode` exportada; mientras
+  tanto el hook lo detecta por el árbol de procesos. `sdlc doctor` verifica la marca de cada agente declarado.
+- Las negaciones por **evasión** no se aflojan en `observe`: un entorno que redirige el repo (`GIT_DIR`,
+  `GIT_COMMON_DIR`, `GIT_NAMESPACE`), un árbol de trabajo que no es el checkout principal ni un worktree
+  registrado, o un repo sin árbol de trabajo se niegan en cualquier modo para una sesión de agente. Son
+  intentos de escribir en otro repo o de falsear lo que lee el hook, no reglas de proceso que se estén
+  midiendo. Lo demás (sin lease, rama default, server caído) sólo se registra en `observe`.
+- El hook deja pasar una actualización sólo si el server contesta `allow`: una respuesta con otra forma
+  (un server de otra versión, un proxy) se niega.
+- Rollback de un repo: `sdlc init --git-hook off`. A mano: `git config --local --unset core.hooksPath`, o
+  `git config --local core.hooksPath <lo que guardó sdlc.previousHooksPath>`. Para todo el workspace, poné
+  `process.gate.git_hook` en `off` (ver "Proceso del workspace").
+
 `init` escribe y protege `.claude/sdlc/config.json`, `.claude/hooks/sdlc-gate.mjs`, los
 hooks en `.claude/settings.json` y el server en `.mcp.json`, y suma un bloque en `CLAUDE.md`
 y entradas en `.gitignore`. Commiteá esos archivos: el gate corre para todo el que abra el
@@ -807,6 +854,12 @@ Las instrucciones propias del repo (`CLAUDE.md`, `AGENTS.md`, las skills de `.cl
 Sin token, el server responde 401 y el cliente abre el login. En un repo habilitado con
 `init` esto ya quedó en `.mcp.json`. Guía por cliente: [docs/CONNECTING_CLIENTS.md](docs/CONNECTING_CLIENTS.md).
 
+**Marca de agente (hook de git).** Con el hook de git prendido, cada agente tiene que llevar `SDLC_AGENT` en su
+entorno. Claude Code la recibe del `env` de su `settings.json` de proyecto (`sdlc init --agent claude`). opencode
+todavía no tiene un lugar de configuración por proyecto para variables de entorno: lanzalo con
+`SDLC_AGENT=opencode opencode` (o exportala en el shell); si no, el hook igual lo detecta por el árbol de procesos
+mientras `opencode` esté en `process.gate.agents`. Un lanzador (`sdlc agent run opencode`) queda para una historia aparte.
+
 ## Primer flow
 
 Con el cliente conectado, pedile al agente algo así:
@@ -844,6 +897,9 @@ por eje.
 | `submit_prd` devuelve `published: false` | El doc store falló (credencial, carpeta). El flow avanza igual y el hash queda guardado; el motivo está en `publish_error`. |
 | `submit_qa_results` o `submit_review_outcome` rechazan "no-op" | El workspace no tiene `pr_provider`: sin un PR real no hay nada que firmar. Configurá la integración. |
 | El gate bloquea todo con el server caído | Es a propósito: falla cerrado. `sdlc bypass --reason "…"` mientras tanto. |
+| El hook de git niega en sesión de agente (`sdlc: git no deja actualizar …`) | El mensaje dice el motivo y el próximo paso. Con `no_lease` o `expired`: `claim_story` de la historia (`sdlc gate status` muestra el lease). Con `default_branch`: creá una rama o un worktree en `.claude/worktrees/`. Con "no se pudo consultar al server": esperá o pedile el bypass a una persona (`sdlc bypass`). Con "no se permite redirigir el repositorio": corré git sin `GIT_DIR`/`GIT_COMMON_DIR`/`GIT_NAMESPACE`. Para ver qué detecta el hook en tu sesión: `sdlc gate status` (modo, hooks path, hook encadenado y la marca de agente) y `sdlc doctor` (git ≥ 2.28, hooks path, sha del hook, rutas de `node` y del bundle, `SDLC_AGENT` y un dry-run en un repo temporal). En `observe` nada se niega salvo las evasiones: `sdlc gate status` y el panel muestran lo que se habría negado. |
+| `sdlc doctor` marca el hook de git (hook ausente, otro sha, hooks path o git < 2.28) | Cada línea trae el comando: `sdlc init --git-hook <modo>` reinstala el hook (refresca las rutas absolutas de `node` y del bundle, y los wrappers de husky o lefthook); con git < 2.28 actualizá git primero. Si una persona quiere sacar el hook de su repo: `sdlc init --git-hook off`, o `git -c core.hooksPath= commit` desde su terminal. |
+| Un commit de una persona no registra `ref.unattended` o el hook la trata como agente | La persona no tiene que tener `SDLC_AGENT` en su shell ni un agente entre los procesos ancestros (`sdlc gate status` muestra la marca detectada). Sin marca el hook permite y registra en segundo plano; si el server no contesta, la línea queda en `.git/sdlc/ref-check.log`. |
 | `request_code_review` rechaza con "Auditoría de commits" | Con `process.gate.audit: enforce`, el PR tiene commits sin `ref.allowed` de la historia (hooks desactivados, escritura directa en `.git`, sesión sin marca de agente), más de 250 commits, o el provider no pudo listarlos. El mensaje lista sha, autor y committer. Rehacé esos cambios desde una sesión con lease o pedile el bypass a una persona; mientras pasás el workspace a `warn`, que acepta y deja la lista en el PR. Detalle en [docs/runbook-review.md](docs/runbook-review.md#auditoría-de-commits-del-pr). |
 | Una integración falla con `Env var SECRET_… not set` | Falta la variable del secreto en el contenedor. Agregala a `infra/.env.local` y recreá el server (`up -d server`). |
 | Notion: `doctor` marca `notion base` en fallo | 404: la base no está compartida con la integración o `data_source_id` está mal (en la conexión de Notion: *Content access* → *Edit access*; y usá el id de la fuente de datos, *Copy data source ID*, no el de la URL). 403: faltan capabilities en la integración (*Read/Update/Insert content*). 401: el token no vale; corré `sdlc server credentials notion`. |

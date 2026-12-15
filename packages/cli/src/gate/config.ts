@@ -39,6 +39,8 @@ export interface GateConfig {
   git_hook?: 'off' | 'observe' | 'enforce';
   /** Binarios que cuentan como agente al recorrer el árbol de procesos (`process.gate.agents`). */
   agents?: string[];
+  /** Agentes con la marca `SDLC_AGENT` en su config (`sdlc init --agent`): `doctor` la verifica en cada uno. */
+  agent_marks?: Array<'claude' | 'opencode'>;
 }
 
 /** El nombre por defecto del server MCP en `.mcp.json`. */
@@ -132,6 +134,12 @@ export function readConfig(projectDir: string): GateConfig {
     (!Array.isArray(raw.agents) || raw.agents.some((a) => typeof a !== 'string' || !a))
   ) {
     throw new Error(`${CONFIG_PATH}: agents tiene que ser una lista de binarios`);
+  }
+  if (
+    raw.agent_marks !== undefined &&
+    (!Array.isArray(raw.agent_marks) || raw.agent_marks.some((a) => a !== 'claude' && a !== 'opencode'))
+  ) {
+    throw new Error(`${CONFIG_PATH}: agent_marks tiene que ser una lista de claude u opencode`);
   }
   return { ...(raw as GateConfig), exclude };
 }

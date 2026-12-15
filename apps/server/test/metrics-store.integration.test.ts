@@ -94,6 +94,10 @@ maybe('métricas del workspace (Postgres)', () => {
         protected_blocked: 0,
         release_allowed: 0,
         release_blocked: 0,
+        ref_allowed: 0,
+        ref_blocked: 0,
+        ref_unattended: 0,
+        audit_unrecorded: 0,
       },
     ]);
     expect(agg.by_reason).toEqual([{ reason: 'no_lease', n: 1 }]);

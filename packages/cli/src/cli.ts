@@ -33,6 +33,8 @@ Comandos:
   init [--no-agents] [--only agents] [--force]
                          Habilita el SDLC obligatorio en este repo (interactivo) e instala los subagentes
          [--server URL] [--workspace W] [--exclude a,b] [--mcp-name NOMBRE] [--yes]
+         [--git-hook off|observe|enforce] [--agent claude|opencode ...]
+                         Hook de git (reference-transaction) y marca SDLC_AGENT de cada agente
   doctor                 Diagnostica el repo habilitado y prueba el gate
   gate status            Muestra el lease vigente de esta sesión (historia, rama, vencimiento) y el próximo paso
   gate ref-check --stdin Entry del hook de refs de git (lo llama git, no se corre a mano)
@@ -91,6 +93,15 @@ function flag(args: string[], name: string): string | undefined {
   return i === -1 ? undefined : args[i + 1];
 }
 
+/** Todos los valores de una flag repetible (`--agent claude --agent opencode`). */
+function flagAll(args: string[], name: string): string[] {
+  const out: string[] = [];
+  args.forEach((a, i) => {
+    if (a === name && args[i + 1] !== undefined) out.push(args[i + 1]!);
+  });
+  return out;
+}
+
 async function readStdin(): Promise<string> {
   let data = '';
   for await (const chunk of process.stdin) data += String(chunk);
@@ -109,6 +120,14 @@ async function ask(question: string): Promise<string> {
 }
 
 /** El gate viaja al lado del CLI (`dist/gate.mjs`) tanto en el monorepo como en npm. */
+function bundledGateHook(): string | undefined {
+  try {
+    return readFileSync(new URL('./gate-hook.mjs', import.meta.url), 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
 function bundledGate(): string {
   return readFileSync(new URL('./gate.mjs', import.meta.url), 'utf8');
 }
@@ -192,12 +211,25 @@ export async function main(argv: string[]): Promise<number> {
       cwd: process.cwd(),
       log,
       bundledGate: bundledGate(),
+      ...(bundledGateHook() !== undefined ? { bundledGateHook: bundledGateHook()! } : {}),
       listWorkspaces,
     });
     return exitCode;
   }
   if (command === 'init') {
     const exclude = flag(args, '--exclude');
+    const gitHookArg = flag(args, '--git-hook');
+    if (args.includes('--git-hook') && gitHookArg !== 'off' && gitHookArg !== 'observe' && gitHookArg !== 'enforce') {
+      process.stderr.write('--git-hook acepta off, observe o enforce\n');
+      return 2;
+    }
+    const gitHook = gitHookArg as 'off' | 'observe' | 'enforce' | undefined;
+    const agentFlags = flagAll(args, '--agent');
+    const badAgent = agentFlags.find((a) => a !== 'claude' && a !== 'opencode');
+    if (badAgent !== undefined) {
+      process.stderr.write(`--agent acepta claude u opencode (dio ${JSON.stringify(badAgent)})\n`);
+      return 2;
+    }
     const flags = {
       ...(flag(args, '--server') ? { server: flag(args, '--server')! } : {}),
       ...(flag(args, '--workspace') ? { workspace: flag(args, '--workspace')! } : {}),
@@ -213,6 +245,8 @@ export async function main(argv: string[]): Promise<number> {
       ...(args.includes('--yes') ? { yes: true } : {}),
       ...(args.includes('--no-agents') ? { noAgents: true } : {}),
       ...(args.includes('--force') ? { force: true } : {}),
+      ...(gitHook ? { gitHook } : {}),
+      ...(agentFlags.length > 0 ? { agents: agentFlags as Array<'claude' | 'opencode'> } : {}),
       ...(flag(args, '--only') === 'agents' ? { only: 'agents' as const } : {}),
     };
     if (args.includes('--only') && flags.only !== 'agents') {
@@ -225,6 +259,7 @@ export async function main(argv: string[]): Promise<number> {
       prompter: unattended ? noPrompts : terminalPrompter(),
       log,
       gateSource: bundledGate(),
+      gitHookRuntime: { node: process.execPath, entry: fileURLToPath(new URL('./gate-hook.mjs', import.meta.url)) },
       login: (serverUrl) => login({ serverUrl, openBrowser, log }),
       listWorkspaces,
       flags,
@@ -237,6 +272,7 @@ export async function main(argv: string[]): Promise<number> {
       cwd: process.cwd(),
       log,
       bundledGate: bundledGate(),
+      ...(bundledGateHook() !== undefined ? { bundledGateHook: bundledGateHook()! } : {}),
       listWorkspaces,
       ...(flags.only === 'agents' ? { only: 'agents' as const } : {}),
     });

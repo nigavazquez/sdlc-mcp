@@ -142,6 +142,10 @@ export const GATE_EVENTS = [
   'protected.blocked',
   'release.allowed',
   'release.blocked',
+  'ref.allowed',
+  'ref.blocked',
+  'ref.unattended',
+  'audit.unrecorded',
 ] as const;
 export type GateEventId = (typeof GATE_EVENTS)[number];
 const GATE_EVENT: Record<GateEventId, Copy> = {
@@ -152,6 +156,10 @@ const GATE_EVENT: Record<GateEventId, Copy> = {
   'protected.blocked': { label: 'Ruta protegida frenada', hint: 'Se tocó una ruta que sólo se cambia por un camino especial, o un comando nombró un archivo del SDLC.' },
   'release.allowed': { label: 'Release permitido', hint: 'El tag de release tenía la aprobación necesaria.' },
   'release.blocked': { label: 'Release frenado', hint: 'Al tag de release le faltaba aprobación, o el gate no pudo leer el comando que lo creaba.' },
+  'ref.allowed': { label: 'Ref de git permitida', hint: 'Un agente actualizó una rama o un tag de git con un lease válido (hook de git).' },
+  'ref.blocked': { label: 'Ref de git frenada', hint: 'El hook de git frenó a un agente sin lease válido o en una rama no permitida. En la fase observe cuenta lo que se habría frenado, sin frenarlo.' },
+  'ref.unattended': { label: 'Ref de git sin marca de agente', hint: 'Una sesión sin marca de agente (una persona, o un agente que se sacó la marca) actualizó una ref. Se registra sin frenar.' },
+  'audit.unrecorded': { label: 'Commits sin registrar', hint: 'Commits de un PR que no pasaron por el hook de git: hooks desactivados, escritura directa o un agente sin marca.' },
 };
 
 /**

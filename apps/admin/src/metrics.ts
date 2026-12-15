@@ -27,6 +27,10 @@ export interface GateRepoRow {
   protected_blocked: number;
   release_allowed: number;
   release_blocked: number;
+  ref_allowed: number;
+  ref_blocked: number;
+  ref_unattended: number;
+  audit_unrecorded: number;
 }
 
 export interface WorkspaceMetrics {

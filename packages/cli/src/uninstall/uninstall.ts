@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { gitTree } from '../gate/git.js';
 import { isCatalogHookEntry, LEGACY_PRE_SDLC_MATCHER } from '../hooks.js';
 import { managedAgentPaths } from '../init/agents.js';
-import { BLOCK_BEGIN, BLOCK_END, DENY_RULES, PATHS } from '../init/plan.js';
+import { uninstallGitHook } from '../init/git-hook.js';
+import { AGENT_MARK_VALUE, BLOCK_BEGIN, BLOCK_END, DENY_RULES, PATHS } from '../init/plan.js';
 
 export interface UninstallPlan {
   /** Archivos que se reescriben, con su contenido nuevo. */
@@ -50,6 +51,12 @@ export type UninstallOnly = 'catalog' | 'agents';
 export function stripSettings(text: string): string {
   const s = JSON.parse(text) as Record<string, unknown>;
   dropHookEntries(s, (entry) => JSON.stringify(entry).includes('sdlc-gate.mjs'));
+  // La marca de agente que escribió `init --agent claude`; un SDLC_AGENT propio de la persona queda.
+  const env = s.env as Record<string, unknown> | undefined;
+  if (env && env.SDLC_AGENT === AGENT_MARK_VALUE.claude) {
+    delete env.SDLC_AGENT;
+    if (Object.keys(env).length === 0) delete s.env;
+  }
   const permissions = s.permissions as { deny?: unknown } | undefined;
   if (permissions && Array.isArray(permissions.deny)) {
     permissions.deny = permissions.deny.filter((r) => !DENY_RULES.includes(r as string));
@@ -138,6 +145,15 @@ export async function runUninstall(
   }
   for (const r of plan.rewrite) writeFileSync(join(tree.mainRoot, r.path), r.after);
   for (const p of plan.remove) rmSync(join(tree.mainRoot, p), { recursive: true, force: true });
+  if (!catalogOnly && !agentsOnly) {
+    // El hook de git sin la config del gate niega a los agentes: se saca junto con todo lo demás.
+    try {
+      const r = uninstallGitHook(tree.mainRoot);
+      if (r.removed) deps.log('- se sacó el hook de git y se restauró el hooks path previo.');
+    } catch {
+      deps.log('Atención: no se pudo sacar el hook de git: corré `sdlc init --git-hook off`.');
+    }
+  }
   deps.log(
     agentsOnly
       ? 'Listo. Reiniciá la sesión de Claude Code. `sdlc init --only agents` los vuelve a instalar.'

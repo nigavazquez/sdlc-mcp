@@ -11,7 +11,7 @@ const empty: WorkspaceMetrics = {
   first_pass: { qa: { stories: 0, passed: 0 }, review: { stories: 0, approved: 0 } },
   rework: { qa_failed_rounds: 0, changes_requested: 0, stories_discarded: 0 },
   gate: {
-    by_repo: [{ repo: 'org/repo', commit_allowed: 3, commit_blocked: 1, edit_blocked: 0, protected_blocked: 0, release_allowed: 0, release_blocked: 0 }],
+    by_repo: [{ repo: 'org/repo', commit_allowed: 3, commit_blocked: 1, edit_blocked: 0, protected_blocked: 0, release_allowed: 0, release_blocked: 0, ref_allowed: 2, ref_blocked: 1, ref_unattended: 4, audit_unrecorded: 0 }],
     by_reason: [{ reason: 'no_lease', n: 1 }],
     bypasses: [{ user: 'a@x.com', reason: 'hotfix', created_at: '2026-12-01T00:00:00Z' }],
   },
@@ -27,6 +27,15 @@ describe('MetricsTables', () => {
     expect(html).toContain('hotfix');
     expect(html).toContain('0.23.0');
     expect(html).toContain('no se filtran por tipo de iniciativa');
+  });
+
+  it('muestra los eventos del hook de git (permitidas / frenadas / sin marca) y los commits sin registrar', () => {
+    const html = renderToStaticMarkup(<MetricsTables m={empty} empty wsLabel="workspace" />);
+    expect(html).toContain('Ref de git permitida');
+    expect(html).toContain('Ref de git frenada');
+    expect(html).toContain('Ref de git sin marca de agente');
+    expect(html).toContain('Commits sin registrar');
+    expect(html).toContain('2 / 1 / 4');
   });
 
   it('la barra de una fase real no se escala contra la fila total', () => {

@@ -1,0 +1,295 @@
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { versionLess } from './agents.js';
+import { referenceTransactionHook, shQuote } from '../gate/git-hook/hook-script.js';
+
+/**
+ * Instalación del hook `reference-transaction` de git (historia #547, RFC gate-valida-desde-git).
+ *
+ * - El hook vive en `<gitdir común>/sdlc/hooks` (fuera del árbol versionado) y se activa con el
+ *   `core.hooksPath` LOCAL del repo. El valor previo (husky, lefthook…) queda en `sdlc.previousHooksPath`.
+ * - Los demás hooks del directorio previo se enlazan como wrappers que delegan (así pre-commit de husky
+ *   sigue corriendo), y su `reference-transaction` lo encadena el propio hook.
+ * - El sh del hook recibe rutas ABSOLUTAS de `node` y del bundle `gate-hook.mjs`: un `sdlc` o `node` por
+ *   PATH lo puede falsear un agente.
+ */
+
+export const MIN_GIT_VERSION = '2.28.0';
+export const HOOK_NAME = 'reference-transaction';
+export const PREVIOUS_KEY = 'sdlc.previousHooksPath';
+/** `true` si el valor previo venía de la config global/del sistema (al apagar, se deja sin definir en el local). */
+export const PREVIOUS_INHERITED_KEY = 'sdlc.previousHooksPathInherited';
+const HOOKS_KEY = 'core.hooksPath';
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env: sanitizedEnv(),
+  }).trim();
+}
+
+/** `git config` sin que el entorno redirija a otro repo. */
+function sanitizedEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) {
+    if (/^GIT_(DIR|COMMON_DIR|WORK_TREE|NAMESPACE)$/.test(k)) delete env[k];
+  }
+  return env;
+}
+
+function configGet(cwd: string, key: string, scope: '--local' | '--global-effective'): string | undefined {
+  try {
+    const out =
+      scope === '--local'
+        ? git(cwd, ['config', '--local', '--get', key])
+        : git(cwd, ['config', '--get', key]);
+    return out === '' ? undefined : out;
+  } catch {
+    return undefined;
+  }
+}
+
+export function gitVersion(): string | undefined {
+  try {
+    return /(\d+\.\d+(?:\.\d+)?)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8' }))?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/** `git` menor a 2.28 no tiene `reference-transaction`. */
+export function gitTooOld(version: string | undefined): boolean {
+  if (!version) return true;
+  const full = version.split('.').length < 3 ? `${version}.0` : version;
+  return versionLess(full, MIN_GIT_VERSION);
+}
+
+/** Directorio del hook: `<gitdir común>/sdlc/hooks`, absoluto y real. */
+export function hooksDirOf(root: string): string {
+  const common = git(root, ['rev-parse', '--git-common-dir']);
+  return join(realpathSync(resolve(root, common)), 'sdlc', 'hooks');
+}
+
+function expand(p: string): string {
+  return p === '~' || p.startsWith('~/') ? join(homedir(), p.slice(1)) : p;
+}
+
+/** Un `core.hooksPath` relativo se resuelve contra el checkout principal. */
+export function resolveHooksPath(root: string, value: string): string {
+  const e = expand(value);
+  return isAbsolute(e) ? e : resolve(root, e);
+}
+
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  return norm(a) === norm(b);
+}
+
+export interface GitHookState {
+  /** `core.hooksPath` local (tal cual está escrito). */
+  hooksPath: string | undefined;
+  /** `core.hooksPath` efectivo (local, global o del sistema). */
+  effectiveHooksPath: string | undefined;
+  previous: string | undefined;
+  previousInherited: boolean;
+  hooksDir: string;
+  /** `core.hooksPath` apunta al hook del gate. */
+  active: boolean;
+  hookFile: string;
+  hookPresent: boolean;
+}
+
+export function readGitHookState(root: string): GitHookState {
+  const hooksDir = hooksDirOf(root);
+  const hooksPath = configGet(root, HOOKS_KEY, '--local');
+  const effective = configGet(root, HOOKS_KEY, '--global-effective');
+  const hookFile = join(hooksDir, HOOK_NAME);
+  return {
+    hooksPath,
+    effectiveHooksPath: effective,
+    previous: configGet(root, PREVIOUS_KEY, '--local'),
+    previousInherited: configGet(root, PREVIOUS_INHERITED_KEY, '--local') === 'true',
+    hooksDir,
+    active: hooksPath !== undefined && samePath(resolveHooksPath(root, hooksPath), hooksDir),
+    hookFile,
+    hookPresent: existsSync(hookFile),
+  };
+}
+
+export interface InstallOptions {
+  root: string;
+  /** Ruta absoluta de `node` (`process.execPath`). */
+  node: string;
+  /** Ruta absoluta de `dist/gate-hook.mjs`. */
+  entry: string;
+  agents?: readonly string[];
+}
+
+export interface InstallResult {
+  hooksDir: string;
+  previous: string | undefined;
+  wrappers: string[];
+}
+
+/** Hooks del directorio previo que se enlazan (ejecutables, sin el `reference-transaction`, que se encadena). */
+function wrapperTargets(prevAbs: string): string[] {
+  const out: string[] = [];
+  try {
+    for (const name of readdirSync(prevAbs)) {
+      if (name === HOOK_NAME || name.endsWith('.sample') || !/^[A-Za-z0-9._-]+$/.test(name)) continue;
+      const st = statSync(join(prevAbs, name), { throwIfNoEntry: false });
+      if (st?.isFile() && (st.mode & 0o111) !== 0) out.push(name);
+    }
+  } catch {
+    // Sin directorio previo: nada que enlazar.
+  }
+  return out.sort();
+}
+
+/**
+ * Directorio cuyos hooks siguen corriendo: el `core.hooksPath` previo, o `.git/hooks` si no había (lefthook
+ * y los hooks sueltos viven ahí, y con otro hooks path git dejaría de mirarlos). Es siempre el mismo valor
+ * para un estado dado: `doctor` regenera el hook con él y compara el sha.
+ */
+export function chainDirOf(root: string, state: GitHookState): string {
+  if (state.previous !== undefined) return resolveHooksPath(root, state.previous);
+  return join(dirname(dirname(state.hooksDir)), 'hooks');
+}
+
+export function wrapperScript(prevAbs: string, name: string): string {
+  return `#!/bin/sh\n# sdlc gate: delega en el hook que había antes de \`sdlc init --git-hook\`. No se edita a mano.\nexec ${shQuote(join(prevAbs, name))} "$@"\n`;
+}
+
+/** Hooks del directorio previo a los que les falta el wrapper (lo usa doctor). */
+export function missingWrappers(root: string, state: GitHookState): string[] {
+  return wrapperTargets(chainDirOf(root, state)).filter((n) => !existsSync(join(state.hooksDir, n)));
+}
+
+export function installGitHook(opts: InstallOptions): InstallResult {
+  const { root } = opts;
+  const state = readGitHookState(root);
+  let previous: string | undefined;
+  let inherited = false;
+  if (state.active) {
+    previous = state.previous;
+    inherited = state.previousInherited;
+  } else if (state.hooksPath !== undefined) {
+    previous = state.hooksPath;
+  } else if (state.effectiveHooksPath !== undefined) {
+    previous = state.effectiveHooksPath;
+    inherited = true;
+  }
+
+  // Un previo que ya es el del gate (instalación a medias) no se encadena a sí mismo.
+  if (previous !== undefined && samePath(resolveHooksPath(root, previous), state.hooksDir)) previous = undefined;
+  const chained = chainDirOf(root, { ...state, previous });
+
+  rmSync(state.hooksDir, { recursive: true, force: true });
+  mkdirSync(state.hooksDir, { recursive: true });
+  const hook = referenceTransactionHook({
+    node: opts.node,
+    entry: opts.entry,
+    ...(opts.agents ? { agents: opts.agents } : {}),
+    ...(chained ? { previousHooksDir: chained } : {}),
+  });
+  writeFileSync(state.hookFile, hook, { mode: 0o755 });
+  chmodSync(state.hookFile, 0o755);
+  const wrappers: string[] = [];
+  for (const name of wrapperTargets(chained)) {
+    const f = join(state.hooksDir, name);
+    writeFileSync(f, wrapperScript(chained, name), { mode: 0o755 });
+    chmodSync(f, 0o755);
+    wrappers.push(name);
+  }
+
+  if (previous !== undefined) {
+    git(root, ['config', '--local', PREVIOUS_KEY, previous]);
+    if (inherited) git(root, ['config', '--local', PREVIOUS_INHERITED_KEY, 'true']);
+    else unset(root, PREVIOUS_INHERITED_KEY);
+  } else {
+    unset(root, PREVIOUS_KEY);
+    unset(root, PREVIOUS_INHERITED_KEY);
+  }
+  git(root, ['config', '--local', HOOKS_KEY, state.hooksDir]);
+  return { hooksDir: state.hooksDir, previous, wrappers };
+}
+
+function unset(root: string, key: string): void {
+  try {
+    git(root, ['config', '--local', '--unset-all', key]);
+  } catch {
+    // Ya no estaba.
+  }
+}
+
+export interface UninstallResult {
+  /** Lo que quedó en `core.hooksPath` local (`undefined` = sin definir). */
+  restored: string | undefined;
+  removed: boolean;
+}
+
+/**
+ * `sdlc init --git-hook off`: restaura el `core.hooksPath` previo (o lo deja sin definir) y borra el
+ * hook. Si el `core.hooksPath` local ya no es el del gate (lo cambió una persona) no lo pisa.
+ */
+export function uninstallGitHook(root: string): UninstallResult {
+  const state = readGitHookState(root);
+  let restored = state.hooksPath;
+  let removed = false;
+  if (state.active) {
+    if (state.previous !== undefined && !state.previousInherited) {
+      git(root, ['config', '--local', HOOKS_KEY, state.previous]);
+      restored = state.previous;
+    } else {
+      unset(root, HOOKS_KEY);
+      restored = undefined;
+    }
+    removed = true;
+  }
+  unset(root, PREVIOUS_KEY);
+  unset(root, PREVIOUS_INHERITED_KEY);
+  if (existsSync(state.hooksDir)) {
+    rmSync(state.hooksDir, { recursive: true, force: true });
+    removed = true;
+  }
+  return { restored, removed };
+}
+
+/** Quita las comillas de sh que puso `shQuote`. */
+function unquote(q: string): string {
+  return q.replace(/'\\''/g, "'");
+}
+
+/** `node` y `entry` que el hook instalado tiene escritos, o `undefined` si no tiene el formato del gate. */
+export function parseHookPaths(script: string): { node: string; entry: string } | undefined {
+  const m = /^'((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
+  return m ? { node: unquote(m[1]!), entry: unquote(m[2]!) } : undefined;
+}
+
+export function readHookFile(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return undefined;
+  }
+}

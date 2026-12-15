@@ -27,6 +27,7 @@ import {
 } from '../init/agents.js';
 import { getAccessToken } from '../token.js';
 import { dryRunGate } from './dry-run.js';
+import { gitHookChecks, type GitHookCheckDeps } from './git-hook-checks.js';
 import {
   auditSettings,
   missingDenyRules,
@@ -48,7 +49,7 @@ export interface DoctorCheck {
 /** Tope del `GET /catalog/current` de doctor: sin red, doctor no se queda esperando. */
 const CATALOG_TIMEOUT_MS = 3000;
 
-export interface DoctorDeps {
+export interface DoctorDeps extends GitHookCheckDeps {
   cwd: string;
   log: (line: string) => void;
   /** El gate que trae este CLI: el instalado tiene que ser igual. */
@@ -145,6 +146,8 @@ export async function runDoctor(
 
   if (config) await serverChecks(deps, config, add, root);
   else catalogCheck(deps, undefined, add);
+
+  if (config) await gitHookChecks(deps, root, config, add);
 
   const invalidRules = (config?.protected_paths ?? []).filter((r) => !tryGlobToRegExp(r.path));
   if (invalidRules.length > 0) {
