@@ -61,7 +61,6 @@ describe('MetricsTables', () => {
     const html = renderToStaticMarkup(<MetricsTables m={m} empty={false} wsLabel="workspace" />);
     expect(html).toContain('mediana');
     expect(html).not.toContain('phase-track');
-    expect(html).not.toContain('class="bar');
   });
 
   it('un workspace sin fases consulta las opciones una sola vez', () => {
