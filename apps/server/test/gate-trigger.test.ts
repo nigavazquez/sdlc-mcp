@@ -75,6 +75,59 @@ describe('detail.trigger', () => {
     expect(t1.length).toBe(400); // pares sustitutos enteros, ninguno partido
   });
 
+  it.each([
+    ['GH_TOKEN=abc123 git push', 'abc123'],
+    ['DB_PASSWORD=hunter2 git commit -m x', 'hunter2'],
+    ['git push https://user:s3cr3t@github.com/a/b.git', 's3cr3t'],
+    ['git push https://ghp_abcdefghij@github.com/a/b.git', 'ghp_abcdefghij'],
+    ['git -c http.extraheader="AUTHORIZATION: bearer tok123" push', 'tok123'],
+    ['git -c http.extraheader="Authorization: basic dXNlcjpwYXNz" push', 'dXNlcjpwYXNz'],
+    ['git push --password hunter2 origin', 'hunter2'],
+    ["MY_API_KEY='a b c' git push", 'a b c'],
+    ['export AWS_SECRET=zzz9 && DB_PWD=qqq8 git commit', 'zzz9'],
+  ])('redacta secretos de comandos git: %s', async (cmd, secret) => {
+    const { send, stored } = setup();
+    await send([{ kind: 'commit.blocked', detail: { rule: 'commit_regex', trigger: cmd } }]);
+    const t = (await stored())[0]!.detail.trigger as string;
+    expect(t).not.toContain(secret);
+    expect(t).toContain('[redactado]');
+    expect(t).toMatch(/git/);
+  });
+
+  it('combinados: todos los secretos del segmento se van y el resto queda', async () => {
+    const { send, stored } = setup();
+    await send([
+      {
+        kind: 'commit.blocked',
+        detail: {
+          rule: 'commit_regex',
+          trigger: 'GH_TOKEN=aaa DB_PASSWORD=bbb git push https://u:ccc@h/r.git -c http.extraheader="Authorization: bearer ddd"',
+        },
+      },
+    ]);
+    const t = (await stored())[0]!.detail.trigger as string;
+    for (const s of ['aaa', 'bbb', 'ccc', 'ddd']) expect(t).not.toContain(s);
+    expect(t).toContain('git push');
+  });
+
+  it('el corte en 200 cae en medio de un secreto: no queda ningún pedazo', async () => {
+    const { send, stored } = setup();
+    const secret = 'S'.repeat(60);
+    for (const pad of [150, 180, 195, 199]) {
+      await send([
+        {
+          kind: 'commit.blocked',
+          detail: { rule: 'commit_regex', trigger: `${'x'.repeat(pad)} GH_TOKEN=${secret} git push` },
+        },
+      ]);
+    }
+    for (const r of await stored()) {
+      const t = r.detail.trigger as string;
+      expect(Array.from(t).length).toBeLessThanOrEqual(200);
+      expect(t).not.toContain('SSS');
+    }
+  });
+
   it('un trigger que no es texto se descarta', async () => {
     const { send, stored } = setup();
     await send([{ kind: 'commit.blocked', detail: { rule: 'commit_regex', trigger: { a: 1 } } }]);

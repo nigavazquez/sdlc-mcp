@@ -8,7 +8,7 @@ El gate bloquea por texto del comando con tres reglas. Cada bloqueo se registra 
 | `protected_text` | El comando nombra un archivo protegido del SDLC o el subcomando de excepción | `protected.blocked` |
 | `release_scan`   | Un tag de release que el gate no puede leer en el comando              | `release.blocked`   |
 
-`detail.trigger` es el segmento del comando que disparó la regla (cortado en `;`, `&`, `|` y saltos de línea). El server lo pasa por `redactSecrets` y recién después lo trunca a 200 caracteres, así que nunca guarda un token ni una contraseña.
+`detail.trigger` es el segmento del comando que disparó la regla (cortado en `;`, `&`, `|` y saltos de línea). El server lo pasa por `redactSecrets` y recién después lo trunca a 200 caracteres, así que no debería guardar tokens ni contraseñas conocidos. La redacción es por patrones y de mejor esfuerzo: cubre tokens de GitHub/AWS/Slack/JWT, asignaciones `NOMBRE=valor` con TOKEN, PASSWORD, SECRET, KEY o CREDENTIAL en el nombre, `usuario:clave@` en URLs y headers `Authorization`/`bearer`/`basic`. Un secreto sin forma reconocible (por ejemplo un valor pelado en un argumento posicional) no se detecta: tratá la tabla como dato interno y no la compartas.
 
 ## Consulta
 

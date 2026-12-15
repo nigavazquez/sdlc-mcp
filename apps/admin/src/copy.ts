@@ -149,9 +149,9 @@ const GATE_EVENT: Record<GateEventId, Copy> = {
   'commit.blocked': { label: 'Commit frenado por el gate', hint: 'El commit no tenía historia reclamada.' },
   'edit.blocked': { label: 'Edición frenada', hint: 'Se quiso editar un archivo sin historia reclamada.' },
   'bypass.created': { label: 'Salteo del gate', hint: 'Una persona saltó el gate a propósito y dejó el motivo.' },
-  'protected.blocked': { label: 'Ruta protegida frenada', hint: 'Se tocó una ruta que sólo se cambia por un camino especial.' },
+  'protected.blocked': { label: 'Ruta protegida frenada', hint: 'Se tocó una ruta que sólo se cambia por un camino especial, o un comando nombró un archivo del SDLC.' },
   'release.allowed': { label: 'Release permitido', hint: 'El tag de release tenía la aprobación necesaria.' },
-  'release.blocked': { label: 'Release frenado', hint: 'Al tag de release le faltaba aprobación.' },
+  'release.blocked': { label: 'Release frenado', hint: 'Al tag de release le faltaba aprobación, o el gate no pudo leer el comando que lo creaba.' },
 };
 
 /**
