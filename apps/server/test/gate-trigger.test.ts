@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { metrics } from '@opentelemetry/api';
 import { InMemoryMetricExporter, AggregationTemporality } from '@opentelemetry/sdk-metrics';
 import { recordEvents } from '../src/gate/check.js';
+import { sanitizeTrigger } from '../src/gate/trigger.js';
 import { InMemoryGateStore } from '../src/gate/index.js';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { resolveTelemetryConfig, startTelemetry } from '../src/telemetry/tracing.js';
@@ -126,6 +127,35 @@ describe('detail.trigger', () => {
       expect(Array.from(t).length).toBeLessThanOrEqual(200);
       expect(t).not.toContain('SSS');
     }
+  });
+
+  it('una clave con @ no deja restos en el trigger', async () => {
+    const { send, stored } = setup();
+    await send([
+      { kind: 'commit.blocked', detail: { rule: 'commit_regex', trigger: 'git push https://u:p@ss@host/r.git' } },
+    ]);
+    const t = (await stored())[0]!.detail.trigger as string;
+    expect(t).not.toContain('ss@');
+    expect(t).toContain('host/r.git');
+  });
+
+  it('un flag con aspecto de secreto no se come la comilla de cierre de un mensaje', () => {
+    expect(sanitizeTrigger('git commit -m "usa --keyword arg"')).toBe('git commit -m "usa [redactado]"');
+  });
+
+  it.each([
+    ['nombre con palabra de secreto repetida', 'key'.repeat(40_000)],
+    ['sin separadores', 'a'.repeat(100_000)],
+    ['flag con palabra de secreto', '--' + 'key'.repeat(40_000)],
+    ['muchos flags', '--key '.repeat(20_000)],
+    ['muchas asignaciones', 'token=a '.repeat(15_000)],
+    ['userinfo sin cierre', 'https://' + 'u'.repeat(100_000)],
+    ['authorization repetido', 'authorization:'.repeat(8_000)],
+  ])('entrada hostil de 100k caracteres (%s) se procesa rápido', (_n, input) => {
+    const t0 = performance.now();
+    const out = sanitizeTrigger(input);
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(Array.from(out).length).toBeLessThanOrEqual(200);
   });
 
   it('un trigger que no es texto se descarta', async () => {
