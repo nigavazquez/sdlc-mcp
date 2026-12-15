@@ -183,8 +183,9 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   }
   if (agentMarks.includes('opencode')) {
     deps.log(
-      'opencode: su config todavía no admite variables de entorno por proyecto (pendiente H8, `sdlc agent run opencode`): ' +
-        'lanzalo con SDLC_AGENT=opencode exportada. Mientras tanto el hook lo detecta por el árbol de procesos.',
+      'opencode: su config no admite variables de entorno para los comandos que corre (spike de H8): lanzalo con ' +
+        '`sdlc agent run opencode`, que exporta SDLC_AGENT=opencode. Sin la marca el hook igual lo detecta por el árbol ' +
+        'de procesos mientras `opencode` esté en process.gate.agents.',
     );
   }
   const { agents, current: agentFiles } = agentInputs();

@@ -15,6 +15,8 @@ import {
   readHookFile,
 } from '../init/git-hook.js';
 import { PATHS } from '../init/plan.js';
+import { DEFAULT_AGENTS } from '../gate/git-hook/agent.js';
+import { LAUNCHABLE_AGENTS, findBinary } from '../agent/run.js';
 import { dryRunGitHook } from './git-hook-dry-run.js';
 
 type Add = (name: string, ok: boolean, detail: string, advisory?: boolean) => void;
@@ -26,6 +28,8 @@ export interface GitHookCheckDeps {
   bundledGateHook?: string;
   /** No corre el dry-run en repo temporal (los tests de los chequeos baratos). */
   skipGitHookDryRun?: boolean;
+  /** Para los tests: ruta del binario de opencode (`undefined` = no está instalado). */
+  findOpencode?: () => string | undefined;
 }
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -54,7 +58,7 @@ export async function gitHookChecks(
   const fix = `corré \`sdlc init --git-hook ${mode === 'off' ? 'observe' : mode}\``;
   if (mode === 'off') {
     add('hook de git', true, 'apagado (git_hook: off): el gate sólo mira el texto del comando. Para activarlo: `sdlc init --git-hook observe`', true);
-    marksCheck(root, config, add);
+    marksCheck(deps, root, config, add);
     return;
   }
 
@@ -158,7 +162,7 @@ export async function gitHookChecks(
     );
   }
 
-  marksCheck(root, config, add);
+  marksCheck(deps, root, config, add);
 
   if (deps.skipGitHookDryRun || !same || !absolute || !exist || old || !state.active) return;
   try {
@@ -171,7 +175,7 @@ export async function gitHookChecks(
 }
 
 /** `SDLC_AGENT` en la config de cada agente declarado (`sdlc init --agent`). */
-function marksCheck(root: string, config: GateConfig, add: Add): void {
+function marksCheck(deps: GitHookCheckDeps, root: string, config: GateConfig, add: Add): void {
   const marks = config.agent_marks ?? [];
   if (marks.includes('claude')) {
     const v = claudeMark(root);
@@ -184,10 +188,24 @@ function marksCheck(root: string, config: GateConfig, add: Add): void {
     );
   }
   if (marks.includes('opencode')) {
+    // Su config no tiene env para sus comandos: la marca la exporta el lanzador, así que se verifica que se pueda
+    // lanzar (binario con ruta absoluta) y que, sin la marca, el árbol de procesos lo reconozca.
+    const bin = (deps.findOpencode ?? (() => findBinary(LAUNCHABLE_AGENTS.opencode!)))();
+    const listed = (config.agents ?? DEFAULT_AGENTS).includes('opencode');
+    const problems = [
+      ...(bin === undefined
+        ? ['no encuentro el binario opencode (PATH ni ~/.opencode/bin): instalalo para poder correr `sdlc agent run opencode`']
+        : []),
+      ...(!listed
+        ? ['`opencode` no está en process.gate.agents: sin la marca (lanzado sin `sdlc agent run opencode`) sus commits quedan ref.unattended']
+        : []),
+    ];
     add(
       'SDLC_AGENT de opencode',
-      true,
-      'pendiente (H8): su config no admite variables de entorno por proyecto; lanzalo con SDLC_AGENT=opencode exportada',
+      problems.length === 0,
+      problems.length === 0
+        ? `se marca al lanzarlo con \`sdlc agent run opencode\` (${bin}); sin la marca, el árbol de procesos lo detecta`
+        : problems.join('; '),
       true,
     );
   }

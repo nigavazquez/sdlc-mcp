@@ -830,9 +830,9 @@ npx @nigav/sdlc init --git-hook enforce
   que husky o lefthook agreguen después no tiene wrapper: `sdlc doctor` lo avisa y `sdlc init --git-hook <modo>` lo enlaza.
 - `--agent claude|opencode` (repetible; sin la flag, `claude`) declara a qué agentes se les marca la sesión.
   Para `claude` escribe `env.SDLC_AGENT: "claude-code"` en `.claude/settings.json` (el resto del `env` queda
-  como está) y la lista queda en `agent_marks` de `config.json`. Para `opencode` su config todavía no admite
-  variables de entorno por proyecto (queda para una historia aparte): lanzalo con `SDLC_AGENT=opencode` exportada; mientras
-  tanto el hook lo detecta por el árbol de procesos. `sdlc doctor` verifica la marca de cada agente declarado.
+  como está) y la lista queda en `agent_marks` de `config.json`. Para `opencode` su config no tiene
+  dónde poner variables de entorno para sus comandos (spike de H8, abajo): `init` sólo deja `opencode` en
+  `agent_marks` y avisa que se lance con `sdlc agent run opencode`. `sdlc doctor` verifica la marca de cada agente declarado.
 - Las negaciones por **evasión** no se aflojan en `observe`: un entorno que redirige el repo (`GIT_DIR`,
   `GIT_COMMON_DIR`, `GIT_NAMESPACE`), un árbol de trabajo que no es el checkout principal ni un worktree
   registrado, o un repo sin árbol de trabajo se niegan en cualquier modo para una sesión de agente. Son
@@ -887,10 +887,30 @@ Sin token, el server responde 401 y el cliente abre el login. En un repo habilit
 `init` esto ya quedó en `.mcp.json`. Guía por cliente: [docs/CONNECTING_CLIENTS.md](docs/CONNECTING_CLIENTS.md).
 
 **Marca de agente (hook de git).** Con el hook de git prendido, cada agente tiene que llevar `SDLC_AGENT` en su
-entorno. Claude Code la recibe del `env` de su `settings.json` de proyecto (`sdlc init --agent claude`). opencode
-todavía no tiene un lugar de configuración por proyecto para variables de entorno: lanzalo con
-`SDLC_AGENT=opencode opencode` (o exportala en el shell); si no, el hook igual lo detecta por el árbol de procesos
-mientras `opencode` esté en `process.gate.agents`. Un lanzador (`sdlc agent run opencode`) queda para una historia aparte.
+entorno. Claude Code la recibe del `env` de su `settings.json` de proyecto (`sdlc init --agent claude`).
+
+*opencode (spike de H8, 2026-12-15, opencode 1.19.6).* La pregunta era si su config (`opencode.json`, global o del
+proyecto) admite variables de entorno para los comandos que corre. Respuesta: **no**. El esquema oficial
+(`https://opencode.ai/config.json`) tiene `env` o `environment` sólo para providers, MCP locales, formatters y servidores LSP;
+la tool de shell no tiene. `{env:VAR}` en la config sólo lee variables hacia valores de la config, no las exporta, y la
+clave `shell` elige el intérprete. Por eso `init --agent opencode` no escribe nada en `opencode.json` y la marca se pone
+al lanzarlo:
+
+```sh
+npx @nigav/sdlc agent run opencode            # opencode con SDLC_AGENT=opencode exportada
+npx @nigav/sdlc agent run opencode -- run "…" # lo que va después de -- se le pasa a opencode
+```
+
+El lanzador busca el binario con ruta absoluta (en el `PATH`, sin entradas relativas, y después en `~/.opencode/bin`) y
+lo ejecuta con la marca en el entorno del proceso; los comandos que corre opencode la heredan. Sale con el código de
+opencode (127 si no lo encuentra). No lo verificamos con una sesión real del modelo: la prueba con git real usa un
+binario que se llama `opencode`, y la herencia del entorno la da el propio proceso hijo.
+
+Si opencode se lanza sin el lanzador, el hook lo detecta por el árbol de procesos mientras `opencode` esté en
+`process.gate.agents` (está en la lista por defecto); si tampoco está ahí, el commit pasa como de persona y queda
+`ref.unattended`, que la auditoría señala en el review. `sdlc doctor` avisa (`!`, sin fallar) si falta el binario o si
+`opencode` no está en `process.gate.agents`. Los plugins de opencode (hooks propios sobre sus tools, como el
+`PreToolUse` de Claude Code) son otra capa y no se instalan acá.
 
 ## Primer flow
 

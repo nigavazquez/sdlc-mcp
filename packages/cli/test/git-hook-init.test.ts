@@ -244,9 +244,10 @@ describe('criterio 3: sdlc init --agent claude y gate status', () => {
     expect(JSON.parse(read('.claude/settings.json')).env.SDLC_AGENT).toBe('claude-code');
   });
 
-  it('--agent opencode avisa que su marca queda pendiente y no escribe env en settings.json', async () => {
+  it('--agent opencode manda al lanzador `sdlc agent run opencode` y no escribe env en settings.json', async () => {
     const { lines } = await init({ agents: ['opencode'] });
-    expect(lines.join('\n')).toMatch(/opencode:.*SDLC_AGENT=opencode/);
+    expect(lines.join('\n')).toMatch(/opencode:.*sdlc agent run opencode.*SDLC_AGENT=opencode/);
+    expect(JSON.parse(read('.claude/sdlc/config.json')).agent_marks).toEqual(['opencode']);
     expect(existsSync(join(repo, '.claude', 'settings.json')) ? (JSON.parse(read('.claude/settings.json')).env ?? {}).SDLC_AGENT : undefined).toBeUndefined();
   });
 
@@ -519,6 +520,35 @@ describe('criterio 4: sdlc doctor', () => {
     const c = get(await doctor(), 'SDLC_AGENT de claude')!;
     expect(c.ok).toBe(false);
     expect(c.detail).toContain('sdlc init --agent claude');
+  });
+
+  it('opencode declarado: pasa con el binario instalado y opencode en la lista de agentes', async () => {
+    await init({ gitHook: 'observe', agents: ['opencode'] });
+    const f = join(repo, '.claude', 'sdlc', 'config.json');
+    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), agents: ['opencode'] }));
+    const c = get(await doctor({ findOpencode: () => '/opt/oc/opencode' }), 'SDLC_AGENT de opencode')!;
+    expect(c.ok).toBe(true);
+    expect(c.detail).toContain('sdlc agent run opencode');
+    expect(c.detail).toContain('/opt/oc/opencode');
+  });
+
+  it('opencode declarado sin binario: avisa (sin fallar) cómo instalarlo', async () => {
+    await init({ gitHook: 'observe', agents: ['opencode'] });
+    const c = get(await doctor({ findOpencode: () => undefined }), 'SDLC_AGENT de opencode')!;
+    expect(c.ok).toBe(false);
+    expect(c.advisory).toBe(true);
+    expect(c.detail).toContain('instalalo');
+  });
+
+  it('opencode fuera de process.gate.agents: avisa que sin la marca queda ref.unattended', async () => {
+    await init({ gitHook: 'observe', agents: ['opencode'] });
+    const f = join(repo, '.claude', 'sdlc', 'config.json');
+    const cfg = JSON.parse(readFileSync(f, 'utf8'));
+    writeFileSync(f, JSON.stringify({ ...cfg, agents: ['claude'] }));
+    const c = get(await doctor({ findOpencode: () => '/opt/oc/opencode' }), 'SDLC_AGENT de opencode')!;
+    expect(c.ok).toBe(false);
+    expect(c.advisory).toBe(true);
+    expect(c.detail).toContain('ref.unattended');
   });
 
   it('un hook de un directorio previo que apareció después queda sin enlazar: error', async () => {
