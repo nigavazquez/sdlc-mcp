@@ -721,6 +721,43 @@ describe('presupuesto de las tools de planificación con un backlog de 9 histori
   });
 });
 
+describe('get_flow_state con 12 historias registradas y borrador (#578)', () => {
+  it(`compacto con story_status no supera ${PLANNING_FLOW_STATE_CAP_BYTES} B y stories sigue siendo la lista de ids`, async () => {
+    const catalog = await Catalog.load(CATALOG_ROOT);
+    const { store, registry } = newRegistry(catalog);
+    const h = (name: string, input: unknown, ctx: TenantCtx) => registry.get(name)!.handler(input as never, ctx) as Promise<any>;
+    const started = await h('start_flow', { project: 'demo', title: 'Galería', initiative_type: 'feature' }, pm());
+    const flowId = (started.data as Flow).flow_id;
+    const drafted = Array.from({ length: 12 }, (_, i) => ({
+      title: `Historia ${i + 1} del backlog`,
+      description: DESC,
+      acceptance_criteria: ACS,
+      component: 'web',
+    }));
+    await store.updateFlow(flowId, {
+      backlog_draft: { epic: { title: 'Galería', description: DESC }, stories: drafted, sha256: 'f'.repeat(64), submitted_by: 'pam', submitted_at: '2026-12-01T00:00:00.000Z' } as never,
+    });
+    for (let i = 1; i <= 12; i++) {
+      await store.createStory({ flow_id: flowId, external_id: String(100 + i), external_url: `https://x/${i}`, title: `Historia ${i}`, acceptance_criteria: ['a'], target_repo: 'https://github.com/o/r' });
+    }
+    const server = buildMcpServer({ registry, resolveCtx: () => pm(), catalogClaims: new InMemoryCatalogClaims() });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'flow-state-12', version: '0' });
+    await client.connect(clientTransport);
+    const res = await client.callTool({ name: 'get_flow_state', arguments: { flow_id: flowId } });
+    const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
+    await client.close();
+    const body = JSON.parse(text);
+    // eslint-disable-next-line no-console
+    console.log(`get_flow_state con 12 historias y borrador: ${Buffer.byteLength(text, 'utf8')} B`);
+    expect(Object.keys(body.data.story_status)).toHaveLength(12);
+    expect(body.data.stories).toHaveLength(12);
+    expect(body.data.stories[0]).toBe(`${flowId}::101`);
+    expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(PLANNING_FLOW_STATE_CAP_BYTES);
+  });
+});
+
 /**
  * Topes de las tools del review en v2 (RFC reviewer-busca-bugs, historia #390), en bytes sobre
  * el texto que recibe el cliente MCP. El bloque for:"review" lo leen sólo subagentes: tiene
