@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEvalCase } from '../src/eval/case.js';
@@ -179,6 +179,37 @@ describe('config y selección', () => {
     writeFileSync(join(repo, 'evals/config.yaml'), CONFIG + '\n# cambio\n');
     git('commit', '-qam', 'config');
     expect((await run()).sort()).toEqual(['qa', 'rfc']);
+  });
+
+  it('criterio 1 (#564): con la cwd entrando por un symlink (--dir por el link) compara rutas reales', async () => {
+    const repo = mk();
+    const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'a@b.c');
+    git('config', 'user.name', 'x');
+    mkdirSync(join(repo, 'evals'));
+    mkdirSync(join(repo, 'packages/cli'), { recursive: true });
+    writeFileSync(join(repo, 'evals/config.yaml'), CONFIG);
+    writeFileSync(join(repo, 'evals/qa.yaml'), caseYaml('qa', ['packages/catalog/roles/qa/**']));
+    writeFileSync(join(repo, 'evals/rfc.yaml'), caseYaml('rfc', ['packages/catalog/roles/tech-lead/**']));
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    git('checkout', '-qb', 'pr');
+    const link = join(mk(), 'link');
+    symlinkSync(repo, link, 'dir');
+    writeFileSync(join(repo, 'evals/qa.yaml'), caseYaml('qa', ['packages/catalog/roles/qa/**']) + '\n# cambio\n');
+    git('commit', '-qam', 'yaml del caso');
+    const out: string[] = [];
+    const code = await runEvalCommand({
+      cwd: join(link, 'packages/cli'),
+      args: ['--dir', '../../evals', '--changed-since', 'main', '--target', 'claude', '--json', '--server-cmd', 'x'],
+      log: (l) => out.push(l),
+      err: () => {},
+      adapters: () => fake(() => of(pass)),
+      startServer: async () => ({ ...server, stop: async () => {} }),
+    });
+    expect(code).toBe(0);
+    expect(JSON.parse(out.join('\n')).targets[0].cases.map((c: { id: string }) => c.id)).toEqual(['qa']);
   });
 });
 
