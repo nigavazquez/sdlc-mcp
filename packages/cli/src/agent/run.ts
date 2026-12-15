@@ -21,7 +21,11 @@ export interface Launchable {
 }
 
 export const LAUNCHABLE_AGENTS: Record<string, Launchable> = {
-  opencode: { bin: 'opencode', mark: 'opencode', extraDirs: () => [join(homedir(), '.opencode', 'bin')] },
+  opencode: {
+    bin: 'opencode',
+    mark: 'opencode',
+    extraDirs: () => [join(homedir(), '.opencode', 'bin')],
+  },
 };
 
 function isExecutableFile(path: string): boolean {
@@ -40,7 +44,10 @@ export function findBinary(
   pathEnv: string | undefined = process.env.PATH,
   isExecutable: (p: string) => boolean = isExecutableFile,
 ): string | undefined {
-  const dirs = [...(pathEnv ?? '').split(delimiter).filter((d) => d !== '' && isAbsolute(d)), ...agent.extraDirs()];
+  const dirs = [
+    ...(pathEnv ?? '').split(delimiter).filter((d) => d !== '' && isAbsolute(d)),
+    ...agent.extraDirs(),
+  ];
   for (const dir of dirs) {
     const candidate = join(dir, agent.bin);
     if (isExecutable(candidate)) return candidate;
@@ -53,7 +60,11 @@ export interface AgentRunDeps {
   err: (line: string) => void;
   /** Para los tests. */
   find?: (agent: Launchable) => string | undefined;
-  spawnAgent?: (file: string, args: string[], env: Record<string, string | undefined>) => ChildProcess;
+  spawnAgent?: (
+    file: string,
+    args: string[],
+    env: Record<string, string | undefined>,
+  ) => ChildProcess;
 }
 
 export const AGENT_RUN_USAGE = 'Uso: sdlc agent run opencode [-- ARGS...]';

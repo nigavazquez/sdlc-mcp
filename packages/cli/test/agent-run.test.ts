@@ -2,7 +2,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGateHook } from '../scripts/build.mjs';
@@ -31,7 +40,9 @@ describe('findBinary', () => {
 
   it('cae al directorio de instalación de opencode cuando no está en el PATH', () => {
     const extra = oc.extraDirs()[0]!;
-    expect(findBinary(oc, '/uno', (p) => p === join(extra, 'opencode'))).toBe(join(extra, 'opencode'));
+    expect(findBinary(oc, '/uno', (p) => p === join(extra, 'opencode'))).toBe(
+      join(extra, 'opencode'),
+    );
     expect(findBinary(oc, '/uno', () => false)).toBeUndefined();
   });
 });
@@ -90,13 +101,19 @@ let events: any[];
 let leaseGiven: boolean;
 let n = 0;
 
-const exec = (file: string, args: string[], cwd: string, env: Record<string, string>): Promise<Res> =>
+const exec = (
+  file: string,
+  args: string[],
+  cwd: string,
+  env: Record<string, string>,
+): Promise<Res> =>
   new Promise((resolve) =>
     execFile(file, args, { cwd, env: { ...baseEnv, ...env } }, (e, stdout, stderr) =>
       resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, stdout, stderr }),
     ),
   );
-const git = (cwd: string, args: string[], env: Record<string, string> = {}) => exec('git', args, cwd, env);
+const git = (cwd: string, args: string[], env: Record<string, string> = {}) =>
+  exec('git', args, cwd, env);
 const waitFor = async (cond: () => boolean, ms = 8000) => {
   const t0 = Date.now();
   while (!cond() && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 25));
@@ -116,7 +133,12 @@ beforeAll(async () => {
         checks.push(body);
         const data = body.lease_id
           ? { decision: 'allow', mode: 'enforce' }
-          : { decision: 'deny', mode: 'enforce', reason: 'no_lease', next_step: 'reclamá una historia con claim_story' };
+          : {
+              decision: 'deny',
+              mode: 'enforce',
+              reason: 'no_lease',
+              next_step: 'reclamá una historia con claim_story',
+            };
         return res.end(JSON.stringify({ ok: true, data }));
       }
       events.push(...(body.events ?? []));
@@ -150,9 +172,13 @@ beforeAll(async () => {
   };
   hookDir = join(root, 'hooks');
   mkdirSync(hookDir);
-  writeFileSync(join(hookDir, 'reference-transaction'), referenceTransactionHook({ entry: gateHook }), {
-    mode: 0o755,
-  });
+  writeFileSync(
+    join(hookDir, 'reference-transaction'),
+    referenceTransactionHook({ entry: gateHook }),
+    {
+      mode: 0o755,
+    },
+  );
 });
 afterAll(() => {
   srv.close();
@@ -202,7 +228,7 @@ function fakeBinary(name: string): string {
   return bin;
 }
 
-const COMMIT = "git commit -q --allow-empty -m oc; exit $?";
+const COMMIT = 'git commit -q --allow-empty -m oc; exit $?';
 
 describe('criterio 2: opencode lanzado con sdlc agent run, sin lease, en enforce', () => {
   it('el hook niega, la rama no avanza y el server recibe agent opencode por env', async () => {
@@ -217,9 +243,14 @@ describe('criterio 2: opencode lanzado con sdlc agent run, sin lease, en enforce
       err,
       find: () => bin,
       spawnAgent: (file, args, env) => {
-        const child = execFile(file, args, { cwd: L.repo, env: env as NodeJS.ProcessEnv }, (_e, stdout, stderr) => {
-          result = { code: 0, stdout, stderr };
-        });
+        const child = execFile(
+          file,
+          args,
+          { cwd: L.repo, env: env as NodeJS.ProcessEnv },
+          (_e, stdout, stderr) => {
+            result = { code: 0, stdout, stderr };
+          },
+        );
         return child;
       },
     });
@@ -227,7 +258,11 @@ describe('criterio 2: opencode lanzado con sdlc agent run, sin lease, en enforce
     await waitFor(() => result !== undefined);
     expect(result!.stderr).toMatch(/Próximo paso: reclamá una historia con claim_story/);
     expect(await L.head()).toBe(before);
-    expect(checks.at(-1)).toMatchObject({ agent: 'opencode', agent_source: 'env', refs: [{ ref: 'refs/heads/feat/550' }] });
+    expect(checks.at(-1)).toMatchObject({
+      agent: 'opencode',
+      agent_source: 'env',
+      refs: [{ ref: 'refs/heads/feat/550' }],
+    });
     expect(checks.at(-1).lease_id).toBeUndefined();
   });
 });
@@ -237,7 +272,9 @@ describe('criterio 3: opencode con lease válido', () => {
     const L = await lab({ agents: ['no-such-agent-binary'], lease: true });
     const before = await L.head();
     const bin = fakeBinary('oc-simulado');
-    const res = await exec(bin, ['-c', COMMIT], L.repo, { SDLC_AGENT: LAUNCHABLE_AGENTS.opencode!.mark });
+    const res = await exec(bin, ['-c', COMMIT], L.repo, {
+      SDLC_AGENT: LAUNCHABLE_AGENTS.opencode!.mark,
+    });
     expect(res.code, res.stderr).toBe(0);
     expect(await L.head()).not.toBe(before);
     expect(leaseGiven).toBe(true);
@@ -266,7 +303,11 @@ describe('criterio 4: opencode sin la marca', () => {
     const L = await lab({ lease: true });
     const res = await exec(fakeBinary('opencode'), ['-c', COMMIT], L.repo, {});
     expect(res.code, res.stderr).toBe(0);
-    expect(checks.at(-1)).toMatchObject({ lease_id: 'gl_test', agent: 'opencode', agent_source: 'ancestry' });
+    expect(checks.at(-1)).toMatchObject({
+      lease_id: 'gl_test',
+      agent: 'opencode',
+      agent_source: 'ancestry',
+    });
   });
 
   it('si ni la marca ni el árbol lo delatan (se desprendió o no está en la lista): commit permitido y ref.unattended', async () => {
@@ -275,6 +316,9 @@ describe('criterio 4: opencode sin la marca', () => {
     expect(res.code, res.stderr).toBe(0);
     await waitFor(() => events.length > 0);
     expect(checks).toEqual([]);
-    expect(events[0]).toMatchObject({ kind: 'ref.unattended', detail: { ref: 'refs/heads/feat/550', op: 'commit' } });
+    expect(events[0]).toMatchObject({
+      kind: 'ref.unattended',
+      detail: { ref: 'refs/heads/feat/550', op: 'commit' },
+    });
   });
 });
