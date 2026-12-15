@@ -141,6 +141,18 @@ export interface GateStore {
     binding: { repo: string; branch: string; expires_at: string },
   ): Promise<GateLease | undefined>;
   insertEvents(rows: GateEventRow[]): Promise<void>;
+  /**
+   * Para la auditoría de un PR: de `shas`, cuáles tienen un `ref.allowed` escrito por el check del
+   * server (`recorded`) y cuáles un `ref.unattended` (`unattended`, sólo informativo: lo puede mandar
+   * un cliente). Un `ref.allowed` vale si es de esta story o de un lease de bypass (lo emite una
+   * persona); el de otra story, workspace o tenant no cuenta. Los shas van en minúsculas.
+   */
+  findRefShas(
+    tenantId: string,
+    workspaceId: string,
+    storyId: string,
+    shas: string[],
+  ): Promise<{ recorded: Set<string>; unattended: Set<string> }>;
   /** Guarda el lease de bypass y su evento `bypass.created` en la misma operación. */
   issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease>;
   countEvents(tenantId: string, workspaceId: string, since: string): Promise<GateEventCounts>;

@@ -1,5 +1,7 @@
 import type {
   Annotation,
+  ListCommitsResult,
+  PrCommit,
   CommentableLines,
   PrDetails,
   PublishReviewInput,
@@ -202,6 +204,49 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       parseInt(number ?? '', 10),
       annotation,
     );
+  }
+
+  /** `GET /pulls/{n}/commits`: sólo los commits del PR, sin los de la base. Pagina hasta `limit` (default 250, el máximo que lista GitHub). */
+  async listCommits(
+    ref: PullRequestRef,
+    _ctx: TenantCtx,
+    opts: { limit?: number } = {},
+  ): Promise<ListCommitsResult> {
+    const limit = opts.limit ?? 250;
+    type Item = {
+      sha: string;
+      author?: { login?: string } | null;
+      committer?: { login?: string } | null;
+      commit?: {
+        author?: { name?: string; email?: string } | null;
+        committer?: { name?: string; email?: string } | null;
+        verification?: { verified?: boolean } | null;
+      };
+    };
+    const raw: Item[] = [];
+    const pages = Math.ceil((limit + 1) / 100);
+    for (let page = 1; page <= pages; page++) {
+      const items = (await this.request(`${this.base(ref)}/commits?per_page=100&page=${page}`, {
+        method: 'GET',
+      })) as Item[];
+      raw.push(...items);
+      if (items.length < 100 || raw.length > limit) break;
+    }
+    const commits: PrCommit[] = raw.slice(0, limit).map((c) => {
+      const committer = c.committer?.login ?? c.commit?.committer?.name ?? '';
+      const aliases = [c.commit?.committer?.name, c.commit?.committer?.email]
+        .filter((x): x is string => !!x)
+        .map((x) => x.toLowerCase());
+      return {
+        sha: c.sha.toLowerCase(),
+        author: c.author?.login ?? c.commit?.author?.name ?? '',
+        committer,
+        committer_aliases: aliases,
+        // Los commits de la web de GitHub (web-flow) van firmados por GitHub.
+        committer_verified: c.commit?.verification?.verified === true,
+      };
+    });
+    return { commits, truncated: raw.length > limit };
   }
 
   /** Pagina un GET de lista (100 por página, con tope) y junta los elementos. */

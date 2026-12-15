@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { TenantCtx } from '@sdlc/adapters-contracts';
+import { annotationMarker, type TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
 import { resolveStoryForCtx } from './flow-access.js';
 import type { PullRequestProvider } from '../../adapters/pull-request-provider.js';
@@ -13,6 +13,15 @@ import { assertPrTargetsStoryRepo, declaredRepoForStory, recordedHeadSha } from 
 import { qaBinding, qaHeadMismatch } from './qa-head.js';
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
+import {
+  AUDIT_MAX_COMMITS,
+  auditPrCommits,
+  formatUnrecorded,
+  recordAuditUnrecorded,
+  type AuditMode,
+  type UnrecordedCommit,
+} from '../../gate/audit.js';
+import type { GateStore } from '../../gate/types.js';
 import {
   readInstructionFiles,
   resolveReviewLevel,
@@ -59,6 +68,8 @@ export function makeRequestCodeReviewTool(
   signoff: SelfSignoffDeps = {},
   integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>,
   logger?: ReviewLogger,
+  /** Opcional: sin esto la auditoría de commits (`process.gate.audit`) no puede leer `gate_events`. */
+  gate?: { store: GateStore },
 ) {
   return {
     name: 'request_code_review',
@@ -278,7 +289,8 @@ export function makeRequestCodeReviewTool(
 
       // Nivel, ronda e instrucciones de la base: los resuelve el server, el agente no los elige.
       // Con review.enabled en false no se lee nada del repo y el review sigue como siempre.
-      const reviewConfig = reviewConfigOf(await integrations?.getProcessConfig(ctx.tenantId, flow.project));
+      const processConfig = await integrations?.getProcessConfig(ctx.tenantId, flow.project);
+      const reviewConfig = reviewConfigOf(processConfig);
       const level = resolveReviewLevel(reviewConfig, prAdapter.kind, prRef);
       const round =
         previousEvents.filter((e) => e.type === 'review.requested' && e.payload['story_id'] === story.story_id)
@@ -308,6 +320,105 @@ export function makeRequestCodeReviewTool(
         }
       }
 
+      // Auditoría de commits (RFC gate-valida-desde-git, capa 3): antes de tocar el PR, así un rechazo
+      // en enforce no deja reviewers pedidos. En `off` no se llama al provider.
+      const auditMode: 'off' | AuditMode = processConfig?.gate?.audit ?? 'off';
+      let audit:
+        | { mode: AuditMode; unrecorded: UnrecordedCommit[]; truncated: boolean; checked: number }
+        | undefined;
+      if (auditMode !== 'off') {
+        const failAudit = (why: string) => ({
+          ok: false as const,
+          error:
+            `Auditoría de commits (process.gate.audit=enforce): ${why} No se puede dar el review por bueno sin ` +
+            'auditar todos los commits del PR. Resolvelo y volvé a llamar request_code_review; si hace falta ' +
+            'seguir sin auditar, pedile a una persona que ponga process.gate.audit en warn u off para el workspace.',
+        });
+        let result: Awaited<ReturnType<typeof auditPrCommits>> | undefined;
+        if (!gate?.store) {
+          // Sin gate_events no hay contra qué comparar: en enforce no se da el ok a ciegas.
+          if (auditMode === 'enforce')
+            return failAudit('el server no tiene el gate habilitado (GATE_API_ENABLED), así que no hay commits registrados contra los cuales comparar.');
+          warnings.push('la auditoría de commits no corrió: el server no tiene el gate habilitado');
+        } else {
+          try {
+            result = await auditPrCommits(
+              { gateStore: gate.store, adapter: prAdapter },
+              ctx,
+              { workspace: flow.project, story_id: story.story_id },
+              prRef,
+              processConfig?.gate?.audit_ignore_committers ?? [],
+            );
+          } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            logger?.warn?.(
+              { evt: 'gate.audit', story_id: story.story_id, pr_url: story.pr_url, mode: auditMode, err: detail },
+              'gate.audit: no se pudo auditar',
+            );
+            // Falla cerrado en enforce: un error del provider no puede convertirse en un ok.
+            if (auditMode === 'enforce') return failAudit(`falló la lectura de los commits del PR (${detail}).`);
+            warnings.push(`la auditoría de commits no corrió: ${detail}`);
+          }
+        }
+        if (result) {
+          const unrecorded = result.unrecorded;
+          logger?.info(
+            {
+              evt: 'gate.audit',
+              story_id: story.story_id,
+              pr_url: story.pr_url,
+              unrecorded_count: unrecorded.length,
+              mode: auditMode,
+              truncated: result.truncated,
+            },
+            'gate.audit',
+          );
+          if (unrecorded.length > 0) {
+            try {
+              await recordAuditUnrecorded(gate!.store, ctx, {
+                workspace: flow.project,
+                repo: declaredRepoForStory(flow, story, resolved.component) ?? story.pr_url,
+                story_id: story.story_id,
+                pr_url: story.pr_url,
+                mode: auditMode,
+                unrecorded,
+              });
+            } catch (err) {
+              const detail = err instanceof Error ? err.message : String(err);
+              if (auditMode === 'enforce') return failAudit(`no se pudo registrar el resultado (${detail}).`);
+              warnings.push(`no se pudo registrar audit.unrecorded: ${detail}`);
+            }
+          }
+          if (auditMode === 'enforce' && unrecorded.length > 0) {
+            return {
+              ok: false,
+              error:
+                `Auditoría de commits (process.gate.audit=enforce): ${unrecorded.length} commit(s) del PR no pasaron ` +
+                `por el hook de git del gate (sin ref.allowed de la historia ${story.story_id}):\n` +
+                `${formatUnrecorded(unrecorded)}\n` +
+                'Próximo paso: rehacé esos cambios desde una sesión con lease (claim_story y el hook de git instalado en el worktree), ' +
+                'o pedile a una persona el bypass desde su terminal; después volvé a llamar request_code_review.',
+            };
+          }
+          if (result.truncated) {
+            if (auditMode === 'enforce') {
+              return failAudit(
+                `el PR tiene más de ${AUDIT_MAX_COMMITS} commits y la auditoría sólo cubriría los primeros ${AUDIT_MAX_COMMITS}.`,
+              );
+            }
+            warnings.push(
+              `el PR tiene más de ${AUDIT_MAX_COMMITS} commits: la auditoría sólo cubrió los primeros ${AUDIT_MAX_COMMITS}`,
+            );
+          }
+          if (unrecorded.length > 0 || result.truncated) {
+            audit = { mode: auditMode, unrecorded, truncated: result.truncated, checked: result.checked };
+          }
+        }
+        if (audit && audit.unrecorded.length > 0) {
+          warnings.push(`auditoría (warn): ${audit.unrecorded.length} commit(s) del PR sin ref.allowed`);
+        }
+      }
+
       // Al autor no se le pide review en el provider: GitHub responde 422 si le
       // pedís review al autor del PR. A los demás reviewers sí. Si el autor es el
       // único, no hay nada que pedir y el pedido queda sólo en el evento.
@@ -332,6 +443,30 @@ export function makeRequestCodeReviewTool(
             `PR provider error during requestReview: ${err instanceof Error ? err.message : String(err)}. ` +
             'El flow no avanzó: resolvé el error del proveedor y volvé a llamar request_code_review.',
         };
+      }
+
+      // Auditoría en warn: la lista queda también en el PR (idempotente por marcador). Best-effort:
+      // el review ya se pidió y el evento lleva la misma lista.
+      if (audit && audit.unrecorded.length > 0) {
+        try {
+          await prAdapter.annotate(
+            prRef,
+            {
+              labels: [],
+              body:
+                `${annotationMarker(`audit:${story.story_id}`)}\n` +
+                `**Auditoría de commits (aviso)**: ${audit.unrecorded.length} commit(s) de este PR no pasaron por el ` +
+                `hook de git del gate (sin \`ref.allowed\` de la historia ${story.story_id}):\n\n` +
+                `${formatUnrecorded(audit.unrecorded)}\n\n` +
+                'El review sigue, pero conviene revisar esos commits con cuidado.',
+            },
+            ctx,
+          );
+        } catch (err) {
+          warnings.push(
+            `no se pudo dejar el comentario de la auditoría en el PR: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
 
       // Por el chokepoint: la guarda de arriba corrió antes de tocar el PR, pero
@@ -364,6 +499,7 @@ export function makeRequestCodeReviewTool(
           ...(baseSha ? { base_sha: baseSha } : {}),
           ...(instructionsRef ? { instructions_ref: instructionsRef } : {}),
           instructions,
+          ...(audit ? { audit } : {}),
         },
       });
 
@@ -374,6 +510,7 @@ export function makeRequestCodeReviewTool(
           flow: updatedFlow,
           round,
           level,
+          ...(audit ? { audit } : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
         },
         next_actions: ['submit_review_outcome'],

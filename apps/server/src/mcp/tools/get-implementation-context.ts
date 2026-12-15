@@ -101,6 +101,12 @@ interface ReviewContext {
   round: number;
   level: ReviewLevel;
   plan: readonly ReviewPass[];
+  /** Auditoría de commits en warn (RFC gate-valida-desde-git): los que no pasaron por el hook de git; el reviewer los mira con cuidado. */
+  audit?: {
+    mode: 'warn' | 'enforce';
+    unrecorded: { sha: string; author: string; committer: string; unattended: boolean }[];
+    truncated: boolean;
+  };
   reviewed_sha?: string;
   base_sha?: string;
   instructions_ref?: string;
@@ -143,6 +149,7 @@ async function buildReviewContext(
     base_sha?: string;
     instructions_ref?: string;
     instructions?: { path: string; sha256: string }[];
+    audit?: NonNullable<ReviewContext['audit']>;
   };
   const config = reviewConfigOf(await deps?.integrations?.getProcessConfig(ctx.tenantId, flow.project));
   const level: ReviewLevel = p.level ?? config.level;
@@ -152,6 +159,15 @@ async function buildReviewContext(
     round: p.round ?? 1,
     level,
     plan: enabled ? reviewPlanOf(catalog, level) : [],
+    ...(p.audit && (p.audit.unrecorded.length > 0 || p.audit.truncated)
+      ? {
+          audit: {
+            mode: p.audit.mode,
+            unrecorded: p.audit.unrecorded,
+            truncated: p.audit.truncated,
+          },
+        }
+      : {}),
   };
   if (mode === 'review_plan') return { ok: true, review: base };
 
