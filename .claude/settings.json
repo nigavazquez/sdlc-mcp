@@ -50,5 +50,8 @@
       "Edit(.claude/sdlc/**)",
       "Edit(.mcp.json)"
     ]
+  },
+  "env": {
+    "SDLC_AGENT": "claude-code"
   }
 }
