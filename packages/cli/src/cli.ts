@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { SDLC_VERSION, originOf } from './version.js';
 import { createInterface } from 'node:readline/promises';
 import { runBypass } from './bypass/bypass.js';
+import { runAgent } from './agent/run.js';
 import { runDoctor } from './doctor/doctor.js';
 import { runGateStatus } from './gate/status.js';
 import { runReprosCommand } from './repros/run.js';
@@ -36,6 +37,8 @@ Comandos:
          [--git-hook off|observe|enforce] [--agent claude|opencode ...]
                          Hook de git (reference-transaction) y marca SDLC_AGENT de cada agente
   doctor                 Diagnostica el repo habilitado y prueba el gate
+  agent run opencode [-- ARGS...]
+                         Lanza opencode con SDLC_AGENT=opencode exportada (su config no admite env para sus comandos)
   gate status            Muestra el lease vigente de esta sesión (historia, rama, vencimiento) y el próximo paso
   gate ref-check --stdin Entry del hook de refs de git (lo llama git, no se corre a mano)
   gate repros [--gate RUTA] [--strict]
@@ -209,6 +212,9 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
     return runGateStatus({ cwd: process.cwd(), log });
+  }
+  if (command === 'agent') {
+    return runAgent(args, { env: process.env, err: (line) => process.stderr.write(`${line}\n`) });
   }
   if (command === 'doctor') {
     const { exitCode } = await runDoctor({
