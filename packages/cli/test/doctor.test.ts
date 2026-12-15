@@ -426,6 +426,7 @@ describe('sdlc doctor: ramas protegidas (RFC jira-y-flujo-configurable)', () => 
     const check = out.checks.find((c) => c.name === NAME);
     expect(check).toMatchObject({ ok: false, advisory: true });
     expect(check?.detail).toMatch(/no se consultó \/gate\/repo-config \(el server no responde\)/);
+    expect(out.exitCode).toBe(1);
   });
 
   it('si el well-known responde 500, el check sigue ahí como aviso', async () => {
@@ -506,6 +507,7 @@ describe('sdlc doctor: puertas del gate (#427)', () => {
 
   it('con el server caído las puertas del config siguen saliendo como aviso', async () => {
     setLocal(gate);
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/backoffice.git'], { cwd: repo });
     const out = await runDoctor({
       ...deps(),
       fetch: async (url) => {
@@ -516,8 +518,27 @@ describe('sdlc doctor: puertas del gate (#427)', () => {
       },
     });
     const check = out.checks.find((c) => c.name === NAME);
-    expect(check).toMatchObject({ ok: true, advisory: true });
+    expect(check).toMatchObject({ ok: false, advisory: true });
     expect(check?.detail).toMatch(/no se pudo comparar con el server/);
+    expect(out.exitCode).toBe(1);
+  });
+
+  it('con el server caído y sin puertas locales igual sale como aviso, no con ✓', async () => {
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/backoffice.git'], { cwd: repo });
+    const d = deps();
+    const out = await runDoctor({
+      ...d,
+      fetch: async (url) => {
+        if (new URL(String(url)).pathname === '/.well-known/oauth-authorization-server') {
+          throw new Error('timeout');
+        }
+        return catalogCurrent();
+      },
+    });
+    expect(out.checks.find((c) => c.name === NAME)).toMatchObject({ ok: false, advisory: true });
+    expect(d.lines.some((l) => l.startsWith(`! ${NAME}:`))).toBe(true);
+    expect(d.lines.some((l) => l.startsWith(`✓ ${NAME}`))).toBe(false);
+    expect(out.exitCode).toBe(1);
   });
 
   it('con protected_paths en el config suma el dry-run "Edit en una ruta protegida → deny"', async () => {

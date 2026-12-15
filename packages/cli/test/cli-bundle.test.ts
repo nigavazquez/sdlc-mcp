@@ -27,6 +27,20 @@ describe('ejecutable sdlc', () => {
     expect(r.stderr).toMatch(/login \[--server URL\]/);
   });
 
+  // #598: una flag de eval-token sin valor no se ignora en silencio.
+  it.each(['--workspace', '--tenant', '--name', '--root'])(
+    'server eval-token %s sin valor sale con error que lo nombra',
+    (f) => {
+      const argv =
+        f === '--workspace'
+          ? [cli, 'server', 'eval-token', 'create', f]
+          : [cli, 'server', 'eval-token', 'create', '--workspace', 'w', f, '--yes'];
+      const r = spawnSync(process.execPath, argv, { encoding: 'utf8' });
+      expect(r.status).toBe(1);
+      expect(r.stdout + r.stderr).toContain(`Falta el valor de ${f}`);
+    },
+  );
+
   // Ruteo de main(): `eval new` va al generador y `eval` sin subcomando al runner.
   it('eval new sin --from-flow llega al generador (uso, código 2)', () => {
     const r = spawnSync(process.execPath, [cli, 'eval', 'new'], { encoding: 'utf8' });
