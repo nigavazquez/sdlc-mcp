@@ -121,7 +121,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
     };
   }
 
-  /** `GET .../pullRequests/{id}/commits`: los commits del PR, paginados con `$top` y `$skip`, hasta `limit` (default 250). */
+  /** `GET .../pullRequests/{id}/commits`: los commits del PR, paginados con `$top` y `continuationToken`, hasta `limit` (default 250). */
   async listCommits(
     ref: PullRequestRef,
     _ctx: TenantCtx,
@@ -134,15 +134,35 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       committer?: { name?: string; email?: string };
     };
     const raw: Item[] = [];
+    const seen = new Set<string>();
+    const seenTokens = new Set<string>();
     const pageSize = 100;
+    let token: string | undefined;
+    // El endpoint pagina con `$top` y `continuationToken` (header `x-ms-continuationtoken` en la respuesta);
+    // no documenta `$skip`. Una página repetida o un token que no avanza falla cerrado.
     while (raw.length <= limit) {
-      const data = (await this.request(
-        `${this.baseUrl(ref)}/commits?${API_VERSION}&$top=${pageSize}&$skip=${raw.length}`,
+      const tokenParam = token ? `&continuationToken=${encodeURIComponent(token)}` : '';
+      const { body, headers } = (await this.request(
+        `${this.baseUrl(ref)}/commits?${API_VERSION}&$top=${pageSize}${tokenParam}`,
         { method: 'GET' },
-      )) as { value?: Item[] };
-      const items = data.value ?? [];
+        { withHeaders: true },
+      )) as { body: { value?: Item[] }; headers: Headers };
+      const items = body.value ?? [];
+      for (const it of items) {
+        const id = it.commitId.toLowerCase();
+        if (seen.has(id)) {
+          throw new Error('ADO devolvió commits repetidos al paginar: el endpoint ignoró el continuationToken');
+        }
+        seen.add(id);
+      }
       raw.push(...items);
-      if (items.length < pageSize) break;
+      const next = headers.get('x-ms-continuationtoken');
+      if (!next) break;
+      if (items.length === 0 || next === token || seenTokens.has(next)) {
+        throw new Error('ADO devolvió un continuationToken que no avanza al paginar commits');
+      }
+      seenTokens.add(next);
+      token = next;
     }
     const commits: PrCommit[] = raw.slice(0, limit).map((c) => ({
       sha: c.commitId.toLowerCase(),
@@ -458,7 +478,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
   private async request(
     url: string,
     options: RequestInit,
-    mode: { raw?: boolean } = {},
+    mode: { raw?: boolean; withHeaders?: boolean } = {},
   ): Promise<unknown> {
     const res = await fetch(url, {
       ...options,
@@ -486,6 +506,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       throw new PrApiError(res.status, `ADO API error ${res.status}: ${text}`);
     }
 
+    if (mode.withHeaders) return { body: await res.json(), headers: res.headers };
     return mode.raw ? res.text() : (res.json() as Promise<unknown>);
   }
 }
