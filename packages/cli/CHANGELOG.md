@@ -1,5 +1,15 @@
 # Changelog de @nigav/sdlc
 
+## 0.2.1 — 2026-12-15
+
+### Nuevo
+
+- Con `git_hook: enforce` y el hook de git instalado, el hook del harness deja que el hook de git decida los commits y se concentra en proteger esa capa. Niega que el agente desactive o redirija el hook de git (`core.hooksPath`, `-c`, `GIT_DIR` y similares) y que escriba dentro de `.git/`. El chequeo de push y la puerta de release siguen como antes (#548).
+
+### Arreglos
+
+- `sdlc agent run opencode` ignora binarios de `opencode` plantados dentro del repo, compara rutas por realpath, reenvía SIGTERM/SIGHUP al proceso hijo y no le pasa las variables `npm_*` (#561, #571).
+
 ## 0.2.0 — 2026-12-15
 
 ### Nuevo
