@@ -548,6 +548,29 @@ describe('adaptadores: entorno y comando', () => {
     expect(s.args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--mcp-config', '/work/case/.mcp.json', '--setting-sources', 'project', '--max-budget-usd', '0.5']));
   });
 
+  it('claude-code recibe CLAUDE_CODE_OAUTH_TOKEN si está y no recibe variables no listadas', () => {
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = 'oauth-tok';
+    process.env.GITHUB_TOKEN = 'gh-tok';
+    try {
+      const s = claudeSpec({ ...input, model: 'claude-sonnet' });
+      expect(s.env.CLAUDE_CODE_OAUTH_TOKEN).toBe('oauth-tok');
+      expect(s.env.GITHUB_TOKEN).toBeUndefined();
+      expect(s.env.OPENAI_API_KEY).toBeUndefined();
+    } finally {
+      delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+      delete process.env.GITHUB_TOKEN;
+    }
+  });
+
+  it('opencode no recibe CLAUDE_CODE_OAUTH_TOKEN', () => {
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = 'oauth-tok';
+    try {
+      expect(opencodeSpec(input).env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    } finally {
+      delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    }
+  });
+
   it('opencode recibe sólo la key de su proveedor', () => {
     const s = opencodeSpec(input);
     expect(s.env.OPENAI_API_KEY).toBe('o-key');

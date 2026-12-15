@@ -66,7 +66,7 @@ describe('set inicial de evals del catálogo (evals/)', () => {
 describe('workflow de evals', () => {
   const wf = parse(readFileSync(join(ROOT, '.github/workflows/evals.yml'), 'utf8')) as {
     on: { pull_request: { paths: string[] }; workflow_dispatch?: unknown; schedule: Array<{ cron: string }> };
-    jobs: { evals: { if: string; strategy: { matrix: { include: Array<{ target: string; secret: string }> } } } };
+    jobs: { evals: { if: string; strategy: { matrix: { include: Array<{ target: string; secret: string; alt_secret: string }> } } } };
   };
   const text = readFileSync(join(ROOT, '.github/workflows/evals.yml'), 'utf8');
 
@@ -96,10 +96,12 @@ describe('workflow de evals', () => {
   it('no corre en forks y cada destino lee sólo su secret', () => {
     expect(wf.jobs.evals.if).toContain('github.event.pull_request.head.repo.full_name == github.repository');
     expect(wf.jobs.evals.strategy.matrix.include).toEqual([
-      { target: 'claude', secret: 'ANTHROPIC_API_KEY' },
-      { target: 'opencode', secret: '' },
+      { target: 'claude', secret: 'ANTHROPIC_API_KEY', alt_secret: 'CLAUDE_CODE_OAUTH_TOKEN' },
+      { target: 'opencode', secret: '', alt_secret: '' },
     ]);
     expect(text).toContain("matrix.target == 'claude' && secrets.ANTHROPIC_API_KEY");
+    expect(text).toContain("matrix.target == 'claude' && secrets.CLAUDE_CODE_OAUTH_TOKEN");
+    expect(text).toContain('secrets[matrix.alt_secret]');
     expect(text).toContain('::warning title=Destino $TARGET salteado');
   });
 });

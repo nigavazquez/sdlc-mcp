@@ -9,8 +9,12 @@
   "exclude": [],
   "installed_from": "288b14aac55870ae3b2c008987467d84c50520d8",
   "installed_with": {
-    "version": "0.1.3",
-    "origin": "npm"
+    "version": "0.2.0",
+    "origin": "monorepo"
   },
-  "mcp_name": "sdlc-local"
+  "mcp_name": "sdlc-local",
+  "git_hook": "observe",
+  "agent_marks": [
+    "claude"
+  ]
 }

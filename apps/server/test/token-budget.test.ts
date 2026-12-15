@@ -935,3 +935,104 @@ describe('for:"review" con instrucciones y story grandes sigue en 40 KB (#403)',
     expect(review.candidates.length).toBeGreaterThan(0);
   });
 });
+
+/**
+ * `for:"review"` compacto (#616): el reviewer lee la story con la misma proyección que sin `for`
+ * y sin el bundle de QA. Historia en qa_passed con resultados de QA y el review_envelope de la
+ * ronda anterior. El tope es el medido + 2 %; el verbose es la referencia del 25 %.
+ */
+const REVIEW_FOR_CAP_BYTES = 2_470;
+
+describe('for:"review" compacto pesa al menos 25 % menos que verbose y tiene tope propio (#616)', () => {
+  const sizes = { compact: 0, verbose: 0 };
+  let compactBody: any;
+
+  beforeAll(async () => {
+    const catalog = await Catalog.load(CATALOG_ROOT);
+    const store = new InMemoryFlowStore();
+    const registry = buildToolRegistry({
+      catalog,
+      store,
+      taskSystemProvider: new ConfigBackedTaskSystemProvider({
+        configStore: new InMemoryIntegrationConfigStore(),
+        inMemory: new InMemoryTaskSystemAdapter(),
+      }),
+      pullRequestProvider: { resolve: async () => fakePr },
+    });
+    const flow = await store.createFlow({ tenant_id: 't1', project: 'demo', slug: 'f', title: 'F' });
+    await seedFlowStatus(store, flow.flow_id, {
+      status: 'qa_passed', current_phase: 'qa', epic_external_id: 'E-1',
+      architecture_mode: 'new', codebase_status: 'greenfield',
+    });
+    const acs = Array.from({ length: 6 }, (_, i) => `Criterio ${i + 1}: el sistema hace algo concreto y verificable en el caso ${i + 1}`);
+    const story = await store.createStory({
+      flow_id: flow.flow_id, external_id: 'S-1', external_url: 'https://x', title: 'S',
+      acceptance_criteria: acs, target_repo: 'https://github.com/acme/web',
+    });
+    const results = acs.map((_, i) => ({
+      case_id: `AC-${i + 1}`, status: 'passed' as const,
+      evidence_url: `https://ci.acme-corp.dev/runs/${i + 1}`, notes: `Verificado el criterio ${i + 1} con la suite`,
+    }));
+    await store.updateStory(story.story_id, {
+      status: 'qa_passed',
+      pr_url: PR_URL,
+      qa_verdict: 'passed',
+      qa_plan: {
+        generated_at: '2026-12-15T00:00:00.000Z',
+        cases: [
+          ...acs.map((d, i) => ({ case_id: `AC-${i + 1}`, ac_ref: `AC-${i + 1}`, description: d, type: 'ac' as const })),
+          { case_id: 'EDGE-1', description: 'Boundary / empty / max input value', type: 'edge' as const },
+        ],
+      },
+      qa_results: results,
+      qa_envelope: {
+        schema: 'sdlc.qa-result/v1', test_command: 'pnpm test', test_exit_code: 0,
+        test_output_hash: `sha256:${'a'.repeat(64)}`, acceptance_criteria: { covered: 6, total: 6 },
+        submitted_at: '2026-12-15T00:00:00.000Z',
+      },
+      review_envelope: {
+        schema: 'sdlc.review/v1',
+        standards: { verdict: 'ok', findings: [] },
+        spec: { verdict: 'changes_requested', findings: [{ severity: 'important', file: 'src/a.ts', line: 3, why: 'Falta el caso vacío del criterio 2' }] },
+      } as never,
+    });
+    const rr = (await registry.get('request_code_review')!.handler({ story_id: story.story_id, reviewer_ids: ['rob'] } as never, qa())) as any;
+    if (!rr.ok) throw new Error(rr.error);
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+
+    const server = buildMcpServer({ registry, resolveCtx: () => rev(), catalogClaims: new InMemoryCatalogClaims() });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'review-compact', version: '0' });
+    await client.connect(clientTransport);
+    const call = async (args: Record<string, unknown>) => {
+      const res = await client.callTool({ name: 'get_implementation_context', arguments: { story_id: story.story_id, for: 'review', ...args } });
+      const text = (res.content as Array<{ text: string }>)[0]!.text;
+      return { text, body: JSON.parse(text) };
+    };
+    const compact = await call({});
+    const verbose = await call({ verbose: true });
+    sizes.compact = Buffer.byteLength(compact.text, 'utf8');
+    sizes.verbose = Buffer.byteLength(verbose.text, 'utf8');
+    compactBody = compact.body;
+    await client.close();
+  });
+
+  it('al menos 25 % menos que con verbose:true', () => {
+    console.log(`[token-budget] for:"review": ${sizes.compact} B compacto vs ${sizes.verbose} B verbose (${((sizes.compact / sizes.verbose) * 100).toFixed(1)} %, tope 75 %)`);
+    expect(sizes.compact, `${sizes.compact} B compacto vs ${sizes.verbose} B verbose`).toBeLessThanOrEqual(sizes.verbose * 0.75);
+  });
+
+  it(`queda en su tope propio de ${REVIEW_FOR_CAP_BYTES} B`, () => {
+    expect(sizes.compact).toBeLessThanOrEqual(REVIEW_FOR_CAP_BYTES);
+  });
+
+  it('trae qa_results, review_envelope y el bloque review; sin skills ni base_path', () => {
+    expect(compactBody.data.story.qa_results).toHaveLength(6);
+    expect(compactBody.data.story.review_envelope.spec.verdict).toBe('changes_requested');
+    expect(compactBody.data.story).not.toHaveProperty('qa_envelope');
+    expect(compactBody.data.review.envelope).toBe('v1');
+    expect(compactBody.data).not.toHaveProperty('skills');
+    expect(compactBody.next_actions).toEqual(['submit_review_outcome']);
+  });
+});

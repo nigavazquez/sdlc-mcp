@@ -151,14 +151,22 @@ destino recibe sólo el suyo:
 | Secret | Destino |
 |---|---|
 | `ANTHROPIC_API_KEY` | `claude-code` (Claude) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `claude-code`, alternativa a la API key (plan de suscripción) |
 | `OPENAI_API_KEY` | opencode con `openai/…` |
 | `GEMINI_API_KEY` | opencode con `google/…` |
 | `XAI_API_KEY` | opencode con `xai/…` |
 | `OPENROUTER_API_KEY` | opencode con `openrouter/…` |
 
+`CLAUDE_CODE_OAUTH_TOKEN` se genera con `claude setup-token` (con una cuenta con plan Pro o Max).
+Las corridas usan la cuota del plan y no se facturan aparte. Con el token, el costo en dólares que
+informa Claude Code es una estimación del cliente, no un cobro. Que `max_budget_usd` siga cortando
+con el token es a verificar en la primera corrida (`claude --help` lo describe como tope de gasto
+en la API); no protege la cuota del plan, para eso rigen `timeout_s` y `max_tokens`. No confirmamos
+cuál de las dos credenciales tiene prioridad si están las dos: conviene cargar una sola.
+
 Un destino sin secret se saltea con un aviso (`::warning`), no falla. Los destinos que usan un
 modelo gratuito de opencode no necesitan secret. Cada proveedor extra suma una entrada a la matriz
-del workflow (`target` y `secret`) y su `env`.
+del workflow (`target`, `secret` y, si hay una credencial alternativa, `alt_secret`) y su `env`.
 
 ### Reportar al panel: `SDLC_EVAL_TOKEN`
 
