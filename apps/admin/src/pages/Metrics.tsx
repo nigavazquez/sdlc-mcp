@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, ApiError, type Labels } from '../api';
 import { Page } from '../shell/Page';
@@ -11,6 +11,7 @@ import {
   filtersFromParams,
   formatDuration,
   initiativeOptions,
+  needsOptionsQuery,
   isEmptyMetrics,
   metricsErrorCopy,
   metricsPath,
@@ -69,7 +70,7 @@ export function Metrics({ labels }: { labels: Labels }) {
     <Page
       title="Métricas"
       section="Métricas"
-      sub="Cómo viene el trabajo del workspace: cuánto tarda cada fase, cuánto se retrabaja y qué frena el gate."
+      sub={`Cómo viene el trabajo del ${labels.workspace.singular}: cuánto tarda cada fase, cuánto se retrabaja y qué frena el gate.`}
     >
       <MetricsTab workspaceId={id} wsLabel={labels.workspace.singular} />
     </Page>
@@ -84,12 +85,15 @@ function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: st
   const [error, setError] = useState<{ disabled: boolean; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  // Las opciones sin filtro se piden una sola vez, aunque el workspace no tenga fases.
+  const optionsRequested = useRef(false);
 
   useEffect(() => {
     let live = true;
     setLoading(true);
     // Si se entra con ?initiative=, las opciones salen de una consulta aparte sin ese filtro.
-    if (filters.initiative && options.length === 0) {
+    if (needsOptionsQuery(filters.initiative, optionsRequested.current)) {
+      optionsRequested.current = true;
       api
         .metrics(metricsPath(workspaceId, { ...filters, initiative: '' }))
         .then((m) => live && setOptions(initiativeOptions(m, '')))
@@ -102,7 +106,10 @@ function MetricsTab({ workspaceId, wsLabel }: { workspaceId: string; wsLabel: st
         setData(m);
         setError(null);
         // Las opciones salen de la respuesta sin filtrar, así no se pierden al elegir una.
-        if (!filters.initiative) setOptions(initiativeOptions(m, ''));
+        if (!filters.initiative) {
+          optionsRequested.current = true;
+          setOptions(initiativeOptions(m, ''));
+        }
       })
       .catch((err) => {
         if (!live) return;
@@ -192,9 +199,8 @@ export function MetricsTables({
   wsLabel: string;
 }) {
   const noFlows = `Sin flows en el período para este ${wsLabel}.`;
-  // La fila "total" dura mucho más que cada fase: se escala aparte para no aplastar las demás.
+  // La fila "total" dura mucho más que cada fase: va sin barra para no aplastar las demás.
   const phaseMax = Math.max(0, ...m.phases.filter((p) => p.phase !== 'total').map((p) => p.p90_s));
-  const totalMax = Math.max(0, ...m.phases.filter((p) => p.phase === 'total').map((p) => p.p90_s));
   const apprMax = Math.max(0, ...m.approvals.map((a) => a.p90_s));
   const gateMax = Math.max(
     0,
@@ -259,7 +265,7 @@ export function MetricsTables({
         ) : (
           <ul className="phase-bars">
             {m.phases.map((p) => {
-              const max = p.phase === 'total' ? totalMax : phaseMax;
+              const isTotal = p.phase === 'total';
               const c = cyclePhase(p.phase);
               return (
                 <li key={`${p.phase}-${p.initiative_type}`}>
@@ -273,10 +279,12 @@ export function MetricsTables({
                       {p.n === 1 ? 'caso' : 'casos'}
                     </span>
                   </div>
-                  <div className="phase-track">
-                    <Bar value={p.p90_s} max={max} alt />
-                    <Bar value={p.p50_s} max={max} />
-                  </div>
+                  {!isTotal && (
+                    <div className="phase-track">
+                      <Bar value={p.p90_s} max={phaseMax} alt />
+                      <Bar value={p.p50_s} max={phaseMax} />
+                    </div>
+                  )}
                   <small className="muted">{c.hint}</small>
                 </li>
               );
@@ -352,7 +360,7 @@ export function MetricsTables({
       </Card>
 
       <p className="muted">
-        El gate, los bypass y los evals son de todo el workspace: no se filtran por tipo de
+        El gate, los bypass y los evals son de todo el {wsLabel}: no se filtran por tipo de
         iniciativa.
       </p>
 

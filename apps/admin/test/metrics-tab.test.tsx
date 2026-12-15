@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MetricsTables } from '../src/pages/Metrics';
-import type { WorkspaceMetrics } from '../src/metrics';
+import { needsOptionsQuery, type WorkspaceMetrics } from '../src/metrics';
 
 const empty: WorkspaceMetrics = {
   period: { from: '2026-11-10', to: '2026-12-10' },
@@ -50,6 +50,31 @@ describe('MetricsTables', () => {
     const html = renderToStaticMarkup(<MetricsTables m={m} empty={false} wsLabel="workspace" />);
     expect(html).toContain('width:100%');
     expect(html).not.toContain('width:1%');
+  });
+
+  it('la fila total de fases no muestra barra', () => {
+    const m: WorkspaceMetrics = {
+      ...empty,
+      flows: { started: 1, merged: 1, aborted: 0, open: 0 },
+      phases: [{ phase: 'total', initiative_type: 'feature', n: 1, p50_s: 10000, p90_s: 10000 }],
+    };
+    const html = renderToStaticMarkup(<MetricsTables m={m} empty={false} wsLabel="workspace" />);
+    expect(html).toContain('mediana');
+    expect(html).not.toContain('phase-track');
+    expect(html).not.toContain('class="bar');
+  });
+
+  it('un workspace sin fases consulta las opciones una sola vez', () => {
+    // Primera entrada con ?initiative=: se pide. Después de pedirla, no se repite aunque no haya opciones.
+    expect(needsOptionsQuery('feature', false)).toBe(true);
+    expect(needsOptionsQuery('feature', true)).toBe(false);
+    expect(needsOptionsQuery('', false)).toBe(false);
+  });
+
+  it('los textos usan la etiqueta del workspace', () => {
+    const html = renderToStaticMarkup(<MetricsTables m={empty} empty wsLabel="proyecto" />);
+    expect(html).toContain('de todo el proyecto');
+    expect(html).not.toContain('todo el workspace');
   });
 
   it('el estado vacío dice qué pasó y el próximo paso', () => {
