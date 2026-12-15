@@ -608,3 +608,66 @@ describe('#597: push --delete, -R pegado y GH_REPO', () => {
     ]);
   });
 });
+
+describe('#597 review: remoto de push, -o con valor, ls-remote y último -R', () => {
+  const tagsOf2 = (cmd: string) => scanRelease(cmd, wt, release.tag_patterns).ops.map((o) => o.tag);
+  let other: string;
+
+  const withOldTag = (fn: () => void) => {
+    git(wt, 'branch', '--set-upstream-to=origin/main');
+    git(wt, 'tag', '-a', 'cli-v0.8.0', '-m', 'x', shaA); // viejo: su commit ya está en origin/main
+    try {
+      fn();
+    } finally {
+      git(wt, 'branch', '--unset-upstream');
+      git(wt, 'tag', '-d', 'cli-v0.8.0');
+    }
+  };
+
+  beforeAll(() => {
+    other = join(dirname(repo), 'otro-remoto.git');
+    git(dirname(repo), 'init', '-q', '--bare', other);
+    git(repo, 'remote', 'add', 'otro', other);
+    git(repo, 'remote', 'add', 'muerto', join(dirname(repo), 'no-existe.git'));
+    git(repo, 'tag', '-a', 'cli-v0.8.0', '-m', 'x', shaA);
+    git(repo, 'push', '-q', 'otro', 'refs/tags/cli-v0.8.0');
+    git(repo, 'tag', '-d', 'cli-v0.8.0');
+  });
+
+  it('branch.<b>.pushRemote y remote.pushDefault: el tag viejo se busca en el remoto al que empuja git', () => {
+    withOldTag(() => {
+      expect(tagsOf2('git push --follow-tags')).toContain('cli-v0.8.0'); // origin no lo tiene
+      git(wt, 'config', 'remote.pushDefault', 'otro');
+      try {
+        expect(tagsOf2('git push --follow-tags')).not.toContain('cli-v0.8.0');
+        git(wt, 'config', 'branch.feat/a.pushRemote', 'origin');
+        expect(tagsOf2('git push --follow-tags')).toContain('cli-v0.8.0'); // pushRemote gana
+        git(wt, 'config', '--unset', 'branch.feat/a.pushRemote');
+        expect(tagsOf2('git push --follow-tags origin')).toContain('cli-v0.8.0'); // el de la línea gana
+      } finally {
+        git(wt, 'config', '--unset', 'remote.pushDefault');
+      }
+      expect(tagsOf2('git push --follow-tags --repo otro')).not.toContain('cli-v0.8.0');
+    });
+  });
+
+  it('un remoto indeterminable (-c remote.pushDefault) o que falla cuenta el tag viejo como faltante', () => {
+    withOldTag(() => {
+      expect(tagsOf2('git -c remote.pushDefault=otro push --follow-tags')).toContain('cli-v0.8.0');
+      expect(tagsOf2('git push --follow-tags muerto')).toContain('cli-v0.8.0'); // ls-remote falla
+    });
+  });
+
+  it('el valor de -o no se toma por -d', () => {
+    expect(tagsOf2('git push -o -d origin cli-v2.0.0')).toEqual(['cli-v2.0.0']);
+    expect(tagsOf2('git push --push-option -d origin cli-v2.0.0')).toEqual(['cli-v2.0.0']);
+    expect(tagsOf2('git push -od origin cli-v2.0.0')).toEqual(['cli-v2.0.0']);
+    expect(tagsOf2('git push -fd origin cli-v2.0.0')).toEqual([]);
+  });
+
+  it('gh: con -R repetido gana el último', () => {
+    const ops = scanRelease('gh release create cli-v3.0.0 -R uno/a -Rdos/b', wt, release.tag_patterns).ops;
+    expect(ops).toEqual([{ tag: 'cli-v3.0.0', via: 'gh', repo: 'dos/b' }]);
+  });
+});
+
