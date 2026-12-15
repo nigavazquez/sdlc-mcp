@@ -14,6 +14,7 @@ export const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 /**
  * Plegado para comparar nombres de refs como lo haría un FS que no distingue mayúsculas (APFS, NTFS):
  * NFKC (`ſ`→`s`, ancho completo, Kelvin) y mayúsculas/minúsculas (`ß`→`ss`). Es el único plegado del gate.
+ * Pliega de más (p. ej. `maın` → `main`): es un falso positivo aceptado, no hay razón legítima para esos nombres.
  */
 export function foldRef(s: string): string {
   return s.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().normalize('NFKC');

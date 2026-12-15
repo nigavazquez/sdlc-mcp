@@ -118,6 +118,8 @@ const ZERO_SHA = '0'.repeat(40);
  */
 function isValidRefName(ref: string): boolean {
   if (/[\u0000-\u0020\u007f~^:?*[\\]/.test(ref)) return false;
+  // HFS+ ignora ciertos invisibles (U+200C–200F, U+202A–202E, U+206A–206F, U+FEFF): `ma\u200Cin` mueve `main`.
+  if (/[\p{Default_Ignorable_Code_Point}\p{Cf}]/u.test(ref)) return false;
   if (ref.startsWith('/') || ref.endsWith('/') || ref.includes('..')) return false;
   if (ref.includes('@{') || ref === '@') return false;
   return ref.split('/').every((c) => c !== '' && !c.startsWith('.') && !c.endsWith('.') && !c.endsWith('.lock'));

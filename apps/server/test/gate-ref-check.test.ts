@@ -449,3 +449,28 @@ describe('plegado de ẞ y ligaduras en el chequeo', () => {
     expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'release_unapproved' });
   });
 });
+
+describe('invisibles que HFS+ ignora', () => {
+  beforeEach(() =>
+    boot({ git_hook: 'enforce', by_repo: { [REPO]: { release: { tag_patterns: ['cli-v*'] } } } }),
+  );
+  const ignorable = [
+    ...Array.from({ length: 4 }, (_, i) => 0x200c + i),
+    ...Array.from({ length: 5 }, (_, i) => 0x202a + i),
+    ...Array.from({ length: 6 }, (_, i) => 0x206a + i),
+    0xfeff,
+  ];
+  it('la lista de git para HFS+ tiene 16 code points', () => expect(ignorable).toHaveLength(16));
+  it.each(ignorable.map((cp) => [cp.toString(16), String.fromCodePoint(cp)] as const))(
+    'U+%s en una rama o un tag se rechaza (400)',
+    async (_hex, ch) => {
+      const { leaseId } = await seedLease();
+      for (const ref of [`refs/heads/ma${ch}in`, `refs/tags/cl${ch}i-v1`]) {
+        const res = await refCheck({ lease_id: leaseId, refs: [{ ref, old_sha: A, new_sha: B, op: 'commit' }] });
+        expect(res.statusCode).toBe(400);
+      }
+      expect(gateStore.dumpEvents()).toHaveLength(0);
+      expect(gateStore.dump()[0]!.branch).toBeNull();
+    },
+  );
+});
