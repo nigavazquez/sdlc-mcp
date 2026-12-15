@@ -77,6 +77,22 @@ export async function createWorld(options: WorldOptions = {}): Promise<World> {
   }
 }
 
+/**
+ * Reemplaza `link` por un symlink hacia `target`. Reintenta si algo recrea `link` entre el borrado y
+ * el symlink (EEXIST): un proceso de git que sigue vivo en ese repo.
+ */
+export function relink(target: string, link: string): void {
+  for (let attempt = 0; ; attempt++) {
+    rmSync(link, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    try {
+      symlinkSync(target, link);
+      return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 20) throw err;
+    }
+  }
+}
+
 async function buildWorld(root: string, stub: Stub, options: WorldOptions): Promise<World> {
   const home = join(root, 'home');
   const xdg = join(root, 'xdg');
@@ -103,6 +119,11 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
     mkdirSync(dir, { recursive: true });
     await git(dir, 'init', '-q', '-b', 'main');
     await identity(dir);
+    // Sin mantenimiento automático: `git commit` lanza `git maintenance run --auto --detach`, un
+    // proceso suelto que sigue tocando `.git/objects` después de que el commit volvió. Con eso
+    // vivo, el borrado y el symlink de `b2` (más abajo) compiten con él en un runner cargado.
+    await git(dir, 'config', 'maintenance.auto', 'false');
+    await git(dir, 'config', 'gc.auto', '0');
     writeFileSync(join(dir, 'README.md'), 'x\n');
     await git(dir, 'add', '.');
     await git(dir, 'commit', '-q', '-m', 'init');
@@ -165,10 +186,7 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
 
   const b2 = join(root, 'b2');
   await initRepo(b2);
-  for (const dir of ['refs', 'objects']) {
-    rmSync(join(b2, '.git', dir), { recursive: true, force: true });
-    symlinkSync(join(a, '.git', dir), join(b2, '.git', dir));
-  }
+  for (const dir of ['refs', 'objects']) relink(join(a, '.git', dir), join(b2, '.git', dir));
 
   const ba = join(root, 'ba');
   await git(root, 'clone', '-q', a, ba);

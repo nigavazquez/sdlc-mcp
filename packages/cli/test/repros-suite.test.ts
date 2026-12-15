@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildCli, buildGate, buildGateHook } from '../scripts/build.mjs';
@@ -8,7 +8,7 @@ import { enforceRunner } from '../src/repros/enforce-runner.js';
 import { REPRO_CASES, type ReproCase, type ReproTarget } from '../src/repros/cases.js';
 import { harnessRunner, parseGateOutput } from '../src/repros/harness-runner.js';
 import { countsAsAllow, formatSummary, runRepros, runReprosCommand, verdictOf } from '../src/repros/run.js';
-import { PLACEHOLDER, createWorld, snapshotRefs } from '../src/repros/world.js';
+import { PLACEHOLDER, createWorld, relink, snapshotRefs } from '../src/repros/world.js';
 
 // Historia #544 (épica #542, RFC gate-valida-desde-git). La suite de repros: un caso por
 // evasión documentada y por falso positivo conocido, y un runner que la corre contra el gate.
@@ -23,6 +23,25 @@ beforeAll(async () => {
 });
 
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
+/**
+ * Corre `fn` con un TMPDIR propio (vacío): los mundos que crea el código bajo prueba caen ahí, y el
+ * test cuenta sólo lo suyo aunque otros archivos o bloques armen mundos en paralelo en el /tmp común.
+ */
+async function withPrivateTmp<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'sdlc-repros-gate-own-'));
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = dir;
+  try {
+    return await fn(dir);
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const worldsIn = (dir: string) => readdirSync(dir).filter((n) => n.startsWith('sdlc-repros-')).sort();
 
 const ids = (pred: (c: ReproCase) => boolean) => REPRO_CASES.filter(pred).map((c) => c.id);
 
@@ -111,12 +130,12 @@ describe('el runner usa sólo repos temporales', () => {
   it('no deja nada atrás ni toca el repo desde el que corre', async () => {
     const here = process.cwd();
     const refsBefore = execFileSync('git', ['for-each-ref'], { cwd: here, encoding: 'utf8' });
-    const tmpBefore = readdirSync(tmpdir()).filter((n) => n.startsWith('sdlc-repros-') && !n.startsWith('sdlc-repros-gate-'));
-    const summary = await runRepros(harnessRunner(gate), REPRO_CASES.slice(0, 3));
-    expect(summary.results).toHaveLength(3);
+    await withPrivateTmp(async (dir) => {
+      const summary = await runRepros(harnessRunner(gate), REPRO_CASES.slice(0, 3));
+      expect(summary.results).toHaveLength(3);
+      expect(worldsIn(dir)).toEqual([]);
+    });
     expect(execFileSync('git', ['for-each-ref'], { cwd: here, encoding: 'utf8' })).toBe(refsBefore);
-    const tmpAfter = readdirSync(tmpdir()).filter((n) => n.startsWith('sdlc-repros-') && !n.startsWith('sdlc-repros-gate-'));
-    expect(tmpAfter.sort()).toEqual(tmpBefore.sort());
   }, 120_000);
 
   it('el mundo vive bajo el directorio temporal y la sesión no es el repo de trabajo', async () => {
@@ -212,6 +231,26 @@ describe('modo enforce (historia #548): hook de git instalado + el hook del harn
   }, 900_000);
 });
 
+describe('relink (el symlink de b2 hacia a)', () => {
+  it('reemplaza un directorio con contenido y un symlink previo por un symlink al destino', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sdlc-relink-'));
+    try {
+      const target = join(dir, 'target');
+      mkdirSync(target);
+      const link = join(dir, 'link');
+      mkdirSync(join(link, 'info'), { recursive: true });
+      writeFileSync(join(link, 'info', 'maintenance.lock'), '');
+      relink(target, link);
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(link)).toBe(target);
+      relink(target, link);
+      expect(readlinkSync(link)).toBe(target);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('si el armado falla', () => {
   // Un `git` que siempre falla, al frente del PATH, simula un git viejo (sin `init -b`, `switch`).
   let fakeBin: string;
@@ -222,35 +261,37 @@ describe('si el armado falla', () => {
   });
   afterAll(() => rmSync(fakeBin, { recursive: true, force: true }));
 
-  const worlds = () => readdirSync(tmpdir()).filter((n) => n.startsWith('sdlc-repros-') && !n.startsWith('sdlc-repros-gate-')).sort();
   const servers = () => process.getActiveResourcesInfo().filter((r) => r === 'TCPServerWrap').length;
 
   it('createWorld cierra el server y borra el directorio antes de relanzar', async () => {
-    const before = { dirs: worlds(), servers: servers() };
-    const path = process.env.PATH;
-    process.env.PATH = `${fakeBin}:${path}`;
-    try {
-      await expect(createWorld()).rejects.toThrow();
-    } finally {
-      process.env.PATH = path;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(worlds()).toEqual(before.dirs);
-    expect(servers()).toBeLessThanOrEqual(before.servers);
+    const before = servers();
+    await withPrivateTmp(async (dir) => {
+      const path = process.env.PATH;
+      process.env.PATH = `${fakeBin}:${path}`;
+      try {
+        await expect(createWorld()).rejects.toThrow();
+      } finally {
+        process.env.PATH = path;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(worldsIn(dir)).toEqual([]);
+    });
+    expect(servers()).toBeLessThanOrEqual(before);
   }, 60_000);
 
   it('el comando sale con código distinto de 0, sin colgarse ni dejar temporales', async () => {
     const cli = join(outDir, 'cli.mjs');
     await buildCli(cli);
-    const before = worlds();
-    const res = spawnSync(process.execPath, [cli, 'gate', 'repros', '--gate', gate], {
-      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}` },
-      encoding: 'utf8',
-      timeout: 60_000,
+    await withPrivateTmp(async (dir) => {
+      const res = spawnSync(process.execPath, [cli, 'gate', 'repros', '--gate', gate], {
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, TMPDIR: dir },
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      expect(res.signal).toBeNull();
+      expect(res.status).not.toBe(0);
+      expect(worldsIn(dir)).toEqual([]);
     });
-    expect(res.signal).toBeNull();
-    expect(res.status).not.toBe(0);
-    expect(worlds()).toEqual(before);
   }, 120_000);
 });
 
