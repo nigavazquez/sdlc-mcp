@@ -41,7 +41,7 @@ const CATALOG_ROOT = resolve(__dirname, '../../../packages/catalog');
 /** North Star del PRD: tokens de respuesta por historia completa. */
 const STORY_BUDGET_TOKENS = 3_000;
 /**
- * Las dos llamadas que #577 suma a la historia de referencia: el contexto que lee el QA
+ * Las dos llamadas que #587 suma a la historia de referencia: el contexto que lee el QA
  * (in_review, con plan) y el que lee el review (qa_passed, con resultados).
  */
 const CONTEXT_EXTRA_KEYS = ['get_implementation_context (QA)', 'get_implementation_context (review)'] as const;
@@ -76,7 +76,7 @@ const BASELINE_BYTES: Record<string, number> = {
   submit_qa_results: 4_735,
   request_code_review: 5_292,
   submit_review_outcome: 5_564,
-  // #577: get_implementation_context en dev (claimed), QA (in_review con plan) y review (qa_passed con resultados).
+  // #587: get_implementation_context en dev (claimed), QA (in_review con plan) y review (qa_passed con resultados).
   get_implementation_context: 10_156,
   'get_implementation_context (QA)': 11_887,
   'get_implementation_context (review)': 13_336,
@@ -99,7 +99,7 @@ const CAP_BYTES: Readonly<Record<string, number>> = {
 };
 const capOf = (key: string) => CAP_BYTES[key]!;
 
-/** Llamadas de la historia de referencia: las 13 de antes más el contexto del QA y el del review (#577). Un compacto que obliga a más consultas, falla. */
+/** Llamadas de la historia de referencia: las 13 de antes más el contexto del QA y el del review (#587). Un compacto que obliga a más consultas, falla. */
 const MAX_CALLS = 15;
 
 /** Fases de planificación: el prompt de rol se pide una vez por flow. */
@@ -231,6 +231,8 @@ interface Row {
 interface Report {
   catalog_version: string;
   /** La misma historia con el catálogo declarado por claim de sesión (historia #131). */
+  /** La misma historia con verbose:true en cada llamada (el shape completo, medido en la misma corrida). */
+  verbose_rows: Row[];
   claim: { story: Row[]; story_bytes: number; story_tokens: number; logs: Array<Record<string, unknown>> };
   story: Row[];
   story_bytes: number;
@@ -303,7 +305,7 @@ const STORY: Step[] = [
     input: (s) => ({ role: 'qa', phase: 'qa', flow_id: s.flowId }),
   },
   { key: 'generate_qa_plan', tool: 'generate_qa_plan', as: qa, input: (s) => ({ story_id: s.sid }) },
-  // El QA lee el contexto con la historia en in_review y el plan generado (#577).
+  // El QA lee el contexto con la historia en in_review y el plan generado (#587).
   { key: 'get_implementation_context (QA)', tool: 'get_implementation_context', as: qa, input: (s) => ({ story_id: s.sid }) },
   {
     key: 'submit_qa_results',
@@ -332,7 +334,7 @@ const STORY: Step[] = [
     as: qa,
     input: (s) => ({ story_id: s.sid, reviewer_ids: ['rob'] }),
   },
-  // El reviewer lo lee con la historia en qa_passed y los resultados cargados (#577).
+  // El reviewer lo lee con la historia en qa_passed y los resultados cargados (#587).
   { key: 'get_implementation_context (review)', tool: 'get_implementation_context', as: rev, input: (s) => ({ story_id: s.sid }) },
   {
     key: 'get_role_prompt reviewer/review',
@@ -486,16 +488,18 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
   beforeAll(async () => {
     const catalog = await Catalog.load(CATALOG_ROOT);
     const snapshot = await catalog.snapshot();
-    const [{ rows, logs }, byClaim, baseline, readFirst] = await Promise.all([
+    const [{ rows, logs }, byClaim, baseline, readFirst, verbose] = await Promise.all([
       runOverMcp(catalog, snapshot),
       runOverMcp(catalog, snapshot, 'claim'),
       runBaseline(catalog),
       readFirstKpi(catalog, snapshot),
+      runOverMcp(catalog, snapshot, 'input', { verbose: true }),
     ]);
     const storyBytes = rows.reduce((a, r) => a + r.bytes, 0);
     const claimBytes = byClaim.rows.reduce((a, r) => a + r.bytes, 0);
     report = {
       catalog_version: snapshot.manifest.version,
+      verbose_rows: verbose.rows,
       claim: { story: byClaim.rows, story_bytes: claimBytes, story_tokens: tokensOf(claimBytes), logs: byClaim.logs },
       story: rows,
       story_bytes: storyBytes,
@@ -537,7 +541,7 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
     expect(withoutExtra(report.story)).toBeLessThanOrEqual(STORY_BUDGET_TOKENS);
   });
 
-  it(`con el contexto del QA (in_review, con plan) y el del review (qa_passed, con resultados) la historia no supera ${STORY_WITH_CONTEXTS_BUDGET_TOKENS} tokens (#577)`, () => {
+  it(`con el contexto del QA (in_review, con plan) y el del review (qa_passed, con resultados) la historia no supera ${STORY_WITH_CONTEXTS_BUDGET_TOKENS} tokens (#587)`, () => {
     for (const key of CONTEXT_EXTRA_KEYS) expect(report.story.map((r) => r.key), key).toContain(key);
     expect(report.story_tokens).toBeLessThanOrEqual(STORY_WITH_CONTEXTS_BUDGET_TOKENS);
   });
@@ -552,6 +556,14 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
     );
     expect(withCatalog.length).toBeGreaterThan(0);
     for (const l of withCatalog) expect(l, l.tool as string).toMatchObject({ catalog_hit: true, catalog_source: 'claim' });
+  });
+
+  it('get_implementation_context del QA y del review pesan al menos 25 % menos que con verbose:true (#587)', () => {
+    for (const key of CONTEXT_EXTRA_KEYS) {
+      const compact = report.story.find((r) => r.key === key)!.bytes;
+      const full = report.verbose_rows.find((r) => r.key === key)!.bytes;
+      expect(compact, `${key}: ${compact} B compacto vs ${full} B verbose`).toBeLessThanOrEqual(full * 0.75);
+    }
   });
 
   it('cada tool que cambia estado queda en su tope fijo en bytes (AC2)', () => {
