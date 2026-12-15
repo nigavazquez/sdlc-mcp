@@ -74,21 +74,51 @@ describe('GitHubPullRequestAdapter.listCommits', () => {
     });
   });
 
-  it('merges_base sólo con dos padres y "Merge branch \'<base>\' into ..."; sin firma verificada no hay login', async () => {
-    mockFetch.mockImplementation(async (url: string) =>
-      url.includes('/commits')
-        ? resp([
-            ghCommit(1, { committer: 'web-flow', verified: true, parents: 2, message: "Merge branch 'main' into feat/x" }),
-            ghCommit(2, { committer: 'web-flow', verified: true, parents: 1, message: "Merge branch 'main' into feat/x" }),
-            ghCommit(3, { committer: 'web-flow', verified: true, parents: 2, message: "Merge branch 'otra' into feat/x" }),
-            ghCommit(4, { committer: 'web-flow', verified: false }),
-          ])
-        : resp({ number: 7, commits: 4, base: { ref: 'main' } }),
-    );
-    const out = await gh.listCommits(ref, ctx);
-    expect(out.commits.map((c) => [c.committer_login, c.merges_base])).toEqual([
-      ['web-flow', true], ['web-flow', false], ['web-flow', false], ['', false],
-    ]);
+  describe('merges_base (Update branch)', () => {
+    const upd = (n: number, o: Partial<Parameters<typeof ghCommit>[1]> = {}) =>
+      ghCommit(n, { committer: 'web-flow', verified: true, parents: 2, message: "Merge branch 'main' into feat/x", ...o });
+    const run = async (commits: unknown[], compare: (url: string) => unknown) => {
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.includes('/compare/')) {
+          const r = compare(url);
+          if (r instanceof Error) throw r;
+          return resp(r);
+        }
+        return url.includes('/commits') ? resp(commits) : resp({ number: 7, commits: commits.length, base: { ref: 'main' } });
+      });
+      return gh.listCommits(ref, ctx);
+    };
+
+    it('válido: el segundo padre está en la base (compare behind/identical)', async () => {
+      const out = await run([upd(1), upd(2)], (u) => ({ status: u.includes(hex(901)) ? 'behind' : 'identical' }));
+      expect(out.commits.map((c) => c.merges_base)).toEqual([true, true]);
+      expect(mockFetch.mock.calls.map((c) => String(c[0]))).toContain(
+        `https://api.github.com/repos/o/r/compare/main...${hex(901)}`,
+      );
+    });
+
+    it('segundo padre fuera de la base (ahead o diverged): no es Update branch', async () => {
+      const out = await run([upd(1), upd(2)], (u) => ({ status: u.includes('...' + hex(901)) ? 'ahead' : 'diverged' }));
+      expect(out.commits.map((c) => c.merges_base)).toEqual([false, false]);
+    });
+
+    it('compare con error: falla cerrado, no se ignora', async () => {
+      const out = await run([upd(1)], () => new Error('boom'));
+      expect(out.commits[0]!.merges_base).toBe(false);
+    });
+
+    it('un solo padre u otra base: no; sin firma verificada no hay login (el audit no lo ignora)', async () => {
+      const out = await run(
+        [
+          upd(1, { parents: 1 }),
+          upd(2, { message: "Merge branch 'otra' into feat/x" }),
+          upd(3, { verified: false }),
+        ],
+        () => ({ status: 'behind' }),
+      );
+      expect(out.commits.map((c) => c.merges_base)).toEqual([false, false, true]);
+      expect(out.commits[2]!.committer_login).toBe('');
+    });
   });
 
   it('verificado de otro usuario con nombre web-flow: el login es el suyo, se audita aunque web-flow esté en la lista', async () => {

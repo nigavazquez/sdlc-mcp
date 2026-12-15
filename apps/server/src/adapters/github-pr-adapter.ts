@@ -219,7 +219,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       sha: string;
       author?: { login?: string } | null;
       committer?: { login?: string } | null;
-      parents?: unknown[] | null;
+      parents?: Array<{ sha?: string }> | null;
       commit?: {
         message?: string | null;
         author?: { name?: string; email?: string } | null;
@@ -244,7 +244,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       raw.push(...items);
       if (items.length < 100 || raw.length > limit) break;
     }
-    const commits: PrCommit[] = raw.slice(0, limit).map((c) => {
+    const commits: PrCommit[] = await Promise.all(raw.slice(0, limit).map(async (c) => {
       const login = c.committer?.login ?? '';
       // Los commits de la web de GitHub (web-flow) van firmados por GitHub: sólo con firma verificada
       // el login es de fiar.
@@ -256,13 +256,34 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
         committer: login || (c.commit?.committer?.name ?? ''),
         committer_login: verified ? login.toLowerCase() : '',
         merges_base:
-          !!baseRef && (c.parents?.length ?? 0) >= 2 && firstLine.startsWith(`Merge branch '${baseRef}' into `),
+          !!baseRef &&
+          (c.parents?.length ?? 0) >= 2 &&
+          firstLine.startsWith(`Merge branch '${baseRef}' into `) &&
+          (await this.isAncestorOfBase(ref, baseRef, c.parents?.[1]?.sha)),
       };
-    });
+    }));
     // Sin el total, 250 exactos se tratan como truncado: es el techo de GitHub y no hay forma de saber si había más.
     const truncated =
       raw.length > limit || (total !== undefined ? total > commits.length : commits.length >= GITHUB_COMMITS_CAP);
     return { commits, truncated };
+  }
+
+  /**
+   * ¿`sha` ya está en la rama base? `compare/{base}...{sha}` da `behind` o `identical` sólo si es ancestro.
+   * Cualquier error o respuesta rara es "no": un commit que no se pudo comprobar no se ignora.
+   */
+  private async isAncestorOfBase(ref: PullRequestRef, baseRef: string, sha: string | undefined): Promise<boolean> {
+    if (!sha) return false;
+    const { owner, repo } = ref._parsed;
+    try {
+      const cmp = (await this.request(
+        `https://api.github.com/repos/${owner}/${repo}/compare/${encodeURIComponent(baseRef)}...${encodeURIComponent(sha)}`,
+        { method: 'GET' },
+      )) as { status?: string };
+      return cmp.status === 'behind' || cmp.status === 'identical';
+    } catch {
+      return false;
+    }
   }
 
   /** Pagina un GET de lista (100 por página, con tope) y junta los elementos. */
