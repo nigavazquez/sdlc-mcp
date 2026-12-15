@@ -216,7 +216,7 @@ function docRefOf(v: unknown): Data | undefined {
  * `get_flow_state` compacto (historia #609). Del flow salen lo que se deriva del flow_id
  * (`tenant_id`, `project`, `slug`, y `flow_id`, que es el input) y lo que no guía ninguna decisión (`doc_folder_path`,
  * `adr_count`, `created_at`, `updated_at`); las refs de documento quedan como `{url, repo_path}`; los
- * `approvals` sin `doc_status`; y no viajan los null ni los arrays u objetos vacíos.
+ * `approvals` sin `doc_status` salvo que su `status` no sea `updated`; y no viajan los null ni los arrays u objetos vacíos.
  * `workspace` queda: `workspaceOf` lee `flow.project` del resultado antes de proyectar.
  */
 function compactFlowState(data: Data): Data {
@@ -232,15 +232,17 @@ function compactFlowState(data: Data): Data {
     for (const k of ['prd_ref', 'rfc_ref', 'change_note_ref'] as const) {
       if (rest[k] !== undefined && rest[k] !== null) rest[k] = docRefOf(rest[k]);
     }
-    if (Array.isArray(rest.adr_refs)) rest.adr_refs = rest.adr_refs.map((r) => docRefOf(r) ?? {});
+    if (Array.isArray(rest.adr_refs)) rest.adr_refs = rest.adr_refs.map(docRefOf).filter((r): r is Data => r !== undefined && Object.keys(r).length > 0);
     compactFlow = rest;
   }
   const approvals = asRecord(data.approvals);
   const compactApprovals = approvals
     ? Object.fromEntries(
         Object.entries(approvals).map(([k, a]) => {
-          const { doc_status: _ds, ...rest } = asRecord(a) ?? {};
-          return [k, rest];
+          // `doc_status` sólo viaja si el documento NO quedó marcado como aprobado (`failed`,
+          // `pending`): el aviso a la persona no puede depender de verbose. Con `updated` sobra.
+          const { doc_status: ds, ...rest } = asRecord(a) ?? {};
+          return [k, asRecord(ds)?.status === 'updated' || ds == null ? rest : { ...rest, doc_status: ds }];
         }),
       )
     : undefined;

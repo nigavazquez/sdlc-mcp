@@ -6,7 +6,7 @@ catalog_version: 0.28.3
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
   sealed_version: 0.28.3
-  digest: sha256:b216153c9fa319f9d4380f349046a4257fae44cd649d81565bd76bb9aa79d5f7
+  digest: sha256:466d28450ccd6e001e5aaf6cebd3818655afd0ef23c3fda4723866ab3ef6270a
 
 roles:
   product-manager:
@@ -38,7 +38,7 @@ roles:
         templates: []
       acceptance-review:
         path: roles/product-manager/phases/acceptance-review.md
-        version: 0.3.0
+        version: 0.3.1
         skills:
           - skill-approval-link
           - skill-catalogo-local
@@ -71,7 +71,7 @@ roles:
     phases:
       shaping:
         path: roles/pmo/phases/shaping.md
-        version: 0.6.1
+        version: 0.6.2
         skills:
           - skill-story-shaping
           - skill-flow-from-ticket
@@ -151,7 +151,7 @@ skills:
     version: 0.2.0
   skill-approval-link:
     path: skills/skill-approval-link.md
-    version: 0.1.0
+    version: 0.1.1
   skill-release-approval:
     path: skills/skill-release-approval.md
     version: 0.1.0

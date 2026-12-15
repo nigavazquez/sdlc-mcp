@@ -1,6 +1,6 @@
 ---
 id: roles.product-manager.phases.acceptance-review
-version: 0.3.0
+version: 0.3.1
 role: product-manager
 phase: acceptance-review
 model_hint: sonnet

@@ -1,6 +1,6 @@
 ---
 id: roles.pmo.phases.shaping
-version: 0.6.1
+version: 0.6.2
 role: pmo
 phase: shaping
 model_hint: sonnet

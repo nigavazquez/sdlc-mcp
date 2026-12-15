@@ -1,6 +1,6 @@
 ---
 id: skill-approval-link
-version: 0.1.0
+version: 0.1.1
 description: "Cuando el workspace exige aprobación de fases: mostrarle a la persona el link de aprobación que devuelven submit_prd, submit_rfc o request_approval, y no abrirlo nunca."
 ---
 
@@ -35,5 +35,7 @@ Qué hacés:
    también se invalida.
 
 `approvals.<artefacto>.doc_status` dice si el documento en Drive ya muestra el estado
-Aprobado (`updated`) o si falló la actualización (`failed`). Un `failed` no deshace la
-aprobación: avisale a la persona para que lo vea.
+Aprobado (`updated`) o si falló la actualización (`failed`). El compacto lo trae sólo
+cuando su `status` no es `updated` (`failed`, `pending`); si falta, el documento está
+marcado. `verbose:true` lo trae siempre. Un `failed` no deshace la aprobación: avisale a
+la persona para que lo vea.

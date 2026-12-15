@@ -607,8 +607,9 @@ describe('get_flow_state compacto (#609)', () => {
     flow: flowFull,
     workspace: { workspace_id: 'demo', self_signoff: false },
     approvals: {
-      rfc: { sha256: 'b'.repeat(64), approved_by: 'pm', approved_at: 't', self_signed: false, doc_status: 'updated' },
+      rfc: { sha256: 'b'.repeat(64), approved_by: 'pm', approved_at: 't', self_signed: false, doc_status: { status: 'updated', attempts: 1, at: 't' } },
       prd: { sha256: 'a'.repeat(64), approved_by: 'pm', approved_at: 't', self_signed: true, doc_status: null },
+      acceptance_criteria: { sha256: 'f'.repeat(64), approved_by: 'pm', approved_at: 't', self_signed: false, doc_status: { status: 'failed', attempts: 3, at: 't', error: 'x' } },
     },
     pending_approval: { artifact: 'acceptance_criteria', owner_role: 'product-manager' },
     stories: ['t1:demo:compact::1'],
@@ -644,7 +645,21 @@ describe('get_flow_state compacto (#609)', () => {
     expect(flow.adr_refs).toEqual([{ url: 'https://d/adr1', repo_path: 'docs/adr/1.md' }]);
   });
 
-  it('approvals sin doc_status, con el resto de cada aprobación', () => {
+  it('approvals: doc_status sólo cuando su status no es updated (failed, pending), decisión de la sesión principal', () => {
+    expect(compact().approvals.acceptance_criteria.doc_status).toEqual({ status: 'failed', attempts: 3, at: 't', error: 'x' });
+    expect(shapeResponse('get_flow_state', raw, { verbose: true, input: {} }).response).toBe(raw);
+  });
+
+  it('adr_refs no deja elementos vacíos', () => {
+    const r = shapeResponse(
+      'get_flow_state',
+      { ok: true, data: { ...rawData, flow: { ...flowFull, adr_refs: [{ sha256: 'x' }, { url: 'https://d/a', repo_path: 'p' }] } }, next_actions: [] },
+      { input: {} },
+    ).response as any;
+    expect(r.data.flow.adr_refs).toEqual([{ url: 'https://d/a', repo_path: 'p' }]);
+  });
+
+  it('approvals sin doc_status updated, con el resto de cada aprobación', () => {
     const { approvals } = compact();
     expect(approvals.rfc).toEqual({ sha256: 'b'.repeat(64), approved_by: 'pm', approved_at: 't', self_signed: false });
     expect(approvals.prd).not.toHaveProperty('doc_status');

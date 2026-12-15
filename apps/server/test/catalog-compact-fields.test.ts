@@ -145,9 +145,20 @@ const VERBOSE: Record<string, { data: Data; input?: Data }> = {
   },
   get_flow_state: {
     data: {
-      flow: { ...FLOW, backlog_draft: DRAFT },
+      flow: {
+        ...FLOW,
+        tenant_id: 't1',
+        slug: 'compact',
+        created_at: '2026-11-30T00:00:00Z',
+        prd_ref: { url: 'https://example.test/prd', repo_path: 'docs/prd.md', sha256: 'a'.repeat(64), gdoc_id: 'g1', external_id: 'e1' },
+        rfc_ref: { url: 'https://example.test/rfc', repo_path: 'docs/rfc.md', sha256: 'b'.repeat(64), gdoc_id: 'g2', external_id: 'e2' },
+        backlog_draft: DRAFT,
+      },
       workspace: { workspace_id: 'demo' },
-      approvals: {},
+      approvals: {
+        prd: { sha256: 'a'.repeat(64), approved_by: 'pm', approved_at: '2026-11-30T00:00:00Z', self_signed: false, doc_status: { status: 'updated', attempts: 1, at: '2026-11-30T00:00:00Z' } },
+        rfc: { sha256: 'b'.repeat(64), approved_by: 'pm', approved_at: '2026-11-30T00:00:00Z', self_signed: false, doc_status: { status: 'failed', attempts: 3, at: '2026-11-30T00:00:00Z', error: 'x' } },
+      },
       pending_approval: null,
       recent_events: [{ type: 'story.claimed', ts: '2026-11-30T00:00:00Z', actor: 'dev', payload: { story_id: STORY_ID } }],
     },
@@ -190,11 +201,16 @@ function contracts(): Record<string, Contract> {
       // Lo que el compacto conserva, a cualquier profundidad: un campo que sigue estando no se
       // marca aunque haya cambiado de lugar (`story.status` → `status`).
       const kept = keysOf(compact.data, Infinity);
-      const removed = new Set([...keysOf(fixture.data)].filter((k) => !kept.has(k)));
-      // `get_flow_state` es su propio detail (#609): no lo repite, ahí sólo vale `verbose`.
-      const detailTool = compact.detail?.split('(')[0];
+      // get_flow_state (#609) quita campos un nivel más adentro (`flow.prd_ref.gdoc_id`, `approvals.*.doc_status`).
+      const removed = new Set([...keysOf(fixture.data, tool === 'get_flow_state' ? 3 : 2)].filter((k) => !kept.has(k)));
       const pointers = ['`detail`', 'verbose'];
-      if (detailTool !== undefined && detailTool !== tool) pointers.push(detailTool);
+      if (tool === 'get_flow_state') {
+        // Es su propio detail: no lo repite, ahí sólo vale `verbose`.
+        expect(compact.detail, 'get_flow_state no trae detail').toBeUndefined();
+      } else {
+        const detailTool = compact.detail!.split('(')[0]!;
+        if (detailTool !== tool) pointers.push(detailTool);
+      }
       return [tool, { removed, pointers }];
     }),
   );
