@@ -119,22 +119,54 @@ describe('AzureDevOpsPullRequestAdapter.listCommits', () => {
   it('lista los commits del PR por /pullRequests/{id}/commits', async () => {
     mockFetch.mockResolvedValueOnce(resp({ value: [adoCommit(1)] }));
     const out = await ado.listCommits(ref, ctx);
-    expect(String(mockFetch.mock.calls[0]![0])).toContain('/pullRequests/42/commits?api-version=7.1&$top=100&$skip=0');
+    expect(String(mockFetch.mock.calls[0]![0])).toContain('/pullRequests/42/commits?api-version=7.1&$top=100');
     expect(out.commits[0]).toMatchObject({
       sha: hex(1), author: 'Ana', committer: 'Beto', committer_aliases: ['beto', 'beto@x.com'],
     });
     expect(out.truncated).toBe(false);
   });
 
-  it('pagina con $skip y marca truncated', async () => {
-    mockFetch.mockImplementation(async (url: string) => {
-      const skip = Number(/\$skip=(\d+)/.exec(url)![1]);
-      return resp({ value: Array.from({ length: 100 }, (_, i) => adoCommit(skip + i + 1)) });
+  const page = (from: number, n: number, token?: string) =>
+    new Response(JSON.stringify({ value: Array.from({ length: n }, (_, i) => adoCommit(from + i)) }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', ...(token ? { 'x-ms-continuationtoken': token } : {}) },
     });
-    const out = await ado.listCommits(ref, ctx, { limit: 120 });
-    expect(out.commits).toHaveLength(120);
+
+  it('pagina con continuationToken: 180 commits en dos páginas, sin repetidos y sin $skip', async () => {
+    mockFetch.mockImplementation(async (url: string) =>
+      url.includes('continuationToken=tok1') ? page(101, 80) : page(1, 100, 'tok1'),
+    );
+    const out = await ado.listCommits(ref, ctx);
+    expect(out.commits).toHaveLength(180);
+    expect(new Set(out.commits.map((c) => c.sha)).size).toBe(180);
+    expect(out.truncated).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(String(mockFetch.mock.calls[0]![0])).not.toContain('continuationToken');
+    expect(String(mockFetch.mock.calls[1]![0])).toContain('&continuationToken=tok1');
+    for (const c of mockFetch.mock.calls) expect(String(c[0])).not.toContain('$skip');
+  });
+
+  it('falla cerrado si el endpoint ignora el token y repite la página', async () => {
+    mockFetch.mockImplementation(async () => page(1, 100, 'tok1'));
+    await expect(ado.listCommits(ref, ctx)).rejects.toThrow(/repetidos/);
+  });
+
+  it('falla cerrado si el token no avanza', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      const n = mockFetch.mock.calls.length;
+      return page(n * 100 - 99, 100, 'same');
+    });
+    await expect(ado.listCommits(ref, ctx)).rejects.toThrow(/no avanza/);
+  });
+
+  it('con más de 250 commits corta en el tope y marca truncated', async () => {
+    mockFetch.mockImplementation(async () => {
+      const n = mockFetch.mock.calls.length;
+      return page((n - 1) * 100 + 1, 100, `tok${n}`);
+    });
+    const out = await ado.listCommits(ref, ctx);
+    expect(out.commits).toHaveLength(250);
     expect(out.truncated).toBe(true);
-    expect(String(mockFetch.mock.calls[1]![0])).toContain('$skip=100');
   });
 });
 
