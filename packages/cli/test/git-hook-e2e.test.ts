@@ -578,7 +578,7 @@ describe('el toplevel lo elige quien corre git: no es de fiar', () => {
     await new Promise((r) => setTimeout(r, 500)); // el ref.unattended del switch de arriba
     seen.events.length = 0;
     const sha = await orphan();
-    const res = await run(L.repo, ['update-ref', 'refs/heads/evil', sha], { GIT_DIR: fakeGit });
+    const res = await asAncestorAgent(['update-ref', 'refs/heads/evil', sha], { GIT_DIR: fakeGit });
     expect(res.code).not.toBe(0);
     expect(res.stderr).toMatch(/no se permite redirigir el repositorio de git/);
     expect(await L.rev('refs/heads/evil')).toBe('');
