@@ -4,6 +4,7 @@ import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, pushRemoteIsLocal, sameRepo } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
+import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
 import { scanRelease, type ReleaseOp } from './release-cmd.js';
 import { readLease } from './session-files.js';
@@ -394,38 +395,15 @@ function location(
   config: GateConfig,
   what: { action: 'edit' | 'commit'; path?: string },
 ): PreDecision {
-  const needs = (): PreDecision => ({
+  const denied = locationDeny(tree, config);
+  if (denied) return deny(denied.reason, denied.next);
+  return {
     decision: 'needs_lease',
     action: what.action,
     root: tree.top,
     branch: tree.branch,
     ...(what.path ? { path: what.path } : {}),
-  });
-
-  if (tree.top === tree.mainRoot) {
-    const isDefault = tree.branch === config.default_branch;
-    const isProtected = !isDefault && (config.protected_branches ?? []).includes(tree.branch);
-    if (isDefault || isProtected || tree.branch === 'HEAD') {
-      const what =
-        tree.branch === 'HEAD'
-          ? 'un HEAD detached'
-          : isProtected
-            ? `la branch protegida (${tree.branch})`
-            : `la branch default (${config.default_branch})`;
-      return deny(
-        `no se trabaja sobre ${what} del checkout principal`,
-        'creá una branch (`git switch -c feat/…`) o un worktree en .claude/worktrees/',
-      );
-    }
-    return needs();
-  }
-
-  const worktrees = join(tree.mainRoot, '.claude', 'worktrees') + sep;
-  if (tree.top.startsWith(worktrees)) return needs();
-  return deny(
-    `el worktree ${tree.top} está fuera de .claude/worktrees/`,
-    `creá el worktree en ${worktrees}`,
-  );
+  };
 }
 
 function deny(reason: string, next: string, event?: DenyEvent): PreDecision {

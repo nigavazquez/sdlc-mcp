@@ -612,7 +612,46 @@ Contrato para el hook de git: el hook saltea solo namespaces seguros escritos en
 `refs/stash`, `refs/notes/`, `refs/bisect/`, `refs/rewritten/`, `refs/worktree/`, `refs/prefetch/`, `HEAD`,
 `ORIG_HEAD`, `FETCH_HEAD`) y manda todo lo demás al server, que responde `invalid_ref` a cualquier ref que no sea
 exactamente `refs/heads/…` o `refs/tags/…` en ASCII. `default_branch` tiene que salir de la config del CLI, no de
-`refs/remotes/origin/HEAD`.
+`refs/remotes/origin/HEAD`. Cada ref del pedido admite `commits` (hasta 200 shas, el `git rev-list old..new`):
+con `allow`, el server registra cada uno como `ref.allowed` (con `detail.new_sha` = el commit y `detail.tip` = el
+sha nuevo de la rama), así la auditoría los encuentra por sha aunque un rebase o cherry-pick no los haya movido a una rama uno por uno.
+
+Lado del CLI (`sdlc gate ref-check --stdin`, historia #546; el hook se instala en un repo recién con
+`sdlc init --git-hook`, que llega aparte): el hook es un sh que en `prepared` le pasa a `sdlc` las refs de la
+transacción y aborta si el CLI niega. El CLI decide así:
+
+- **Sesión.** Agente si `SDLC_AGENT` está definida o si un ancestro del proceso está en `process.gate.agents`
+  (tope de 32 niveles); si no, persona. La persona commitea sin esperar al server y el CLI registra
+  `ref.unattended` (sólo ref, shas, worktree y operación) en un proceso aparte; si no se puede mandar, queda
+  en `.git/sdlc/ref-check.log`.
+- **Qué manda al server.** Todo lo que no es de la lista exacta de arriba, con `workspace`, `worktree` (el
+  toplevel real, aunque el comando use `-C` o `cd`), `default_branch` de `.claude/sdlc/config.json` y `lease_id`.
+  Un tag anotado va con el commit pelado (`^{commit}`). Cada rama que se mueve lleva `commits`: el
+  `git rev-list old..new` (sin lo que ya alcanza otra rama, tag o remote), hasta 200, y el server los registra
+  como `ref.allowed` junto con el tip (con `detail.tip`). Así los intermedios de un rebase o cherry-pick, que
+  mueven HEAD desacoplado, no aparecen como "sin registrar" en la auditoría. Pasados los 200 se mandan los más nuevos.
+- **Reglas del CLI (no del server).** Un commit sobre la rama actual, o un commit nuevo con HEAD detached, se
+  niega si el worktree está fuera de `.claude/worktrees/` o es el checkout principal en la rama default,
+  protegida o detached (salvo con un rebase o merge en curso); un commit nuevo con HEAD detached exige además
+  un lease local vigente. Crear una rama (`git switch -c`), mirar un commit (`git switch --detach`), `fetch`,
+  `stash` y las actualizaciones que no cambian la ref no se consultan. Una ref simbólica de rama
+  (`git symbolic-ref refs/heads/x …`) se niega.
+- **El 400 del server** (ref inválida; llega en cualquier modo y no trae `mode`): con `enforce` niega con el
+  próximo paso; con `observe` el hook permite, avisa por stderr y deja un `ref.unattended` con
+  `reason: invalid_ref` y `detail.observed: true`. El modo sale de `git_hook` en `.claude/sdlc/config.json`
+  (lo copia `sdlc init`); sin la clave se asume `enforce`.
+- **Falla cerrado en sesión de agente.** Server caído o lento (1,5 s por request, 3,5 s en total), sin
+  login, sin config del gate, lease ilegible o un error inesperado: niega. Con `git_hook: observe` en la
+  config, un server caído permite y lo deja en `.git/sdlc/ref-check.log`. Si el CLI no está o se rompe, el sh
+  decide con su propia detección: agente niega, persona permite.
+- **Salida del CLI.** `0` permite y `3` niega (el sh lo traduce a `1` para git); cualquier otra salida es "el CLI se rompió".
+- **Hooks encadenados.** Con `previousHooksDir` el sh corre después el `reference-transaction` del
+  `core.hooksPath` anterior, con el mismo stdin y en todos los estados.
+- **Límite.** `ref.allowed` dice que la actualización de ref pasó por el hook con un agente autorizado, no
+  quién escribió el commit: un commit hecho como persona y traído a una rama con lease también queda registrado.
+- **Medición** (macOS, git 2.54, server falso en la misma máquina, 60 corridas): persona p95 56 ms; agente con
+  lease p95 117 ms. Para llegar a esos números el hook corre `gate-hook.mjs` (el bundle chico del paquete,
+  `node gate-hook.mjs --stdin`) en vez de `sdlc`, que arranca unos 25 ms después.
 
 **Puertas del gate.** `process.gate` es opcional: sin él nada cambia. El gate aplica
 `protected_paths` (edits y commits; ver el README del CLI), `lock_repro_tests` (más abajo) y

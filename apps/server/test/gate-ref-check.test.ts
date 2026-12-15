@@ -116,6 +116,49 @@ describe('POST /gate/v1/check op:ref', () => {
     expect(gateStore.dump()[0]).toMatchObject({ repo: REPO, branch: 'feat/x' });
   });
 
+  it('commits: cada commit de old..new queda como ref.allowed junto con el tip (rebase, cherry-pick)', async () => {
+    const { leaseId } = await seedLease();
+    const C = 'c'.repeat(40);
+    const D = 'd'.repeat(40);
+    const res = await refCheck({
+      lease_id: leaseId,
+      refs: [{ ref: 'refs/heads/feat/x', old_sha: A, new_sha: B, op: 'rebase', commits: [B, C, D, C] }],
+    });
+    expect(res.json().data.decision).toBe('allow');
+    const rows = gateStore.dumpEvents();
+    expect(rows.map((r) => r.kind)).toEqual(['ref.allowed', 'ref.allowed', 'ref.allowed']);
+    expect(rows.map((r) => (r.detail as { new_sha: string }).new_sha)).toEqual([B, C, D]);
+    expect(rows[1]!.detail).toMatchObject({ ref: 'refs/heads/feat/x', old_sha: A, tip: B, op: 'rebase' });
+    expect((rows[0]!.detail as { tip?: string }).tip).toBeUndefined();
+  });
+
+  it('commits: si la transaccion se niega no se registra ninguno, y un tag no registra commits', async () => {
+    const C = 'c'.repeat(40);
+    const denied = await refCheck({
+      refs: [{ ref: 'refs/heads/feat/x', old_sha: A, new_sha: B, op: 'commit', commits: [B, C] }],
+    });
+    expect(denied.json().data.decision).toBe('deny');
+    expect(kinds()).toEqual(['ref.blocked']);
+
+    const { leaseId } = await seedLease();
+    await refCheck({
+      lease_id: leaseId,
+      refs: [{ ref: 'refs/tags/v1', old_sha: ZERO, new_sha: B, op: 'tag', commits: [C] }],
+    });
+    expect(kinds()).toEqual(['ref.blocked', 'ref.allowed']);
+  });
+
+  it('commits: mas de 200 o un sha mal formado -> 400', async () => {
+    const many = Array.from({ length: 201 }, (_, i) => i.toString(16).padStart(40, '0'));
+    expect(
+      (await refCheck({ refs: [{ ref: 'refs/heads/feat/x', old_sha: A, new_sha: B, op: 'commit', commits: many }] })).statusCode,
+    ).toBe(400);
+    expect(
+      (await refCheck({ refs: [{ ref: 'refs/heads/feat/x', old_sha: A, new_sha: B, op: 'commit', commits: ['xyz'] }] }))
+        .statusCode,
+    ).toBe(400);
+  });
+
   it('criterio 2: rama default o protegida -> deny default_branch con next_step y ref.blocked', async () => {
     const { leaseId } = await seedLease();
     const res = await refCheck({

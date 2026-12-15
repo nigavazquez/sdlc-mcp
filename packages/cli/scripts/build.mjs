@@ -23,6 +23,11 @@ export async function buildGate(outfile) {
   await build({ ...common, entryPoints: [`${root}src/gate/main.ts`], outfile });
 }
 
+/** Entry chico del hook de git: sin el resto del CLI (yaml, init, server…) arranca ~25 ms antes. */
+export async function buildGateHook(outfile) {
+  await build({ ...common, entryPoints: [`${root}src/gate/git-hook/entry.ts`], outfile });
+}
+
 export async function buildCli(outfile) {
   await build({
     ...common,
@@ -37,5 +42,6 @@ export async function buildCli(outfile) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await buildGate(`${root}dist/gate.mjs`);
+  await buildGateHook(`${root}dist/gate-hook.mjs`);
   await buildCli(`${root}dist/cli.mjs`);
 }

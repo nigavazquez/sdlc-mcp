@@ -96,6 +96,11 @@ export interface RefEventDetail {
   /** 40 hex; ceros si la ref es nueva. */
   old_sha: string;
   new_sha: string;
+  /**
+   * Sólo en los `ref.allowed` de commits intermedios (`commits` del pedido): el sha que la rama tiene
+   * después de la actualización. El evento del tip lleva `new_sha` = tip y no trae `tip`.
+   */
+  tip?: string;
   /** Toplevel real del worktree. */
   worktree: string;
   /** Valor de SDLC_AGENT o binario ancestro. */

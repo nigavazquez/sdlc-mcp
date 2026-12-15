@@ -102,6 +102,7 @@ describe('paquete npm (@nigav/sdlc)', () => {
     expect(JSON.stringify(installed)).not.toMatch(/workspace:|@sdlc\//);
     expect(readdirSync(join(installDir, 'node_modules', '@nigav', 'sdlc', 'dist')).sort()).toEqual([
       'cli.mjs',
+      'gate-hook.mjs',
       'gate.mjs',
     ]);
   });
