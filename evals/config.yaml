@@ -14,10 +14,13 @@ targets:
       opus: opus
       sonnet: sonnet
       haiku: haiku
-  # Informativo: modelo gratuito de opencode. No cambia el código de salida.
+  # Modelo gratuito de opencode, sin API key. Decide el código de salida con su propio umbral:
+  # la corrida completa del 2026-12-15 (run 49454834234) dio 9/11 (82%); fallan
+  # prd-envia-el-prd y shaping-crea-epica-e-historias. Con el 0.9 global fallaría siempre.
   - id: opencode
     agent: opencode
-    required: false
+    required: true
+    threshold: 0.8
     models:
       opus: opencode/big-pickle
       sonnet: opencode/big-pickle

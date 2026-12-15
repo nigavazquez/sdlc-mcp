@@ -70,7 +70,7 @@ corre cada caso con el agente del destino. Los casos de este repo asumen un serv
 | `--model proveedor/modelo` | Pisa el modelo de todas las fases en una corrida puntual. |
 | `--case ID` | Un solo caso. |
 | `--changed-since REF` | Sólo los casos cuyo `covers` toca el diff contra `REF`, más los casos cuyo YAML cambió (todos si cambia `CLAUDE.md`, `AGENTS.md`, `packages/catalog/catalog.yaml` o `evals/config.yaml`). |
-| `--threshold`, `--max-budget-usd`, `--retries` | Pisan umbral (default 0.9), tope por intento (0.5 USD) y reintentos (1). |
+| `--threshold`, `--max-budget-usd`, `--retries` | Pisan umbral (default 0.9; manda sobre el de cada destino), tope por intento (0.5 USD) y reintentos (1). |
 | `--json` | Salida para máquinas. |
 
 Salida: 0 si pasa, 1 si la tasa de un destino `required` baja del umbral, 2 si un caso no se pudo
@@ -91,6 +91,7 @@ targets:
   - id: claude
     agent: claude-code            # claude -p
     required: true                # su tasa decide el código de salida
+    threshold: 0.8                # opcional: umbral propio de este destino (0 a 1)
     env: [MI_VARIABLE]            # opcional: variables extra que recibe el agente (ver abajo)
     models: { opus: opus, sonnet: sonnet, haiku: haiku }
   - id: openai
@@ -100,6 +101,12 @@ targets:
 pricing:                          # opcional, USD por millón de tokens
   "openai/<modelo>": { input: 0.25, output: 2 }
 ```
+
+El umbral de cada destino sale, en este orden, de `--threshold` (si lo pasás), el `threshold` del
+destino y el `threshold` global. Un valor fuera de 0 a 1 es un error de config con la ruta del campo
+(`targets[1].threshold`). Sirve para un modelo gratuito más flojo que el de pago: queda `required`
+con un umbral realista, en vez de informativo. El resumen y el reporte muestran el umbral de cada
+destino.
 
 `env` (opcional) es una lista de nombres de variable en mayúsculas que el agente del destino recibe
 además de `PATH`, `HOME`, `TMPDIR`, `LANG`, `CI` y su API key habitual; el runner nunca le pasa el
@@ -135,7 +142,7 @@ en un runner propio con GPU.
 ## 3. Workflow de CI
 
 Copiá `examples/evals/workflow.yml` a `.github/workflows/evals.yml` (en este repo ya está). Corre
-en PRs que tocan instrucciones o `evals/` y una vez por semana con el set completo. No corre en PRs
+en PRs que tocan instrucciones o `evals/` y una vez por semana con el set completo (también a mano, con `workflow_dispatch`; ese reporte va con `--trigger manual`). El workflow no pasa `--threshold`, para que rija el de cada destino. No corre en PRs
 desde forks (no lee ningún secret) y no lo marques como check required.
 
 Secrets del repo (Settings, Secrets and variables, Actions), uno por proveedor que uses. Cada
@@ -152,14 +159,14 @@ destino recibe sólo el suyo:
 
 `CLAUDE_CODE_OAUTH_TOKEN` se genera con `claude setup-token` (con una cuenta con plan Pro o Max).
 Las corridas usan la cuota del plan y no se facturan aparte. Con el token, el costo en dólares que
-informa Claude Code es una estimación del cliente, no un cobro, así que `max_budget_usd` sigue
-cortando por esa estimación pero no protege la cuota del plan; para eso rigen `timeout_s` y
-`max_tokens`. (`claude --help` describe `--max-budget-usd` como tope de gasto en la API: verificá
-en la primera corrida con token cómo informa el costo.)  Cargá uno solo de los dos.
+informa Claude Code es una estimación del cliente, no un cobro. Que `max_budget_usd` siga cortando
+con el token es a verificar en la primera corrida (`claude --help` lo describe como tope de gasto
+en la API); no protege la cuota del plan, para eso rigen `timeout_s` y `max_tokens`. No confirmamos
+cuál de las dos credenciales tiene prioridad si están las dos: conviene cargar una sola.
 
 Un destino sin secret se saltea con un aviso (`::warning`), no falla. Los destinos que usan un
 modelo gratuito de opencode no necesitan secret. Cada proveedor extra suma una entrada a la matriz
-del workflow (`target` y `secret`) y su `env`.
+del workflow (`target`, `secret` y, si hay una credencial alternativa, `alt_secret`) y su `env`.
 
 ### Reportar al panel: `SDLC_EVAL_TOKEN`
 

@@ -17,6 +17,8 @@ export interface EvalTarget {
   agent: string;
   models: Record<ModelLevel, string>;
   required: boolean;
+  // Umbral propio de este destino (0..1). Sin él, rige el global. El flag --threshold manda sobre ambos.
+  threshold?: number;
   // Variables de entorno extra que recibe el agente de este destino (además de las suyas).
   env: string[];
 }
@@ -87,13 +89,16 @@ export function parseEvalConfig(yamlText: string, file = 'evals/config.yaml'): E
         continue;
       }
       for (const k of Object.keys(t)) {
-        if (!['id', 'agent', 'models', 'required', 'env'].includes(k)) err(`${at}.${k}`, 'campo desconocido');
+        if (!['id', 'agent', 'models', 'required', 'threshold', 'env'].includes(k)) err(`${at}.${k}`, 'campo desconocido');
       }
       if (!isStr(t.id) || !/^[a-z0-9][a-z0-9-]*$/.test(t.id)) err(`${at}.id`, 'kebab-case en minúsculas');
       else if (seen.has(t.id)) err(`${at}.id`, `duplicado: ${t.id}`);
       else seen.add(t.id);
       if (!isStr(t.agent)) err(`${at}.agent`, 'falta o no es un string (claude-code, opencode)');
       if ('required' in t && typeof t.required !== 'boolean') err(`${at}.required`, 'debe ser true o false');
+      if ('threshold' in t && !(typeof t.threshold === 'number' && t.threshold >= 0 && t.threshold <= 1)) {
+        err(`${at}.threshold`, 'debe ser un número entre 0 y 1');
+      }
       if ('env' in t && !(Array.isArray(t.env) && t.env.every((e) => isStr(e) && /^[A-Z_][A-Z0-9_]*$/.test(e)))) {
         err(`${at}.env`, 'debe ser una lista de nombres de variable (MAYUSCULAS)');
       }
@@ -115,6 +120,7 @@ export function parseEvalConfig(yamlText: string, file = 'evals/config.yaml'): E
           agent: t.agent,
           models,
           required: t.required === true,
+          ...(typeof t.threshold === 'number' && t.threshold >= 0 && t.threshold <= 1 ? { threshold: t.threshold } : {}),
           env: Array.isArray(t.env) ? (t.env as string[]) : [],
         });
       }

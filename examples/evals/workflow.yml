@@ -74,7 +74,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-          # Cada destino recibe sólo su secret.
+          # Cada destino recibe sólo sus secrets.
           ANTHROPIC_API_KEY: ${{ matrix.secret == 'ANTHROPIC_API_KEY' && secrets.ANTHROPIC_API_KEY || '' }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.alt_secret == 'CLAUDE_CODE_OAUTH_TOKEN' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           OPENAI_API_KEY: ${{ matrix.secret == 'OPENAI_API_KEY' && secrets.OPENAI_API_KEY || '' }}
@@ -87,7 +87,7 @@ jobs:
           # Server en memoria desde la imagen, con las confirmaciones apagadas.
           server="docker run --rm --init --network host -e PORT -e HOST -e PUBLIC_URL -e OAUTH_SIGNING_SECRET -e TENANT_ID -e LOG_LEVEL"
           server="$server -e BACKLOG_APPROVAL_REQUIRED=false -e APPROVALS_REQUIRED=false ghcr.io/nigavazquez/sdlc-mcp:$SERVER_VERSION"
-          args=(--dir evals --target "$TARGET" --threshold 0.9 --max-budget-usd 0.5 --server-cmd "$server")
+          args=(--dir evals --target "$TARGET" --max-budget-usd 0.5 --server-cmd "$server")
           if [ "$EVENT" = "pull_request" ]; then
             args+=(--changed-since "origin/$BASE_REF")
             trigger=pr
