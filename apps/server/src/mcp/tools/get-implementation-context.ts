@@ -105,6 +105,8 @@ interface ReviewContext {
   audit?: {
     mode: 'warn' | 'enforce';
     unrecorded: { sha: string; author: string; committer: string; unattended: boolean }[];
+    /** Commits registrados sólo bajo bypass: cuentan como registrados, el reviewer los mira aparte. */
+    bypassed: { sha: string; author: string; committer: string }[];
     truncated: boolean;
   };
   reviewed_sha?: string;
@@ -159,11 +161,12 @@ async function buildReviewContext(
     round: p.round ?? 1,
     level,
     plan: enabled ? reviewPlanOf(catalog, level) : [],
-    ...(p.audit && (p.audit.unrecorded.length > 0 || p.audit.truncated)
+    ...(p.audit && (p.audit.unrecorded.length > 0 || p.audit.truncated || (p.audit.bypassed?.length ?? 0) > 0)
       ? {
           audit: {
             mode: p.audit.mode,
             unrecorded: p.audit.unrecorded,
+            bypassed: p.audit.bypassed ?? [],
             truncated: p.audit.truncated,
           },
         }

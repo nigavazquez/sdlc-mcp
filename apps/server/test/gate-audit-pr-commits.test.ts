@@ -3,7 +3,7 @@ import type { PrCommit } from '@sdlc/adapters-contracts';
 import { GitHubPullRequestAdapter } from '../src/adapters/github-pr-adapter.js';
 import { AzureDevOpsPullRequestAdapter } from '../src/adapters/azure-devops-pull-request.js';
 import { InMemoryGateStore } from '../src/gate/in-memory.js';
-import { auditPrCommits, escapeIdentity, formatIgnored, formatUnrecorded, AUDIT_MAX_COMMITS } from '../src/gate/audit.js';
+import { auditPrCommits, escapeIdentity, formatBypassed, formatIgnored, formatUnrecorded, AUDIT_MAX_COMMITS } from '../src/gate/audit.js';
 import type { GateEventKind, GateEventRow } from '../src/gate/types.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -243,6 +243,17 @@ describe('AzureDevOpsPullRequestAdapter.listCommits', () => {
     await expect(ado.listCommits(ref, ctx)).rejects.toThrow(/no avanza/);
   });
 
+  it('página llena sin continuationToken: avisa con un warn y marca truncated', async () => {
+    mockFetch.mockImplementation(async () => page(1, 100));
+    const warn = vi.fn();
+    const adoLog = new AzureDevOpsPullRequestAdapter({ pat: 'p', logger: { warn } });
+    const out = await adoLog.listCommits(ref, ctx);
+    expect(out.commits).toHaveLength(100);
+    expect(out.truncated).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toMatchObject({ evt: 'ado.commits_pagination' });
+  });
+
   it('con más de 250 commits corta en el tope y marca truncated', async () => {
     mockFetch.mockImplementation(async () => {
       const n = mockFetch.mock.calls.length;
@@ -297,6 +308,21 @@ describe('auditPrCommits', () => {
     await gateStore.insertEvents([ev('ref.allowed', hex(1), { lease_kind: 'bypass', story_id: null })]);
     const r = await auditPrCommits({ gateStore, adapter: fakeAdapter([c(1)]) }, ctx, scope, ref);
     expect(r.status).toBe('ok');
+  });
+
+  it('un commit registrado sólo bajo bypass cuenta como registrado y se informa aparte', async () => {
+    const gateStore = new InMemoryGateStore();
+    await gateStore.insertEvents([
+      ev('ref.allowed', hex(1), { lease_kind: 'bypass', story_id: null }),
+      ev('ref.allowed', hex(2)),
+      // Registrado por la historia y además bajo bypass: no es sólo bypass.
+      ev('ref.allowed', hex(3)),
+      ev('ref.allowed', hex(3), { lease_kind: 'bypass', story_id: null }),
+    ]);
+    const r = await auditPrCommits({ gateStore, adapter: fakeAdapter([c(1, { committer: 'beto' }), c(2), c(3)]) }, ctx, scope, ref);
+    expect(r.status).toBe('ok');
+    expect(r.bypassed).toEqual([{ sha: hex(1), author: 'ana', committer: 'beto' }]);
+    expect(formatBypassed(r.bypassed)).toContain(hex(1).slice(0, 12));
   });
 
   it('audit_ignore_committers compara sólo el login verificado: ni el nombre ni el email', async () => {
