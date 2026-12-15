@@ -21,6 +21,8 @@ import { annotateGitHubIssue } from './github-annotation.js';
 const GH_PR_RE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i;
 
 const MAX_PAGES = 50;
+/** Máximo de commits que GitHub lista por PR en `GET /pulls/{n}/commits`. */
+const GITHUB_COMMITS_CAP = 250;
 
 const THREADS_QUERY = `query($owner:String!,$repo:String!,$number:Int!,$after:String){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){
@@ -223,6 +225,10 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
         verification?: { verified?: boolean } | null;
       };
     };
+    // GitHub no entrega más de 250 commits por este endpoint, así que "llegaron más que el tope" no
+    // alcanza para detectar un PR grande: el total sale de `commits` en GET /pulls/{n}.
+    const prInfo = (await this.request(this.base(ref), { method: 'GET' })) as { commits?: number };
+    const total = typeof prInfo.commits === 'number' ? prInfo.commits : undefined;
     const raw: Item[] = [];
     const pages = Math.ceil((limit + 1) / 100);
     for (let page = 1; page <= pages; page++) {
@@ -246,7 +252,10 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
         committer_verified: c.commit?.verification?.verified === true,
       };
     });
-    return { commits, truncated: raw.length > limit };
+    // Sin el total, 250 exactos se tratan como truncado: es el techo de GitHub y no hay forma de saber si había más.
+    const truncated =
+      raw.length > limit || (total !== undefined ? total > commits.length : commits.length >= GITHUB_COMMITS_CAP);
+    return { commits, truncated };
   }
 
   /** Pagina un GET de lista (100 por página, con tope) y junta los elementos. */

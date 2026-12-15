@@ -43,11 +43,26 @@ const ghCommit = (n: number, o: { author?: string; committer?: string; verified?
 describe('GitHubPullRequestAdapter.listCommits', () => {
   const gh = new GitHubPullRequestAdapter({ token: 't' });
   const ref = gh.parsePrUrl('https://github.com/o/r/pull/7');
+  /** GET /pulls/7 devuelve el total; /commits entrega páginas de 100 hasta `served` (GitHub corta en 250). */
+  const mockGithub = (opts: { total?: number; served: number }) =>
+    mockFetch.mockImplementation(async (url: string) => {
+      if (!url.includes('/commits')) return resp({ number: 7, ...(opts.total !== undefined ? { commits: opts.total } : {}) });
+      const p = Number(/[?&]page=(\d+)/.exec(url)![1]);
+      const from = (p - 1) * 100;
+      const n = Math.max(0, Math.min(100, opts.served - from));
+      return resp(Array.from({ length: n }, (_, i) => ghCommit(from + i + 1)));
+    });
 
   it('lista los commits del PR por /pulls/{n}/commits y mapea autor y committer', async () => {
-    mockFetch.mockResolvedValueOnce(resp([ghCommit(1, { author: 'ana', committer: 'web-flow', verified: true })]));
+    mockFetch.mockImplementation(async (url: string) =>
+      url.includes('/commits')
+        ? resp([ghCommit(1, { author: 'ana', committer: 'web-flow', verified: true })])
+        : resp({ number: 7, commits: 1 }),
+    );
     const out = await gh.listCommits(ref, ctx);
-    expect(mockFetch.mock.calls[0]![0]).toBe('https://api.github.com/repos/o/r/pulls/7/commits?per_page=100&page=1');
+    expect(mockFetch.mock.calls.map((c) => c[0])).toContain(
+      'https://api.github.com/repos/o/r/pulls/7/commits?per_page=100&page=1',
+    );
     expect(out).toEqual({
       truncated: false,
       commits: [expect.objectContaining({ sha: hex(1), author: 'ana', committer: 'web-flow', committer_verified: true })],
@@ -55,24 +70,39 @@ describe('GitHubPullRequestAdapter.listCommits', () => {
   });
 
   it('pagina y marca truncated si el PR supera el tope', async () => {
-    mockFetch.mockImplementation(async (url: string) => {
-      const p = Number(/page=(\d+)/.exec(url)![1]);
-      return resp(Array.from({ length: 100 }, (_, i) => ghCommit((p - 1) * 100 + i + 1)));
-    });
+    mockGithub({ total: 300, served: 300 });
     const out = await gh.listCommits(ref, ctx, { limit: 150 });
     expect(out.commits).toHaveLength(150);
     expect(out.truncated).toBe(true);
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('PR de 300 commits: GitHub entrega 250 (100/100/50) y igual es truncated', async () => {
+    mockGithub({ total: 300, served: 250 });
+    const out = await gh.listCommits(ref, ctx);
+    expect(out.commits).toHaveLength(250);
+    expect(out.truncated).toBe(true);
+  });
+
+  it('PR de exactamente 250 commits: no es truncated', async () => {
+    mockGithub({ total: 250, served: 250 });
+    const out = await gh.listCommits(ref, ctx);
+    expect(out.commits).toHaveLength(250);
+    expect(out.truncated).toBe(false);
+  });
+
+  it('sin el total del PR, 250 commits se tratan como truncados', async () => {
+    mockGithub({ served: 250 });
+    expect((await gh.listCommits(ref, ctx)).truncated).toBe(true);
   });
 
   it('con justo el tope de commits no marca truncated', async () => {
-    mockFetch.mockResolvedValueOnce(resp(Array.from({ length: 50 }, (_, i) => ghCommit(i + 1))));
+    mockGithub({ total: 50, served: 50 });
     const out = await gh.listCommits(ref, ctx, { limit: 50 });
     expect(out.truncated).toBe(false);
   });
 
   it('propaga el error del provider', async () => {
-    mockFetch.mockResolvedValueOnce(resp({}, 403));
+    mockFetch.mockResolvedValue(resp({}, 403));
     await expect(gh.listCommits(ref, ctx)).rejects.toThrow(/auth/i);
   });
 });
@@ -176,11 +206,14 @@ describe('auditPrCommits', () => {
     const gateStore = new InMemoryGateStore();
     await gateStore.insertEvents([ev('ref.allowed', hex(1))]);
     const gh = new GitHubPullRequestAdapter({ token: 't' });
-    mockFetch.mockResolvedValueOnce(resp([ghCommit(1), ghCommit(2)]));
+    mockFetch.mockImplementation(async (url: string) =>
+      url.includes('/commits') ? resp([ghCommit(1), ghCommit(2)]) : resp({ number: 7, commits: 2 }),
+    );
     const g = await auditPrCommits({ gateStore, adapter: gh }, ctx, scope, gh.parsePrUrl('https://github.com/o/r/pull/7'));
     expect(g.unrecorded.map((u) => u.sha)).toEqual([hex(2)]);
 
     const ado = new AzureDevOpsPullRequestAdapter({ pat: 'p' });
+    mockFetch.mockReset();
     mockFetch.mockResolvedValueOnce(
       resp({ value: [{ commitId: hex(1) }, { commitId: hex(3), author: { name: 'Ana' }, committer: { name: 'Beto' } }] }),
     );
