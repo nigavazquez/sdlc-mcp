@@ -182,6 +182,8 @@ npx @nigav/sdlc server rollback --name nigav
 - Vuelve a la versión `previous` de `state.json` cambiando solo el tag de la imagen, sin build, en unos 3 a 6 s.
 - La base queda como está, con el esquema de la versión nueva. Mientras las migraciones sean aditivas, la versión anterior funciona igual.
 
+Si el problema son las respuestas compactas de las tools (a un agente le faltan datos), tampoco hace falta volver de versión: agregá `VERBOSE_RESPONSES=*` (o una lista de workspaces) al `.env` de la instancia y recreá sólo el server con `docker compose up -d server`. Al arrancar loguea `verbose MCP responses` con los workspaces, y cada respuesta sale con `"mode":"verbose"` en el log `evt:"response"`. Para volver al compacto, sacá la línea y recreá de nuevo.
+
 Si lo que cambió fue la configuración de los workspaces, no hace falta volver de versión: `integrations export` antes de cambiar y `integrations apply` del respaldo para volver (ver [Integraciones](#integraciones)).
 
 Si la versión nueva traía una migración destructiva, o si hay que deshacer datos:
