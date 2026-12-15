@@ -242,6 +242,39 @@ describe('POST /gate/v1/check op:ref', () => {
     expect(gateStore.dump()[0]!.branch).toBe('feat/Foo');
   });
 
+  it.each(['refs/HEADS/main', 'Refs/Heads/MAIN'])('el prefijo de la ref no distingue mayusculas (%s)', async (ref) => {
+    const { leaseId } = await seedLease();
+    const res = await refCheck({ lease_id: leaseId, refs: [{ ref, old_sha: A, new_sha: B, op: 'commit' }] });
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'default_branch' });
+  });
+
+  it.each(['refs/TAGS/cli-v0.4.0', 'refs/tags/CLI-V0.4.0'])('la puerta de release no distingue mayusculas (%s)', async (ref) => {
+    const { leaseId } = await seedLease();
+    const res = await refCheck({ lease_id: leaseId, refs: [{ ref, old_sha: ZERO, new_sha: B, op: 'tag' }] });
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'release_unapproved' });
+  });
+
+  it.each(['refs/heads//main', 'refs/heads/./main', 'refs/heads/a/../main', 'refs/heads/main.lock', 'refs/heads/ma in', 'refs/heads/main/'])(
+    'una ref con formato invalido se rechaza (%s)',
+    async (ref) => {
+      const { leaseId } = await seedLease();
+      const res = await refCheck({ lease_id: leaseId, refs: [{ ref, old_sha: A, new_sha: B, op: 'commit' }] });
+      expect(res.statusCode).toBe(400);
+      expect(gateStore.dumpEvents()).toHaveLength(0);
+    },
+  );
+
+  it('borrar una rama con el lease ya atado a otra la permite y no cambia la rama atada', async () => {
+    const { leaseId } = await seedLease();
+    await refCheck({ lease_id: leaseId });
+    const res = await refCheck({
+      lease_id: leaseId,
+      refs: [{ ref: 'refs/heads/feat/vieja', old_sha: A, new_sha: ZERO, op: 'branch' }],
+    });
+    expect(res.json().data.decision).toBe('allow');
+    expect(gateStore.dump()[0]!.branch).toBe('feat/x');
+  });
+
   it('exige Bearer, membresia y refs bien formadas', async () => {
     expect((await refCheck({}, 'nadie')).statusCode).toBe(401);
     expect((await refCheck({}, 'ajena')).statusCode).toBe(403);
@@ -293,7 +326,7 @@ describe('body sin op (regresion)', () => {
 });
 
 describe('kinds y migracion', () => {
-  it('los kinds nuevos se aceptan en /events y la migracion 0023 los lista en el CHECK', async () => {
+  it('/events acepta ref.unattended y rechaza los kinds del server;  la migracion 0023 los lista en el CHECK', async () => {
     await boot(undefined);
     const res = await app.inject({
       method: 'POST',
@@ -302,13 +335,23 @@ describe('kinds y migracion', () => {
       payload: {
         workspace: 'prj',
         repo: REPO,
-        events: ['ref.allowed', 'ref.blocked', 'ref.unattended', 'audit.unrecorded'].map((kind) => ({
+        events: ['ref.unattended'].map((kind) => ({
           kind,
           at: now.toISOString(),
         })),
       },
     });
-    expect(res.json().data).toEqual({ stored: 4 });
+    expect(res.json().data).toEqual({ stored: 1 });
+    // Los kinds que decide el server no los acepta el cliente.
+    for (const kind of ['ref.allowed', 'ref.blocked', 'audit.unrecorded']) {
+      const bad = await app.inject({
+        method: 'POST',
+        url: '/gate/v1/events',
+        headers: { authorization: 'Bearer ana' },
+        payload: { workspace: 'prj', repo: REPO, events: [{ kind, at: now.toISOString() }] },
+      });
+      expect(bad.statusCode).toBe(400);
+    }
     const sql = readFileSync(join(__dirname, '../migrations/0023_gate_ref_kinds.sql'), 'utf8');
     for (const k of GATE_EVENT_KINDS) expect(sql).toContain(`'${k}'`);
   });

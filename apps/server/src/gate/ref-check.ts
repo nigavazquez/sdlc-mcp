@@ -53,7 +53,7 @@ export const RefCheckRequest = z
       .array(
         z
           .object({
-            ref: z.string().trim().min(1).max(500),
+            ref: z.string().min(1).max(500).refine(isValidRefName, { message: 'nombre de ref inválido (git check-ref-format)' }),
             old_sha: sha,
             new_sha: sha,
             op: z.enum(REF_OPS),
@@ -111,8 +111,32 @@ type Verdict = { ok: true } | { ok: false; reason: RefDenyReason; next_step: str
 
 const ZERO_SHA = '0'.repeat(40);
 
-function headsBranch(ref: string): string | undefined {
-  return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : undefined;
+/**
+ * Subconjunto estricto de `git check-ref-format`: lo que no cumple se rechaza (400) y el hook niega.
+ * Evita formas que git normaliza o resuelve a otra ref (`refs/heads//main`, `refs/heads/./main`).
+ */
+function isValidRefName(ref: string): boolean {
+  if (/[\u0000-\u0020\u007f~^:?*[\\]/.test(ref)) return false;
+  if (ref.startsWith('/') || ref.endsWith('/') || ref.endsWith('.') || ref.includes('..')) return false;
+  if (ref.includes('@{') || ref === '@') return false;
+  return ref.split('/').every((c) => c !== '' && !c.startsWith('.') && !c.endsWith('.lock'));
+}
+
+/** Un FS que no distingue mayúsculas resuelve `refs/HEADS/x` a `refs/heads/x`: el prefijo se compara en minúsculas. */
+function refSuffix(ref: string, prefix: 'refs/heads/' | 'refs/tags/'): string | undefined {
+  return ref.slice(0, prefix.length).toLowerCase() === prefix ? ref.slice(prefix.length) : undefined;
+}
+const headsBranch = (ref: string) => refSuffix(ref, 'refs/heads/');
+const tagName = (ref: string) => refSuffix(ref, 'refs/tags/');
+
+/** Lease de esta persona y workspace; uno ajeno se trata como inexistente (no se revela que existe). */
+function ownLeaseOf(lease: GateLease | undefined, ctx: TenantCtx, workspace: string): GateLease | undefined {
+  return lease &&
+    lease.tenant_id === ctx.tenantId &&
+    lease.user_id === ctx.userId &&
+    lease.workspace_id === workspace
+    ? lease
+    : undefined;
 }
 
 export async function checkRef(
@@ -145,14 +169,8 @@ export async function checkRef(
   const hasTagGate = !!releaseConfigOf(process?.gate, req.repo);
 
   const lease = req.lease_id ? await deps.gateStore.getLease(hashLeaseId(req.lease_id)) : undefined;
-  const ownLease =
-    lease &&
-    lease.tenant_id === ctx.tenantId &&
-    lease.user_id === ctx.userId &&
-    lease.workspace_id === req.workspace
-      ? lease
-      : undefined;
-  const leaseVerdict = await validateLease(deps, ctx, req, lease, now);
+  const ownLease = ownLeaseOf(lease, ctx, req.workspace);
+  const leaseVerdict = await validateLease(deps, ownLease, now);
 
   // Primero se decide cada ref; el lease se ata (o no) recién con la transacción completa decidida.
   const verdicts: Verdict[] = [];
@@ -166,8 +184,8 @@ export async function checkRef(
       });
     } else if (!leaseVerdict.ok) {
       verdicts.push(leaseVerdict);
-    } else if (r.ref.startsWith('refs/tags/') && hasTagGate) {
-      verdicts.push(await releaseVerdict(deps, ctx, req, process, r.ref.slice('refs/tags/'.length), r.new_sha));
+    } else if (tagName(r.ref) !== undefined && hasTagGate) {
+      verdicts.push(await releaseVerdict(deps, ctx, req, process, tagName(r.ref)!, r.new_sha));
     } else {
       verdicts.push({ ok: true });
     }
@@ -237,7 +255,7 @@ export async function checkRef(
 
   const duration = performance.now() - started;
   for (const d of decided) {
-    refDecisions.add(1, { decision: d.decision, op: d.op, agent_source: req.agent_source ?? 'none' });
+    refDecisions.add(1, { decision: d.decision, op: d.op, agent_source: req.agent_source ?? 'none', mode });
   }
   refDuration.record(duration, { repo: req.repo });
   deps.logger?.info(
@@ -260,11 +278,9 @@ export async function checkRef(
   return { result };
 }
 
-/** Lease vigente de esta persona y workspace, sin atarlo todavía a ninguna rama. */
+/** Lease vigente, sin atarlo todavía a ninguna rama. */
 async function validateLease(
   deps: GateCheckDeps,
-  ctx: TenantCtx,
-  req: RefCheckRequest,
   lease: GateLease | undefined,
   now: Date,
 ): Promise<Verdict> {
@@ -273,15 +289,7 @@ async function validateLease(
     reason,
     next_step: NEXT_STEP[reason],
   });
-  // Un lease ajeno se trata como inexistente: no se revela que existe.
-  if (
-    !lease ||
-    lease.tenant_id !== ctx.tenantId ||
-    lease.user_id !== ctx.userId ||
-    lease.workspace_id !== req.workspace ||
-    lease.revoked_at !== null
-  )
-    return fail('no_lease');
+  if (!lease || lease.revoked_at !== null) return fail('no_lease');
   if (Date.parse(lease.expires_at) <= now.getTime()) return fail('expired');
   if (lease.kind === 'story' && !(await storyIsActive(deps.flowStore, lease))) return fail('story_inactive');
   return { ok: true };
@@ -316,7 +324,7 @@ async function releaseVerdict(
 ): Promise<Verdict> {
   if (newSha === ZERO_SHA) return { ok: true }; // borrar un tag no publica nada
   const release = releaseConfigOf(process?.gate, req.repo);
-  if (!release || !release.tag_patterns.some((p) => tagMatches(p, tag))) return { ok: true };
+  if (!release || !release.tag_patterns.some((p) => tagMatches(p.toLowerCase(), tag.toLowerCase()))) return { ok: true };
   const out = await releaseCheck(
     { flowStore: deps.flowStore, integrations: deps.integrations },
     ctx,

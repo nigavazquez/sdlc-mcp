@@ -22,6 +22,17 @@ export const ACTIVE_STORY_STATUSES: ReadonlySet<StoryStatus> = new Set([
   'in_review',
 ]);
 
+/**
+ * Kinds que el cliente puede mandar a `/events`. `ref.allowed`, `ref.blocked` y `audit.unrecorded` los
+ * escribe sólo el server (la auditoría busca `ref.allowed`); `ref.unattended` lo manda el hook de git
+ * en sesiones de persona, sin esperar al server.
+ */
+const SERVER_ONLY_KINDS: readonly string[] = ['ref.allowed', 'ref.blocked', 'audit.unrecorded'];
+const CLIENT_EVENT_KINDS = GATE_EVENT_KINDS.filter((k) => !SERVER_ONLY_KINDS.includes(k)) as [
+  (typeof GATE_EVENT_KINDS)[number],
+  ...(typeof GATE_EVENT_KINDS)[number][],
+];
+
 export const MAX_EVENTS_PER_BATCH = 50;
 
 const shortText = z.string().trim().min(1).max(300);
@@ -45,7 +56,7 @@ export const EventsRequest = z
       .array(
         z
           .object({
-            kind: z.enum(GATE_EVENT_KINDS),
+            kind: z.enum(CLIENT_EVENT_KINDS),
             branch: shortText.optional(),
             lease_id: z.string().min(1).max(200).optional(),
             reason: z.string().max(500).optional(),

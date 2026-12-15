@@ -40,7 +40,7 @@ export async function releaseCheck(
 
   const process = await deps.integrations?.getProcessConfig(ctx.tenantId, req.workspace);
   const release = releaseConfigOf(process?.gate, req.repo);
-  if (!release || !release.tag_patterns.some((p) => tagMatches(p, req.tag))) {
+  if (!release || !release.tag_patterns.some((p) => tagMatches(p.toLowerCase(), req.tag.toLowerCase()))) {
     return { result: { valid: true, reason: 'release_gate_off' } };
   }
 
