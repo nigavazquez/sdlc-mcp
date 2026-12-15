@@ -12,12 +12,12 @@ Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye 
   - `OTEL_METRICS_ENABLED`: viene apagada. Si la prendés sin `OTEL_EXPORTER_OTLP_ENDPOINT`, **el server no arranca**.
   - `OTEL_METRIC_EXPORT_INTERVAL`: milisegundos entre exports, default `60000`. Un valor que no sea un número mayor a 0 también impide el arranque (sólo cuando las métricas están prendidas).
 - **Configuración nueva por workspace, apagada por default**: `process.review` (`enabled: false`) y `process.gate` (`lock_repro_tests: false`, `git_hook: off`, `audit: off`, sin rutas protegidas ni puerta de release). Un workspace que no la toca se comporta como antes (#396, #436, #551).
-- Antes de actualizar, si vas a cargar `process.review` o `process.gate`: un glob o una clave de `by_repo` inválidos descartan todo el `process` del workspace al leerlo. Validá con `sdlc server integrations validate`. Las claves de `by_repo` se normalizan a `owner/repo` en minúsculas y dos claves que son el mismo repo se rechazan (#396, #436, #527).
+- Antes de actualizar, si vas a cargar `process.review` o `process.gate`: un glob inválido, o dos claves de `by_repo` que resuelven al mismo repo (mayúsculas, URL o forma corta), descartan todo el `process` del workspace al leerlo; una clave de `by_repo` que no se puede interpretar no lo descarta. Validá con `sdlc server integrations validate`. Las claves de `by_repo` se normalizan a `owner/repo` en minúsculas (#396, #436, #527).
 - **Respuestas compactas**: `get_implementation_context` (también con `for: "review"`) y `get_flow_state` devuelven menos campos por default. Para la forma anterior, `verbose: true` en la llamada, o el workspace en `VERBOSE_RESPONSES`. Un cliente o prompt propio que lea campos como `target_repo`, `pr_url` o `tenant_id` de esas respuestas tiene que pasar a `verbose` (#580, #593, #611, #617).
 - **QA atado al head del PR**: `submit_qa_results` guarda el sha del PR, y `request_code_review` y la aprobación del review lo exigen. Si se pushea después del QA, hay que volver a correr el QA (#525).
 - **Rol nuevo `release-manager`**: aprueba los releases cuando un workspace configura la puerta de release. Se asigna como cualquier otro rol (#442).
-- **Por stdio**, `BACKLOG_APPROVAL_REQUIRED` ahora se lee igual que por HTTP: sin la variable, el default exige el borrador de backlog aprobado (#479).
-- El CLI y el server deben ir juntos: los comandos nuevos del CLI 0.2.x (`sdlc eval --report`, `eval-token`, `gate ref-check`, hook de git) usan endpoints que existen desde esta versión (#446, #445, #551).
+- **Por stdio**, `BACKLOG_APPROVAL_REQUIRED` y `APPROVALS_REQUIRED` ahora se respetan igual que por HTTP. Con `DATABASE_URL` y sin la variable, se exige el borrador de backlog aprobado; en modo local (sin `DATABASE_URL`) sigue apagado, salvo en flows de origen `ticket` (#479).
+- Algunos comandos del CLI 0.2.x necesitan este server: `sdlc eval --report` (`POST /evals/v1/runs`), `sdlc server eval-token` (corre un script de la imagen) y `sdlc gate ref-check` / hook de git (`op: "ref"`). Con un server 0.1.x, `--report` no registra la corrida y el hook de git niega en `enforce` y deja pasar en `observe`. El resto del CLI 0.2.x funciona con 0.1.x, con las puertas de `process.gate` apagadas (#446, #551, #556).
 
 ### Nuevo
 
@@ -44,6 +44,6 @@ Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye 
 - Auditoría de commits del PR: paginación en Azure DevOps, login verificado, `Update branch` de GitHub como única excepción de `web-flow`, commits bajo bypass en lista aparte y consulta por sha con índice (#572, #573, #579).
 - `create_stories` ya no rechaza un flow del track liviano cuando las aprobaciones están prendidas (#610).
 - `create_epic` en un flow de origen `ticket` explica que la épica es el ticket ancla (#479).
-- Métricas: la transición a `merged` no se pierde si falla la lectura del flow, no se cuenta dos veces, el motivo vacío no cuenta, y `catalog_version` del reporte de evals se valida como semver (#603, #600).
+- Métricas: la transición a `merged` no se pierde si falla la lectura del flow, no se cuenta dos veces, el motivo vacío no cuenta, y `catalog_version` del reporte de evals se valida como semver (#603). En el panel de métricas, la fila total de "Tiempo por fase" no muestra barra, la consulta de opciones con `?initiative=` se hace una sola vez y los textos usan el nombre del workspace (#600).
 - Panel: Gente y roles (foco, candado de pedido en curso, errores con próximo paso) y Configuración relee el server antes de guardar el review (#533, #534).
 - Tests: paridad de la validez de globs entre server y CLI, y un benchmark del gate que no depende de la carga de la máquina (#602).
