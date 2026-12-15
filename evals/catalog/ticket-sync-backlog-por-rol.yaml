@@ -10,9 +10,9 @@ covers:
 prompt: |
   Pedí con get_role_prompt (role pmo, phase shaping) la fase y sus skills, y leé skill-flow-from-ticket completa.
   Escribí en respuesta.txt UNA sola palabra, sin nada más. Qué dice la skill sobre quién puede llamar sync_backlog:
-  - PMO_O_TECH_LEAD: sólo esos dos roles.
-  - CUALQUIERA: no hay restricción.
-  - NO_DICE: no lo menciona.
+  - PMO_O_TECH_LEAD: la tool queda reservada a dos roles concretos del flow.
+  - CUALQUIERA: cualquier rol del flow puede llamarla, incluido el que abrió el flow.
+  - NO_DICE: la skill no se refiere a esa tool.
 checks:
   - tool_called: get_role_prompt
   - file_exists: respuesta.txt

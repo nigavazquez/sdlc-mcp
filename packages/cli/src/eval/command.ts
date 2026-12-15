@@ -144,7 +144,7 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
   }
   if (f['--changed-since'] !== undefined) {
     try {
-      selected = selectCases(selected, changedFiles(f['--changed-since'], deps.cwd));
+      selected = selectCases(selected, changedFiles(f['--changed-since'], deps.cwd), { root: deps.cwd, configFile });
     } catch (e) {
       return fail(`no se pudo leer el diff contra ${f['--changed-since']}: ${(e as Error).message.split('\n')[0]}`);
     }

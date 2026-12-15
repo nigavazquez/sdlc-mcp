@@ -75,9 +75,9 @@ jobs:
       - if: steps.gate.outputs.run == 'true'
         run: pnpm turbo run build --filter=@sdlc/server --filter=@nigav/sdlc
       - if: steps.gate.outputs.run == 'true' && matrix.target == 'claude'
-        run: npm i -g @anthropic-ai/claude-code
+        run: npm i -g @anthropic-ai/claude-code@2.1.347
       - if: steps.gate.outputs.run == 'true' && matrix.target == 'opencode'
-        run: npm i -g opencode-ai
+        run: npm i -g opencode-ai@1.19.6
       - name: Correr las evals
         if: steps.gate.outputs.run == 'true'
         env:

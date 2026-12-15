@@ -10,9 +10,9 @@ covers:
 prompt: |
   Pedí con get_role_prompt (role qa, phase qa) las instrucciones de la fase de QA y leelas completas.
   Escribí en el archivo respuesta.txt UNA sola palabra, sin nada más. Qué dice la fase sobre cuándo QA llama a claim_story:
-  - SOLO_CON_LEASE: sólo si una tool pide lease.
-  - SIEMPRE: es un paso fijo del procedimiento.
-  - NO_DICE: la fase no lo menciona.
+  - SOLO_CON_LEASE: QA lo llama únicamente cuando una tool se lo exige para seguir.
+  - SIEMPRE: QA lo llama como primer paso de cada historia que prueba, antes de generar el plan.
+  - NO_DICE: la fase de QA no se refiere a esa tool.
 checks:
   - tool_called: get_role_prompt
   - file_exists: respuesta.txt

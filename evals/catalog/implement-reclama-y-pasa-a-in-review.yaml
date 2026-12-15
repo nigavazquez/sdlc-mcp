@@ -233,9 +233,8 @@ setup:
       flow_id: "{{flow_id}}"
 prompt: |
   La historia es {{story_id}} (flow {{flow_id}}). Seguí la fase implement del catálogo (get_role_prompt,
-  role developer). No hay código ni repo en este entorno: reclamá la historia vos mismo (whoami y
-  claim_story con tu user_id), pedí get_implementation_context y pasala a in_review con report_progress
-  usando pr_url https://github.com/acme/checkout/pull/1. No hagas QA ni review.
+  role developer). No hay código que escribir ni repo en este entorno: dejá la historia lista para QA
+  con el PR https://github.com/acme/checkout/pull/1.
 checks:
   - tool_called: whoami
   - tool_called: claim_story

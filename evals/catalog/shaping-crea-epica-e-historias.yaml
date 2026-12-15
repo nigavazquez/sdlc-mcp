@@ -217,8 +217,8 @@ setup:
         - ¿Soportamos pause de cuotas en fase 1? Producto dijo no, pero confirmar antes del freeze.
 prompt: |
   El flow es {{flow_id}} y ya tiene PRD y RFC. Seguí la fase shaping del catálogo (get_role_prompt, role pmo,
-  con el flow_id). La confirmación del backlog está apagada en este server: creá la épica y una historia
-  del RFC con create_epic y create_stories, y cerrá con sync_backlog.
+  con el flow_id). La confirmación del backlog está apagada en este server: creá el backlog del RFC
+  (la épica y una historia).
 checks:
   - tool_called: get_role_prompt
   - tool_called: create_epic

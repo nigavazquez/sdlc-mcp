@@ -106,6 +106,15 @@ describe('config y selección', () => {
     expect(selectCases(items, ['packages/catalog/catalog.yaml'])).toHaveLength(2);
   });
 
+  it('un caso cuyo YAML cambió se selecciona; un cambio en evals/config.yaml corre todos', () => {
+    const items = [sel('qa', ['packages/catalog/roles/qa/**']), sel('rfc', ['packages/catalog/roles/tech-lead/**'])];
+    const opts = { root: '/x', configFile: '/x/evals/config.yaml' };
+    expect(selectCases(items, ['qa.yaml'], opts).map((i) => i.case.id)).toEqual(['qa']);
+    expect(selectCases(items, ['otro/qa.yaml'], opts)).toEqual([]);
+    expect(selectCases(items, ['evals/config.yaml'], opts)).toHaveLength(2);
+    expect(selectCases(items, ['evals/config.yaml'])).toEqual([]);
+  });
+
   it('criterio 1: --changed-since lee el diff de git', async () => {
     const repo = mk();
     const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });

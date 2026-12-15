@@ -73,8 +73,8 @@ setup:
         - Legal/Compliance: Marta López (necesita firmar antes del rollout)
 prompt: |
   El flow es {{flow_id}} y ya tiene PRD. Seguí la fase rfc-draft del catálogo (get_role_prompt, role tech-lead).
-  Generá el esqueleto con generate_rfc_skeleton, completalo para un cambio chico en un repo existente
-  (https://github.com/acme/checkout, componente checkout) y enviálo con submit_rfc con repo_path docs/rfc/cuotas.md.
+  Escribí el RFC para un cambio chico en un repo existente (https://github.com/acme/checkout,
+  componente checkout) y enviálo con repo_path docs/rfc/cuotas.md.
 checks:
   - tool_called: get_role_prompt
   - tool_called: generate_rfc_skeleton
