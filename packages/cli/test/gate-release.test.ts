@@ -564,13 +564,47 @@ describe('ronda 3: formas no resueltas, mirror, gh y follow-tags', () => {
     // Un tag anotado en un commit viejo (A) que el upstream no conoce por no estar mergeado... se agrega en B.
     git(wt, 'tag', '-a', 'cli-v0.9.0', '-m', 'x', shaA);
     try {
-      // A está en origin/main: no se incluye; los de B sí.
+      // A está en origin/main pero el remoto no tiene el tag: se incluye (junto con los de B).
       const tags = scanRelease('git push --follow-tags', wt, release.tag_patterns).ops.map((o) => o.tag);
       expect(tags).toContain('server-v0.5.0');
-      expect(tags).not.toContain('cli-v0.9.0');
+      expect(tags).toContain('cli-v0.9.0');
+      // Con el tag ya en el remoto, deja de contar.
+      git(wt, 'push', '-q', 'origin', 'refs/tags/cli-v0.9.0');
+      const after = scanRelease('git push --follow-tags', wt, release.tag_patterns).ops.map((o) => o.tag);
+      expect(after).not.toContain('cli-v0.9.0');
+      expect(after).toContain('server-v0.5.0');
     } finally {
+      git(wt, 'push', '-q', '--delete', 'origin', 'cli-v0.9.0');
       git(wt, 'branch', '--unset-upstream');
       git(wt, 'tag', '-d', 'cli-v0.9.0');
     }
+  });
+});
+
+describe('#597: push --delete, -R pegado y GH_REPO', () => {
+  it.each([
+    ['git push --delete origin cli-v1.0.0'],
+    ['git push -d origin cli-v1.0.0'],
+    ['git push origin --delete refs/tags/cli-v1.0.0'],
+    ['git push origin :refs/tags/cli-v1.0.0'],
+  ])('%s no es publicación de tag', (cmd) => {
+    expect(scanRelease(cmd, wt, release.tag_patterns).ops).toEqual([]);
+    expect(bash(cmd).decision).not.toBe('needs_release');
+  });
+
+  it('push --delete de una branch sigue pidiendo lease', () => {
+    expect(bash('git push --delete origin feat/a').decision).toBe('needs_lease');
+  });
+
+  it.each([
+    ['gh release create cli-v3.0.0 -Rotro/repo', 'otro/repo'],
+    ['gh release create cli-v3.0.0 --repo=otro/repo', 'otro/repo'],
+    ['GH_REPO=otro/repo gh release create cli-v3.0.0', 'otro/repo'],
+    ['env GH_REPO=otro/repo gh release create cli-v3.0.0', 'otro/repo'],
+    ['GH_REPO=uno/x gh release create cli-v3.0.0 -R otro/repo', 'otro/repo'],
+  ])('%s usa %s como destino', (cmd, repoName) => {
+    expect(scanRelease(cmd, wt, release.tag_patterns).ops).toEqual([
+      { tag: 'cli-v3.0.0', via: 'gh', repo: repoName },
+    ]);
   });
 });
