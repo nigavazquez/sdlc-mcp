@@ -1,6 +1,6 @@
 ---
 id: skill-catalogo-local
-version: 0.4.0
+version: 0.4.1
 description: "En toda fase, cuando get_role_prompt devuelve un índice o una respuesta trae refs al catálogo o un detail: cómo leer los archivos locales por path, qué hacer si falta uno, qué releer después de compactar el contexto y dónde está lo que una respuesta compacta no trae."
 ---
 
@@ -74,8 +74,17 @@ Las tools que cambian estado (`claim_story`, `report_progress`, `generate_qa_pla
 `next_actions` y `detail`: la tool donde está el resto. Lo que no está en la respuesta se
 pide ahí, no se deduce:
 
-- La historia completa —título, criterios de aceptación, `rfc_ref`, `architecture_mode`,
-  `qa_plan`, `qa_block_reason`, `qa_results`—: `get_implementation_context({story_id})`.
+- La historia —título, criterios de aceptación, `rfc_ref`, `architecture_mode`, `qa_plan`,
+  `qa_block_reason`—: `get_implementation_context({story_id})`. Su respuesta compacta no
+  repite lo que ya está en la raíz: `target_repo`, `component`, `component_kind` y `pr_url`
+  no van dentro de `story`; `rfc_ref` es `{url, repo_path}`. En `qa_plan.cases` un caso
+  `AC-n` no trae el texto: es `story.acceptance_criteria[n-1]` (los `EDGE-*` sí traen su
+  `description`). Con resultados de QA trae `qa_summary` (`verdict`, `acceptance_criteria`
+  cubiertos/total y `failed`, los `case_id` que fallaron); los `qa_results` completos sólo con
+  la historia en `qa_passed`, y el `review_envelope` sólo en `in_progress` y `qa_passed`.
+  Con `for:"review"` o `for:"review_plan"` la respuesta no cambia. Si necesitás lo que se
+  sacó (evidencia de un caso fallido, `qa_envelope`, fechas, descripción de los casos),
+  repetí la llamada con `verbose:true`.
 - El flow, sus aprobaciones y los últimos eventos sin payload: `get_flow_state({flow_id})`.
   Los eventos con payload: `get_flow_state({flow_id, verbose:true})`.
 - `verbose:true` en cualquiera de esas tools devuelve el shape completo de esa llamada.
