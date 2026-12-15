@@ -95,4 +95,4 @@ jobs:
           else
             echo "::warning title=Sin reporte::faltan SDLC_EVAL_TOKEN o la variable SDLC_WORKSPACE."
           fi
-          npx --yes @nigav/sdlc@0.2.0 eval "${args[@]}"
+          npx --yes @nigav/sdlc@0.2.1 eval "${args[@]}"
