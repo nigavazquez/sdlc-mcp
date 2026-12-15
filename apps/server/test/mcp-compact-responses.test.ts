@@ -291,11 +291,13 @@ describe('get_flow_state y rechazos (AC4)', () => {
     expect(body.data.recent_events).toHaveLength(5);
     for (const e of body.data.recent_events) expect(Object.keys(e).sort()).toEqual(['actor', 'ts', 'type']);
     expect(body.data.recent_events.map((e: { actor: string }) => e.actor)).toEqual(['u7', 'u8', 'u9', 'u10', 'u11']);
-    // El resto del estado, igual que hoy.
-    expect(body.data.flow.flow_id).toBe(flow.flow_id);
+    // El resto del estado (el flow_id es el input: no se repite en el flow, #609).
+    expect(body.data.flow.flow_id).toBeUndefined();
+    expect(body.data.flow.status).toBe('backlog_ready');
     expect(body.data).toHaveProperty('workspace');
-    expect(body.data).toHaveProperty('approvals');
-    expect(body.data).toHaveProperty('pending_approval');
+    // Sin aprobaciones ni aprobación pendiente no viajan (#609).
+    expect(body.data).not.toHaveProperty('approvals');
+    expect(body.data).not.toHaveProperty('pending_approval');
     expect(body.next_actions.length).toBeGreaterThan(0);
   });
 
@@ -577,5 +579,118 @@ describe('las tools de historia no traen backlog_draft (#155)', () => {
       criteria_confirmed: { by: 'pm' },
     });
     expect(out('sync_backlog')).toMatchObject({ flow_id: 'f', story_count: 2, subtask_count: 1, epic_ref: { external_id: '1' } });
+  });
+});
+
+describe('get_flow_state compacto (#609)', () => {
+  const flowFull = {
+    flow_id: 't1:demo:compact',
+    tenant_id: 't1',
+    project: 'demo',
+    slug: 'compact',
+    title: 'Compact',
+    status: 'rfc_ready',
+    current_phase: 'shaping',
+    doc_folder_path: ['a', 'b'],
+    adr_count: 1,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+    prd_ref: { url: 'https://d/prd', repo_path: 'docs/prd.md', sha256: 'a'.repeat(64), external_id: 'x', gdoc_id: 'g' },
+    rfc_ref: { url: 'https://d/rfc', repo_path: 'docs/rfc.md', sha256: 'b'.repeat(64), mirrors: [{ url: 'https://m' }] },
+    change_note_ref: { url: 'https://d/cn', sha256: 'c'.repeat(64) },
+    adr_refs: [{ url: 'https://d/adr1', repo_path: 'docs/adr/1.md', sha256: 'd'.repeat(64) }],
+    epic_external_id: null,
+    components: [],
+    backlog_draft: { stories: [{ acceptance_criteria: ['a', 'b'] }], sha256: 'e'.repeat(64), submitted_at: 't' },
+  };
+  const rawData = {
+    flow: flowFull,
+    workspace: { workspace_id: 'demo', self_signoff: false },
+    approvals: {
+      rfc: { sha256: 'b'.repeat(64), approved_by: 'pm', approved_at: 't', self_signed: false, doc_status: 'updated' },
+      prd: { sha256: 'a'.repeat(64), approved_by: 'pm', approved_at: 't', self_signed: true, doc_status: null },
+    },
+    pending_approval: { artifact: 'acceptance_criteria', owner_role: 'product-manager' },
+    stories: ['t1:demo:compact::1'],
+    story_status: { '1': 'created' },
+    recent_events: [{ flow_id: 'x', type: 'story.claimed', actor: 'u', ts: 't', payload: { a: 1 } }],
+  };
+  const raw = { ok: true, data: rawData, next_actions: ['claim_story'] };
+  const compact = () => (shapeResponse('get_flow_state', raw, { input: {} }).response as any).data;
+
+  const hasEmpty = (v: unknown): boolean => {
+    if (v === null) return true;
+    if (Array.isArray(v)) return v.length === 0 || v.some(hasEmpty);
+    if (typeof v === 'object') {
+      const vals = Object.values(v as object);
+      return vals.length === 0 || vals.some(hasEmpty);
+    }
+    return false;
+  };
+
+  it('el flow no trae tenant_id, project, slug, doc_folder_path, adr_count ni created_at', () => {
+    const flow = compact().flow;
+    for (const k of ['tenant_id', 'project', 'slug', 'doc_folder_path', 'adr_count', 'created_at']) {
+      expect(flow, k).not.toHaveProperty(k);
+    }
+    expect(flow).toMatchObject({ title: 'Compact', status: 'rfc_ready', current_phase: 'shaping' });
+  });
+
+  it('prd_ref, rfc_ref, change_note_ref y cada adr_refs salen como {url, repo_path}', () => {
+    const flow = compact().flow;
+    expect(flow.prd_ref).toEqual({ url: 'https://d/prd', repo_path: 'docs/prd.md' });
+    expect(flow.rfc_ref).toEqual({ url: 'https://d/rfc', repo_path: 'docs/rfc.md' });
+    expect(flow.change_note_ref).toEqual({ url: 'https://d/cn' });
+    expect(flow.adr_refs).toEqual([{ url: 'https://d/adr1', repo_path: 'docs/adr/1.md' }]);
+  });
+
+  it('approvals sin doc_status, con el resto de cada aprobación', () => {
+    const { approvals } = compact();
+    expect(approvals.rfc).toEqual({ sha256: 'b'.repeat(64), approved_by: 'pm', approved_at: 't', self_signed: false });
+    expect(approvals.prd).not.toHaveProperty('doc_status');
+  });
+
+  it('no trae claves null ni arrays u objetos vacíos', () => {
+    const flow = compact().flow;
+    expect(flow).not.toHaveProperty('epic_external_id');
+    expect(flow).not.toHaveProperty('components');
+    const empty = shapeResponse(
+      'get_flow_state',
+      { ok: true, data: { ...rawData, approvals: {}, pending_approval: null, stories: [], story_status: {} }, next_actions: [] },
+      { input: {} },
+    ).response as any;
+    for (const k of ['approvals', 'pending_approval', 'stories', 'story_status']) expect(empty.data, k).not.toHaveProperty(k);
+    expect(hasEmpty(compact())).toBe(false);
+  });
+
+  it('lo demás queda: pending_approval no nulo, story_status, stories, backlog_draft resumido, workspace y eventos', () => {
+    const data = compact();
+    expect(data.pending_approval).toEqual(rawData.pending_approval);
+    expect(data.stories).toEqual(rawData.stories);
+    expect(data.story_status).toEqual(rawData.story_status);
+    expect(data.workspace).toEqual({ workspace_id: 'demo', self_signoff: false });
+    expect(data.flow.backlog_draft).toEqual({ sha256: 'e'.repeat(64), story_count: 1, criteria_count: 2, submitted_at: 't' });
+    expect(data.recent_events).toEqual([{ type: 'story.claimed', ts: 't', actor: 'u' }]);
+  });
+
+  it('verbose:true devuelve el shape completo, idéntico al de hoy, y no muta la entrada', () => {
+    const before = JSON.stringify(raw);
+    expect(shapeResponse('get_flow_state', raw, { verbose: true, input: {} }).response).toBe(raw);
+    compact();
+    expect(JSON.stringify(raw)).toBe(before);
+  });
+
+  it('por MCP: el compacto no lleva project y VERBOSE_RESPONSES se decide con el project del flow antes de proyectar', async () => {
+    const compactRun = await setup({ verboseResponses: ['otro'] });
+    const c = await compactRun.call('get_flow_state', { flow_id: compactRun.flow.flow_id });
+    expect(c.body.data.flow).not.toHaveProperty('project');
+    expect(c.body.data.flow).not.toHaveProperty('tenant_id');
+    expect(c.body.data.workspace.workspace_id).toBe('demo');
+
+    const verboseRun = await setup({ verboseResponses: ['demo'] });
+    const v = await verboseRun.call('get_flow_state', { flow_id: verboseRun.flow.flow_id });
+    expect(v.body.data.flow.project).toBe('demo');
+    expect(v.body.data.flow.tenant_id).toBe('t1');
+    expect(v.body).not.toHaveProperty('detail');
   });
 });

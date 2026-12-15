@@ -186,15 +186,15 @@ function contracts(): Record<string, Contract> {
       const fixture = VERBOSE[tool];
       if (!fixture) throw new Error(`Falta el fixture completo de ${tool} en este test`);
       const { response } = shapeResponse(tool, { ok: true, data: fixture.data, next_actions: [] }, { input: fixture.input });
-      const compact = response as { data: Data; detail: string };
+      const compact = response as { data: Data; detail?: string };
       // Lo que el compacto conserva, a cualquier profundidad: un campo que sigue estando no se
       // marca aunque haya cambiado de lugar (`story.status` → `status`).
       const kept = keysOf(compact.data, Infinity);
       const removed = new Set([...keysOf(fixture.data)].filter((k) => !kept.has(k)));
-      const detailTool = compact.detail.split('(')[0]!;
+      // `get_flow_state` es su propio detail (#609): no lo repite, ahí sólo vale `verbose`.
+      const detailTool = compact.detail?.split('(')[0];
       const pointers = ['`detail`', 'verbose'];
-      // `get_flow_state` es su propio detail: ahí sólo vale `verbose`.
-      if (detailTool !== tool) pointers.push(detailTool);
+      if (detailTool !== undefined && detailTool !== tool) pointers.push(detailTool);
       return [tool, { removed, pointers }];
     }),
   );

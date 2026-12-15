@@ -191,6 +191,70 @@ function compactImplementationContext(data: Data, input: Data): Data {
   };
 }
 
+/** Sin claves null ni arrays u objetos vacíos, a cualquier profundidad. No muta el valor. */
+function dropEmpty(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(dropEmpty);
+  const r = asRecord(v);
+  if (!r) return v;
+  const out: Data = {};
+  for (const [k, x] of Object.entries(r)) {
+    if (x === null || x === undefined) continue;
+    const c = dropEmpty(x);
+    if (Array.isArray(c) ? c.length === 0 : asRecord(c) !== undefined && Object.keys(c as Data).length === 0) continue;
+    out[k] = c;
+  }
+  return out;
+}
+
+/** `{url, repo_path}` de una ref de documento (la forma del `rfc_ref` de get_implementation_context). */
+function docRefOf(v: unknown): Data | undefined {
+  const r = asRecord(v);
+  return r ? pick({ url: r.url, repo_path: r.repo_path }) : undefined;
+}
+
+/**
+ * `get_flow_state` compacto (historia #609). Del flow salen lo que se deriva del flow_id
+ * (`tenant_id`, `project`, `slug`, y `flow_id`, que es el input) y lo que no guía ninguna decisión (`doc_folder_path`,
+ * `adr_count`, `created_at`, `updated_at`); las refs de documento quedan como `{url, repo_path}`; los
+ * `approvals` sin `doc_status`; y no viajan los null ni los arrays u objetos vacíos.
+ * `workspace` queda: `workspaceOf` lee `flow.project` del resultado antes de proyectar.
+ */
+function compactFlowState(data: Data): Data {
+  const events = Array.isArray(data.recent_events) ? data.recent_events : [];
+  const flow = asRecord(data.flow);
+  let compactFlow: Data | undefined;
+  if (flow) {
+    const {
+      tenant_id: _t, project: _p, slug: _s, doc_folder_path: _d, adr_count: _a, created_at: _c,
+      flow_id: _f, updated_at: _u,
+      ...rest
+    } = asRecord(summarizeBacklogDraft(flow)) ?? {};
+    for (const k of ['prd_ref', 'rfc_ref', 'change_note_ref'] as const) {
+      if (rest[k] !== undefined && rest[k] !== null) rest[k] = docRefOf(rest[k]);
+    }
+    if (Array.isArray(rest.adr_refs)) rest.adr_refs = rest.adr_refs.map((r) => docRefOf(r) ?? {});
+    compactFlow = rest;
+  }
+  const approvals = asRecord(data.approvals);
+  const compactApprovals = approvals
+    ? Object.fromEntries(
+        Object.entries(approvals).map(([k, a]) => {
+          const { doc_status: _ds, ...rest } = asRecord(a) ?? {};
+          return [k, rest];
+        }),
+      )
+    : undefined;
+  return dropEmpty({
+    ...data,
+    ...(compactFlow ? { flow: compactFlow } : {}),
+    ...(compactApprovals ? { approvals: compactApprovals } : {}),
+    recent_events: events.slice(-COMPACT_EVENTS).map((e) => {
+      const ev = asRecord(e) ?? {};
+      return pick({ type: ev.type, ts: ev.ts, actor: ev.actor });
+    }),
+  }) as Data;
+}
+
 /** Tabla "Respuesta compacta por tool" del RFC. */
 const COMPACT: Record<string, ToolProjection> = {
   claim_story: {
@@ -311,19 +375,9 @@ const COMPACT: Record<string, ToolProjection> = {
     detail: 'submit_change_note({verbose:true})',
   },
   get_flow_state: {
-    // Igual que hoy salvo los eventos: los últimos 5, sin payload.
-    project: (data) => {
-      const events = Array.isArray(data.recent_events) ? data.recent_events : [];
-      return {
-        ...data,
-        ...(data.flow ? { flow: summarizeBacklogDraft(data.flow) } : {}),
-        recent_events: events.slice(-COMPACT_EVENTS).map((e) => {
-          const ev = asRecord(e) ?? {};
-          return pick({ type: ev.type, ts: ev.ts, actor: ev.actor });
-        }),
-      };
-    },
-    detail: 'get_flow_state({verbose:true})',
+    project: compactFlowState,
+    // Es la propia tool: el `detail` repetiría el nombre y `verbose` ya está en su input y en la skill.
+    detail: () => undefined,
   },
 };
 

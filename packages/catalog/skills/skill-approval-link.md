@@ -25,8 +25,9 @@ Qué hacés:
    `request_approval({flow_id, artifact})`. No aprueba nada: emite un link nuevo para
    la versión vigente.
 4. Antes de seguir a la fase siguiente, mirá `get_flow_state`:
-   - `pending_approval` en `null` y `approvals.<artefacto>` presente quiere decir que
-     está aprobado.
+   - `approvals.<artefacto>` presente y sin `pending_approval` quiere decir que está
+     aprobado. El compacto omite los `null` y los vacíos: con `verbose:true`
+     `pending_approval` viene en `null`.
    - Si una transición se rechaza por falta de aprobación, no la reintentes ni la
      esquives: mostrá el link y esperá.
 5. Si reenviás el documento, la aprobación anterior deja de valer: hace falta un link

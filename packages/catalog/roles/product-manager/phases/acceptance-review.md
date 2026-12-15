@@ -27,6 +27,6 @@ Procedimiento:
    - Incluyan al menos un caso de error o borde cuando la historia lo tiene.
 3. Si hay que cambiar algo, **no lo edites vos en el sistema de tareas**: pasale las correcciones al PMO, que reenvía el borrador con `submit_backlog_draft`. Un borrador nuevo deja sin efecto el link anterior y trae uno nuevo.
 4. Cuando el Backlog esté bien, mostrale a la persona el link de aprobación tal cual (`skill-approval-link`): lo abre en su navegador con su cuenta, revisa la versión y escribe el slug del flow. **Nunca abras el link vos.** Si venció o se perdió, pedí otro con `request_approval({flow_id, artifact: "acceptance_criteria"})`.
-5. Volvé a `get_flow_state`: con `approvals.acceptance_criteria` presente y `pending_approval` en `null`, el PMO ya puede crear la épica y las historias. Cada historia queda con quién confirmó sus criterios y cuándo.
+5. Volvé a `get_flow_state`: con `approvals.acceptance_criteria` presente y sin `pending_approval` (el compacto omite los `null`; con `verbose:true` viene en `null`), el PMO ya puede crear la épica y las historias. Cada historia queda con quién confirmó sus criterios y cuándo.
 
 Criterio de aprobación: el APROBADO del chat no alcanza; vale la aprobación registrada desde el link, de una persona con rol product-manager (o firma propia, si el workspace la permite).

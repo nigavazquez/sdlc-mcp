@@ -50,7 +50,14 @@ const CONTEXT_EXTRA_KEYS = ['get_implementation_context (QA)', 'get_implementati
  * que lo que entra con las dos lecturas nuevas sólo cabe si otra cosa baja: este tope queda
  * explícito hasta que el seguimiento del #575 recorte el resto (get_flow_state, role prompts).
  */
-const STORY_WITH_CONTEXTS_BUDGET_TOKENS = 4_300;
+const STORY_WITH_CONTEXTS_BUDGET_TOKENS = 4_074;
+/**
+ * get_flow_state compacto de la historia de referencia (#609). Antes pesaba 1.322 B; el tope
+ * fijo es el 70 % de eso (al menos 30 % menos). Medido: 916 B. El tope de las 15 llamadas
+ * (4.074 tokens) es lo medido tras el recorte (3.994) más 2 %.
+ */
+const FLOW_STATE_BEFORE_BYTES = 1_322;
+const FLOW_STATE_CAP_BYTES = 925;
 const BYTES_PER_TOKEN = 3.5;
 const tokensOf = (bytes: number) => Math.ceil(bytes / BYTES_PER_TOKEN);
 
@@ -565,6 +572,13 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
       console.log(`[token-budget] ${key}: ${compact} B compacto vs ${full} B verbose (${((compact / full) * 100).toFixed(1)} %, tope 75 %)`);
       expect(compact, `${key}: ${compact} B compacto vs ${full} B verbose`).toBeLessThanOrEqual(full * 0.75);
     }
+  });
+
+  it('get_flow_state de la historia de referencia pesa al menos 30 % menos que 1.322 B y tiene tope fijo (#609)', () => {
+    expect(FLOW_STATE_CAP_BYTES).toBeLessThanOrEqual(Math.floor(FLOW_STATE_BEFORE_BYTES * 0.7));
+    const rows = report.story.filter((r) => r.key.startsWith('get_flow_state'));
+    expect(rows).toHaveLength(2);
+    for (const r of rows) expect(r.bytes, r.key).toBeLessThanOrEqual(FLOW_STATE_CAP_BYTES);
   });
 
   it('cada tool que cambia estado queda en su tope fijo en bytes (AC2)', () => {
