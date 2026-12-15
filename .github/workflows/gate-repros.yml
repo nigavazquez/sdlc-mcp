@@ -1,0 +1,53 @@
+name: Repros del gate
+
+# Modo informativo (RFC gate-valida-desde-git, fase 0): corre la suite de evasiones y falsos
+# positivos conocidos contra el gate que sale de este commit y publica la lista de allows en el
+# resumen del job. No falla el build por los allows; sólo falla si la suite no puede correr.
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/cli/src/gate/**'
+      - 'packages/cli/src/repros/**'
+      - 'packages/cli/scripts/build.mjs'
+      - '.github/workflows/gate-repros.yml'
+  pull_request:
+    paths:
+      - 'packages/cli/src/gate/**'
+      - 'packages/cli/src/repros/**'
+      - 'packages/cli/scripts/build.mjs'
+      - '.github/workflows/gate-repros.yml'
+
+jobs:
+  repros:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9.12.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile=false
+      - run: pnpm --filter @nigav/sdlc build
+      - name: Correr la suite de repros
+        run: |
+          set -o pipefail
+          node packages/cli/dist/cli.mjs gate repros --gate packages/cli/dist/gate.mjs | tee repros.txt
+      - name: Publicar los allows
+        if: always()
+        run: |
+          {
+            echo '## Repros del gate'
+            echo
+            echo 'Modo informativo: un allow en una evasión no falla el build.'
+            echo
+            echo '```'
+            cat repros.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

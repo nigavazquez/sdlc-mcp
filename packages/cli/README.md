@@ -20,6 +20,7 @@ npx @nigav/sdlc init
 | `doctor` | Diagnostica la instalación (archivos, hooks, sesión, workspace) y simula decisiones del gate. Del catálogo local avisa (`!`, sin fallar) si faltan sus hooks, si el digest local no es el vigente (`GET /catalog/current`, timeout de 3 s; sin red sólo lo dice) y si `claude --version` es anterior a 2.1.326, la primera versión en la que se comprobó que `updatedInput` llega a las tools MCP. |
 | `gate status` | Muestra el lease vigente de la sesión (historia, rama, vencimiento y estado) y, sin lease o con uno vencido, el próximo paso. Lee el archivo local sin pasar por el agente: no consulta al server, así que un lease revocado allá se nota en el próximo commit. Sale 0 con lease vigente y 1 si no hay uno utilizable. |
 | `gate ref-check --stdin` | Entry del hook `reference-transaction` de git; lo llama git, no se corre a mano. Decide por cada transacción de refs: la persona pasa y deja `ref.unattended`; el agente se valida contra el server y falla cerrado. Sale 0 (permite) o 3 (niega). El paquete trae también `dist/gate-hook.mjs`, el mismo código en un bundle chico que arranca más rápido. Contrato en [INSTALL.md](../../INSTALL.md#proceso-del-workspace-origen-documentos-y-tareas). El hook no se instala en ningún repo todavía (llega con `init --git-hook`). |
+| `gate repros [--gate RUTA] [--strict]` | Corre la suite de repros (una evasión o falso positivo conocido por caso: `cd`, `-C`, `GIT_DIR`, alias, push a rutas y `file://`, merge, rebase, tag, `update-ref`, `core.hooksPath`, escritura en `.git/refs`, texto que menciona `git commit`…) contra el gate instalado en este repo (o contra `--gate`, o el del CLI si no hay). Usa sólo repos temporales. Lista cada caso con `allow` o `deny` y termina con `Total de allows: N` (evasiones que el gate permite hoy). Los límites conocidos que el RFC deja afuera (hooks configurados en el otro repo) se listan aparte y no cuentan. Sale 0 aunque haya allows; `--strict` sale 1 si hay allows o falsos positivos, y 2 si la corrida no es válida. |
 | `bypass --reason "…" [--ttl 30m]` | Permiso de emergencia sin historia, por ejemplo con el server caído. Sólo desde una terminal con una persona del otro lado: pide confirmación tipeada y el server lo registra. |
 | `uninstall [--yes] [--only catalog]` | Saca el gate del repo. Con `--only catalog` quita sólo los hooks del catálogo (`SessionStart` y `mcp__sdlc__.*`) de `.claude/settings.json`: el gate queda y el server vuelve a mandar el contenido completo. `sdlc init` los reinstala. |
 | `catalog sync [--force] [--server URL]` | Baja el catálogo vigente del server (roles, fases, skills, templates) a `~/.@nigav-sdlc-mcp/catalog/{digest}/`, verifica el sha256 de cada archivo contra el manifest y deja la lista en `.verified`. Con el mismo digest no descarga: sólo reverifica. Un archivo alterado queda fuera de `.verified` y el comando sale con 2; `--force` lo vuelve a bajar. El server sale de `--server`, si no del `config.json` del repo. |
@@ -127,6 +128,13 @@ pnpm --filter @nigav/sdlc build   # dist/cli.mjs y dist/gate.mjs, sin dependenci
 pnpm --filter @nigav/sdlc test
 node packages/cli/dist/cli.mjs --version
 ```
+
+La suite de repros vive en `src/repros/` (`cases.ts` lista los casos: comando, sesión, resultado
+esperado y qué refs cambia). Cada caso es una operación más un resultado, sin depender de cómo decide
+el gate, así que el hook de git del RFC gate-valida-desde-git puede correr la misma lista con otro
+runner. `test/repros-suite.test.ts` ejecuta cada comando en un repo descartable para comprobar que
+de verdad hace lo que dice el caso. En CI, `.github/workflows/gate-repros.yml` la corre en modo
+informativo en cada cambio de `packages/cli/src/gate/**` y publica la lista en el resumen del job.
 
 Se publica desde CI con trusted publishing al pushear un tag `cli-v<versión>`
 (`.github/workflows/release-cli.yml`).

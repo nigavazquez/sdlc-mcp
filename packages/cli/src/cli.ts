@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline/promises';
 import { runBypass } from './bypass/bypass.js';
 import { runDoctor } from './doctor/doctor.js';
 import { runGateStatus } from './gate/status.js';
+import { runReprosCommand } from './repros/run.js';
 import { runUninstall } from './uninstall/uninstall.js';
 import { runEvalCommand } from './eval/command.js';
 import { runCatalogCommand } from './catalog/command.js';
@@ -35,6 +36,9 @@ Comandos:
   doctor                 Diagnostica el repo habilitado y prueba el gate
   gate status            Muestra el lease vigente de esta sesión (historia, rama, vencimiento) y el próximo paso
   gate ref-check --stdin Entry del hook de refs de git (lo llama git, no se corre a mano)
+  gate repros [--gate RUTA] [--strict]
+                         Corre la suite de evasiones y falsos positivos conocidos contra el gate instalado, en repos temporales,
+                         y lista cada caso con allow o deny y el total de allows (--strict: sale 1 si hay allows o falsos positivos)
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
   uninstall [--yes] [--only catalog|agents]
@@ -169,8 +173,16 @@ export async function main(argv: string[]): Promise<number> {
       const { runRefCheckCommand } = await import('./gate/git-hook/main.js');
       return runRefCheckCommand(args.slice(1));
     }
+    if (args[0] === 'repros') {
+      return runReprosCommand({
+        cwd: process.cwd(),
+        bundledGatePath: fileURLToPath(new URL('./gate.mjs', import.meta.url)),
+        args: args.slice(1),
+        log,
+      });
+    }
     if (args[0] !== 'status') {
-      process.stderr.write('Uso: sdlc gate status\n');
+      process.stderr.write('Uso: sdlc gate status | sdlc gate repros [--gate RUTA] [--strict] | sdlc gate ref-check --stdin\n');
       return 2;
     }
     return runGateStatus({ cwd: process.cwd(), log });
