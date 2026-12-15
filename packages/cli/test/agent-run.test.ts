@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
@@ -17,7 +17,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGateHook } from '../scripts/build.mjs';
 import { writeServerCredential } from '../src/credentials.js';
-import { LAUNCHABLE_AGENTS, findBinary, locateBinary, runAgent } from '../src/agent/run.js';
+import {
+  LAUNCHABLE_AGENTS,
+  findBinary,
+  isUntrustedDir,
+  locateBinary,
+  repoRootOf,
+  runAgent,
+} from '../src/agent/run.js';
 import { referenceTransactionHook } from '../src/gate/git-hook/hook-script.js';
 
 // Historia #550 (RFC gate-valida-desde-git, H8): opencode como segundo agente. Spike: su config no
@@ -502,7 +509,8 @@ describe('lanzador: señales, 126 y entorno (#571)', () => {
           PATH: `${repo}/node_modules/.bin:/usr/bin:/bin`,
           npm_config_user_agent: 'npm',
           npm_lifecycle_event: 'x',
-          NPM_OTRA: 'se-queda',
+          NPM_CONFIG_PREFIX: '/x', // npm en mayúsculas (Windows): también se filtra
+          npmrc_no: 'se-queda', // no es npm_
           HOLA: 'si',
         },
         err: () => undefined,
@@ -512,7 +520,8 @@ describe('lanzador: señales, 126 y entorno (#571)', () => {
       });
       expect(code).toBe(0);
       const env = readFileSync(out, 'utf8');
-      expect(env).not.toMatch(/^npm_/m);
+      expect(env).not.toMatch(/^npm_/im);
+      expect(env).toMatch(/^npmrc_no=se-queda$/m);
       expect(env).toMatch(/^HOLA=si$/m);
       expect(env).toMatch(/^SDLC_AGENT=opencode$/m);
       expect(env).toMatch(/^PATH=\/usr\/bin:\/bin$/m);
@@ -520,4 +529,119 @@ describe('lanzador: señales, 126 y entorno (#571)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('lanzador: repo por git y realpath (#571, review r1)', () => {
+  const sh = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, stdio: 'ignore' });
+  const mk = () => realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-agent-repo-')));
+  const plant = (dir: string) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'opencode'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  };
+  const scratch = mk();
+  const homeless = { ...oc, extraDirs: () => [] as string[] };
+
+  it('desde un subdirectorio del repo descarta `<repo>/bin` del PATH', () => {
+    const repo = mk();
+    try {
+      sh(repo, 'init', '-q');
+      plant(join(repo, 'bin'));
+      mkdirSync(join(repo, 'sub'));
+      const root = repoRootOf(join(repo, 'sub'));
+      expect(root).toBe(repo);
+      const located = locateBinary(homeless, join(repo, 'bin'), undefined, root);
+      expect(located.file).toBeUndefined();
+      expect(located.planted).toEqual([join(repo, 'bin', 'opencode')]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('con el repo abierto por un symlink compara por realpath', () => {
+    const repo = mk();
+    const link = join(scratch, 'enlace');
+    try {
+      sh(repo, 'init', '-q');
+      plant(join(repo, 'bin'));
+      symlinkSync(repo, link);
+      const root = repoRootOf(link);
+      expect(root).toBe(repo);
+      expect(locateBinary(homeless, join(link, 'bin'), undefined, root).file).toBeUndefined();
+      // un symlink hacia un binario del repo, puesto en un dir de afuera, tampoco vale
+      const out = join(scratch, 'afuera');
+      mkdirSync(out, { recursive: true });
+      symlinkSync(join(repo, 'bin', 'opencode'), join(out, 'opencode'));
+      expect(locateBinary(homeless, out, undefined, root).file).toBeUndefined();
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('sin repo (cwd=/ o fuera de git) no marca nada por repo; ~/.opencode/bin legítimo sirve con cwd=$HOME', async () => {
+    const home = mk();
+    const prev = process.env.HOME;
+    try {
+      process.env.HOME = home;
+      plant(join(home, '.opencode', 'bin'));
+      expect(repoRootOf('/')).toBeUndefined();
+      expect(repoRootOf(home)).toBeUndefined();
+      expect(locateBinary(oc, '/usr/bin', undefined, repoRootOf('/')).file).toBe(
+        join(home, '.opencode', 'bin', 'opencode'),
+      );
+      const code = await runAgent(['run', 'opencode'], {
+        env: { PATH: '/usr/bin:/bin' },
+        err: () => undefined,
+        cwd: home,
+        spawnAgent: (f, a, env) => spawn(f, a, { stdio: 'ignore', env: env as NodeJS.ProcessEnv }),
+      });
+      expect(code).toBe(0);
+    } finally {
+      process.env.HOME = prev;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('~/.opencode/bin cuyo realpath cae dentro del repo (HOME es un repo) cuenta como plantado', () => {
+    const home = mk();
+    const prev = process.env.HOME;
+    try {
+      process.env.HOME = home;
+      sh(home, 'init', '-q');
+      plant(join(home, '.opencode', 'bin'));
+      expect(locateBinary(oc, '', undefined, repoRootOf(home)).file).toBeUndefined();
+    } finally {
+      process.env.HOME = prev;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('node_modules/.bin se descarta sin distinguir mayúsculas', () => {
+    expect(isUntrustedDir('/x/Node_Modules/.BIN', undefined)).toBe(true);
+    expect(isUntrustedDir('/x/node_modules/.bin', undefined)).toBe(true);
+    expect(isUntrustedDir('/x/bin', undefined)).toBe(false);
+  });
+
+  it('un opencode sin bit de ejecución en ~/.opencode/bin sale con 126 y un mensaje claro', async () => {
+    const home = mk();
+    const prev = process.env.HOME;
+    const errs: string[] = [];
+    try {
+      process.env.HOME = home;
+      mkdirSync(join(home, '.opencode', 'bin'), { recursive: true });
+      writeFileSync(join(home, '.opencode', 'bin', 'opencode'), '#!/bin/sh\n', { mode: 0o644 });
+      const code = await runAgent(['run', 'opencode'], {
+        env: { PATH: '/usr/bin:/bin' },
+        err: (l) => errs.push(l),
+        cwd: home,
+      });
+      expect(code).toBe(126);
+      expect(errs.join('\n')).toMatch(/no tiene permiso de ejecución.*chmod \+x/);
+      expect(errs.join('\n')).not.toMatch(/no encontré/);
+    } finally {
+      process.env.HOME = prev;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 });
