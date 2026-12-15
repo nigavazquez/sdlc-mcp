@@ -72,8 +72,9 @@ después llama a las tools de esa fase:
   secciones (qué pasa, cómo lo sé, qué cambio, cómo se verifica), reemplaza las filas del
   PRD al backlog. QA y review no se relajan.
 - **Track `external-spec`** (flow desde un ticket, `start_flow` con `external_ref`): la
-  especificación es un ticket ancla de Jira, sin PRD ni RFC. `start_flow` lee el ancla y sus
-  subtareas (o sus links), valida alcance y criterios, resuelve el repo de cada ticket por su
+  especificación es un ticket ancla de Jira o una página ancla de Notion, sin PRD ni RFC.
+  `start_flow` lee el ancla y sus subtareas (en Notion, sus hijos por la relación padre; en
+  Jira también sus links), valida alcance y criterios, resuelve el repo de cada ticket por su
   Component y deja el flow en `spec_ready` con el Backlog publicado y su link de aprobación.
   Lo aprueba un product-manager o, como reemplazo, un tech-lead (en todo workspace, aunque
   no esté en `BACKLOG_APPROVAL_REQUIRED`); registrar historias sin esa aprobación se rechaza
@@ -163,7 +164,7 @@ producción documentado es AWS (EC2 + compose + Terraform).
 | [packages/cli/README.md](packages/cli/README.md) | Para el CLI y cómo decide el gate |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Para entender el diseño, los adapters y el modelo de datos |
 | [docs/PROMPT_AUTHORING.md](docs/PROMPT_AUTHORING.md) | Para escribir o adaptar el catálogo de prompts |
-| [docs/runbook-credenciales.md](docs/runbook-credenciales.md) | Para sacar las credenciales de Google, Drive, GitHub y Jira |
+| [docs/runbook-credenciales.md](docs/runbook-credenciales.md) | Para sacar las credenciales de Google, Drive, GitHub, Jira y Notion |
 | [docs/runbook-review.md](docs/runbook-review.md) | Para operar el review: niveles, consultas de salud y métricas, rollback |
 | [docs/runbook-organizacion.md](docs/runbook-organizacion.md) | Para repartir una empresa en workspaces, roles y groups (un workspace por backlog, no por repo) |
 | [docs/runbook-google-sso.md](docs/runbook-google-sso.md) | Para el login con Google en el deploy con AWS |

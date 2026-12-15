@@ -141,6 +141,8 @@ export const ReleaseApprovalRequest = z.object({
   /** `git log` que mandó el agente, para que quien aprueba vea qué sale (máx. 4000). */
   notes: z.string().optional(),
   requested_by: z.string(),
+  /** Cuándo se pidió. Los pedidos anteriores a la migración 0022 no lo tienen. */
+  requested_at: z.string().optional(),
   expires_at: z.string(),
   used_at: z.string().optional(),
 });

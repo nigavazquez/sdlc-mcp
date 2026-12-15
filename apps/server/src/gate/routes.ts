@@ -9,7 +9,13 @@ import {
   type GateCheckDeps,
 } from './check.js';
 import { RepoConfigQuery, repoConfig, type RepoConfigDeps } from './repo-config.js';
+import { ReleaseCheckRequest, releaseCheck } from './release-check.js';
+import { lazyCounter } from '../telemetry/meter.js';
 import { BypassRequest, SummaryQuery, createBypass, workspaceSummary } from './bypass.js';
+
+const releaseChecks = lazyCounter('sdlc.release.checks_total', {
+  description: 'Chequeos de la puerta de release (release-check), por workspace y resultado (valid, invalid o gate_off)',
+});
 
 export interface GateRoutesDeps extends GateCheckDeps, RepoConfigDeps {
   authenticate: (req: AuthRequestLike) => Promise<TenantCtx>;
@@ -65,6 +71,34 @@ export function registerGateRoutes(app: FastifyInstance, deps: GateRoutesDeps): 
       'gate events',
     );
     return { ok: true, data: { stored: out.stored } };
+  });
+
+  app.post('/gate/v1/release-check', async (req, reply) => {
+    const ctx = await authenticateOrReply(deps, req, reply);
+    if (!ctx) return reply;
+    const parsed = ReleaseCheckRequest.safeParse(req.body ?? {});
+    if (!parsed.success)
+      return reply
+        .code(400)
+        .send({ ok: false, error: 'Invalid input', issues: parsed.error.issues });
+    const out = await releaseCheck(deps, ctx, parsed.data);
+    if ('error' in out) return reply.code(403).send({ ok: false, error: out.error });
+    releaseChecks.add(1, {
+      workspace: parsed.data.workspace,
+      result: !out.result.valid ? 'invalid' : 'reason' in out.result ? 'gate_off' : 'valid',
+    });
+    log.info(
+      {
+        evt: 'gate.release_check',
+        workspace: parsed.data.workspace,
+        repo: parsed.data.repo,
+        tag: parsed.data.tag,
+        result: out.result.valid ? 'valid' : 'invalid',
+        ...('reason' in out.result ? { reason: out.result.reason } : {}),
+      },
+      'gate release check',
+    );
+    return { ok: true, data: out.result };
   });
 
   app.post('/gate/v1/bypass', async (req, reply) => {

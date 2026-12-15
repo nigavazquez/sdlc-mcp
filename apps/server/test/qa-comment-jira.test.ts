@@ -3,7 +3,7 @@
  * Los tests no le pegan a Jira real: `fetch` es falso.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TaskSystemAdapter, TenantCtx } from '@sdlc/adapters-contracts';
+import { annotationMarker, type TaskSystemAdapter, type TenantCtx } from '@sdlc/adapters-contracts';
 import { InMemoryFlowStore } from '../src/state/in-memory.js';
 import { InMemoryAdminStore } from '../src/admin/in-memory.js';
 import { InMemoryTaskSystemAdapter } from '../src/adapters/in-memory-task-system.js';
@@ -11,7 +11,7 @@ import { JiraSettings, JiraTaskSystemAdapter } from '../src/adapters/jira-task-s
 import type { TaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { makeSubmitQaResultsTool, evidenceProblem, evidenceHostAllowlist } from '../src/mcp/tools/submit-qa-results.js';
 import { makeSubmitFlowQaResultsTool } from '../src/mcp/tools/submit-flow-qa-results.js';
-import { qaCommentGenerationSize, setQaCommentTestHooks, settleQaComments } from '../src/signoff/qa-comment.js';
+import { publishQaComment, qaCommentGenerationSize, setQaCommentTestHooks, settleQaComments } from '../src/signoff/qa-comment.js';
 import { validateIntegrationConfig } from '../src/integrations/validate.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -464,5 +464,48 @@ describe('configuración y evidencia', () => {
     const allow = evidenceHostAllowlist({ QA_EVIDENCE_HOST_ALLOWLIST: 'github.com,empresa.atlassian.net' } as never);
     expect(evidenceProblem('https://empresa.atlassian.net/browse/PRJ-101?focusedCommentId=1', allow)).toBeNull();
     expect(evidenceProblem('https://otra.atlassian.net/browse/PRJ-101', allow)).toContain('QA_EVIDENCE_HOST_ALLOWLIST');
+  });
+});
+
+describe('publishQaComment y envíos superados (#475)', () => {
+  const annotation = { labels: [], body: `${annotationMarker('qa-comment:story:s1')}\ncuerpo` };
+  const target = { scope: 'story' as const, external_id: 'PRJ-1', annotation };
+  const okAdapter = { annotate: async () => undefined } as unknown as TaskSystemAdapter;
+
+  async function deps() {
+    const store = new InMemoryFlowStore();
+    const flow = await store.createFlow({ tenant_id: 't1', project: 'demo', slug: 'hu', title: 'HU' });
+    return { store, flowId: flow.flow_id, ctx: qaCtx() };
+  }
+
+  it('un envío descartado por uno más nuevo devuelve superseded', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    setQaCommentTestHooks({ sleep: async () => {}, firstAttemptMs: 5_000 });
+    const d = await deps();
+    const first = publishQaComment(d, async () => { await gate; return okAdapter; }, target);
+    const second = publishQaComment(d, async () => okAdapter, target);
+    release();
+    expect(await first).toBe('superseded');
+    expect(await second).toBe('posted');
+    await settleQaComments();
+  });
+
+  it('si llega un QA más nuevo durante el último intento fallido no se emite qa.comment.failed', async () => {
+    setQaCommentTestHooks({ sleep: async () => {}, firstAttemptMs: 5_000 });
+    const d = await deps();
+    let calls = 0;
+    const failing = {
+      annotate: async () => {
+        calls++;
+        if (calls === 5) void publishQaComment(d, async () => okAdapter, target);
+        throw new Error('jira 503');
+      },
+    } as unknown as TaskSystemAdapter;
+    await publishQaComment(d, async () => failing, target);
+    await settleQaComments();
+    expect(calls).toBe(5);
+    const events = await d.store.listEvents(d.flowId);
+    expect(events.filter((e) => e.type === 'qa.comment.failed')).toHaveLength(0);
   });
 });

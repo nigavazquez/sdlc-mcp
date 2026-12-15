@@ -17,12 +17,13 @@ import {
 } from '@sdlc/core';
 import type { StoryReviewEnvelopeAny, StoryReviewEnvelopeV2, ReviewLevel } from '@sdlc/core';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
-import { REVIEW_PLANS, reviewConfigOf } from '../../review/plan.js';
+import { reviewConfigOf, reviewPlanOf, type ReviewLevelsSource } from '../../review/plan.js';
 import { currentCandidates } from '../../review/candidates.js';
 import { redactDeep, redactSecrets } from '../../signoff/redact.js';
 import { buildV2Publication } from '../../review/publication.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
+import { qaBinding, qaHeadMismatch, samePr } from './qa-head.js';
 import {
   selfSignoffAnnotation,
   type SelfSignoffCaseResult,
@@ -190,7 +191,7 @@ export function assertPrTargetsStoryRepo(
 }
 
 /** Cómo se vuelve a pedir el review. Único texto para las tres salidas de abajo. */
-const PEDI_EL_REVIEW =
+export const PEDI_EL_REVIEW =
   'El review se pide con request_code_review({story_id, reviewer_ids}) —lo ejecuta alguien con rol qa o ' +
   'tech-lead— y recién después se firma el outcome con submit_review_outcome.';
 
@@ -259,7 +260,7 @@ export function recordedHeadSha(
   let sha: string | undefined;
   for (const e of events) {
     const p = e.payload as { story_id?: unknown; pr_url?: unknown; head_sha?: unknown };
-    if (e.type === 'review.requested' && p.story_id === storyId && p.pr_url === prUrl) {
+    if (e.type === 'review.requested' && p.story_id === storyId && samePr(p.pr_url, prUrl)) {
       sha = typeof p.head_sha === 'string' && p.head_sha !== '' ? p.head_sha : undefined;
     }
   }
@@ -323,13 +324,18 @@ const REVIEW_AXES = {
 export function reviewAxesResults(
   review: SubmitReviewOutcomeInput['review'],
 ): SelfSignoffCaseResult[] {
-  const axes = (
-    review.schema === REVIEW_ENVELOPE_SCHEMA_V2
-      ? { ...REVIEW_AXES, correctness: 'Bugs: caminos concretos donde el código falla' }
-      : REVIEW_AXES
-  ) as Record<string, string>;
-  return Object.keys(axes).map((axis) => {
-    const report = (review as unknown as Record<string, ReviewEnvelopeInput['standards']>)[axis]!;
+  const axes: { axis: 'standards' | 'spec' | 'correctness'; label: string; report: AxisLike }[] = [
+    { axis: 'standards', label: REVIEW_AXES.standards, report: review.standards },
+    { axis: 'spec', label: REVIEW_AXES.spec, report: review.spec },
+  ];
+  if (review.schema === REVIEW_ENVELOPE_SCHEMA_V2) {
+    axes.push({
+      axis: 'correctness',
+      label: 'Bugs: caminos concretos donde el código falla',
+      report: (review as ReviewEnvelopeInputV2).correctness,
+    });
+  }
+  return axes.map(({ axis, label, report }) => {
     const notes = [
       report.summary,
       ...report.findings.map(
@@ -340,14 +346,23 @@ export function reviewAxesResults(
       .join('; ');
     return {
       case_id: axis,
-      criterion: axes[axis]!,
+      criterion: label,
       status: report.verdict,
       ...(notes ? { notes } : {}),
     };
   });
 }
 
+/** Lo que el comentario de la firma propia lee de un eje, sea v1 o v2. */
+interface AxisLike {
+  verdict: string;
+  summary?: string | undefined;
+  findings: { file: string; line?: number | undefined; why: string }[];
+}
+
 export interface SubmitReviewOutcomeDeps {
+  /** Catálogo del que sale el plan de pasadas de cada nivel (`review_levels`). */
+  catalog: ReviewLevelsSource;
   /** Para leer process.review del workspace. Sin esto el review es v1 como siempre. */
   integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>;
   /** Para anotar el issue de la story en una firma propia. Sin esto, la firma propia se rechaza. */
@@ -358,7 +373,7 @@ export interface SubmitReviewOutcomeDeps {
 export function makeSubmitReviewOutcomeTool(
   store: FlowStore,
   pullRequestProvider: PullRequestProvider,
-  deps: SubmitReviewOutcomeDeps = {},
+  deps: SubmitReviewOutcomeDeps,
 ) {
   const signoff = deps.signoff ?? {};
   return {
@@ -494,7 +509,7 @@ export function makeSubmitReviewOutcomeTool(
             eventsForReview,
             story.story_id,
             round,
-            REVIEW_PLANS[level ?? reviewConfig.level],
+            reviewPlanOf(deps.catalog, level ?? reviewConfig.level),
           )
         : [];
 
@@ -660,6 +675,15 @@ export function makeSubmitReviewOutcomeTool(
           };
         }
       }
+      // El QA está atado al head que probó (#518): al aprobar, el PR (abierto o mergeado) tiene que
+      // tener ese head. Un QA sin head_sha no ata nada.
+      if (input.outcome === 'approved' && (prState === 'open' || postMerge)) {
+        const qaSha = qaBinding(await store.listEvents(flow.flow_id), story.story_id);
+        const qaMismatch = qaSha
+          ? qaHeadMismatch(qaSha, prDetails.head_sha, story.pr_url, 'la aprobación')
+          : null;
+        if (qaMismatch) return { ok: false, error: qaMismatch };
+      }
       if (prState !== 'open' && !postMerge) {
         const detalle =
           prState !== 'unknown'
@@ -725,9 +749,22 @@ export function makeSubmitReviewOutcomeTool(
           });
         }
       }
+      // v1: el envelope también se redacta antes de armar la marca de la firma propia (issue y PR).
+      const v1Red = !isV2 ? redactDeep(input.review) : undefined;
+      if (!isV2 && ((commentSafe?.count ?? 0) > 0 || (v1Red?.count ?? 0) > 0)) {
+        redactions = (commentSafe?.count ?? 0) + (v1Red?.count ?? 0);
+        signoff.logger?.warn?.({
+          evt: 'review.redacted',
+          story_id: story.story_id,
+          count: redactions,
+        });
+      }
+      // Lo que lleva el review del PR: el comentario del autor ya redactado. El bloque de la firma propia
+      // va una sola vez, en su propio comentario del PR (annotate), y no se repite en el review.
       let outcomeComment = commentSafe?.text;
+      let authorComment = commentSafe?.text;
       if (selfSigned) {
-        const annotation = selfSignoffAnnotation({
+        const rawAnnotation = selfSignoffAnnotation({
           kind: 'review',
           signer: ctx.userId,
           story: {
@@ -738,8 +775,12 @@ export function makeSubmitReviewOutcomeTool(
           },
           flow_id: flow.flow_id,
           signed_at: new Date().toISOString(),
-          results: reviewAxesResults(v2Env ?? input.review),
+          results: reviewAxesResults(v2Env ?? v1Red?.value ?? input.review),
         });
+        const annotation: Annotation = {
+          ...rawAnnotation,
+          body: redactSecrets(rawAnnotation.body).text,
+        };
 
         const annotateFailed = (target: 'issue' | 'pr', err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
@@ -795,9 +836,12 @@ export function makeSubmitReviewOutcomeTool(
 
         // El review en el PR lleva el mismo detalle: en GitHub el autor no puede
         // aprobar su propio PR, así que el outcome queda como COMMENT (`as_author`).
-        outcomeComment = [`**Review propio: ${input.outcome}**`, input.comment, annotation.body]
+        const header = `**Review propio: ${input.outcome}**`;
+        authorComment = [header, commentSafe?.text]
           .filter((part): part is string => !!part && part.trim() !== '')
           .join('\n\n');
+        // El bloque con el detalle ya quedó en su propio comentario del PR (annotate): el review no lo repite.
+        outcomeComment = authorComment;
       }
 
       // v2: redacción, líneas comentables y armado de lo que se publica. Todo lo que sale
@@ -807,6 +851,7 @@ export function makeSubmitReviewOutcomeTool(
         recordedHeadSha(eventsForReview, story.story_id, story.pr_url) ?? prDetails.head_sha;
       let publication: ReturnType<typeof buildV2Publication> | undefined;
       let publishedInline = 0;
+      let alreadyOpen = 0;
       if (isV2 && v2Env) {
         let changed: Awaited<ReturnType<typeof prAdapter.getChangedLines>> | undefined;
         if (reviewConfig.inline && !postMerge) {
@@ -819,7 +864,7 @@ export function makeSubmitReviewOutcomeTool(
             );
           }
         }
-        const extra = outcomeComment ?? '';
+        const extra = (postMerge ? authorComment : outcomeComment) ?? '';
         publication = buildV2Publication({
           storyId: story.story_id,
           round,
@@ -877,6 +922,7 @@ export function makeSubmitReviewOutcomeTool(
             ctx,
           );
           publishedInline = published.published_inline;
+          alreadyOpen = published.already_open;
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
           signoff.logger?.warn?.({
@@ -962,7 +1008,9 @@ export function makeSubmitReviewOutcomeTool(
         discarded: axisCount((a) => (v2Env?.discarded ?? []).filter((d) => d.axis === a).length),
         published_inline: publishedInline,
         in_summary: publication
-          ? publication.inSummary + (publication.comments.length - publishedInline)
+          ? // Lo que iba en línea y no quedó ni publicado ni con hilo abierto lo movió el provider al resumen.
+            publication.inSummary +
+            Math.max(0, publication.comments.length - publishedInline - alreadyOpen)
           : 0,
         redactions,
       };
@@ -1062,7 +1110,7 @@ export function makeSubmitReviewOutcomeTool(
           pr_url: story.pr_url,
           pr_status: prDetails.status,
           outcome: input.outcome,
-          comment: (isV2 ? commentSafe?.text : input.comment) ?? null,
+          comment: commentSafe?.text ?? null,
           // Los dos ejes viajan en el evento por la misma razón que la evidencia de
           // QA: un replay del log tiene que recuperar qué se miró, no sólo el
           // veredicto.

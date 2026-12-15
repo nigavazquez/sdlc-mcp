@@ -5,6 +5,11 @@ repo: <owner>/<repo>
 # Si el comando tiene una comilla simple adentro, duplicala ('') o usá comillas dobles
 # para ese tramo: una comilla simple sin duplicar corta el valor en silencio.
 repro: '<comando que falla hoy>'
+# Opcional, sólo junto a repro: los tests de ese comando, paths relativos a la raíz del repo
+# (hasta 20). Si el workspace tiene lock_repro_tests, el gate los bloquea una vez commiteados.
+# Descomentá estas líneas y poné los paths reales:
+# repro_files:
+#   - apps/server/test/mi-repro.test.ts
 ---
 
 # <Fix|Mejora>: <título en una línea, lo que se ve, no lo que se cambia>

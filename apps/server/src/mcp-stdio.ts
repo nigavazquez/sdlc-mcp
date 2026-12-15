@@ -1,9 +1,11 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { assertReviewLevelsDeclared } from './review/plan.js';
 import { Catalog } from '@sdlc/catalog';
 import type { RoleId } from '@sdlc/core';
-import { loadConfig } from './config.js';
+import { loadConfig, type Config } from './config.js';
+import { approvalPolicyFromConfig, type ApprovalPolicy } from './approvals/policy.js';
 import { buildToolRegistry } from './mcp/tools/index.js';
 import { instrumentRegistry, resolveTelemetryConfig, startTelemetry } from './telemetry/tracing.js';
 import { buildMcpServer } from './mcp/server.js';
@@ -96,6 +98,11 @@ export function stdioLocalModeNotice(env: NodeJS.ProcessEnv = process.env): stri
     `integraciones arranca vacío y no hay dónde configurarlo, así que no hay pr_provider ni doc_store: ` +
     `request_code_review, submit_review_outcome y submit_adr rechazan el adapter no-op y van a fallar ` +
     `siempre (a propósito: el no-op no verifica nada y aprobaría un PR inexistente).\n` +
+    `  Aprobaciones: en este modo no hay quién sirva el link /approve (el token vive en este proceso), así que ` +
+    `sin BACKLOG_APPROVAL_REQUIRED ni APPROVALS_REQUIRED definidos quedan apagadas; si definís alguna, rige como en HTTP ` +
+    `y el flujo se corta en el link de aprobación. ` +
+    `En un flow de origen ticket el borrador aprobado se exige siempre, así que el flujo se corta en create_stories ` +
+    `aunque no definas la variable.\n` +
     `  Llega hasta acá: start_flow → submit_prd → submit_rfc → propose_breakdown → create_stories → ` +
     `claim_story → report_progress. La story queda en review y no se puede cerrar.\n` +
     `  Para cerrar el ciclo: usá el transport HTTP contra Postgres (pnpm --filter @sdlc/server dev, ` +
@@ -103,6 +110,28 @@ export function stdioLocalModeNotice(env: NodeJS.ProcessEnv = process.env): stri
     `(google-drive) en tenant_integrations para tu workspace, desde el panel /admin o con ` +
     `pnpm --filter @sdlc/server seed:integrations.`
   );
+}
+
+/**
+ * El modo local (in-memory, sin DATABASE_URL) no puede servir el link /approve/{token}: el token
+ * vive en la memoria de este proceso. Ahí, sin la variable definida, la aprobación del backlog
+ * queda apagada (como antes). Con DATABASE_URL o con la variable definida, igual que HTTP.
+ */
+export function stdioBacklogApprovalDefaultOff(
+  config: Pick<Config, 'databaseUrl'>,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return !config.databaseUrl && env.BACKLOG_APPROVAL_REQUIRED === undefined;
+}
+
+export function stdioApprovals(
+  config: Pick<Config, 'approvalsRequired' | 'backlogApprovalRequired' | 'publicUrl' | 'databaseUrl'>,
+  env: NodeJS.ProcessEnv = process.env,
+): ApprovalPolicy {
+  return approvalPolicyFromConfig({
+    ...config,
+    backlogApprovalRequired: stdioBacklogApprovalDefaultOff(config, env) ? false : config.backlogApprovalRequired,
+  });
 }
 
 /**
@@ -132,6 +161,7 @@ async function main() {
 
   const config = loadConfig();
   const catalog = await Catalog.load(config.catalogRoot);
+  assertReviewLevelsDeclared(catalog);
 
   // logger omitido: campo opcional en CreateFlowStoreOptions;
   // stdout queda reservado para el protocolo MCP.
@@ -154,7 +184,7 @@ async function main() {
   // donde pasan las dos superficies. Apagado por default (ver src/telemetry/tracing.ts).
   const telemetry = await startTelemetry(resolveTelemetryConfig(process.env));
   const registry = instrumentRegistry(
-    buildToolRegistry({ catalog, store: storeHandle.store, taskSystemProvider, docStoreProvider, pullRequestProvider, integrationConfig: integrationConfig.store }),
+    buildToolRegistry({ catalog, store: storeHandle.store, taskSystemProvider, docStoreProvider, pullRequestProvider, integrationConfig: integrationConfig.store, approvals: stdioApprovals(config) }),
     { enabled: telemetry.enabled },
   );
 

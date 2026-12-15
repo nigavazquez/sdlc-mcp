@@ -8,7 +8,7 @@ import { dryRunGate } from '../src/doctor/dry-run.js';
 import { commitFiles } from '../src/gate/commit-files.js';
 import type { GateConfig } from '../src/gate/config.js';
 import { decidePre } from '../src/gate/decide.js';
-import { globToRegExp, sampleForGlob } from '../src/gate/glob.js';
+import { globToRegExp, sampleForGlob, tryGlobToRegExp } from '../src/gate/glob.js';
 
 // Historia #428, ronda 3. Seams: `globToRegExp`/`sampleForGlob`, `commitFiles`, `decidePre`, `dryRunGate`.
 
@@ -72,6 +72,17 @@ describe('commitFiles falla cerrado', () => {
   ])('%s cuenta el archivo protegido sin stage', (_n, cmd) => {
     expect(files(cmd)).toContain(P);
   });
+  it.each([
+    ['bash -c', `git commit -m x --allow-empty; bash -c "git commit -am y"`],
+    ['sh -c', `git commit -m x --allow-empty && sh -c 'git commit -am y'`],
+    ['eval', `git commit -m x --allow-empty && eval "git commit -am y"`],
+    ['env bash -c', `git commit -m x --allow-empty; env X=1 bash -c "git commit -am y"`],
+  ])('un commit legible delante no salva a un %s posterior', (_n, cmd) => {
+    expect(files(cmd)).toContain(P);
+  });
+  it('un commit con "bash" en el mensaje no cuenta como forma anidada', () => {
+    expect(files('git commit -m "arregla bash -c" --allow-empty')).not.toContain(P);
+  });
   it('un subshell simple con add de un archivo libre sigue leyéndose', () => {
     expect(files('(git add free.ts && git commit -m x)')).not.toContain(P);
   });
@@ -110,6 +121,50 @@ describe('decidePre: mayúsculas y symlink en Edit', () => {
       expect(edit(join(wtPath(), 'MIGRATIONS', '0001.sql'))).toMatchObject({ decision: 'deny' });
     },
   );
+});
+
+describe('glob: clases degeneradas e inválidas (#428 r3)', () => {
+  it('"]" al inicio de la clase es un literal', () => {
+    const re = globToRegExp('a[]]b');
+    expect(re.test('a]b')).toBe(true);
+    expect(re.test('axb')).toBe(false);
+    expect(globToRegExp('a[]x]').test('ax')).toBe(true);
+  });
+  it.each(['a[z-a]', 'a[a-\\]', 'src/[9-0]*.ts'])('%s no compila: tryGlobToRegExp da undefined', (g) => {
+    expect(tryGlobToRegExp(g)).toBeUndefined();
+    expect(() => globToRegExp(g)).toThrow();
+  });
+  it('un glob válido compila', () => {
+    expect(tryGlobToRegExp('a/**/[a-c]*')).toBeInstanceOf(RegExp);
+  });
+});
+
+describe('regla con glob inválido: el gate no se cae', () => {
+  const cfg: GateConfig = {
+    version: 1,
+    server_url: 'http://127.0.0.1:1',
+    workspace: 'demo',
+    default_branch: 'main',
+    exclude: [],
+    protected_paths: [
+      { path: 'a[z-a]', reason: 'mala' },
+      { path: 'migrations/**', reason: 'buena' },
+    ],
+  };
+  it('la regla inválida se ignora y la válida sigue aplicando (Edit y commit)', () => {
+    const edit = (f: string) =>
+      decidePre({ tool_name: 'Edit', tool_input: { file_path: join(repo, f) }, cwd: repo }, repo, cfg);
+    expect(edit('migrations/0001.sql').decision).toBe('deny');
+    expect(JSON.stringify(edit('free.ts'))).not.toContain('ruta protegida');
+    expect(() =>
+      decidePre({ tool_name: 'Bash', tool_input: { command: 'git commit -am x' }, cwd: repo }, repo, cfg),
+    ).not.toThrow();
+  });
+  it('el dry-run del doctor no tira y no usa la regla inválida', () => {
+    const gp = join(mkdtempSync(join(tmpdir(), 'sdlc-dry-bad-')), 'gate.mjs');
+    writeFileSync(gp, '');
+    expect(() => dryRunGate(gp, cfg.protected_paths)).not.toThrow();
+  });
 });
 
 describe('dry-run de doctor con clases', () => {

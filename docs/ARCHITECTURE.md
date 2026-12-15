@@ -195,6 +195,7 @@ adapter.
 ### Cómo selecciona un operator el adapter de un workspace
 
 **Mecanismo en producción (live):** editar la fila `tenant_integrations` para `(tenant_id, workspace_id)` a través del panel admin (`PUT /admin/api/workspaces/:id/integration`) o directamente en Postgres.
+El panel guarda por sección con `PATCH /admin/api/workspaces/:id/integration`: el server mezcla las claves presentes (y las subclaves de `process`) sobre la fila actual, valida el resultado con las mismas reglas del `PUT` y lo escribe en la misma operación (`mergeIntegration`: transacción con lock por workspace en Postgres), sin pisar cambios concurrentes. `null` borra una clave de primer nivel; responde `{ ok, integration, warnings }`. `GET /admin/api/workspaces` suma `active_flows` (una consulta agregada) y `missing_config`.
 
 Ejemplo de config JSON almacenada en la fila:
 

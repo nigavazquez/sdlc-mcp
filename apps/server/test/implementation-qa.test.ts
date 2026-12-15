@@ -246,7 +246,7 @@ describe('report_progress', () => {
     const report = registry.get('report_progress')!;
     await report.handler({ story_id: story.story_id, status: 'in_progress' }, ctx());
     await report.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     // in_review → in_progress is not in the FSM (in_review only allows qa_passed/blocked)
@@ -375,7 +375,7 @@ describe('generate_qa_plan', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     const out = (await registry.get('generate_qa_plan')!.handler(
@@ -402,7 +402,7 @@ describe('generate_qa_plan', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     const tool = registry.get('generate_qa_plan')!;
@@ -436,7 +436,7 @@ describe('submit_qa_results', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler(
@@ -498,6 +498,50 @@ describe('submit_qa_results', () => {
     expect(item.status).toBe('Active');
   });
 
+  // #467: el assignee que reclama después de un resultado de QA real recibe el próximo paso.
+  const submitQa = (registry: Awaited<ReturnType<typeof makeRegistry>>['registry'], storyId: string, verdict: 'passed' | 'blocked') =>
+    registry.get('submit_qa_results')!.handler(
+      {
+        story_id: storyId,
+        results: [
+          { case_id: 'AC-1', status: 'passed', evidence_url: evidence('ac-1') },
+          { case_id: 'AC-2', status: verdict === 'passed' ? 'passed' : 'failed', evidence_url: evidence('ac-2'), ...(verdict === 'blocked' ? { notes: 'mal' } : {}) },
+          { case_id: 'EDGE-1', status: 'passed', evidence_url: evidence('edge-1') },
+          { case_id: 'EDGE-2', status: 'passed', evidence_url: evidence('edge-2') },
+        ],
+        envelope: verdict === 'passed' ? envelope() : failedEnvelope(),
+        verdict,
+        ...(verdict === 'blocked' ? { block_reason: 'AC-2 falla' } : {}),
+      },
+      qaCtx(),
+    );
+
+  it('#467: con QA passed el assignee no puede reclamar y el mensaje dice esperar el review', async () => {
+    const { registry, story } = await setupReadyForQa();
+    expect(((await submitQa(registry, story.story_id, 'passed')) as { ok: boolean }).ok).toBe(true);
+    const out = (await registry.get('claim_story')!.handler(
+      { story_id: story.story_id, developer_id: 'alice' },
+      ctx(),
+    )) as { ok: boolean; error?: string };
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain('qa_passed');
+    expect(out.error).toContain('Esperá el review');
+    expect(out.error).not.toContain('already claimed');
+  });
+
+  it('#467: con QA blocked el re-claim del assignee es idempotente y apunta a report_progress in_progress', async () => {
+    const { store, registry, story } = await setupReadyForQa();
+    expect(((await submitQa(registry, story.story_id, 'blocked')) as { ok: boolean }).ok).toBe(true);
+    const out = (await registry.get('claim_story')!.handler(
+      { story_id: story.story_id, developer_id: 'alice' },
+      ctx(),
+    )) as { ok: boolean; data?: { idempotent?: boolean }; next_actions?: string[] };
+    expect(out.ok).toBe(true);
+    expect(out.data?.idempotent).toBe(true);
+    expect(out.next_actions).toEqual(['report_progress({status:"in_progress"})']);
+    expect((await store.getStory(story.story_id))?.status).toBe('blocked');
+  });
+
   it('rejects when plan is missing', async () => {
     const { store, taskSystem, registry } = await makeRegistry();
     const { story } = await seedReadyFlow(store, taskSystem);
@@ -506,7 +550,7 @@ describe('submit_qa_results', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     const out = (await registry.get('submit_qa_results')!.handler(
@@ -660,7 +704,7 @@ describe('submit_qa_results', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/2' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/2' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler(
@@ -709,7 +753,7 @@ describe('submit_qa_results: gate de evidencia y roles', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler({ story_id: story.story_id }, qaCtx());
@@ -993,7 +1037,7 @@ describe('submit_qa_results: envelope de la corrida', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler({ story_id: story.story_id }, qaCtx());
@@ -1200,7 +1244,7 @@ describe('submit_qa_results: envelope de la corrida', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/2' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/2' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler({ story_id: story.story_id }, qaCtx());
@@ -1328,7 +1372,7 @@ describe('submit_qa_results: envelope de la corrida', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/2' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/2' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler({ story_id: story.story_id }, qaCtx());
@@ -1394,7 +1438,7 @@ describe('block_story', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     return { store, taskSystem, registry, story };
@@ -1449,7 +1493,7 @@ describe('integration: dev↔QA loop', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/1' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/1' },
       ctx(),
     );
     await registry.get('generate_qa_plan')!.handler(
@@ -1481,7 +1525,7 @@ describe('integration: dev↔QA loop', () => {
       ctx(),
     );
     await registry.get('report_progress')!.handler(
-      { story_id: story.story_id, status: 'in_review', pr_url: 'https://example.com/pr/2' },
+      { story_id: story.story_id, status: 'in_review', pr_url: 'https://github.com/acme/app/pull/2' },
       ctx(),
     );
     // QA regenerates plan and passes

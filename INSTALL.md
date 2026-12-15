@@ -106,6 +106,11 @@ crean el server; **E** conecta un repo a un server que ya anda.
 
 Sin `DATABASE_URL` el server guarda todo en memoria y se pierde al reiniciar.
 
+Por stdio y sin `DATABASE_URL`, la aprobación del backlog (`BACKLOG_APPROVAL_REQUIRED`) y las
+aprobaciones de fase (`APPROVALS_REQUIRED`) quedan apagadas si no definís la variable: no hay quién
+sirva el link `/approve`. Con `DATABASE_URL` o con la variable definida rige como por HTTP. En un
+flow de origen ticket el borrador aprobado se exige siempre, así que el flag no lo apaga.
+
 ```bash
 pnpm install
 cp apps/server/.env.example apps/server/.env
@@ -134,7 +139,7 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
 
 - Con `https://` suma Caddy y saca el certificado solo (Let's Encrypt): el DNS del dominio
   tiene que apuntar al servidor y los puertos 80 y 443 estar abiertos al mundo.
-- Cada credencial se puede cargar después con `sdlc server credentials google|drive|github|jira`. Jira (sólo lectura) valida el token contra el sitio antes de guardar `SECRET_JIRA_{WORKSPACE}` y muestra el `secret_ref` a usar (por ejemplo `aws-sm://jira-prj`); sin preguntas: `--site`, `--project`, `--email`, `--workspace` y `--token-stdin`.
+- Cada credencial se puede cargar después con `sdlc server credentials google|drive|github|jira|notion`. Jira (sólo lectura) valida el token contra el sitio antes de guardar `SECRET_JIRA_{WORKSPACE}` y muestra el `secret_ref` a usar (por ejemplo `aws-sm://jira-prj`); sin preguntas: `--site`, `--project`, `--email`, `--workspace` y `--token-stdin`. Notion valida el token (y que la base esté compartida si pasás `--data-source`) antes de guardar `SECRET_NOTION_{WORKSPACE}`; sin preguntas: `--workspace`, `--data-source` y `--token-stdin`.
 - La configuración de integraciones de los workspaces se carga con
   `sdlc server integrations validate|apply|export|check` (CLI 0.1.0 o mayor), que corre dentro
   del contenedor del server y acepta el mismo archivo que `seed:integrations`
@@ -154,7 +159,7 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
   [docs/runbook-organizacion.md](docs/runbook-organizacion.md).
 
 Paso a paso, flags y operación: [docs/runbook-server-docker.md](docs/runbook-server-docker.md).
-Cómo sacar las credenciales de Google, Drive, GitHub y Jira: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
+Cómo sacar las credenciales de Google, Drive, GitHub, Jira y Notion: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
 
 ## C. Instancia propia desde el repo
 
@@ -378,19 +383,29 @@ Quién entra:
 
 1. **Al panel** (`/admin`): los emails de `ADMIN_EMAILS`.
 2. **Por MCP**: quien tenga **membresía en al menos un workspace**. La da un admin en el
-   panel, pestaña *Miembros*, con sus roles (`product-manager`, `tech-lead`, `pmo`,
+   panel, sección *Gente y roles*, con sus roles (`product-manager`, `tech-lead`, `pmo`,
    `developer`, `qa`, `reviewer`). Los roles valen por workspace.
 
-En el panel, cada workspace tiene además **"QA y review propios"**: prendido por defecto,
+En el panel (Configuración, sección *Proceso*), cada workspace tiene además **"QA y review propios"**: prendido por defecto,
 deja que quien implementó firme su propio QA y review (queda marcado en el issue y en el
 PR). Apagalo en los workspaces donde tiene que firmar otra persona.
 
 ## Integraciones por workspace
 
-En el panel, pestaña *Integración* de cada workspace (o en lote con
+En el panel, **Configuración** de cada workspace (o en lote con
 `pnpm --filter @sdlc/server seed:integrations <archivo.json>`, ver
 [infra/integrations.example.json](infra/integrations.example.json)). Sin integración, el
 workspace usa un backlog en memoria y no publica documentos ni toca PRs.
+
+La pantalla tiene una sección por tema y cada una se guarda sola (`PATCH`: las demás quedan
+como están): **Tareas**, **Documentos**, **Pull requests** (un formulario por herramienta, con
+ayuda en cada campo), **Proceso** (orígenes, quién crea las tareas, QA funcional y "QA y review
+propios"), **Review** (activar, nivel y comentarios en línea) y **Gate** (sólo lectura: rutas
+protegidas y release por repo; se cambian por CLI). Antes de guardar el panel muestra qué cambia
+y qué queda igual, y un guardado con avisos los muestra después. Las credenciales se cargan como
+referencia (`aws-sm://nombre`, `env://VAR`): el panel nunca pide ni muestra el valor. **Avanzado
+(JSON)** sigue disponible para editar la configuración completa: reemplaza todo, pide confirmación
+y usa `PUT`. Una herramienta sin formulario se carga en "Otra herramienta" como JSON.
 
 Con una instancia propia, el mismo archivo se carga de dos maneras que dejan la misma
 configuración (usan el mismo script): `pnpm --filter @sdlc/server seed:integrations` (camino C,
@@ -416,6 +431,7 @@ documentos (en Drive, dentro de `_sdlc-check`); sale con 1 si algo falla.
 | | `linear` | `teamId` (y opcional `projectId`) |
 | | `azure-devops` | `org`, `project` |
 | | `jira` | `site`, `project_key`, `component_map` (y opcionales `component_field`, `capabilities`, `children`, `spec`, `qa_comment`); [tabla de settings](docs/runbook-credenciales.md#settings-de-jira) |
+| | `notion` | `data_source_id` (y opcionales `properties`, `type_values`, `state_map`, `component_map`, `capabilities`, `children`, `spec`, `qa_comment`); [tabla de settings](docs/runbook-credenciales.md#settings-de-notion) |
 | Documentos | `google-drive` | `rootFolderId` (Mi unidad, cuenta personal) **o** `sharedDriveId` (unidad compartida, service account) |
 | | `github-repo` | `owner`, `repo` (y opcional `branch`): commitea los documentos en `docs/sdlc/…` |
 | | varios destinos | `doc_store` como lista: el primero es el principal y los demás son copias |
@@ -432,6 +448,7 @@ Los nombres que usa la guía:
 | Pull requests | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
 | Documentos | `google-drive` | `aws-sm://gdrive-user` | `SECRET_GDRIVE_USER` |
 | Backlog (Jira) | `jira` | `aws-sm://jira-prj` | `SECRET_JIRA_PRJ` |
+| Backlog (Notion) | `notion` | `aws-sm://notion-prj` | `SECRET_NOTION_PRJ` |
 
 Con `SECRETS_BACKEND=aws` (producción, camino D) se lee de AWS Secrets Manager con el rol
 de la instancia; `#clave` toma un campo del JSON.
@@ -446,6 +463,14 @@ ticket es opcional (`capabilities: ["read", "comment"]` y `qa_comment: true`; si
 `email:token` en `SECRET_JIRA_{WORKSPACE}` (`sdlc server credentials jira` lo carga y lo valida);
 el runbook de credenciales trae el paso a paso:
 [docs/runbook-credenciales.md](docs/runbook-credenciales.md#4-jira-sólo-lectura).
+
+**Notion (lectura y escritura).** Una integración interna con las capabilities *Read content*,
+*Update content* e *Insert content*, y *Read comments* e *Insert comments* (sin las de comentarios,
+leer o crear comentarios da `403 restricted_resource`). *User information* no hace falta. Se
+comparte con la integración sólo la base del backlog, que tiene que tener las propiedades que
+lista el runbook. El secreto es el token en `SECRET_NOTION_{WORKSPACE}` (`sdlc server credentials
+notion` lo valida y lo carga). Paso a paso:
+[docs/runbook-credenciales.md](docs/runbook-credenciales.md#5-notion-lectura-y-escritura).
 
 **GitHub:** un token fine-grained de la organización, sobre los repos del workspace, con
 **Issues** y **Pull requests** en *Read and write*, y **Contents** en *Read*. Las firmas
@@ -486,9 +511,11 @@ otra edición, incluida la línea Estado a mano, da `mismatch`. Un documento sel
 esta versión, o cuyo contenido ya difería de lo aprobado al sellar, da `mismatch` con
 `sealed_without_hash: true`: **no lo reenvíes** (reenviar invalida la aprobación). Verificalo a
 mano: bajá el `.md`, devolvé la línea Estado a su valor anterior (`draft`, `Borrador`...) y
-comprobá que `sha256sum` sea el `sha256` del `prd_ref` o `rfc_ref` en `get_flow_state`. El
+comprobá que su SHA-256 (`sha256sum archivo.md` en Linux, `shasum -a 256 archivo.md` en macOS) sea el `sha256` del `prd_ref` o `rfc_ref` en `get_flow_state`. El
 sello tolera sólo ese cambio: un documento sellado y además reguardado con BOM, CRLF o salto
 final distinto da `mismatch`, porque la tolerancia de esos tres no se combina con el sello.
+Si el documento no tiene línea Estado, no hay nada que devolver: el hash se calcula sobre el
+archivo tal cual y tiene que coincidir con el `sha256` del `prd_ref` o `rfc_ref`.
 
 **Aislamiento.** Cada workspace resuelve sus propios adapters con sus propios secretos.
 Si trabajás para varios clientes, usá un workspace por proyecto y nunca compartas token
@@ -499,10 +526,10 @@ para que un workspace mal configurado falle en vez de publicar en el de otro.
 
 Además de las integraciones, cada workspace puede elegir tres cosas, con el campo `process`
 y con `doc_store` como lista: **desde dónde arranca un flow** (el flujo estándar o un ticket
-de Jira), **dónde quedan los documentos** (Drive, el repo o los dos) y **quién crea las
+de Jira o una página de Notion), **dónde quedan los documentos** (Drive, el repo o los dos) y **quién crea las
 tareas** (sdlc-mcp u otra herramienta). Sin nada de esto el workspace se comporta como
-siempre. Se carga desde el panel (pestaña *Integración*, sección *Proceso*, con los destinos
-de documentos y la marca de cuál es el principal), con `seed:integrations`, con
+siempre. Se carga desde el panel (Configuración: sección *Proceso* y sección *Documentos*, con los
+destinos y la marca de cuál es el principal), con `seed:integrations`, con
 `sdlc server integrations apply` o con `PUT /admin/api/workspaces/<id>/integration`.
 
 Las tres combinaciones típicas están completas en
@@ -544,18 +571,46 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.functional_qa` | `off`, `optional` o `required` | `off` |
 | `process.review.enabled`, `process.review.inline` | Activan el review nuevo y la publicación en línea del PR (`false`: todo va al resumen) | `false`, `true` |
 | `process.review.level`, `process.review.by_repo` | Profundidad del review: `quick`, `standard` o `deep`; `by_repo` pisa el nivel por repo (clave `owner/repo`, se guarda en minúsculas y no admite dos claves que difieran sólo en mayúsculas) | `standard`, `{}` |
-| `process.gate.lock_repro_tests`, `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas; dos claves que son el mismo repo, por mayúsculas, URL o forma corta, se rechazan): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `false`, `{}` (apagado) |
+| `process.gate.lock_repro_tests` | Puerta del workspace (vale para todos sus repos): bloquea el test del repro de un flow fix una vez commiteado (ver abajo) | `false` |
+| `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas; dos claves que son el mismo repo, por mayúsculas, URL o forma corta, se rechazan): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `{}` (apagado) |
 
 **Puertas del gate.** `process.gate` es opcional: sin él nada cambia. El gate aplica
-`protected_paths` (edits y commits; ver el README del CLI); `lock_repro_tests` y `release` todavía
-sólo se guardan y se llevan al repo. `GET
+`protected_paths` (edits y commits; ver el README del CLI), `lock_repro_tests` (más abajo) y
+`release` (tags; ver abajo). `GET
 /gate/repo-config` devuelve `protected_paths`, `lock_repro_tests` y los `tag_patterns` de
 `release` del repo pedido, y `sdlc init` los escribe en `.claude/sdlc/config.json` (sin puertas,
 no escribe las claves; un CLI anterior ignora los campos que no conoce). Después de cambiar
 `process.gate` corré `sdlc init` en el repo: `sdlc doctor` muestra las puertas del config y avisa
 si difieren de las del server. `sdlc server integrations validate|apply` aceptan `process.gate` y
 avisan (sin frenar) una clave de `by_repo` que no coincide con ningún repo del `component_map`
-o del task_system de GitHub del workspace. El panel conserva `process.gate` al guardar la sección Proceso.
+o del task_system de GitHub del workspace. El panel conserva `process.gate` (y `process.review.by_repo`) al guardar cualquier sección, y los muestra en sólo lectura.
+
+**Puerta de release.** Con `release` en el repo, el hook del gate detecta `git tag <nombre>`,
+`git push` de un tag (`refs/tags/…`, `--tags`, `--follow-tags` o un nombre que coincide) y `gh
+release create <tag>`. Si el tag coincide con `tag_patterns`, llama a `POST /gate/v1/release-check`
+con el commit del tag y sólo permite si hay una aprobación (`request_release_approval`) para ese
+tag y ese commit. Un push sólo de tags que coinciden no pide historia reclamada; uno que mezcla
+branch y tag pide las dos cosas. Si el server no responde, se deniega. Los eventos
+`release.allowed` y `release.blocked` quedan en el panel (migración 0022). Un tag movido a otro
+commit da `release_sha_mismatch`: hay que pedir la aprobación de nuevo. `sdlc doctor` suma un
+dry-run: un push de tag sin aprobación se deniega.
+
+El gate sólo ve los comandos del agente en Claude Code (no alias de git, `gh api`, `gh release edit
+--tag`, scripts, borrado de tags ni otra máquina). Para que la puerta no dependa del hook,
+recomendamos además la protección de tags del proveedor: en GitHub, un ruleset de tags sobre los
+`tag_patterns` (por ejemplo `cli-v*`) que restrinja crear, mover y borrar a un grupo chico o a la
+cuenta del pipeline de releases; en GitLab, "protected tags" con el mismo patrón; en Azure DevOps,
+permisos de "Create tag" y "Manage tags" restringidos. Detalle de lo que lee el gate y de sus
+huecos en [packages/cli/README.md](packages/cli/README.md#cómo-decide-el-gate).
+
+**Test del repro bloqueado (`lock_repro_tests`).** Con la puerta prendida, en un flow fix cuya nota
+de cambio declara `repro_files` (hasta 20 paths relativos al repo, sólo junto a `repro`),
+`claim_story` devuelve `repro_files` y el hook los guarda en el `lease.json` de la sesión. Mientras
+el test no esté commiteado en la branch se edita normal; una vez commiteado (`git log <default>..HEAD`
+sobre el path no vacío), el gate deniega editarlo y commitear un cambio sobre él (con `-a` también
+mira lo modificado sin indexar) y registra `protected.blocked` con `rule: repro_test`. Sin la puerta,
+en un flow que no es fix o con `no_repro`, todo sigue igual. Con la puerta prendida, `sdlc doctor`
+suma un dry-run (repro de prueba commiteado, Edit → deny). Si el test está mal, lo corrige una persona.
 
 **Review.** `process.review` es opcional: sin él el default es `enabled: false` y el review
 sigue en dos ejes (estándares y spec), como antes. Con `enabled: true` el review suma un
@@ -574,12 +629,17 @@ elige queda fijo en el flow aunque después cambie la configuración del workspa
 estándar con `creation: external` y el borrador aprobado, `export_backlog` entrega el backlog
 (JSON `sdlc.backlog-export/v1` o markdown) para crear los tickets en la otra herramienta.
 
-Al guardar se valida todo junto y cada error nombra el campo y el valor permitido: `ticket`
-exige `task_system.kind = "jira"` con `component_map` no vacío, `default_origin` tiene que
-estar en `flow_origins`, y con Jira `creation.default` tiene que ser `external`. Con `ticket`
-en `flow_origins`, `start_flow` acepta `external_ref` (la clave del ticket ancla, por ejemplo
-`PRJ-101`): rechaza el flow, sin crear nada, si un ticket de trabajo no tiene Component o
-tiene uno que no está en `component_map`, y también con `creation: "managed"`. Con `creation: "external"` (siempre en un flow ticket), `create_epic` y `create_stories` no crean
+Al guardar se valida todo junto y cada error nombra el campo y el valor permitido.
+`ticket` exige `task_system.kind` `"jira"` o `"notion"` con `component_map` no vacío, y
+`default_origin` tiene que estar en `flow_origins`. Con Jira, `creation.default` tiene que ser
+`external`; con Notion no hay esa regla. Sólo con Notion, `validate` rechaza las claves que el
+esquema no conoce (por ejemplo `properties.statuss`); en Jira y en los demás se ignoran sin
+avisar. `check` informa cada propiedad que falta o tiene otro tipo, cada opción de `state_map`
+que la base no tiene, si los comentarios no están permitidos y si la base está compartida con la
+integración. Con `ticket` en `flow_origins`, `start_flow` acepta `external_ref`: la clave del
+ticket ancla (por ejemplo `PRJ-101`) o, con Notion, el id o la URL de la página ancla. Cualquier
+otra cosa se rechaza sin hacer ningún request. `start_flow` rechaza el flow, sin crear nada, si un
+ticket de trabajo no tiene Component o tiene uno que no está en `component_map`, y también con `creation: "managed"`. Con `creation: "external"` (siempre en un flow ticket), `create_epic` y `create_stories` no crean
 nada en el sistema de tareas: reciben `external_ref` (o `from_draft` en un flow ticket), leen
 las claves en una sola llamada y rechazan todo si algún ticket no es del proyecto, no cuelga de
 la épica o el ancla, no tiene un único Component que resuelva al repo, cambió respecto de lo
@@ -689,6 +749,7 @@ por eje.
 | `submit_qa_results` o `submit_review_outcome` rechazan "no-op" | El workspace no tiene `pr_provider`: sin un PR real no hay nada que firmar. Configurá la integración. |
 | El gate bloquea todo con el server caído | Es a propósito: falla cerrado. `sdlc bypass --reason "…"` mientras tanto. |
 | Una integración falla con `Env var SECRET_… not set` | Falta la variable del secreto en el contenedor. Agregala a `infra/.env.local` y recreá el server (`up -d server`). |
+| Notion: `doctor` marca `notion base` en fallo | 404: la base no está compartida con la integración o `data_source_id` está mal (en la conexión de Notion: *Content access* → *Edit access*; y usá el id de la fuente de datos, *Copy data source ID*, no el de la URL). 403: faltan capabilities en la integración (*Read/Update/Insert content*). 401: el token no vale; corré `sdlc server credentials notion`. |
 | Jira responde 401 o 403 (`Jira no disponible (status 401)`) | 401: el email o el API token no valen; generá un token nuevo y corré `sdlc server credentials jira`. 403: el usuario no tiene *Browse projects* en el proyecto, o el `project_key` o el `site` están mal. `sdlc server integrations check {workspace}` lo reproduce. |
 | `start_flow` o `create_stories` rechaza un ticket por Component | El ticket no tiene Component, tiene más de uno o el que tiene no está en `component_map`. Si en tu Jira el Component vive en un campo custom y no en el estándar, configurá `component_field` (`customfield_10334`) en los settings de Jira; el mensaje nombra el campo cuando no es el estándar. Corregilo en Jira (un Component, el del repo donde se implementa) o sumá el Component a `component_map`, y volvé a llamar: no se registró nada. |
 | `claim_story` bloqueado por `PROPUESTO` o por `is blocked by` | El ticket ancla todavía tiene puntos marcados `PROPUESTO` (se resuelven en Jira), o la historia está bloqueada por un ticket que no está terminado. Resolvelo en Jira y reintentá. |

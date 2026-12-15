@@ -1,24 +1,15 @@
 import { z } from 'zod';
-import { FindingSeverity, ReviewAxis } from '@sdlc/core';
+import { ReviewAxis } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
 import type { IntegrationConfigStore, ReviewLevel } from '../../integrations/types.js';
-import { REVIEW_PLANS, reviewConfigOf } from '../../review/plan.js';
+import { reviewConfigOf, reviewPlanOf, type ReviewLevelsSource } from '../../review/plan.js';
 import { resolveStoryForCtx } from './flow-access.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { assertRole } from './role-guard.js';
-import { assertReviewRequested } from './submit-review-outcome.js';
-import { currentCandidates } from '../../review/candidates.js';
+import { assertReviewRequested, PEDI_EL_REVIEW } from './submit-review-outcome.js';
+import { CandidateFinding, currentCandidates } from '../../review/candidates.js';
 export { currentCandidates } from '../../review/candidates.js';
-
-export const CandidateFinding = z.object({
-  file: z.string().min(1),
-  line: z.number().int().positive().optional(),
-  line_end: z.number().int().positive().optional(),
-  severity: FindingSeverity,
-  why: z.string().min(1).max(2000),
-});
-export type CandidateFinding = z.infer<typeof CandidateFinding>;
 
 export const SubmitReviewCandidatesInput = z.object({
   story_id: z.string().min(1),
@@ -31,6 +22,7 @@ export type SubmitReviewCandidatesInput = z.infer<typeof SubmitReviewCandidatesI
 
 export function makeSubmitReviewCandidatesTool(
   store: FlowStore,
+  catalog: ReviewLevelsSource,
   integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>,
 ) {
   return {
@@ -73,9 +65,14 @@ export function makeSubmitReviewCandidatesTool(
         ? assertReviewRequested(events, story.story_id, story.pr_url)
         : 'la historia no tiene pr_url';
       if (denied) {
+        // `denied` es el texto de submit_review_outcome: se le saca el prefijo y el "cómo pedirlo"
+        // (que nombra otra tool) para que el error nombre una sola tool siguiente.
+        const cause = denied.replace(/^submit_review_outcome: /, '').replace(PEDI_EL_REVIEW, '').trim();
         return {
           ok: false,
-          error: `submit_review_candidates: no hay un review pedido y vigente (${denied}). Pedilo con request_code_review.`,
+          error:
+            `submit_review_candidates: no hay un review pedido y vigente (${cause.replace(/\.$/, '')}). ` +
+            'Pedilo con request_code_review (rol qa o tech-lead).',
         };
       }
       const requested = [...events]
@@ -84,7 +81,7 @@ export function makeSubmitReviewCandidatesTool(
       const rp = requested.payload as { round?: number; level?: ReviewLevel };
       const round = rp.round ?? 1;
       const level: ReviewLevel = rp.level ?? config.level;
-      const plan = REVIEW_PLANS[level];
+      const plan = reviewPlanOf(catalog, level);
       if (!plan.some((s) => s.axis === input.axis && s.pass === input.pass)) {
         const valid = plan.map((s) => `${s.axis}/${s.pass}`).join(', ');
         return {

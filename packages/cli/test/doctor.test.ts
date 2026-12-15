@@ -83,8 +83,21 @@ beforeEach(async () => {
   ];
 });
 
+/**
+ * El stub HTTP vive en el proceso del test: bajo carga (CI, spawns sincrónicos del dry-run)
+ * no contesta a tiempo y el doctor ve "server no responde". Por eso el well-known se
+ * contesta acá, sin red, y el resto va al fetch del test.
+ */
+const withWellKnown =
+  (inner: typeof fetch): typeof fetch =>
+  async (url, init) =>
+    new URL(String(url)).pathname === '/.well-known/oauth-authorization-server'
+      ? Response.json({})
+      : inner(url, init);
+
 function deps(extra: Partial<DoctorDeps> = {}): DoctorDeps & { lines: string[] } {
   const lines: string[] = [];
+  const { fetch: extraFetch, ...rest } = extra;
   return {
     cwd: repo,
     log: (l) => lines.push(l),
@@ -93,12 +106,15 @@ function deps(extra: Partial<DoctorDeps> = {}): DoctorDeps & { lines: string[] }
     env: { XDG_CONFIG_HOME: xdg },
     sources,
     home,
-    fetch: async (url) => {
-      expect(String(url)).toBe(`${serverUrl}/catalog/current`);
-      return catalogCurrent();
-    },
+    fetch: withWellKnown(
+      extraFetch ??
+        (async (url) => {
+          expect(String(url)).toBe(`${serverUrl}/catalog/current`);
+          return catalogCurrent();
+        }),
+    ),
     lines,
-    ...extra,
+    ...rest,
   };
 }
 
@@ -309,6 +325,22 @@ describe('dry-run del gate', () => {
     expect(cases.every((c) => c.ok)).toBe(true);
   });
 
+  it('con lock_repro_tests suma el dry-run de la puerta: el repro commiteado se deniega', () => {
+    const cases = dryRunGate(gatePath, [], { lockRepro: true });
+    expect(cases.slice(4).map((c) => [c.name, c.got, c.ok])).toEqual([
+      ['repro sin commitear se puede editar', 'deny', true],
+      ['repro commiteado (lock_repro_tests)', 'deny', true],
+    ]);
+    expect(dryRunGate(gatePath).length).toBe(4);
+  });
+
+  it('un gate sin la puerta falla el dry-run del repro commiteado', () => {
+    const noop = join(mkdtempSync(join(tmpdir(), 'sdlc-perm-')), 'gate.mjs');
+    writeFileSync(noop, '');
+    const failed = dryRunGate(noop, [], { lockRepro: true }).filter((c) => !c.ok).map((c) => c.name);
+    expect(failed).toContain('repro commiteado (lock_repro_tests)');
+  });
+
   it('un gate que deja pasar todo falla el dry-run', () => {
     const permissive = join(mkdtempSync(join(tmpdir(), 'sdlc-perm-')), 'gate.mjs');
     writeFileSync(permissive, '');
@@ -379,6 +411,46 @@ describe('sdlc doctor: ramas protegidas (RFC jira-y-flujo-configurable)', () => 
     expect(out.exitCode).toBe(0);
   });
 
+  it('si el server no responde, el check sigue ahí como aviso con el motivo (no desaparece)', async () => {
+    withOrigin();
+    const out = await runDoctor({
+      ...deps(),
+      fetch: async (url) => {
+        if (new URL(String(url)).pathname === '/.well-known/oauth-authorization-server') {
+          throw new Error('timeout');
+        }
+        return catalogCurrent();
+      },
+    });
+    expect(out.checks.find((c) => c.name === 'server')).toMatchObject({ ok: false });
+    const check = out.checks.find((c) => c.name === NAME);
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/no se consultó \/gate\/repo-config \(el server no responde\)/);
+  });
+
+  it('si el well-known responde 500, el check sigue ahí como aviso', async () => {
+    withOrigin();
+    const out = await runDoctor({
+      ...deps(),
+      fetch: async (url) =>
+        new URL(String(url)).pathname === '/.well-known/oauth-authorization-server'
+          ? new Response('x', { status: 500 })
+          : catalogCurrent(),
+    });
+    const check = out.checks.find((c) => c.name === NAME);
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/respondió 500/);
+  });
+
+  it('sin sesión vigente (token) el check sigue ahí como aviso', async () => {
+    withOrigin();
+    const out = await runDoctor(deps({ env: { XDG_CONFIG_HOME: join(repo, 'sin-credenciales') } }));
+    expect(out.checks.find((c) => c.name === 'token')).toMatchObject({ ok: false });
+    const check = out.checks.find((c) => c.name === NAME);
+    expect(check).toMatchObject({ ok: false, advisory: true });
+    expect(check?.detail).toMatch(/sin sesión vigente/);
+  });
+
   it('un 404 del endpoint se toma como sin ramas extra: avisa y no falla', async () => {
     withOrigin();
     const { out, check } = await line(repoConfigFetch(() => new Response('nope', { status: 404 })));
@@ -432,12 +504,39 @@ describe('sdlc doctor: puertas del gate (#427)', () => {
     expect(out.exitCode).toBe(0);
   });
 
+  it('con el server caído las puertas del config siguen saliendo como aviso', async () => {
+    setLocal(gate);
+    const out = await runDoctor({
+      ...deps(),
+      fetch: async (url) => {
+        if (new URL(String(url)).pathname === '/.well-known/oauth-authorization-server') {
+          throw new Error('timeout');
+        }
+        return catalogCurrent();
+      },
+    });
+    const check = out.checks.find((c) => c.name === NAME);
+    expect(check).toMatchObject({ ok: true, advisory: true });
+    expect(check?.detail).toMatch(/no se pudo comparar con el server/);
+  });
+
   it('con protected_paths en el config suma el dry-run "Edit en una ruta protegida → deny"', async () => {
     setLocal(gate);
     const { out } = await line(answer({ ...base, ...gate }));
     const dry = out.checks.find((c) => c.name.startsWith('dry-run: Edit en una ruta protegida'));
     expect(dry).toMatchObject({ ok: true });
     expect(dry?.name).toContain('migrations/**');
+  });
+
+  it('una regla con glob inválido se avisa, no tumba el doctor y no entra al dry-run', async () => {
+    const bad = { ...gate, protected_paths: [{ path: 'a[z-a]', reason: 'x' }, ...gate.protected_paths] };
+    setLocal(bad);
+    const { out } = await line(answer({ ...base, ...bad }));
+    const warn = out.checks.find((c) => c.name === 'protected_paths');
+    expect(warn).toMatchObject({ ok: false, advisory: true });
+    expect(warn?.detail).toMatch(/regla inválida.*a\[z-a\]/);
+    expect(out.checks.some((c) => c.name.includes('a[z-a]'))).toBe(false);
+    expect(out.checks.find((c) => c.name.startsWith('dry-run: Edit en una ruta protegida'))).toMatchObject({ ok: true });
   });
 
   it('sin protected_paths no hay dry-run de ruta protegida', async () => {

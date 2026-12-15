@@ -4,8 +4,11 @@ import type { IntegrationConfigStore } from '../integrations/types.js';
 import type { InMemoryTaskSystemAdapter } from './in-memory-task-system.js';
 import { AzureDevOpsTaskSystemAdapter } from './azure-devops-task-system.js';
 import { LinearTaskSystemAdapter } from './linear-task-system.js';
+import { NotionSettings } from './notion-settings.js';
+import { NotionTaskSystemAdapter } from './notion-task-system.js';
 import { JiraSettings, JiraTaskSystemAdapter } from './jira-task-system.js';
 export { JIRA_KEY_RE, JiraSettings } from './jira-task-system.js';
+export { isRetryableTaskSystemError, ticketSourceFor } from './ticket-source.js';
 import {
   GitHubIssuesTaskSystemAdapter,
   type GitHubIssueState,
@@ -105,6 +108,23 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
         const credential = await ctx.resolveSecret(cfg.secret_ref);
         return new JiraTaskSystemAdapter({
           credential,
+          settings,
+          ...(this.deps.logger ? { logger: this.deps.logger } : {}),
+          logContext: {
+            tenant_id: ctx.tenantId,
+            workspace_id: flow.project,
+            flow_id: flow.flow_id,
+          },
+        });
+      }
+      case 'notion': {
+        if (!cfg.secret_ref) {
+          throw new Error('notion adapter: secret_ref is required in task_system config');
+        }
+        const settings = NotionSettings.parse(cfg.settings);
+        const token = await ctx.resolveSecret(cfg.secret_ref);
+        return new NotionTaskSystemAdapter({
+          token,
           settings,
           ...(this.deps.logger ? { logger: this.deps.logger } : {}),
           logContext: {

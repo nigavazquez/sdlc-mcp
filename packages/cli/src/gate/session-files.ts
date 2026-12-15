@@ -14,6 +14,11 @@ export interface LeaseFile {
   /** Rama sugerida por `claim_story` (historias de Jira): lleva la clave del ticket. */
   branch_name?: string;
   expires_at: string;
+  /**
+   * Tests del repro del flow fix (`claim_story`, con `lock_repro_tests` prendido): paths relativos
+   * a la raíz del repo que el gate no deja tocar una vez commiteados en la branch.
+   */
+  repro_files?: string[];
   /** Árbol de trabajo (checkout o worktree) donde se guardó el lease (historia #157). */
   tree?: string;
   /** Sesión de Claude Code que lo guardó, si el hook la informó. */

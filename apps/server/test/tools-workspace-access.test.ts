@@ -230,7 +230,7 @@ describe('squad access en tools de escritura (workspace ajeno → error)', () =>
     const store = new InMemoryFlowStore();
     const flow = await seedFlow(store);
     const story = await seedStory(store, flow.flow_id);
-    const tool = makeSubmitReviewOutcomeTool(store, explodingProvider);
+    const tool = makeSubmitReviewOutcomeTool(store, explodingProvider, { catalog: { reviewLevels: {} } });
     const res = (await tool.handler(
       { story_id: story.story_id, outcome: 'approved' , review: reviewOk() },
       ctxForeign(),

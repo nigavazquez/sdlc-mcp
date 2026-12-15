@@ -60,3 +60,24 @@ export function nearestExistingDir(path: string): string {
   }
   return statSync(p).isDirectory() ? p : dirname(p);
 }
+
+/** Una ref que git resuelve a un commit. */
+function resolves(cwd: string, ref: string): boolean {
+  try {
+    git(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * ¿`path` ya tiene commits en la branch de trabajo? `git log <default>..HEAD -- <path>` no vacío;
+ * sin la default local usa `origin/<default>`, y sin ninguna de las dos, cualquier commit que lo
+ * toque. Un archivo todavía sin commitear (o sin cambios en la branch) da `false`.
+ */
+export function committedOnBranch(top: string, defaultBranch: string, path: string): boolean {
+  const base = [defaultBranch, `origin/${defaultBranch}`].find((r) => resolves(top, r));
+  const range = base ? [`${base}..HEAD`] : ['HEAD'];
+  return git(top, ['log', '-n1', '--format=%H', ...range, '--', path]).trim() !== '';
+}

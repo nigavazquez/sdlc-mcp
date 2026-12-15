@@ -1,10 +1,11 @@
 import { realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
-import { gitTree, nearestExistingDir, type GitTree } from './git.js';
-import { gitDashCDir, sameRepo } from './command-dir.js';
+import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
+import { gitDashCDir, pushRemoteIsLocal, sameRepo } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
-import { globToRegExp, matchesAny } from './glob.js';
+import { matchesAny, tryGlobToRegExp } from './glob.js';
+import { scanRelease, type ReleaseOp } from './release-cmd.js';
 import { readLease } from './session-files.js';
 
 /**
@@ -14,7 +15,7 @@ import { readLease } from './session-files.js';
  */
 export type PreDecision =
   | { decision: 'allow' }
-  | { decision: 'deny'; reason: string; next: string; event?: ProtectedEvent }
+  | { decision: 'deny'; reason: string; next: string; event?: DenyEvent }
   | {
       decision: 'needs_lease';
       action: 'edit' | 'commit';
@@ -28,6 +29,18 @@ export type PreDecision =
        * confirmar que es de verdad un bypass (un lease de historia no alcanza).
        */
       protected?: ProtectedHit;
+    }
+  | {
+      /**
+       * Tag de release (`release.tag_patterns`): se valida con `/gate/v1/release-check` antes de
+       * permitir. Un push que además lleva branch o un commit exige también el lease.
+       */
+      decision: 'needs_release';
+      ops: ReleaseOp[];
+      /** Directorio del repo donde corre el comando (para resolver el sha de cada tag). */
+      dir: string;
+      branch: string;
+      lease?: Extract<PreDecision, { decision: 'needs_lease' }>;
     };
 
 /** Una ruta que coincidió con una regla de `protected_paths`. */
@@ -43,9 +56,23 @@ export interface ProtectedHit {
 export interface ProtectedEvent {
   kind: 'protected.blocked';
   branch: string;
+  lease_id?: string;
   reason: string;
-  detail: { rule: 'path'; path: string; glob: string };
+  detail:
+    | { rule: 'path'; path: string; glob: string }
+    | { rule: 'repro_test'; path: string; action: 'edit' | 'commit' };
 }
+
+/** Lo que el gate de release registra cuando bloquea un tag (`release.blocked`). */
+export interface ReleaseBlockedEvent {
+  kind: 'release.blocked';
+  branch: string;
+  reason: string;
+  detail: { tag: string; commit_sha: string; via: string };
+}
+
+/** Evento que acompaña a un deny y que `run.ts` registra en el server (un solo camino). */
+export type DenyEvent = ProtectedEvent | ReleaseBlockedEvent;
 
 export interface PreToolUseEvent {
   tool_name?: unknown;
@@ -115,21 +142,84 @@ function decideBash(
       'si hace falta un bypass, pedile a la persona que lo corra en su terminal',
     );
   }
+  // 2b. Releases: sólo con `release` en la config; sin él, el comportamiento es el de siempre.
+  if (config.release) {
+    const { dashC, dir, tree: t, same } = commandTree(command, cwd, project);
+    if (t && same) {
+      const scan = scanRelease(command, dir, config.release.tag_patterns);
+      if (scan.unresolved) {
+        return deny(
+          `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${scan.unresolved}`,
+          'corré `git push`/`git tag`/`gh release create` como comando simple (sin `sh -c`/`eval`/`timeout`/`env -u`/`sudo -u`/`$(…)`/variables) para que el gate verifique la aprobación del release',
+        );
+      }
+      if (scan.ops.length > 0) {
+        let lease: Extract<PreDecision, { decision: 'needs_lease' }> | undefined;
+        if (scan.needsLease) {
+          // Un comando mixto (`git commit -am x && git push origin <tag>`) pasa también por la rama
+          // de commit/push completa: rutas protegidas, lock del repro, bypass y lease.
+          const full = commitDecision(command, cwd, project, config);
+          if (full.decision === 'deny') return full;
+          if (full.decision === 'needs_lease') lease = full;
+        }
+        return {
+          decision: 'needs_release',
+          ops: scan.ops,
+          dir,
+          branch: t.branch,
+          ...(lease ? { lease } : {}),
+        };
+      }
+    }
+  }
   // 3. Bash que no es commit ni push.
   if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
+  return commitDecision(command, cwd, project, config);
+}
 
+/** Rama de commit/push: repo del comando, ubicación, lock del repro y rutas protegidas. */
+function commitDecision(
+  command: string,
+  cwd: string,
+  project: GitTree,
+  config: GateConfig,
+): PreDecision {
   // Única excepción al cwd de la sesión: `git -C <ruta absoluta> commit|push` en su forma exacta.
-  const dashC = gitDashCDir(command);
-  const tree = gitTree(nearestExistingDir(dashC ?? cwd));
+  const { dashC, tree, same } = commandTree(command, cwd, project);
   // 4. Un commit en otro repo no es asunto de este gate.
-  const same =
-    tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
   if (!tree || !same) return { decision: 'allow' };
   const base = location(tree, config, { action: 'commit' });
-  if (!config.protected_paths?.length) return base;
+  const lease = config.lock_repro_tests === true ? readLease(tree.top) : undefined;
+  const reproFiles = reproFilesOf(lease);
+  const hasProtected = !!config.protected_paths?.length;
+  // Sin repro_files ni reglas de rutas no hay nada que mirar: ni se corre git.
+  if (!reproFiles.length && !hasProtected) return base;
   // Índice, `-a`, pathspec del commit y lo que agregan los `git add` del mismo comando.
-  const hit = firstProtected(commitFiles(tree.top, dashC ?? cwd, command), config, tree.branch);
+  const files = commitFiles(tree.top, dashC ?? cwd, command);
+  const locked = reproLock(tree, config, 'commit', files, reproFiles, lease?.lease_id);
+  if (locked) return locked;
+  const hit = hasProtected ? firstProtected(files, config, tree.branch) : undefined;
   return hit ? withProtected(base, tree, hit) : base;
+}
+
+/**
+ * Árbol del comando y si es del repo del proyecto. Con `git -C` es el destino de `-C`; si el stat
+ * que compara los repos falla, no hay veredicto y se decide por el cwd (nunca allow por no saber).
+ */
+function commandTree(command: string, cwd: string, project: GitTree) {
+  let dashC = gitDashCDir(command);
+  let dir = nearestExistingDir(dashC ?? cwd);
+  let tree = gitTree(dir);
+  let same = tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
+  // Un push hacia otro repo cuyo remote es local podría escribir refs de éste: se decide por el cwd.
+  if (dashC && tree && same === false && pushRemoteIsLocal(command, dir)) same = undefined;
+  if (dashC && tree && same === undefined) {
+    dashC = undefined;
+    dir = nearestExistingDir(cwd);
+    tree = gitTree(dir);
+    same = tree && tree.commonDir === project.commonDir;
+  }
+  return { dashC, dir, tree, same };
 }
 
 function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConfig): PreDecision {
@@ -150,6 +240,13 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
 
   const rel = toPosix(relative(tree.top, abs));
 
+  // 4a. Puerta opcional: los tests del repro, ya commiteados, no se tocan.
+  if (config.lock_repro_tests === true) {
+    const lease = readLease(tree.top);
+    const locked = reproLock(tree, config, 'edit', [rel], reproFilesOf(lease), lease?.lease_id);
+    if (locked) return locked;
+  }
+
   // 4b. Rutas protegidas del workspace (`process.gate.protected_paths`): valen aun en una ruta excluida.
   const hit = firstProtected([rel], config, tree.branch);
   if (hit) return withProtected(location(tree, config, { action: 'edit', path: rel }), tree, hit);
@@ -158,6 +255,44 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
   if (matchesAny(rel, [...DEFAULT_EXCLUDE, ...config.exclude])) return { decision: 'allow' };
 
   return location(tree, config, { action: 'edit', path: rel });
+}
+
+/** `repro_files` del lease de story (normalizados como los ve git: `/`, sin `./` ni `//`). */
+function reproFilesOf(lease: ReturnType<typeof readLease>): string[] {
+  const files = lease?.kind === 'story' ? lease.repro_files : undefined;
+  if (!Array.isArray(files)) return [];
+  return files.filter((f): f is string => typeof f === 'string' && f !== '').map((f) => posix.normalize(f));
+}
+
+/**
+ * `process.gate.lock_repro_tests` (RFC playbook-metricas-evals-puertas): el lease de un flow fix
+ * trae `repro_files`; uno que ya tiene commits en la branch no se edita ni se commitea de nuevo.
+ * Mientras no esté commiteado (el agente lo está escribiendo) se permite.
+ */
+function reproLock(
+  tree: GitTree,
+  config: GateConfig,
+  action: 'edit' | 'commit',
+  paths: readonly string[],
+  locked: readonly string[],
+  leaseId: string | undefined,
+): PreDecision | undefined {
+  if (!locked.length) return undefined;
+  const set = new Set(locked);
+  const hit = paths.find((p) => set.has(p) && committedOnBranch(tree.top, config.default_branch, p));
+  if (!hit) return undefined;
+  return {
+    decision: 'deny',
+    reason: `${hit} es el test del repro de este fix y ya está commiteado en la branch: no se edita`,
+    next: 'dejá el test como está y cambiá el código; si el test está mal, pedile a la persona que lo corrija desde su terminal',
+    event: {
+      kind: 'protected.blocked',
+      branch: tree.branch,
+      ...(leaseId ? { lease_id: leaseId } : {}),
+      reason: 'repro_test',
+      detail: { rule: 'repro_test', path: hit, action },
+    },
+  };
 }
 
 /**
@@ -191,7 +326,11 @@ function firstProtected(
 ): ProtectedHit | undefined {
   const rules = config.protected_paths;
   if (!rules?.length || !files.length) return undefined;
-  const compiled = rules.map((r) => ({ r, re: globToRegExp(r.path, CASE_INSENSITIVE_FS ? 'i' : '') }));
+  // Una regla con glob inválido se ignora (el doctor avisa): no tumba el gate.
+  const compiled = rules.flatMap((r) => {
+    const re = tryGlobToRegExp(r.path, CASE_INSENSITIVE_FS ? 'i' : '');
+    return re ? [{ r, re }] : [];
+  });
   for (const path of files) {
     for (const { r, re } of compiled) {
       if (re.test(path)) {

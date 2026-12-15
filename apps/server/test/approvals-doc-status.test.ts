@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import Fastify from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -174,6 +175,28 @@ describe('updateDocStatus', () => {
     const r = await updateDocStatus({ store, docs, ctx, sleep }, flow.flow_id, await aprobar('prd'));
     expect(r).toMatchObject({ status: 'updated', attempts: 3 });
     expect(sleeps).toEqual([1_000, 5_000]);
+  });
+
+  it('un reintento tras publicar el sello no marca content_changed ni pierde published_sha256 (#475)', async () => {
+    const real = createHash('sha256').update(PRD, 'utf8').digest('hex');
+    const ref = await drive.publish({ title: 'x', markdown: PRD, doc_kind: 'prd', flow_folder: 'mi-flow', folder_path: ['nigav', 'p1'] });
+    flow = await store.updateFlow(flow.flow_id, {
+      doc_folder_path: ['nigav', 'p1'],
+      prd_ref: { sha256: real, external_id: ref.id, gdoc_id: ref.gdoc_id, url: ref.url },
+    });
+    const approval = await store.recordApproval({
+      tenant_id: 't1', flow_id: flow.flow_id, artifact: 'prd', sha256: real,
+      approved_by: 'pm@example.com', approver_roles: ['product-manager'], self_signed: false,
+    });
+    // El primer intento publica el sello y falla al emitir el evento: el reintento lee el sello.
+    vi.spyOn(store, 'appendEvent').mockRejectedValueOnce(new Error('db down'));
+    const warn = vi.fn();
+    const r = await updateDocStatus({ store, docs, ctx, sleep, log: { info: () => {}, warn } }, flow.flow_id, approval);
+    expect(r).toMatchObject({ status: 'updated', attempts: 2 });
+    expect(r!.unverified_reason).toBeUndefined();
+    const sealed = (await drive.fetch(ref.id)).markdown;
+    expect(r!.published_sha256).toBe(createHash('sha256').update(sealed, 'utf8').digest('hex'));
+    expect(warn.mock.calls.some(([o]) => (o as { evt?: string }).evt === 'doc.status.content_changed')).toBe(false);
   });
 
   it('GIVEN Drive falla WHEN se agotan los 5 reintentos THEN get_flow_state muestra failed y la aprobación sigue vigente', async () => {

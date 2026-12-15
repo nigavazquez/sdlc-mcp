@@ -31,6 +31,16 @@ con que se pidió.
   reintenta `submit_review_outcome` con el mismo envelope, sin duplicar comentarios. La falla
   al resolver hilos de rondas anteriores (`review.resolve_failed`) sí deja firmar.
 
+## Instrucciones de la base
+
+`request_code_review` lee REVIEW.md, CLAUDE.md y AGENTS.md de la base del PR en paralelo, con 4 s
+por archivo. Si un archivo no responde o falla, el review sigue sin él y la respuesta trae un
+aviso por archivo; un 403 avisa que falta el permiso de lectura de contenidos (GitHub: Contents:
+read), un timeout o un 5xx no. Cada falla deja el log `review.instructions_unavailable` con
+`story_id`, `path` y `status` (código HTTP, `timeout` o `unknown`). `get_implementation_context({for:"review"})`
+marca en `instructions_changed_in_pr` los archivos que el PR toca, incluso uno nuevo, y deja la respuesta en 40 KB: recorta los
+candidatos y, si hace falta, las instrucciones (marcadas `truncated`), y avisa qué recortó.
+
 ## Leer lo descartado
 
 El consolidador intenta refutar cada candidato antes de aceptarlo. Lo que descarta queda en
@@ -176,8 +186,66 @@ ORDER BY o.ts DESC;
 ```
 
 **Otras de salud.** `review.redacted` aparece en los logs del server (no es evento): hay que
-mirar si fue un secreto real. Que `sdlc server doctor` resuma estos números del último día
-está pendiente (#414).
+mirar si fue un secreto real. `sdlc server doctor` resume por workspace los números del último
+día (tasa de `review.publish_failed`, p95 de duración por nivel, descartados sobre candidatos)
+con las mismas consultas de arriba, y avisa las claves de `process.review.by_repo` que no
+coinciden con ningún repo de los flows del workspace.
+
+## El QA queda atado al head del PR
+
+`submit_qa_results` lee el PR de la historia y guarda su `head_sha` en `qa.results.submitted`
+(con `pr_url`). Desde ahí:
+
+- `request_code_review` rechaza el pedido si el head actual del PR (abierto o mergeado) no es
+  el del último QA `passed`, y no emite `review.requested`. Si no puede leer el PR, también
+  rechaza: reintentá en unos minutos.
+- `submit_review_outcome` con `approved` exige el mismo head, sobre el PR abierto o el mergeado.
+- Para seguir después de un commit nuevo hace falta un QA nuevo. En `qa_passed` el server no
+  admite `changes_requested` ni re-claim: llamá `report_progress({status:"in_progress"})`,
+  pusheá el cambio, `report_progress({status:"in_review", pr_url})` y repetí `generate_qa_plan`
+  y `submit_qa_results` con el provider disponible. El QA nuevo con sha pasa a ser el que ata.
+
+El vínculo se compara por PR (provider, repo y número), no por el texto de la URL, y
+`report_progress` guarda el `pr_url` en forma canónica (sin `/files`, query ni fragmento). Un
+`pr_url` que no es un PR de GitHub o de Azure DevOps se rechaza sólo si el workspace tiene
+`pr_provider`; sin provider se guarda tal cual. Si el último QA `passed` con sha fue sobre otro
+PR que el de la historia, `request_code_review` y `approved` también rechazan: hace falta un QA
+nuevo sobre el PR actual.
+
+Un QA sin `head_sha` (workspace sin `pr_provider`, PR ilegible al firmar, historias anteriores a
+este cambio) no ata un head nuevo ni desata uno anterior: el evento lleva
+`head_sha_unavailable: true`. Si hubo un QA `passed` con sha antes, ése sigue valiendo y el head
+actual tiene que coincidir (se pide un QA nuevo con el provider arriba). Si ningún QA `passed`
+tuvo sha, el review y la aprobación se comportan como antes, incluido el destrabe de la
+sección siguiente.
+
+## Historia trabada: el PR se mergeó antes de firmar el review
+
+Si el PR se mergea desde GitHub después de `request_code_review` y antes de firmar, la
+historia queda en `qa_passed`. Desde #361 (#242) `submit_review_outcome` acepta
+`outcome: "approved"` sobre un PR mergeado: no postea un APPROVE, anota el PR y el evento
+lleva `post_merge` y `merge_commit_sha`. Pero exige que el `head_sha` registrado en
+`request_code_review` coincida con el head del PR mergeado.
+
+Las historias trabadas antes de ese cambio no tienen `head_sha` registrado, así que el
+review se rechaza con "no hay un sha del head registrado". Para destrabarlas:
+
+1. Confirmá que el PR no recibió commits después del QA (comparar el head del PR con el
+   commit que probó QA). Si los hubo, no se firma: abrí un flow fix.
+2. Sólo si la historia no tiene `head_sha` registrado: volvé a llamar `request_code_review`
+   con `story_id` y `reviewer_ids`. No recibe `pr_url`: usa el de la historia. Lo llaman
+   sólo `qa` o `tech-lead`. No exige que el PR esté abierto y registra el head actual del
+   PR mergeado. Con `self_signoff` activo en el workspace, poné al autor como único
+   reviewer: el server no le pide reviewers a GitHub sobre un PR mergeado y el pedido
+   queda sólo en el evento. Si la historia ya tiene
+   `head_sha` registrado, el server rechaza el pedido sobre un PR mergeado para no pisarlo:
+   pasá directo al paso 3.
+3. Llamá `submit_review_outcome` con `outcome: "approved"`. Con `changes_requested`, un PR
+   cerrado sin merge o un merge sin sha el server rechaza la firma.
+
+El paso 2 pisa el `head_sha` original sólo en historias que no lo tenían, así que el paso 1
+es el único control de que lo mergeado es lo que probó QA. Cambiar el `pr_url` de una
+historia en `qa_passed` no es una vía: `report_progress` no admite `qa_passed` a `in_review`.
 
 ## Rollback
 

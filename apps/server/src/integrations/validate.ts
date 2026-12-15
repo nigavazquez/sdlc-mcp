@@ -1,6 +1,8 @@
 import { validateJiraSettings } from '../adapters/jira-task-system.js';
+import { validateNotionSettings } from '../adapters/notion-settings.js';
+import { isTicketSourceKind } from '../adapters/ticket-source.js';
 import { sameRepo } from '../repos/identity.js';
-import { docStoreList, ProcessConfig, type IntegrationConfig } from './types.js';
+import { docStoreList, ProcessConfig, reviewRepoKey, type IntegrationConfig } from './types.js';
 
 /** Un error de configuración: la ruta del campo y el valor permitido, ya dentro del mensaje. */
 export interface IntegrationConfigError {
@@ -40,15 +42,27 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
     return errors;
   }
   const process = parsed.data;
+  for (const key of Object.keys(process.review.by_repo)) {
+    if (reviewRepoKey(key) === null) {
+      errors.push(
+        err(
+          `process.review.by_repo.${key}`,
+          'owner/repo, org/project/repo o la URL del repo (GitHub o Azure DevOps)',
+          `la clave "${key}" no es un repo que el server sepa identificar; el nivel por repo nunca se aplicaría`,
+        ),
+      );
+    }
+  }
   const taskSystem = config.task_system;
   const isJira = taskSystem?.kind === 'jira';
 
   if (isJira) errors.push(...validateJiraSettings(taskSystem?.settings ?? {}));
+  if (taskSystem?.kind === 'notion') errors.push(...validateNotionSettings(taskSystem.settings ?? {}));
 
   if (process.flow_origins.includes('ticket')) {
-    if (!isJira) {
+    if (!isTicketSourceKind(taskSystem?.kind)) {
       errors.push(
-        err('process.flow_origins', 'standard (ticket exige task_system.kind = "jira")', 'ticket sin Jira como task_system'),
+        err('process.flow_origins', 'standard (ticket exige task_system.kind = "jira" o "notion")', 'ticket sin Jira ni Notion como task_system'),
       );
     } else {
       const map = taskSystem?.settings?.component_map;
@@ -57,7 +71,7 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
         errors.push(
           err(
             'task_system.settings.component_map',
-            'un objeto con al menos un Component de Jira → { repo, base_branch }',
+            'un objeto con al menos un componente → { repo, base_branch } (el Component de Jira o el valor de la propiedad de componente de Notion)',
             'ticket exige component_map no vacío',
           ),
         );

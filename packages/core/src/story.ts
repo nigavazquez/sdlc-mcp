@@ -316,6 +316,10 @@ export const QaResultsSubmittedPayload = z.object({
   results: z.array(StoryQaResult),
   envelope: StoryQaEnvelope,
   block_reason: z.string().nullable().optional(),
+  /** PR y head probados (#518). Sin ellos el QA no ata el código: `head_sha_unavailable` lo marca. */
+  pr_url: z.string().optional(),
+  head_sha: z.string().optional(),
+  head_sha_unavailable: z.boolean().optional(),
 });
 export type QaResultsSubmittedPayload = z.infer<typeof QaResultsSubmittedPayload>;
 

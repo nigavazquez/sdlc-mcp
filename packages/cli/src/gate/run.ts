@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { readConfig } from './config.js';
-import { decidePre, type PreToolUseEvent } from './decide.js';
+import { decidePre, type DenyEvent, type PreToolUseEvent } from './decide.js';
 import { gitTree } from './git.js';
 import { branchKeyWarning } from './branch-key.js';
 import { resolveLease } from './lease.js';
+import { resolveRelease } from './release.js';
 import { readLease } from './session-files.js';
 import { denyOutput, warnOutput } from './output.js';
 import { handlePost, postWarning, type PostToolUseEvent } from './post.js';
@@ -53,26 +54,33 @@ async function main(): Promise<string> {
     if (!project) throw new Error('el proyecto no es un repo git');
     return project;
   };
-  if (decision.decision === 'deny') {
-    if (decision.event) {
+  // Un solo camino para registrar el evento de un deny (rutas protegidas, repro, release).
+  const denied = async (reason: string, next: string, event?: DenyEvent): Promise<string> => {
+    if (event) {
       const project = projectTree();
       // Registro best-effort: sin server el deny igual vale.
       await httpGateServer(config.server_url)
         .events({
           workspace: config.workspace,
           repo: repoId(project.mainRoot),
-          events: [{ ...decision.event, at: new Date().toISOString() }],
+          events: [{ ...event, at: new Date().toISOString() }],
         })
         .catch(() => undefined);
     }
-    return denyOutput(decision.reason, decision.next);
-  }
+    return denyOutput(reason, next);
+  };
+  if (decision.decision === 'deny') return denied(decision.reason, decision.next, decision.event);
   const project = projectTree();
-  const outcome = await resolveLease(decision, {
+  const deps = {
     server: httpGateServer(config.server_url),
     config,
     repo: repoId(project.mainRoot),
-  });
+  };
+  if (decision.decision === 'needs_release') {
+    const released = await resolveRelease(decision, deps);
+    return released.allow ? '' : denied(released.reason, released.next, 'event' in released ? released.event : undefined);
+  }
+  const outcome = await resolveLease(decision, deps);
   if (!outcome.allow) return denyOutput(outcome.reason, outcome.next);
   // Un commit con lease de Jira en una rama sin la clave del ticket: avisa, no niega.
   if (decision.action !== 'commit') return '';

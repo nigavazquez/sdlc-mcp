@@ -1,4 +1,6 @@
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { Catalog } from '@sdlc/catalog';
 import type {
   CommentableLines,
   PublishReviewInput,
@@ -68,7 +70,7 @@ function fakeAdapter(
         throw Object.assign(new Error('GitHub 502'), { status: 502 });
       }
       published.push(input);
-      return { published_inline: input.comments.length };
+      return { published_inline: input.comments.length, already_open: 0 };
     },
     resolveFindingThreads: async (_ref: unknown, keys: string[]) => {
       if (state.resolveFails) throw new Error('graphql down');
@@ -123,8 +125,10 @@ async function setup(
     ...(opts.assignee ? { assignee: opts.assignee } : {}),
   });
   const request = makeRequestCodeReviewTool(store, provider, {}, configs);
-  const candidates = makeSubmitReviewCandidatesTool(store, configs);
+  const catalog = await Catalog.load(resolve(__dirname, '../../../packages/catalog'));
+  const candidates = makeSubmitReviewCandidatesTool(store, catalog, configs);
   const outcome = makeSubmitReviewOutcomeTool(store, provider, {
+    catalog,
     taskSystemProvider: new ConfigBackedTaskSystemProvider({
       configStore: new InMemoryIntegrationConfigStore(),
       inMemory: taskSystem,
@@ -361,6 +365,96 @@ describe('submit_review_outcome v2 (#393)', () => {
     expect(body).toContain('[redactado]');
     expect(body).not.toContain(GH_TOKEN);
     expect((await store.getStory(story.story_id))!.status).toBe('merged');
+  });
+
+  it('post-merge con firma propia: el bloque de self-signoff sale una sola vez (#470)', async () => {
+    const { submit, fake } = await setup({ process: ENABLED, assignee: 'rob' });
+    fake.state.merged = true;
+    const out = await submit({
+      outcome: 'approved',
+      comment: 'todo bien',
+      review: v2({ correctness: axis('advisory', [f('bug-menor')]) }),
+    });
+    expect(out.ok, out.error).toBe(true);
+    const postMerge = fake.annotated.find((a) =>
+      a.body.includes('Review aprobado después del merge'),
+    )!;
+    const todo = fake.annotated.map((a) => a.body).join('\n');
+    expect(todo.match(/Review propio — firmado por/g) ?? []).toHaveLength(1);
+    expect(postMerge.body).not.toContain('firmado por');
+    expect(postMerge.body).toContain('todo bien');
+  });
+
+  it('in_summary no cuenta los hallazgos que ya tenían hilo y no se republicaron (#470)', async () => {
+    const adapter = fakeAdapter();
+    const base = adapter.adapter.publishReview.bind(adapter.adapter);
+    let calls = 0;
+    adapter.adapter.publishReview = async (input, ctx) => {
+      await base(input, ctx);
+      // Ronda 2: el hallazgo ya tiene su hilo, el adapter no publica nada en línea.
+      return ++calls === 1
+        ? { published_inline: input.comments.length, already_open: 0 }
+        : { published_inline: 0, already_open: input.comments.length };
+    };
+    const { submit, requestReview, store, story, flow } = await setup({
+      process: ENABLED,
+      adapter,
+    });
+    const open = v2({ correctness: axis('blocking', [f('sigue-abierto')]) });
+    await submit({ outcome: 'changes_requested', comment: 'x', review: open });
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+    await requestReview();
+    const out = await submit({ outcome: 'changes_requested', comment: 'x', review: open });
+    expect(out.ok, out.error).toBe(true);
+    const evs = (await store.listEvents(flow.flow_id)).filter(
+      (e) => e.type === 'review.outcome.submitted',
+    );
+    expect((evs[1]!.payload as any).stats.in_summary).toBe(0);
+  });
+
+  it('in_summary: un hilo ya abierto más un hallazgo que el provider movió al resumen da 1 (#520)', async () => {
+    const adapter = fakeAdapter();
+    // Como ADO: uno de los dos hallazgos en línea ya tenía hilo activo y el otro recibió un 400.
+    adapter.adapter.publishReview = async () => ({ published_inline: 0, already_open: 1 });
+    const { submit, store, story, flow } = await setup({ process: ENABLED, adapter });
+    const out = await submit({
+      outcome: 'changes_requested',
+      comment: 'x',
+      review: v2({ correctness: axis('blocking', [f('sigue'), f('rechazado', { line: 4 })]) }),
+    });
+    expect(out.ok, out.error).toBe(true);
+    const ev = (await store.listEvents(flow.flow_id)).find(
+      (e) => e.type === 'review.outcome.submitted',
+    )!;
+    expect((ev.payload as any).stats).toMatchObject({ published_inline: 0, in_summary: 1 });
+    expect(story.story_id).toBeTruthy();
+  });
+
+  it('in_summary: un hallazgo que estaba en el resumen y pasa a línea no se resta dos veces (#520)', async () => {
+    const adapter = fakeAdapter();
+    const { submit, requestReview, store, story, flow } = await setup({
+      process: ENABLED,
+      adapter,
+    });
+    // Ronda 1: el hallazgo está fuera del diff, va al resumen.
+    await submit({
+      outcome: 'changes_requested',
+      comment: 'x',
+      review: v2({ correctness: axis('blocking', [f('migra', { line: 500 })]) }),
+    });
+    await store.updateStory(story.story_id, { status: 'qa_passed' });
+    await requestReview();
+    // Ronda 2: la línea ahora entra en el diff y se publica en línea (hilo nuevo).
+    const out = await submit({
+      outcome: 'changes_requested',
+      comment: 'x',
+      review: v2({ correctness: axis('blocking', [f('migra', { line: 3 })]) }),
+    });
+    expect(out.ok, out.error).toBe(true);
+    const evs = (await store.listEvents(flow.flow_id)).filter(
+      (e) => e.type === 'review.outcome.submitted',
+    );
+    expect((evs[1]!.payload as any).stats).toMatchObject({ published_inline: 1, in_summary: 0 });
   });
 
   it('AC4: una falla del provider deja la historia como estaba, registra review.publish_failed y el reintento publica', async () => {

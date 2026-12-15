@@ -3,6 +3,7 @@ import type {
   CommentableLines,
   PrDetails,
   PublishReviewInput,
+  PublishReviewResult,
   FindingComment,
   PullRequestAdapter,
   PullRequestRef,
@@ -92,7 +93,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     if (res.status === 429) throw new PrRateLimitError('GitHub rate limit reached; retry later');
     if (res.status === 401 || res.status === 403)
       // Safe message — does NOT leak the auth token
-      throw new PrAuthError(`GitHub auth failed (HTTP ${res.status})`);
+      throw new PrAuthError(`GitHub auth failed (HTTP ${res.status})`, res.status);
     if (res.status === 404) {
       if (mode.raw) return null;
       throw new Error(`PR not found: ${url}`);
@@ -139,12 +140,13 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     path: string,
     gitRef: string,
     _ctx: TenantCtx,
+    opts?: { signal?: AbortSignal },
   ): Promise<string | null> {
     const { owner, repo } = ref._parsed;
     const encPath = path.split('/').map(encodeURIComponent).join('/');
     return (await this.request(
       `https://api.github.com/repos/${owner}/${repo}/contents/${encPath}?ref=${encodeURIComponent(gitRef)}`,
-      { method: 'GET' },
+      { method: 'GET', ...(opts?.signal ? { signal: opts.signal } : {}) },
       { raw: true },
     )) as string | null;
   }
@@ -219,13 +221,13 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
   async publishReview(
     input: PublishReviewInput,
     _ctx: TenantCtx,
-  ): Promise<{ published_inline: number }> {
+  ): Promise<PublishReviewResult> {
     const base = this.base(input.pr_ref);
     const marker = reviewMarker(input.review_key);
 
     // Reintento: si el review ya está publicado no se hace nada.
     const reviews = await this.listAll<{ body?: string | null }>(`${base}/reviews`);
-    if (reviews.some((r) => r.body?.includes(marker))) return { published_inline: 0 };
+    if (reviews.some((r) => r.body?.includes(marker))) return { published_inline: 0, already_open: input.comments.length };
 
     // Un hallazgo que sigue abierto ya tiene su hilo: no se vuelve a publicar. Si su hilo
     // está resuelto y el hallazgo reapareció en otra ronda, se publica de nuevo en línea
@@ -250,6 +252,8 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       if (!withThread.includes(c)) return true;
       return openMarkers !== undefined && !openMarkers.has(findingMarker(c.key));
     });
+
+    const already_open = input.comments.length - fresh.length;
 
     const post = async (inline: FindingComment[], moved: FindingComment[]) => {
       const event = input.as_author
@@ -290,7 +294,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     let first422: PrApiError;
     try {
       await post(fresh, []);
-      return { published_inline: fresh.length };
+      return { published_inline: fresh.length, already_open };
     } catch (err) {
       if (!(err instanceof PrApiError) || err.status !== 422 || fresh.length === 0) throw err;
       first422 = err;
@@ -305,12 +309,12 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     const inline = fresh.filter((c) => !moved.includes(c));
     try {
       await post(inline, moved);
-      return { published_inline: inline.length };
+      return { published_inline: inline.length, already_open };
     } catch (err) {
       if (!(err instanceof PrApiError) || err.status !== 422 || inline.length === 0) throw err;
     }
     await post([], fresh);
-    return { published_inline: 0 };
+    return { published_inline: 0, already_open };
   }
 
   /** Marcadores (de `markers`) que tienen un hilo sin resolver en el PR. */

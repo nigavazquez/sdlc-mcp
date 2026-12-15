@@ -39,7 +39,7 @@ export interface ApprovalPolicy {
 export function approvalPolicyFrom(
   workspaces: readonly string[],
   opts: {
-    publicUrl?: string;
+    publicUrl?: string | undefined;
     metrics?: ApprovalMetrics;
     /** `true` = todos los workspaces; una lista = esos (`*` = todos). */
     backlogRequired?: boolean | readonly string[];
@@ -53,6 +53,18 @@ export function approvalPolicyFrom(
     ...(opts.metrics ? { metrics: opts.metrics } : {}),
     ...backlogOpt(opts.backlogRequired),
   };
+}
+
+/** Políticas de aprobación a partir de la config del server: HTTP y stdio las arman igual. */
+export function approvalPolicyFromConfig(config: {
+  approvalsRequired: readonly string[];
+  backlogApprovalRequired: boolean | readonly string[];
+  publicUrl?: string;
+}): ApprovalPolicy {
+  return approvalPolicyFrom(config.approvalsRequired, {
+    publicUrl: config.publicUrl,
+    backlogRequired: config.backlogApprovalRequired,
+  });
 }
 
 function backlogOpt(v: boolean | readonly string[] | undefined): Pick<ApprovalPolicy, 'backlogRequired'> {

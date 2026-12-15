@@ -272,7 +272,9 @@ export function makeSubmitQaResultsTool(
       '"passed" requires full coverage (covered === total) — partial coverage is a "blocked". ' +
       'Admission runs FIRST: if it fails nothing is written — the story, the work item and the event log are ' +
       'left exactly as they were. On success the results and the envelope are persisted on the story and ' +
-      'emitted in qa.results.submitted, and the work item transitions to Closed or Active.',
+      'emitted in qa.results.submitted, and the work item transitions to Closed or Active. With a pr_url and a ' +
+      'pr_provider the event also records the PR head_sha: QA is tied to that commit, and request_code_review and ' +
+      'an approval are rejected if the PR head changed afterwards (a new QA is needed).',
     inputSchema: SubmitQaResultsInput,
     handler: async (input: SubmitQaResultsInput, ctx: TenantCtx) => {
       const resolved = await resolveStoryForCtx(store, ctx, input.story_id);
@@ -474,9 +476,18 @@ export function makeSubmitQaResultsTool(
       // `MAX_QA_PAYLOAD_BYTES`). Los contadores quedan por compatibilidad; lo que
       // hace auditable el log son `results` (con sus evidence_url) y `envelope`.
       // Ver `QaResultsSubmittedPayload` en @sdlc/core.
+      // Head del PR que se prueba (#518): request_code_review y la aprobación lo exigen. Best-effort:
+      // sin provider o con el PR ilegible el QA se acepta igual, sin sha y marcado.
+      const prHead = await readPrHead(signoff, ctx, flow, story);
+
       const eventPayload = {
         story_id: story.story_id,
         verdict: input.verdict,
+        ...(prHead.head_sha
+          ? { pr_url: story.pr_url, head_sha: prHead.head_sha }
+          : story.pr_url
+            ? { head_sha_unavailable: true }
+            : {}),
         case_count: input.results.length,
         failed_count: input.results.filter((r) => r.status === 'failed').length,
         results: input.results,
@@ -573,7 +584,13 @@ export function makeSubmitQaResultsTool(
 
       return {
         ok: true,
-        data: { story: updated, verdict: input.verdict, envelope, qa_comment: qaComment },
+        data: {
+          story: updated,
+          verdict: input.verdict,
+          envelope,
+          qa_comment: qaComment,
+          ...(prHead.head_sha ? { head_sha: prHead.head_sha } : {}),
+        },
         next_actions:
           input.verdict === 'passed'
             ? ['request_code_review']
@@ -581,6 +598,38 @@ export function makeSubmitQaResultsTool(
       };
     },
   };
+}
+
+/**
+ * Head del PR de la story, para atar el QA al código probado. Nunca tira ni rechaza: sin
+ * `pr_url`, sin provider real o con el PR ilegible devuelve `{}` y el QA sigue sin sha.
+ */
+async function readPrHead(
+  signoff: SubmitQaSignoffDeps,
+  ctx: TenantCtx,
+  flow: Flow,
+  story: Story,
+): Promise<{ head_sha?: string }> {
+  if (!story.pr_url || !signoff.pullRequestProvider) return {};
+  try {
+    const component = resolveStoryComponent(flow, story);
+    if (!component.ok) return {};
+    const repoProject = component.component?.repo_project;
+    const prAdapter = await signoff.pullRequestProvider.resolve(
+      ctx,
+      flow,
+      repoProject ? { project: repoProject } : undefined,
+    );
+    if (isNoOpPullRequestAdapter(prAdapter)) return {};
+    const pr = await prAdapter.getPullRequest(prAdapter.parsePrUrl(story.pr_url), ctx);
+    return pr.head_sha ? { head_sha: pr.head_sha } : {};
+  } catch (err) {
+    signoff.logger?.warn?.(
+      { story_id: story.story_id, pr_url: story.pr_url, err: err instanceof Error ? err.message : String(err) },
+      'submit_qa_results: no se pudo leer el PR; el QA queda sin head_sha',
+    );
+    return {};
+  }
 }
 
 /**

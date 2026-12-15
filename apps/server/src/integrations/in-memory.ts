@@ -59,6 +59,18 @@ export class InMemoryIntegrationConfigStore implements IntegrationConfigStore, I
     this.rows.set(this.key(row.tenant_id, row.project), row.config);
   }
 
+  async mergeIntegration(
+    tenantId: string,
+    project: string,
+    compute: (current: IntegrationConfig) => IntegrationConfig | null,
+  ): Promise<IntegrationRow | null> {
+    // Sin `await` entre la lectura y la escritura: en un solo hilo es atómico.
+    const next = compute(this.rows.get(this.key(tenantId, project)) ?? {});
+    if (!next) return null;
+    this.rows.set(this.key(tenantId, project), next);
+    return { tenant_id: tenantId, project, config: next };
+  }
+
   async deleteIntegration(tenantId: string, project: string): Promise<boolean> {
     return this.rows.delete(this.key(tenantId, project));
   }

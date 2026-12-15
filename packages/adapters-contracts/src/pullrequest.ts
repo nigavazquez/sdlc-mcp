@@ -71,6 +71,13 @@ export interface FindingComment {
   body: string;
 }
 
+export interface PublishReviewResult {
+  /** Hilos en línea creados en esta llamada. */
+  published_inline: number;
+  /** Hallazgos que ya tenían un hilo abierto y no se republicaron. */
+  already_open: number;
+}
+
 export interface PublishReviewInput {
   pr_ref: PullRequestRef;
   outcome: ReviewOutcome;
@@ -102,6 +109,7 @@ export interface PullRequestAdapter {
     path: string,
     gitRef: string,
     ctx: TenantCtx,
+    opts?: { signal?: AbortSignal },
   ): Promise<string | null>;
   /**
    * Archivos cambiados del PR (path -> dónde se puede comentar en línea). `sha` es el commit
@@ -115,9 +123,11 @@ export interface PullRequestAdapter {
   /**
    * Publica un solo review con el resumen y los comentarios en línea. Idempotente por
    * `review_key`; un hallazgo que ya tiene su hilo no se publica de nuevo. Un comentario
-   * que el provider rechaza se mueve al resumen.
+   * que el provider rechaza se mueve al resumen. `published_inline` cuenta los hilos nuevos;
+   * `already_open` los hallazgos que ya tenían un hilo abierto y no se republicaron (los dos
+   * providers cumplen el mismo contrato: lo que no está en ninguno de los dos fue al resumen).
    */
-  publishReview(input: PublishReviewInput, ctx: TenantCtx): Promise<{ published_inline: number }>;
+  publishReview(input: PublishReviewInput, ctx: TenantCtx): Promise<PublishReviewResult>;
   /** Resuelve los hilos de los hallazgos `keys`; los demás no cambian. */
   resolveFindingThreads(
     ref: PullRequestRef,

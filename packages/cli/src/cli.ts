@@ -5,6 +5,7 @@ import { SDLC_VERSION, originOf } from './version.js';
 import { createInterface } from 'node:readline/promises';
 import { runBypass } from './bypass/bypass.js';
 import { runDoctor } from './doctor/doctor.js';
+import { runGateStatus } from './gate/status.js';
 import { runUninstall } from './uninstall/uninstall.js';
 import { runEvalCommand } from './eval/command.js';
 import { runCatalogCommand } from './catalog/command.js';
@@ -15,11 +16,12 @@ import { login } from './login.js';
 import { runEvalNew } from './eval/new.js';
 import { homedir } from 'node:os';
 import { runServerInit, waitHealthy } from './server/init.js';
-import { runServerCredentials, type JiraFlags } from './server/credentials.js';
+import { runServerCredentials, type JiraFlags, type NotionFlags } from './server/credentials.js';
 import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { runServerDoctor } from './server/doctor.js';
 import { runServerEvalToken } from './server/eval-token.js';
 import { parseIntegrationsArgs, runServerIntegrations } from './server/integrations.js';
+import { pickCredentialsPrompter } from './server/credentials-prompter.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
 const USAGE = `Uso: sdlc <comando>
@@ -31,6 +33,7 @@ Comandos:
                          Habilita el SDLC obligatorio en este repo (interactivo) e instala los subagentes
          [--server URL] [--workspace W] [--exclude a,b] [--mcp-name NOMBRE] [--yes]
   doctor                 Diagnostica el repo habilitado y prueba el gate
+  gate status            Muestra el lease vigente de esta sesión (historia, rama, vencimiento) y el próximo paso
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
   uninstall [--yes] [--only catalog|agents]
@@ -48,9 +51,10 @@ Comandos:
          [--name N] [--public-url http://localhost:PUERTO | https://DOMINIO]
          [--admin a@x.com,...] [--version X.Y.Z] [--tls-email E] [--port P] [--insecure]
          [--root DIR] [--config sdlc.config.yaml] [--diagrams] [--yes]
-  server credentials google|drive|github|jira --name N [--root DIR]
+  server credentials google|drive|github|jira|notion --name N [--root DIR]
                          Re-ejecuta el paso guiado de esa credencial y reinicia el server
          jira sin preguntas: [--site S] [--project KEY] [--email E] [--workspace W] [--token-stdin] [--yes]
+         notion: --workspace W [--data-source ID] [--token-stdin] [--yes]
   server integrations validate FILE | apply FILE [--yes] | export [WORKSPACE] [--out FILE] | check WORKSPACE
          [--name N] [--root DIR] [--tenant T]
                          Configuración de integraciones de los workspaces (corre dentro del contenedor del server)
@@ -157,6 +161,13 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (command === 'catalog') {
     return runCatalogCommand({ cwd: process.cwd(), args, log });
+  }
+  if (command === 'gate') {
+    if (args[0] !== 'status') {
+      process.stderr.write('Uso: sdlc gate status\n');
+      return 2;
+    }
+    return runGateStatus({ cwd: process.cwd(), log });
   }
   if (command === 'doctor') {
     const { exitCode } = await runDoctor({
@@ -295,16 +306,30 @@ export async function main(argv: string[]): Promise<number> {
       ...(flag(rest, '--workspace') ? { workspace: flag(rest, '--workspace')! } : {}),
       ...(kind === 'jira' && rest.includes('--token-stdin') ? { token: await readStdin() } : {}),
     };
+    const notion: NotionFlags = {
+      ...(flag(rest, '--workspace') ? { workspace: flag(rest, '--workspace')! } : {}),
+      ...(flag(rest, '--data-source') ? { dataSource: flag(rest, '--data-source')! } : {}),
+      ...(kind === 'notion' && rest.includes('--token-stdin') ? { token: await readStdin() } : {}),
+    };
     // Con todo por flag no hay nada que preguntar: tampoco la confirmación final.
-    const unattended = kind === 'jira' && !!(jira.site && jira.project && jira.email && jira.workspace && jira.token);
+    const unattended =
+      (kind === 'jira' && !!(jira.site && jira.project && jira.email && jira.workspace && jira.token)) ||
+      (kind === 'notion' && !!(notion.workspace && notion.token));
     return runServerCredentials({
       home: homedir(),
       kind,
       name,
       ...(kind === 'jira' ? { jira } : {}),
+      ...(kind === 'notion' ? { notion } : {}),
       ...(rest.includes('--yes') || unattended ? { yes: true } : {}),
       ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
-      prompter: serverTerminalPrompter(),
+      // Con todo por flag el token viene por stdin (no hay TTY) y no se pregunta nada.
+      prompter: pickCredentialsPrompter({
+        unattended,
+        tokenStdin: rest.includes('--token-stdin'),
+        isTTY: Boolean(process.stdin.isTTY),
+        terminal: serverTerminalPrompter,
+      }),
       docker: systemDocker,
       fetch,
       log,

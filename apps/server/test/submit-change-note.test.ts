@@ -271,6 +271,35 @@ describe('submit_change_note — el camino feliz', () => {
     });
   });
 
+  it('repro_files válido queda en el evento', async () => {
+    const { store, registry } = await armar();
+    const flow = await flowEn(store, 'fix');
+    const conFiles = conRepro("repro: 'pnpm test'\nrepro_files:\n  - apps/server/test/a.test.ts");
+    const res = (await registry.get('submit_change_note')!.handler(
+      { flow_id: flow.flow_id, change_note_markdown: conFiles, stories: [STORY] } as never,
+      DEV,
+    )) as Resultado;
+    expect(res.ok).toBe(true);
+    const nota = (await store.listEvents(flow.flow_id)).find((e) => e.type === 'change_note.submitted');
+    expect(nota!.payload.repro_files).toEqual(['apps/server/test/a.test.ts']);
+  });
+
+  it('repro_files con no_repro se rechaza y no escribe nada', async () => {
+    const { store, registry } = await armar();
+    const otro = await flowEn(store, 'fix');
+    const mala = (await registry.get('submit_change_note')!.handler(
+      {
+        flow_id: otro.flow_id,
+        change_note_markdown: conRepro('no_repro: sólo en prod\nrepro_files:\n  - a.test.ts'),
+        stories: [STORY],
+      } as never,
+      DEV,
+    )) as Resultado;
+    expect(mala.ok).toBe(false);
+    expect(mala.error).toMatch(/repro_files/);
+    expect((await store.listEvents(otro.flow_id)).some((e) => e.type === 'change_note.submitted')).toBe(false);
+  });
+
   it('con no_repro, el evento lo registra igual', async () => {
     const { store, registry } = await armar();
     const flow = await flowEn(store, 'fix');

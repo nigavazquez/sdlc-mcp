@@ -291,6 +291,8 @@ export function makeSubmitChangeNoteTool(
           // medir si el campo sirve (ver el spec 2026-09-28-repro-antes-del-fix § "Cómo se
           // sabría si sirvió"). La validación ya garantizó que existe.
           repro: validation.repro ?? null,
+          // Los tests del repro: el gate del CLI los bloquea tras el primer commit (claim_story los devuelve).
+          ...(validation.repro_files ? { repro_files: validation.repro_files } : {}),
         },
       });
 

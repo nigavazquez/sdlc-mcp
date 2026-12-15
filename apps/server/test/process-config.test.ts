@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { InMemoryFlowStore } from '../src/state/index.js';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
-import { ProcessConfig, type IntegrationConfig, type IntegrationRef } from '../src/integrations/types.js';
+import { ProcessConfig, parseStoredProcess, type IntegrationConfig, type IntegrationRef } from '../src/integrations/types.js';
 import { integrationConfigWarnings, validateIntegrationConfig } from '../src/integrations/validate.js';
 import { parseIntegrationsConfig } from '../src/integrations/seed.js';
 import { configInputWarnings } from '../src/integrations/config-io.js';
@@ -45,6 +45,26 @@ describe('ProcessConfig', () => {
   it('review: guarda las claves de by_repo en minúsculas', () => {
     const p = proc({ review: { enabled: true, level: 'quick', by_repo: { 'Org/Core': 'deep' } } });
     expect(p.review).toEqual({ enabled: true, inline: true, level: 'quick', by_repo: { 'org/core': 'deep' } });
+  });
+
+  it('review: una clave by_repo como URL se guarda como owner/repo', () => {
+    const p = proc({ review: { by_repo: { 'https://github.com/Org/Repo': 'deep', 'https://dev.azure.com/Acme/Proj/_git/Svc': 'quick' } } });
+    expect(p.review.by_repo).toEqual({ 'org/repo': 'deep', 'acme/proj/svc': 'quick' });
+  });
+
+  it('review: una clave que no se puede normalizar se rechaza al guardar, pero no descarta el process al leer', () => {
+    const errs = validateIntegrationConfig({ process: { review: { by_repo: { 'https://evil.com/org/repo': 'deep' } } } as never });
+    expect(errs.map((e) => e.path)).toEqual(['process.review.by_repo.https://evil.com/org/repo']);
+    expect(errs[0]!.message).toContain('no es un repo');
+    const ok = validateIntegrationConfig({ process: { review: { by_repo: { 'https://github.com/org/repo': 'deep', 'a/b/c': 'quick' } } } as never });
+    expect(ok).toEqual([]);
+    // Lectura tolerante: un process guardado con una clave inválida conserva el resto.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stored = parseStoredProcess({ functional_qa: 'required', review: { by_repo: { 'Sin Repo': 'deep' } } });
+    expect(stored.functional_qa).toBe('required');
+    expect(stored.review.by_repo).toEqual({ 'sin repo': 'deep' });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('review: rechaza un nivel inválido y claves que difieren sólo en mayúsculas, nombrando el campo', () => {
@@ -373,6 +393,15 @@ describe('process.gate (#427)', () => {
     expect(bad({ by_repo: { 'o/r': { release: { tag_patterns: [] } } } })).toEqual(['process.gate.by_repo.o/r.release.tag_patterns']);
     const many = Array.from({ length: 101 }, (_, i) => ({ path: `p${i}`, reason: 'x' }));
     expect(bad({ by_repo: { 'o/r': { protected_paths: many } } })).toEqual(['process.gate.by_repo.o/r.protected_paths']);
+  });
+
+  it('rechaza un glob inválido en protected_paths (rango invertido) y acepta "]" inicial', () => {
+    const gate = (path: string) => ({ by_repo: { 'o/r': { protected_paths: [{ path, reason: 'x' }] } } });
+    const bad = (path: string) => paths({ process: { gate: gate(path) } as never });
+    expect(bad('a[z-a]')).toEqual(['process.gate.by_repo.o/r.protected_paths.0.path']);
+    expect(bad('a[a-\\]')).toEqual(['process.gate.by_repo.o/r.protected_paths.0.path']);
+    expect(bad('a[]]b')).toEqual([]);
+    expect(bad('migrations/00[0-1][0-9]_*.sql')).toEqual([]);
   });
 
   it('rechaza claves de by_repo que difieren sólo en mayúsculas', () => {

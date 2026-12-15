@@ -1,7 +1,7 @@
 import type { ExternalRef, TaskItem, TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow, StoryInput } from '@sdlc/core';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
-import { JiraSettings } from '../../adapters/task-system-provider.js';
+import { isRetryableTaskSystemError, ticketSourceFor } from '../../adapters/task-system-provider.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { FlowStore } from '../../state/index.js';
 import {
@@ -39,23 +39,21 @@ export async function readAndVerify(
 ): Promise<Verified> {
   const keys = [...new Set(checks.map((c) => c.key))];
   const cfg = await deps.integrations?.getTaskSystemConfig(ctx.tenantId, flow.project);
-  const jira = cfg?.kind === 'jira' ? JiraSettings.safeParse(cfg.settings) : undefined;
-  if (jira && !jira.success) {
+  const source = ticketSourceFor(cfg);
+  if (!source.ok && source.reason === 'invalid') {
     return {
       ok: false,
-      error: `No se registró nada: la config de Jira del workspace es inválida; corregila con sdlc server integrations validate.`,
+      error: `No se registró nada: la config de ${source.label} del workspace es inválida; corregila con sdlc server integrations validate.`,
     };
   }
-  const settings = jira?.success ? jira.data : undefined;
+  const settings = source.ok ? source.source.settings : undefined;
 
   let found: TaskItem[];
   try {
     const adapter = await deps.taskSystemProvider.resolve(ctx, flow);
     found = await adapter.getItems(keys, ctx);
   } catch (err) {
-    const status = (err as { status?: unknown }).status;
-    const retryable =
-      (err as Error).name === 'JiraUnavailableError' && (typeof status !== 'number' || status >= 500 || status === 429);
+    const retryable = isRetryableTaskSystemError(err);
     return {
       ok: false,
       error:
@@ -75,6 +73,7 @@ export async function readAndVerify(
   }
 
   const problems = verifyTickets(checks, items, {
+    label: source.ok ? source.source.label : undefined,
     project_key: settings?.project_key,
     parent,
     link_types: settings?.children.link_types ?? [],
