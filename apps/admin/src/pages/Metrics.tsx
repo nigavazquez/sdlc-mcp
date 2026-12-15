@@ -11,10 +11,10 @@ import {
   filtersFromParams,
   formatDuration,
   initiativeOptions,
-  needsOptionsQuery,
   isEmptyMetrics,
   metricsErrorCopy,
   metricsPath,
+  needsOptionsQuery,
   paramsWithFilters,
   PERIOD_DAYS,
   ratio,
@@ -72,7 +72,8 @@ export function Metrics({ labels }: { labels: Labels }) {
       section="Métricas"
       sub={`Cómo viene el trabajo del ${labels.workspace.singular}: cuánto tarda cada fase, cuánto se retrabaja y qué frena el gate.`}
     >
-      <MetricsTab workspaceId={id} wsLabel={labels.workspace.singular} />
+      {/* key: al cambiar de workspace se remonta y se resetean opciones y ref (HashRouter no remonta). */}
+      <MetricsTab key={id} workspaceId={id} wsLabel={labels.workspace.singular} />
     </Page>
   );
 }
