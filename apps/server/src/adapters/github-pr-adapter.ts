@@ -219,7 +219,9 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       sha: string;
       author?: { login?: string } | null;
       committer?: { login?: string } | null;
+      parents?: unknown[] | null;
       commit?: {
+        message?: string | null;
         author?: { name?: string; email?: string } | null;
         committer?: { name?: string; email?: string } | null;
         verification?: { verified?: boolean } | null;
@@ -227,7 +229,11 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     };
     // GitHub no entrega más de 250 commits por este endpoint, así que "llegaron más que el tope" no
     // alcanza para detectar un PR grande: el total sale de `commits` en GET /pulls/{n}.
-    const prInfo = (await this.request(this.base(ref), { method: 'GET' })) as { commits?: number };
+    const prInfo = (await this.request(this.base(ref), { method: 'GET' })) as {
+      commits?: number;
+      base?: { ref?: string } | null;
+    };
+    const baseRef = prInfo.base?.ref;
     const total = typeof prInfo.commits === 'number' ? prInfo.commits : undefined;
     const raw: Item[] = [];
     const pages = Math.ceil((limit + 1) / 100);
@@ -239,17 +245,18 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       if (items.length < 100 || raw.length > limit) break;
     }
     const commits: PrCommit[] = raw.slice(0, limit).map((c) => {
-      const committer = c.committer?.login ?? c.commit?.committer?.name ?? '';
-      const aliases = [c.commit?.committer?.name, c.commit?.committer?.email]
-        .filter((x): x is string => !!x)
-        .map((x) => x.toLowerCase());
+      const login = c.committer?.login ?? '';
+      // Los commits de la web de GitHub (web-flow) van firmados por GitHub: sólo con firma verificada
+      // el login es de fiar.
+      const verified = c.commit?.verification?.verified === true;
+      const firstLine = (c.commit?.message ?? '').split('\n', 1)[0] ?? '';
       return {
         sha: c.sha.toLowerCase(),
         author: c.author?.login ?? c.commit?.author?.name ?? '',
-        committer,
-        committer_aliases: aliases,
-        // Los commits de la web de GitHub (web-flow) van firmados por GitHub.
-        committer_verified: c.commit?.verification?.verified === true,
+        committer: login || (c.commit?.committer?.name ?? ''),
+        committer_login: verified ? login.toLowerCase() : '',
+        merges_base:
+          !!baseRef && (c.parents?.length ?? 0) >= 2 && firstLine.startsWith(`Merge branch '${baseRef}' into `),
       };
     });
     // Sin el total, 250 exactos se tratan como truncado: es el techo de GitHub y no hay forma de saber si había más.

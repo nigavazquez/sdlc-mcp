@@ -591,7 +591,7 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.gate.git_hook` | Chequeo de refs del hook `reference-transaction` de git (`POST /gate/v1/check` con `op: "ref"`): `off` no consulta ni registra, `observe` registra lo que habría negado y permite, `enforce` niega | `off` |
 | `process.gate.audit` | Auditoría de commits sin `ref.allowed` al pedir el review (`request_code_review`): `off` no llama al provider, `warn` acepta y avisa, `enforce` rechaza con la lista. Ver [docs/runbook-review.md](docs/runbook-review.md#auditoría-de-commits-del-pr) | `off` |
 | `process.gate.agents` | Binarios que cuentan como agente al recorrer el árbol de procesos (minúsculas, números y guiones) | `["claude", "opencode", "codex", "cursor-agent"]` |
-| `process.gate.audit_ignore_committers` | Committers que la auditoría ignora (hasta 20), por ejemplo `web-flow` (botón "Update branch" de GitHub). En GitHub sólo vale si el commit tiene firma verificada | `[]` |
+| `process.gate.audit_ignore_committers` | Committers que la auditoría ignora (hasta 20), por ejemplo `web-flow`. Se compara sólo el login con firma verificada de GitHub (no el nombre ni el email); de `web-flow` sólo se ignora el merge de "Update branch" y el resto se audita. En Azure DevOps no ignora nada | `[]` |
 | `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas; dos claves que son el mismo repo, por mayúsculas, URL o forma corta, se rechazan): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `{}` (apagado) |
 
 Ejemplo completo de `process` con las claves del hook de git y la auditoría:

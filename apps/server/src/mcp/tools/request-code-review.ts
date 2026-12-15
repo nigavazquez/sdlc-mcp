@@ -16,9 +16,11 @@ import type { IntegrationConfigStore } from '../../integrations/types.js';
 import {
   AUDIT_MAX_COMMITS,
   auditPrCommits,
+  formatIgnored,
   formatUnrecorded,
   recordAuditUnrecorded,
   type AuditMode,
+  type IgnoredCommit,
   type UnrecordedCommit,
 } from '../../gate/audit.js';
 import type { GateStore } from '../../gate/types.js';
@@ -324,8 +326,16 @@ export function makeRequestCodeReviewTool(
       // en enforce no deja reviewers pedidos. En `off` no se llama al provider.
       const auditMode: 'off' | AuditMode = processConfig?.gate?.audit ?? 'off';
       let audit:
-        | { mode: AuditMode; unrecorded: UnrecordedCommit[]; truncated: boolean; checked: number }
+        | {
+            mode: AuditMode;
+            unrecorded: UnrecordedCommit[];
+            ignored: IgnoredCommit[];
+            truncated: boolean;
+            checked: number;
+          }
         | undefined;
+      // Ronda ok tras una ronda con avisos: el comentario viejo del PR se actualiza.
+      let auditOkIgnored: IgnoredCommit[] | undefined;
       if (auditMode !== 'off') {
         const failAudit = (why: string) => ({
           ok: false as const,
@@ -411,8 +421,21 @@ export function makeRequestCodeReviewTool(
             );
           }
           if (unrecorded.length > 0 || result.truncated) {
-            audit = { mode: auditMode, unrecorded, truncated: result.truncated, checked: result.checked };
+            audit = {
+              mode: auditMode,
+              unrecorded,
+              ignored: result.ignored,
+              truncated: result.truncated,
+              checked: result.checked,
+            };
           }
+          const hadNotice = previousEvents.some(
+            (e) =>
+              e.type === 'review.requested' &&
+              e.payload['story_id'] === story.story_id &&
+              ((e.payload['audit'] as { unrecorded?: unknown[] } | undefined)?.unrecorded?.length ?? 0) > 0,
+          );
+          if (unrecorded.length === 0 && hadNotice) auditOkIgnored = result.ignored;
         }
         if (audit && audit.unrecorded.length > 0) {
           warnings.push(`auditoría (warn): ${audit.unrecorded.length} commit(s) del PR sin ref.allowed`);
@@ -445,23 +468,29 @@ export function makeRequestCodeReviewTool(
         };
       }
 
-      // Auditoría en warn: la lista queda también en el PR (idempotente por marcador). Best-effort:
-      // el review ya se pidió y el evento lleva la misma lista.
+      // Auditoría: la lista (o, si una ronda anterior avisó y esta da ok, el "ya no hay") queda también en el
+      // PR, idempotente por marcador. Best-effort: el review ya se pidió y el evento lleva la misma lista.
+      const noticeBody = (text: string, ignored: readonly IgnoredCommit[]) =>
+        `${annotationMarker(`audit:${story.story_id}`)}\n${text}` +
+        (ignored.length > 0 ? `\n\nCommits ignorados por audit_ignore_committers:\n${formatIgnored(ignored)}` : '');
+      let noticeText: string | undefined;
       if (audit && audit.unrecorded.length > 0) {
+        noticeText = noticeBody(
+          `**Auditoría de commits (aviso)**: ${audit.unrecorded.length} commit(s) de este PR no pasaron por el ` +
+            `hook de git del gate (sin \`ref.allowed\` de la historia ${story.story_id}):\n\n` +
+            `${formatUnrecorded(audit.unrecorded)}\n\n` +
+            'El review sigue, pero conviene revisar esos commits con cuidado.',
+          audit.ignored,
+        );
+      } else if (auditOkIgnored) {
+        noticeText = noticeBody(
+          '**Auditoría de commits (resuelto)**: en esta ronda ya no hay commits del PR sin registrar.',
+          auditOkIgnored,
+        );
+      }
+      if (noticeText) {
         try {
-          await prAdapter.annotate(
-            prRef,
-            {
-              labels: [],
-              body:
-                `${annotationMarker(`audit:${story.story_id}`)}\n` +
-                `**Auditoría de commits (aviso)**: ${audit.unrecorded.length} commit(s) de este PR no pasaron por el ` +
-                `hook de git del gate (sin \`ref.allowed\` de la historia ${story.story_id}):\n\n` +
-                `${formatUnrecorded(audit.unrecorded)}\n\n` +
-                'El review sigue, pero conviene revisar esos commits con cuidado.',
-            },
-            ctx,
-          );
+          await prAdapter.annotate(prRef, { labels: [], body: noticeText }, ctx);
         } catch (err) {
           warnings.push(
             `no se pudo dejar el comentario de la auditoría en el PR: ${err instanceof Error ? err.message : String(err)}`,

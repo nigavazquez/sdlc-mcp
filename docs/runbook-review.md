@@ -273,10 +273,14 @@ Decisiones:
   todos: dividí el PR o pasá el workspace a `warn`) y en `warn` se avisa en `warnings` y en `audit.truncated`.
 - **Error del provider o gate sin habilitar en el server** (`GATE_API_ENABLED`): `enforce` falla cerrado con el motivo y
   `warn` avisa en `warnings` y sigue. Reintentá `request_code_review` si fue un error pasajero.
-- **`audit_ignore_committers`** (ej. `web-flow`, el botón "Update branch" de GitHub): el commit se ignora si el committer
-  (login, nombre o email, sin distinguir mayúsculas) está en la lista. En GitHub sólo si el commit tiene firma verificada,
-  porque el nombre del committer es texto libre en git y cualquiera lo puede escribir; los commits de la web de GitHub
-  van firmados. En Azure DevOps no hay firma que respalde la identidad: tratá la lista como una decisión de confianza.
+- **`audit_ignore_committers`**: el commit se ignora si su login de committer, respaldado por la firma verificada de
+  GitHub (sin distinguir mayúsculas), está en la lista. No se compara el nombre ni el email del committer: son texto libre
+  en git. `web-flow` es un caso aparte: firma también lo que un agente crea por la API de GitHub, así que con `web-flow`
+  en la lista sólo se ignora el merge de la rama base en la rama del PR (botón "Update branch": dos padres y mensaje
+  `Merge branch '<base>' into ...`); el resto de sus commits se audita. El aviso del PR lista los ignorados con su sha y
+  el motivo. En Azure DevOps no hay firma que respalde la identidad: no se ignora ningún commit.
+- **Comentario del PR**: los nombres de autor y committer salen escapados (un `@` no menciona y no se publican emails). Si
+  una ronda siguiente de `request_code_review` da ok después de una con avisos, el comentario se actualiza a "resuelto".
 - **Rebase, cherry-pick y squash locales**: los commits se crean con HEAD desacoplado y el hook sólo registra la ref de
   la rama, así que los intermedios pueden salir como sin registrar. Corré `warn` un tiempo antes de `enforce`, y para
   rehacerlos usá un commit nuevo desde una sesión con lease.
