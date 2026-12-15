@@ -10,7 +10,9 @@ RFC `playbook-metricas-evals-puertas`.
    `evals/`, y una vez por semana con el set completo. No corre en PRs desde forks. No lo marques
    como required.
 3. Cargá los secrets de los destinos que uses (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-   `GEMINI_API_KEY`) y `SDLC_EVAL_TOKEN` para reportar. Un destino sin secret se saltea con aviso.
+   `GEMINI_API_KEY`) y `SDLC_EVAL_TOKEN` para reportar. Para `claude` podés usar
+   `CLAUDE_CODE_OAUTH_TOKEN` (de `claude setup-token`, plan de suscripción) en vez de
+   `ANTHROPIC_API_KEY`. Un destino sin secret se saltea con aviso.
 4. Escribí tus casos con `sdlc eval new --from-flow <flow_id>` a partir de un arreglo real.
 
 Local: `sdlc eval --dir evals --target claude --server-cmd "node apps/server/dist/index.js"`.

@@ -144,10 +144,18 @@ destino recibe sólo el suyo:
 | Secret | Destino |
 |---|---|
 | `ANTHROPIC_API_KEY` | `claude-code` (Claude) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `claude-code`, alternativa a la API key (plan de suscripción) |
 | `OPENAI_API_KEY` | opencode con `openai/…` |
 | `GEMINI_API_KEY` | opencode con `google/…` |
 | `XAI_API_KEY` | opencode con `xai/…` |
 | `OPENROUTER_API_KEY` | opencode con `openrouter/…` |
+
+`CLAUDE_CODE_OAUTH_TOKEN` se genera con `claude setup-token` (con una cuenta con plan Pro o Max).
+Las corridas usan la cuota del plan y no se facturan aparte. Con el token, el costo en dólares que
+informa Claude Code es una estimación del cliente, no un cobro, así que `max_budget_usd` sigue
+cortando por esa estimación pero no protege la cuota del plan; para eso rigen `timeout_s` y
+`max_tokens`. (`claude --help` describe `--max-budget-usd` como tope de gasto en la API: verificá
+en la primera corrida con token cómo informa el costo.)  Cargá uno solo de los dos.
 
 Un destino sin secret se saltea con un aviso (`::warning`), no falla. Los destinos que usan un
 modelo gratuito de opencode no necesitan secret. Cada proveedor extra suma una entrada a la matriz

@@ -132,7 +132,8 @@ function makeAdapter(flavor: Flavor, mcpConfig: AgentAdapter['prepare'], extraEn
 
 // ---------- claude-code ----------
 
-const CLAUDE_ENV = ['ANTHROPIC_API_KEY'];
+// API key o token de suscripción (`claude setup-token`): el agente usa el que reciba.
+const CLAUDE_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'];
 // Herramientas permitidas en modo no interactivo: el MCP temporal y lo mínimo para trabajar en el
 // directorio del caso. Lo que no está acá se deniega (no hay quien conteste un permiso).
 const CLAUDE_TOOLS = [`mcp__${MCP_NAME}`, 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash'];

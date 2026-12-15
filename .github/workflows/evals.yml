@@ -4,7 +4,9 @@ name: Evals
 # rama o se borra este archivo (RFC playbook-metricas-evals-puertas, rollback).
 #
 # Secrets y variables que carga la persona en el repo:
-#   ANTHROPIC_API_KEY  destino `claude` (required). Sin el secret, el destino se saltea con aviso.
+#   ANTHROPIC_API_KEY | CLAUDE_CODE_OAUTH_TOKEN  destino `claude` (required): alguno de los dos. Sin ninguno,
+#                      el destino se saltea con aviso. El token sale de `claude setup-token` y usa la cuota
+#                      del plan de suscripción (no se factura aparte).
 #   SDLC_EVAL_TOKEN    token de reporte (`sdlc server eval-token create`). Sin él no se reporta.
 #   SDLC_EVAL_WORKSPACE (variable, opcional) workspace al que se reporta; default sdlc-mcp.
 #   SDLC_SERVER_URL    (variable) URL del server al que se reporta.
@@ -41,20 +43,23 @@ jobs:
         include:
           - target: claude
             secret: ANTHROPIC_API_KEY
+            alt_secret: CLAUDE_CODE_OAUTH_TOKEN
           - target: opencode
             secret: ''
+            alt_secret: ''
     steps:
       - name: Destino sin secret
         id: gate
         env:
           TARGET: ${{ matrix.target }}
           SECRET_NAME: ${{ matrix.secret }}
-          HAS_SECRET: ${{ matrix.secret == '' || secrets[matrix.secret] != '' }}
+          ALT_SECRET_NAME: ${{ matrix.alt_secret }}
+          HAS_SECRET: ${{ matrix.secret == '' || secrets[matrix.secret] != '' || (matrix.alt_secret != '' && secrets[matrix.alt_secret] != '') }}
         run: |
           if [ "$HAS_SECRET" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning title=Destino $TARGET salteado::falta el secret $SECRET_NAME en el repo; el destino no corre."
+            echo "::warning title=Destino $TARGET salteado::falta el secret $SECRET_NAME${ALT_SECRET_NAME:+ o $ALT_SECRET_NAME} en el repo; el destino no corre."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.gate.outputs.run == 'true'
@@ -84,8 +89,9 @@ jobs:
           TARGET: ${{ matrix.target }}
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-          # Cada destino recibe sólo su secret.
+          # Cada destino recibe sólo sus secrets; opencode no recibe ninguno.
           ANTHROPIC_API_KEY: ${{ matrix.target == 'claude' && secrets.ANTHROPIC_API_KEY || '' }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.target == 'claude' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           SDLC_EVAL_TOKEN: ${{ secrets.SDLC_EVAL_TOKEN }}
           SDLC_SERVER_URL: ${{ vars.SDLC_SERVER_URL }}
           WORKSPACE: ${{ vars.SDLC_EVAL_WORKSPACE || 'sdlc-mcp' }}
