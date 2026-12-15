@@ -606,7 +606,7 @@ Con `git_hook` en `enforce`, el chequeo de refs niega (`deny`) con `default_bran
 `no_lease`, `expired`, `story_inactive` o `release_unapproved` y el próximo paso; en `observe` responde
 `allow` con lo que habría negado en `observed`. Cada decisión queda como `ref.allowed` o `ref.blocked`
 en `gate_events`. `sdlc server integrations validate|apply` rechazan valores inválidos indicando el campo
-(por ejemplo `process.gate.git_hook`).
+(por ejemplo `process.gate.git_hook`). Borrar un tag (sha nuevo en ceros) no pasa por la puerta de release.
 
 **Puertas del gate.** `process.gate` es opcional: sin él nada cambia. El gate aplica
 `protected_paths` (edits y commits; ver el README del CLI), `lock_repro_tests` (más abajo) y

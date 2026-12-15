@@ -16,7 +16,7 @@ import { GATE_EVENT_KINDS, type GateEventRow, type GateLease, type GateStore } f
  */
 
 /** Statuses en los que se trabaja sobre la story; fuera de estos el lease no vale. */
-const ACTIVE_STORY_STATUSES: ReadonlySet<StoryStatus> = new Set([
+export const ACTIVE_STORY_STATUSES: ReadonlySet<StoryStatus> = new Set([
   'claimed',
   'in_progress',
   'in_review',
@@ -72,7 +72,7 @@ export type CheckResult =
   | { valid: true; kind: 'story' | 'bypass'; story_id?: string; valid_until: string }
   | { valid: false; reason: CheckReason; next_step: string };
 
-const NEXT_STEP: Record<CheckReason, string> = {
+export const NEXT_STEP: Record<CheckReason, string> = {
   expired: 'el lease venció: volvé a reclamar la historia con claim_story',
   revoked: 'el lease fue reemplazado por otro claim: volvé a reclamar la historia con claim_story',
   story_inactive:
@@ -165,7 +165,7 @@ async function evaluate(
   };
 }
 
-async function storyIsActive(flowStore: FlowStore, lease: GateLease): Promise<boolean> {
+export async function storyIsActive(flowStore: FlowStore, lease: GateLease): Promise<boolean> {
   if (!lease.story_id) return false;
   const story = await flowStore.getStory(lease.story_id);
   if (!story || !ACTIVE_STORY_STATUSES.has(story.status)) return false;

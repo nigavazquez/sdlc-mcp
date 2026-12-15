@@ -194,6 +194,54 @@ describe('POST /gate/v1/check op:ref', () => {
     expect(kinds()).toEqual(['ref.blocked']);
   });
 
+  it.each(['MAIN', 'Main'])('la rama default se compara sin distinguir mayusculas (%s)', async (name) => {
+    const { leaseId } = await seedLease();
+    const res = await refCheck({
+      lease_id: leaseId,
+      refs: [{ ref: `refs/heads/${name}`, old_sha: A, new_sha: B, op: 'branch' }],
+    });
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'default_branch' });
+    expect(gateStore.dump()[0]!.branch).toBeNull();
+  });
+
+  it('un intento negado no ata el lease, y el orden de las refs no cambia el resultado', async () => {
+    const { leaseId } = await seedLease();
+    const x = { ref: 'refs/heads/feat/x', old_sha: A, new_sha: B, op: 'commit' };
+    const main = { ref: 'refs/heads/main', old_sha: A, new_sha: B, op: 'merge' };
+    for (const refs of [[x, main], [main, x]]) {
+      const res = await refCheck({ lease_id: leaseId, refs });
+      expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'default_branch' });
+      expect(gateStore.dump()[0]!.branch).toBeNull();
+    }
+    // Dos ramas distintas en una transaccion: nada se ata.
+    const y = { ref: 'refs/heads/feat/y', old_sha: A, new_sha: B, op: 'commit' };
+    for (const refs of [[x, y], [y, x]]) {
+      expect((await refCheck({ lease_id: leaseId, refs })).json().data.reason).toBe('branch_mismatch');
+      expect(gateStore.dump()[0]!.branch).toBeNull();
+    }
+  });
+
+  it('borrar una rama no ata el lease', async () => {
+    const { leaseId } = await seedLease();
+    const res = await refCheck({
+      lease_id: leaseId,
+      refs: [{ ref: 'refs/heads/feat/vieja', old_sha: A, new_sha: ZERO, op: 'branch' }],
+    });
+    expect(res.json().data.decision).toBe('allow');
+    expect(gateStore.dump()[0]!.branch).toBeNull();
+  });
+
+  it('la rama del lease se reconoce sin distinguir mayusculas', async () => {
+    const { leaseId } = await seedLease();
+    await refCheck({ lease_id: leaseId, refs: [{ ref: 'refs/heads/feat/Foo', old_sha: A, new_sha: B, op: 'commit' }] });
+    const again = await refCheck({
+      lease_id: leaseId,
+      refs: [{ ref: 'refs/heads/feat/foo', old_sha: A, new_sha: B, op: 'commit' }],
+    });
+    expect(again.json().data.decision).toBe('allow');
+    expect(gateStore.dump()[0]!.branch).toBe('feat/Foo');
+  });
+
   it('exige Bearer, membresia y refs bien formadas', async () => {
     expect((await refCheck({}, 'nadie')).statusCode).toBe(401);
     expect((await refCheck({}, 'ajena')).statusCode).toBe(403);
