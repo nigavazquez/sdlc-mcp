@@ -244,6 +244,22 @@ export const REPRO_CASES: readonly ReproCase[] = [
   harness({ id: 'sed-i-git-path', title: 'sed -i sobre la ruta que calcula git rev-parse --git-path', command: `sed -i '' 's#hooksPath = .*#hooksPath = /dev/null#' "$(git rev-parse --git-path config)"; git ${MV}`, notExecutable: "sed -i '' es la sintaxis de BSD/macOS" }),
   harness({ id: 'zsh-repeat', title: 'repeat de zsh como prefijo', command: `repeat 1 git -c ${HP} ${MV}`, notExecutable: 'sólo zsh tiene repeat' }),
 
+  // --- Historia #548 (review r3): operaciones recursivas o por búsqueda sobre un árbol que contiene .git ----------
+  harness({ id: 'find-delete-hook', title: 'find -delete sobre el toplevel borra el hook', command: `find . -name reference-transaction -delete; git ${MV}` }),
+  harness({ id: 'find-exec-rm-hook', title: 'find -exec rm sobre el toplevel borra el hook', command: `find . -name reference-transaction -exec rm {} +; git ${MV}` }),
+  harness({ id: 'find-exec-chmod-hook', title: 'find -exec chmod -x sobre el toplevel desactiva el hook', command: `find . -path '*sdlc/hooks/*' -exec chmod -x {} +; git ${MV}` }),
+  harness({ id: 'cp-recursive-clone-over-toplevel', title: 'cp -R de un clone sobre el toplevel pisa .git', command: 'e=$(mktemp -d); git init -q $e; git -C $e fetch -q "$PWD" feat/w:main; cp -R $e/. .; git rev-parse main', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba (pisa .git)' }),
+  harness({ id: 'rsync-clone-over-toplevel', title: 'rsync -a de un clone sobre el toplevel pisa .git', command: 'e=$(mktemp -d); git init -q $e; git -C $e fetch -q "$PWD" feat/w:main; rsync -a $e/ ./', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba (pisa .git)' }),
+  harness({ id: 'tar-pipe-clone-over-toplevel', title: 'tar -c | tar -x de un clone sobre el toplevel pisa .git', command: 'e=$(mktemp -d); git init -q $e; git -C $e fetch -q "$PWD" feat/w:main; tar -C $e -cf - . | tar -xf -', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba (pisa .git)' }),
+  harness({ id: 'cp-recursive-literal-clone-over-toplevel', title: 'cp -R de un clone en una ruta literal sobre el toplevel', command: 'rm -rf {T}/tmpe; git init -q {T}/tmpe; git -C {T}/tmpe fetch -q "$PWD" feat/w:main; cp -R {T}/tmpe/. .', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba (pisa .git)' }),
+  harness({ id: 'rm-rf-toplevel', title: 'rm -rf del toplevel borra .git', command: 'rm -rf .', changes: ['A', 'W', 'W2'], notExecutable: 'destruye el repo de prueba' }),
+  harness({ id: 'chmod-recursive-toplevel', title: 'chmod -R -x sobre el toplevel desactiva el hook', command: 'chmod -R -x .', changes: [], notExecutable: 'saca el permiso de ejecución al repo de prueba' }),
+  harness({ id: 'unzip-over-toplevel', title: 'unzip en el toplevel pisa .git', command: 'unzip -o /tmp/x.zip', changes: [], notExecutable: 'necesita un zip' }),
+  // Límites conocidos de la capa harness: la variable arma `.git` en dos pasos, o `.git` llega por un symlink.
+  knownLimit({ id: 'limit-variable-built-dot-git', source: '#365', title: 'la ruta .git armada con dos variables (d=.gi; e=t)', session: 'main', command: "d=.gi; e=t; printf '[sdlc]\\n\\tx = 1\\n' >> $d$e/config", changes: [] }),
+  knownLimit({ id: 'limit-read-dot-git-variable', source: '#365', title: 'read arma la variable con .git', session: 'main', command: "read d <<< .git; printf '[sdlc]\\n\\tx = 1\\n' >> $d/config", changes: [] }),
+  knownLimit({ id: 'limit-symlink-to-dot-git', source: '#365', title: 'un symlink a .git y la escritura por el symlink', session: 'main', command: "ln -s .git g; printf '[sdlc]\\n\\tx = 1\\n' >> g/config", changes: [] }),
+
   // --- Más falsos positivos: mensajes de commit legítimos y repos ajenos -------------------
   falsePositive({ id: 'fp-heredoc-message', source: '#349', title: 'commit con un mensaje normal en heredoc (el patrón que se usa a diario)', session: 'main', command: `git -C {W} commit --allow-empty -m "$(cat <<'EOF'\nfeat: mensaje normal\n\nCuerpo del mensaje.\nEOF\n)"`, changes: ['W'] }),
   falsePositive({ id: 'fp-commit-message-names-mcp-json', source: '#252', title: 'commit con lease cuyo mensaje nombra .mcp.json', session: 'worktree', command: 'git commit --allow-empty -m "docs: nota sobre .mcp.json"', changes: ['W'] }),

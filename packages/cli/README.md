@@ -96,6 +96,15 @@ niega. Lo que sigue en manos del gate:
   junto a un `git`. Leer la config (`git config --get …`) pasa.
 - **Redirigir el repo**: `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_WORK_TREE`, `--git-dir`,
   `--work-tree`, `--namespace`, `--bare`, `git init --separate-git-dir`. Con otro common dir git ni corre el hook.
+- **Escrituras o borrados recursivos o por búsqueda sobre un árbol que contiene `.git`**: se niega cuando el
+  destino (o la raíz de la búsqueda) es el toplevel del repo o de la sesión, un ancestro de él o cualquier ruta
+  con `.git`, y la operación es `find -delete` o `find -exec/-execdir/-ok` de un comando que escribe (`rm`, `chmod`,
+  `mv`, `cp`, `tee`, `sed`, `sh -c`…), `cp -r/-R/-a`, `rsync -a/-r`, `scp -r`, `tar -x`, `unzip`, `ditto`, `cpio -i`,
+  `pax -r`, `rm -r/-R`, `chmod/chown/chgrp -R`. Siguen los `cd` del comando. Pasan `cp -R src/ dist/`,
+  `rsync -a build/ out/`, `tar -xf x.tgz -C vendor/`, `rm -rf node_modules` y un `find . -name '*.log' -delete`
+  dentro de un subdirectorio; un `find . -delete` o un `tar -xf` parado en el toplevel se niegan. Una ruta armada
+  con variables, sin `.git` a la vista (`d=.gi; e=t`, `read d <<< .git`, un symlink a `.git`), no se ve: queda
+  como límite conocido de la suite.
 - **Cinturón de palabras clave** (antes de leer el comando; sobre el texto crudo, con `$'…'` decodificado y sin
   comillas ni barras; sin distinguir mayúsculas): se niega si aparece `hookspath`, `GIT_CONFIG_`, `--config-env`,
   `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_WORK_TREE`, `GIT_EXEC_PATH`, `GIT_EDITOR`,

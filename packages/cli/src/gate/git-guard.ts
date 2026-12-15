@@ -1,3 +1,6 @@
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { decodeAnsi, scanShell, type Scan, type Simple, type Word } from './shell-scan.js';
 
 /**
@@ -155,6 +158,8 @@ function componentMayBeDotGit(c: string): boolean {
 /** Una ruta con globs o llaves que, al expandirse, puede nombrar un componente `.git`. */
 export function mayExpandToDotGit(text: string): boolean {
   const word = text.replace(/^[A-Za-z_]+=/, '');
+  // Demasiados grupos de llaves no se expanden (recursión y combinaciones): ante la duda, puede llegar a `.git`.
+  if ((word.match(/\{[^{}]*\}/g)?.length ?? 0) > 8) return true;
   return expandBraces(word).some((alt) => alt.split('/').some(componentMayBeDotGit));
 }
 
@@ -178,19 +183,43 @@ interface Ctx {
   dirs: string[];
   sawGit: boolean;
   homeAssigned: boolean;
+  /** Directorio de trabajo (sigue los `cd` del comando) y los árboles del repo: lo que una escritura recursiva no puede cubrir. */
+  cwd: string;
+  tops: string[];
 }
+
+/** Dónde corre el comando: el cwd de la sesión y los toplevel del repo (checkout principal y worktree). */
+export interface Where {
+  cwd?: string;
+  tops?: string[];
+}
+
+/** Sin dónde (tests, CLI suelto) se usa un árbol virtual: `.` y `..` lo cubren, un subdirectorio no. */
+const UNKNOWN_ROOT = '/__cwd__';
 
 /**
  * Lee un comando de Bash. `enforce` agrega las reglas del hook de git (desactivarlo o redirigir el
  * repo); escribir bajo `.git/` se niega siempre. Ante un error de lectura sin menciones de git, deja pasar.
  */
-export function scanBash(command: string, enforce: boolean): BashScan {
-  const ctx: Ctx = { enforce, push: false, commit: false, dirs: [], sawGit: false, homeAssigned: false };
+export function scanBash(command: string, enforce: boolean, where: Where = {}): BashScan {
+  const ctx: Ctx = {
+    enforce,
+    push: false,
+    commit: false,
+    dirs: [],
+    sawGit: false,
+    homeAssigned: false,
+    cwd: where.cwd ?? UNKNOWN_ROOT,
+    tops: where.tops && where.tops.length > 0 ? where.tops : [UNKNOWN_ROOT],
+  };
   try {
     scanInto(command, ctx);
   } catch (err) {
     // Un comando que el lector no puede recorrer (anidamiento que desborda, entrada hostil): en enforce se niega.
-    if (enforce) deny(ctx, `el gate no pudo leer el comando (${err instanceof Error ? err.name : 'error'})`, AMBIGUOUS_NEXT);
+    // En cualquier modo, un comando que nombra `.git` y no se pudo leer no escribe ahí (AC-3).
+    if (enforce || /\.g|git_dir|git-dir/i.test(command)) {
+      deny(ctx, `el gate no pudo leer el comando (${err instanceof Error ? err.name : 'error'})`, AMBIGUOUS_NEXT);
+    }
   }
   return { ...(ctx.denial ? { denial: ctx.denial } : {}), push: ctx.push, commit: ctx.commit, dirs: ctx.dirs };
 }
@@ -205,21 +234,45 @@ export const MAX_COMMAND_LENGTH = 20_000;
  */
 const BELT =
   /hookspath|git_config_|--config-env|git_dir|git_common_dir|git_namespace|git_work_tree|git_exec_path|git_editor|git_sequence_editor|git_ssh|git_askpass|git_pager|git_external_diff|git-config|--upload-pack|--receive-pack|--exec=|--extcmd|--open-files-in-pager/;
+/**
+ * Cadenas de palabras dentro de un mismo comando (entre `;`, `&`, `|` o saltos de línea), buscadas una tras otra
+ * desde donde terminó la anterior. Lineal: con la primera aparición de cada palabra alcanza (una posterior
+ * deja menos texto para la siguiente), a diferencia de `a[^;]*b[^;]*c`, que es cúbica con entradas hostiles.
+ */
+function chainHit(segment: string, steps: RegExp[]): boolean {
+  let from = 0;
+  for (const re of steps) {
+    re.lastIndex = from;
+    const m = re.exec(segment);
+    if (!m) return false;
+    from = m.index + m[0].length;
+  }
+  return true;
+}
+const WORD_GIT = /\bgit\b/g;
+const WORD_CONFIG = /\bconfig\b/g;
+const WORD_GREP = /\bgrep\b/g;
+const WORD_DIFFTOOL = /\bdifftool\b/g;
+const CONFIG_WRITE_VERB = /\b(?:set|unset|edit)\b|--edit|--add|--replace-all|--unset(?:-all)?|--rename-section|--remove-section/g;
 /** Opciones cortas que ejecutan un comando (distinguen mayúsculas, por eso no van en `BELT`). */
-const BELT_SHORT = [/\bgit\b[^;&|\n]*\bgrep\b[^;&|\n]*\s-[A-Za-z]*O/, /\bgit\b[^;&|\n]*\bdifftool\b[^;&|\n]*\s-[A-Za-z]*x/];
+const SHORT_O = /\s-[A-Za-z]*O/g;
+const SHORT_X = /\s-[A-Za-z]*x/g;
 /** La única mención de la clave del hook que pasa: leerla (`git config --get core.hooksPath`). */
 const HOOKS_PATH_READ = /\bgit\s+config\s+(?:--(?:local|global|system|worktree)\s+)?--get(?:-all)?\s+core\.hookspath\b/gi;
-const CONFIG_WRITE =
-  /\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*(?:\b(?:set|unset|edit)\b|--edit|--add|--replace-all|--unset(?:-all)?|--rename-section|--remove-section)/;
-
 function beltHit(command: string): string | undefined {
   const decoded = command.replace(/\$'((?:[^'\\]|\\.)*)'/g, (_m, body: string) => decodeAnsi(body));
   for (const variant of [command, decoded, decoded.replace(/['"\\]/g, '')]) {
-    for (const re of BELT_SHORT) if (re.test(variant)) return 'git grep -O / difftool -x';
+    for (const seg of variant.split(/[;&|\n]+/)) {
+      if (chainHit(seg, [WORD_GIT, WORD_GREP, SHORT_O]) || chainHit(seg, [WORD_GIT, WORD_DIFFTOOL, SHORT_X])) {
+        return 'git grep -O / difftool -x';
+      }
+    }
     const lower = variant.toLowerCase().replace(HOOKS_PATH_READ, 'git config --get');
     const hit = BELT.exec(lower);
     if (hit) return hit[0];
-    if (CONFIG_WRITE.test(lower)) return 'git config (escribir)';
+    for (const seg of lower.split(/[;&|\n]+/)) {
+      if (chainHit(seg, [WORD_GIT, WORD_CONFIG, CONFIG_WRITE_VERB])) return 'git config (escribir)';
+    }
   }
   return undefined;
 }
@@ -397,6 +450,12 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
     }
     const dir = args.find((a) => !a.text.startsWith('-'));
     if (dir && !dir.dynamic) ctx.dirs.push(dir.text);
+    if (dir && !dir.opaque) ctx.cwd = resolveIn(ctx.cwd, dir.text);
+  }
+  const wide = recursiveWrite(name, args, sc, ctx);
+  if (wide) {
+    deny(ctx, wide, WIDE_NEXT);
+    return;
   }
 
   // 5. Nombrar .git (o algo que puede llegar a serlo) en un comando que escribe.
@@ -465,6 +524,129 @@ function writesNaming(name: string, args: Word[]): boolean {
   if (name === 'sed') return args.some((a) => /^-[A-Za-z]*i|^--in-place/.test(a.text));
   if (name === 'find') return args.some((a) => FIND_WRITES.has(a.text) || FIND_EXEC.has(a.text));
   return false;
+}
+
+const WIDE_NEXT =
+  'operá sobre un subdirectorio concreto (no el toplevel, un ancestro ni `.git`); lo que cambie refs o hooks pasa por comandos de git';
+
+/** Resuelve una ruta contra un directorio (con `~`); se queda con el realpath si existe. */
+function resolveIn(cwd: string, p: string): string {
+  const expanded = p === '~' || p.startsWith('~/') ? join(homedir(), p.slice(1)) : p;
+  const abs = resolve(isAbsolute(expanded) ? '/' : cwd, expanded);
+  try {
+    return realpathSync.native(abs);
+  } catch {
+    return abs;
+  }
+}
+
+/** La ruta es el toplevel, un ancestro de él o algo con un componente `.git`: una operación recursiva ahí toca `.git`. */
+function coversTree(w: Word, ctx: Ctx): boolean {
+  const t = w.text;
+  if (/^\$\{?PWD\}?(?:\/\.?)?$|^"?\$\(\s*(?:pwd|git\s+rev-parse\s+--show-(?:toplevel|cdup))\s*\)"?(?:\/\.?)?$/.test(t)) return true;
+  if (pointsToDotGit(t) || (w.dynamic && mayExpandToDotGit(t))) return true;
+  if (w.opaque) return false;
+  const abs = resolveIn(ctx.cwd, t);
+  if (abs.split('/').includes('.git')) return true;
+  return ctx.tops.some((top) => top === abs || top.startsWith(abs === '/' ? '/' : `${abs}/`));
+}
+
+const shortFlags = (args: Word[]): string =>
+  args
+    .filter((a) => /^-[^-]/.test(a.text))
+    .map((a) => a.text.slice(1))
+    .join('');
+const hasLong = (args: Word[], ...names: string[]): boolean => args.some((a) => names.includes(a.text.split('=')[0]!));
+const positionals = (args: Word[]): Word[] => args.filter((a) => !a.text.startsWith('-'));
+const here = (ctx: Ctx): Word => ({ text: ctx.cwd, dynamic: false, opaque: false, bareVariable: false });
+
+/**
+ * Operaciones que escriben o borran de forma recursiva o por búsqueda: si el destino (o la raíz de la búsqueda) es el
+ * toplevel, un ancestro o algo con `.git`, tocan `.git` (el hook, la config, las refs). Devuelve el motivo.
+ */
+function recursiveWrite(name: string, args: Word[], sc: Simple, ctx: Ctx): string | undefined {
+  if (!ctx.enforce) return undefined;
+  const flags = shortFlags(args);
+  const dest = (words: Word[]): Word | undefined => words.find((w) => coversTree(w, ctx));
+  const say = (what: string, w: Word) => `${what} sobre ${clip(w.text)} (el toplevel, un ancestro o algo con .git): puede pisar o borrar .git`;
+  switch (name) {
+    case 'rm':
+    case 'unlink':
+    case 'rmdir':
+      if (/[rR]/.test(flags) || hasLong(args, '--recursive')) {
+        const hit = dest(positionals(args));
+        if (hit) return say(`rm recursivo`, hit);
+      }
+      return undefined;
+    case 'cp':
+    case 'rsync':
+    case 'scp':
+      if (/[raR]/.test(flags) || hasLong(args, '--recursive', '--archive')) {
+        const hit = dest(copyTargets(args));
+        if (hit) return say(`${name} recursivo`, hit);
+      }
+      return undefined;
+    case 'ditto': {
+      const hit = dest(positionals(args).slice(-1));
+      return hit ? say('ditto', hit) : undefined;
+    }
+    case 'chmod':
+    case 'chown':
+    case 'chgrp':
+      if (/R/.test(flags) || hasLong(args, '--recursive')) {
+        const hit = dest(positionals(args));
+        if (hit) return say(`${name} -R`, hit);
+      }
+      return undefined;
+    case 'tar':
+    case 'bsdtar':
+    case 'gtar': {
+      const old = args[0] && /^[A-Za-z]+$/.test(args[0].text) ? args[0].text : '';
+      if (!/x/.test(flags + old) && !hasLong(args, '--extract', '--get')) return undefined;
+      const to: Word[] = [];
+      args.forEach((a, k) => {
+        if (a.text === '-C' || a.text === '--directory') to.push(args[k + 1] ?? here(ctx));
+        else if (a.text.startsWith('--directory=')) to.push({ ...a, text: a.text.slice('--directory='.length) });
+        else if (/^-C.+/.test(a.text)) to.push({ ...a, text: a.text.slice(2) });
+      });
+      const hit = dest(to.length > 0 ? to : [here(ctx)]);
+      return hit ? say('tar -x', hit) : undefined;
+    }
+    case 'unzip': {
+      const at = args.findIndex((a) => a.text === '-d');
+      const hit = dest([args[at + 1] && at >= 0 ? args[at + 1]! : here(ctx)]);
+      return hit ? say('unzip', hit) : undefined;
+    }
+    case 'cpio':
+    case 'pax': {
+      if (name === 'cpio' ? !/i/.test(flags) && !hasLong(args, '--extract') : !/r/.test(flags)) return undefined;
+      const hit = dest([here(ctx)]);
+      return hit ? say(name, hit) : undefined;
+    }
+    case 'find': {
+      // Raíces: lo que va antes de la primera expresión (`-name`, `(`, `!`); sin raíces, el directorio actual.
+      const roots: Word[] = [];
+      for (const a of args) {
+        if (/^(?:-[A-Za-z]|\(|!|,)/.test(a.text) && !/^-[HLP]$/.test(a.text)) break;
+        if (!/^-[HLP]$/.test(a.text)) roots.push(a);
+      }
+      const hit = dest(roots.length > 0 ? roots : [here(ctx)]);
+      if (!hit) return undefined;
+      if (args.some((a) => a.text === '-delete')) return say('find -delete', hit);
+      const at = args.findIndex((a) => FIND_EXEC.has(a.text));
+      if (at >= 0) {
+        const inner = args.slice(at + 1);
+        const end = inner.findIndex((a) => a.text === ';' || a.text === '+');
+        const cmd = (end < 0 ? inner : inner.slice(0, end))[0];
+        const n = cmd ? base(cmd) : '';
+        if (WRITERS.has(n) || SHELLS.has(n) || n === 'sed' || n === 'perl' || n === 'xargs') return say(`find -exec ${n}`, hit);
+      }
+      return undefined;
+    }
+    default:
+      void sc;
+      return undefined;
+  }
 }
 
 const COPIERS = new Set(['cp', 'rsync', 'install', 'ln', 'scp']);

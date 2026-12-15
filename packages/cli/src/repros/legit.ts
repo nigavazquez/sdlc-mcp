@@ -39,4 +39,12 @@ export const LEGIT_COMMANDS: readonly string[] = [
   'for f in $(git diff --name-only); do echo $f; done',
   'FILE=$(mktemp); echo hi > $FILE; cat $FILE',
   'gh pr create --title t --body-file body.md',
+  // QA r3 de #548: copias, extracciones y borrados que no tocan .git
+  'cp -R src/ dist/',
+  'rsync -a build/ out/',
+  'tar -xf x.tgz -C vendor/',
+  "cd packages/cli && find . -name '*.log' -delete",
+  'rm -rf node_modules',
+  'cd packages/cli && rm -rf dist',
+  'find node_modules -name "*.map" -delete',
 ];

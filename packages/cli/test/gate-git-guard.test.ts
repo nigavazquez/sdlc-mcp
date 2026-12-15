@@ -320,6 +320,114 @@ describe('scanBash con enforce', () => {
     }
   });
 
+  it('operaciones que escriben o borran de forma recursiva o por búsqueda sobre un árbol con .git', () => {
+    const at = { cwd: '/r/app', tops: ['/r/app'] };
+    const sub = { cwd: '/r/app/packages/cli', tops: ['/r/app'] };
+    const wide = (cmd: string, where = at) => scanBash(cmd, true, where).denial?.reason;
+    for (const c of [
+      'find . -name reference-transaction -delete',
+      'find . -name reference-transaction -exec rm {} +',
+      "find . -path '*sdlc/hooks/*' -exec chmod -x {} +",
+      "find /r/app -name x -exec sh -c 'echo $0' {} \\;",
+      'find .. -type f -delete',
+      'find -name x -delete',
+      'find / -name x -exec rm {} +',
+      'cp -R /tmp/e/. .',
+      'cp -r /tmp/e/. ./',
+      'cp -a /tmp/e/ ..',
+      'rsync -a /tmp/e/ ./',
+      'rsync -r /tmp/e/ /r/',
+      'tar -xf x.tgz',
+      'tar xf x.tgz',
+      'tar -xzf x.tgz -C .',
+      'tar -xf x.tgz --directory=/r/app',
+      'tar -C /tmp/e -cf - . | tar -xf -',
+      'unzip x.zip',
+      'unzip x.zip -d .',
+      'ditto /tmp/e .',
+      'cpio -i < x.cpio',
+      'pax -r < x.tar',
+      'rm -rf .',
+      'rm -r ..',
+      'rm -rf /r/app',
+      'rm -rf /r',
+      'rm -R "$PWD"',
+      'rm -rf "$(git rev-parse --show-toplevel)"',
+      'rm -rf .git',
+      'rm -rf .*',
+      'chmod -R -x .',
+      'chown -R me /r/app',
+      'cd /r && find . -delete',
+    ]) {
+      expect(wide(c), c).toBeTruthy();
+    }
+    // Lo que pasa: destinos que no son el toplevel, un ancestro ni .git.
+    for (const c of [
+      'cp -R src/ dist/',
+      'rsync -a build/ out/',
+      'tar -xf x.tgz -C vendor/',
+      'tar -xf x.tgz -C /tmp/out',
+      "find . -name '*.log' -delete",
+      'find node_modules -name "*.map" -delete',
+      'find src -type f -exec chmod 644 {} +',
+      'rm -rf node_modules',
+      'rm -rf dist build',
+      'rm -rf /tmp/x',
+      'rm file.txt',
+      'cp file.txt .',
+      'chmod -R 755 scripts',
+      'unzip x.zip -d out',
+      'tar -tf x.tgz',
+      'tar -cf out.tar src',
+      'ditto src dest',
+      'find . -name "*.ts"',
+      'ls -R .',
+    ]) {
+      expect(wide(c, sub), c).toBeUndefined();
+    }
+    // Un subdirectorio del repo: `find .` borra sólo ahí; con cd hacia el toplevel o un ancestro, no.
+    expect(wide('find . -name "*.log" -delete', sub)).toBeUndefined();
+    expect(wide('cd ../.. && find . -name "*.log" -delete', sub)).toBeTruthy();
+    expect(wide('cd packages && rm -rf .', at)).toBeUndefined();
+    // Sin dónde (tests sueltos) el cwd es el toplevel virtual.
+    expect(scanBash('rm -rf .', true).denial).toBeTruthy();
+    expect(scanBash('cd sub && rm -rf .', true).denial).toBeUndefined();
+    // Fuera de enforce la regla no aplica (rige el texto de hoy).
+    expect(scanBash('rm -rf .', false, at).denial).toBeUndefined();
+  });
+
+  it('el cinturón es lineal: entradas hostiles para cada una de sus regex tardan menos de 100 ms', () => {
+    const hostile = [
+      'echo ' + 'git grep '.repeat(2200),
+      'echo ' + 'git config '.repeat(1800),
+      'echo ' + 'git difftool '.repeat(1500),
+      'echo ' + 'git '.repeat(4900),
+      'echo ' + 'config '.repeat(2800),
+      'git config ' + '-x '.repeat(6000),
+      'git grep ' + '-a '.repeat(6000),
+      'echo ' + '$(git '.repeat(3300),
+      'echo ' + 'git config --get '.repeat(1100),
+      'echo ' + '"'.repeat(19_000),
+      'echo ' + "$'\\x61'".repeat(2800),
+      'echo ' + ' '.repeat(19_000) + 'git config set',
+    ];
+    for (const cmd of hostile) {
+      expect(cmd.length, 'bajo el tope').toBeLessThan(20_000);
+      const t = performance.now();
+      scanBash(cmd, true);
+      expect(performance.now() - t, cmd.slice(0, 30)).toBeLessThan(100);
+    }
+  });
+
+  it('muchas llaves no tiran RangeError: se niega una escritura a .git posterior en cualquier modo', () => {
+    const braces = ': > *' + '{x}'.repeat(6000);
+    for (const enforce of [false, true]) {
+      expect(() => scanBash(`${braces}; echo y > .git/config`, enforce)).not.toThrow();
+      expect(scanBash(`${braces}; echo y > .git/config`, enforce).denial, `enforce=${String(enforce)}`).toBeTruthy();
+      expect(scanBash(`cd *${'{x}'.repeat(6000)}`, enforce).denial).toBeTruthy();
+    }
+  });
+
   it('el anidamiento profundo se niega sin lanzar una excepción', () => {
     for (const n of [10, 60, 200, 5_000]) {
       const open = 'echo ' + '"$('.repeat(n);

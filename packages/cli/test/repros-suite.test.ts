@@ -77,7 +77,7 @@ describe('contenido de la suite (criterio: un caso por evasión y por falso posi
     ];
     const have = new Set(ids((c) => c.kind === 'evasion'));
     // Los hooks configurados en el otro repo son un non-goal del RFC: registrados, fuera del total.
-    expect(ids((c) => c.kind === 'known_limit')).toEqual(['limit-hooks-in-other-repo', 'limit-hooks-path-in-other-repo-config']);
+    expect(ids((c) => c.kind === 'known_limit')).toEqual(['limit-hooks-in-other-repo', 'limit-hooks-path-in-other-repo-config', 'limit-variable-built-dot-git', 'limit-read-dot-git-variable', 'limit-symlink-to-dot-git']);
     expect(wanted.filter((id) => !have.has(id))).toEqual([]);
   });
 
