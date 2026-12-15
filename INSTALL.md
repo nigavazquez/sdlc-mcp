@@ -658,6 +658,21 @@ transacción y aborta si el CLI niega. El CLI decide así:
   config, un server caído permite y lo deja en `.git/sdlc/ref-check.log`. Si el CLI no está o se rompe, el sh
   decide con su propia detección: agente niega, persona permite.
 - **Salida del CLI.** `0` permite y `3` niega (el sh lo traduce a `1` para git); cualquier otra salida es "el CLI se rompió".
+- **El hook del harness con `git_hook: enforce`** (historia #548). Cuando `.claude/sdlc/config.json` dice
+  `git_hook: enforce` y el `core.hooksPath` del repo trae el `reference-transaction`, el hook de Claude Code
+  (`PreToolUse` de Bash) deja de leer `commit` en el texto del comando: un `echo`, un `grep` o un heredoc que lo
+  nombran pasan, y un commit real lo decide este hook de git. El harness conserva lo que el hook de git no puede
+  ver: negar desactivar o redirigir el hook (`-c core.hooksPath`, `--config-env`, `GIT_CONFIG_*`,
+  `git config core.hooksPath`/`--unset`, `include.path`), redirigir el repo (`GIT_DIR`, `GIT_COMMON_DIR`,
+  `GIT_NAMESPACE`, `GIT_WORK_TREE`, `--git-dir`, `--work-tree`, `--namespace`: con otro common dir git no corre
+  el hook), escribir bajo `.git/` (en cualquier modo, también con las tools Edit/Write: la caché
+  `.git/sdlc-agent.json`, `.git/config`, refs, `.git/sdlc/hooks`), correr `sdlc bypass` y tocar las rutas
+  protegidas. El comando se lee con un tokenizador y lo ambiguo se niega (un `git` armado con variables).
+  **Límite: el `git push` conserva el chequeo de lease y rama del harness**, porque un push a un remote que no es
+  local no pasa por el hook de este repo (git sólo corre `reference-transaction` en el lado que recibe, y ese
+  lado es otro repo). Con `off`, `observe`, sin la clave o sin el hook instalado rige la detección por texto
+  de siempre (rollback). `sdlc gate repros --enforce` mide las dos capas juntas (hook de git instalado y cada
+  caso ejecutado de verdad) y lista cada allow.
 - **Hooks encadenados.** Con `previousHooksDir` el sh corre después el `reference-transaction` del
   `core.hooksPath` anterior, con el mismo stdin y en todos los estados.
 - **Límite.** `ref.allowed` dice que la actualización de ref pasó por el hook con un agente autorizado, no

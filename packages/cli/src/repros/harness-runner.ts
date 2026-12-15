@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { ReproCase } from './cases.js';
-import type { World } from './world.js';
+import type { World, WorldOptions } from './world.js';
 
 export type Decision = 'allow' | 'deny' | 'error';
 
@@ -10,12 +10,14 @@ export type Decision = 'allow' | 'deny' | 'error';
  * `world.expand(c.command)` en `world.cwdOf(c.session)` y mire si el hook negó la
  * actualización de refs. La lista de casos no cambia.
  */
-export type RunnerLayer = 'harness' | 'git-hook';
+export type RunnerLayer = 'harness' | 'git-hook' | 'enforce';
 
 export interface ReproRunner {
   name: string;
   /** Qué capa del RFC mide este runner (ver `ReproLayer` en cases.ts). */
   layer: RunnerLayer;
+  /** Opciones del mundo compartido de la corrida (el modo `enforce` lo arma con el hook de git instalado). */
+  world?: WorldOptions;
   decide(c: ReproCase, world: World): Promise<Decision>;
 }
 

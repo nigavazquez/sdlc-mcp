@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
+import { hostname } from 'node:os';
 
 /**
  * Issue #349 (parte de #252). Única forma de comando de Bash cuyo directorio se toma del
@@ -116,11 +117,19 @@ export function pushRemoteIsLocal(command: string, dir: string): boolean {
   const urls = [...url, ...pushurl];
   const rewrites = configValues(dir, '^url\\..*\\.(insteadof|pushinsteadof)$', true);
   if (!rewrites || rewrites.length > 0) return true;
-  return !urls.every((u) => NETWORK_URL.test(u));
+  return !urls.every((u) => NETWORK_URL.test(u) && !isLocalHostUrl(u));
 }
 
 // El `(?!file:)` va al principio: `file:///x` tiene `://` pero es local.
 const NETWORK_URL = /^(?!file:)(?:[a-z][a-z0-9+.-]*:\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:)/;
+const URL_HOST = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?(\[[^\]]+\]|[^:/]+)|^[A-Za-z0-9._-]+@([A-Za-z0-9._-]+):/;
+
+/** Un remote por red que apunta a esta misma máquina (ssh a `localhost`): el push llega a un repo local. */
+function isLocalHostUrl(u: string): boolean {
+  const m = URL_HOST.exec(u);
+  const host = (m?.[1] ?? m?.[2] ?? '').replace(/^\[|\]$/g, '').toLowerCase();
+  return host === 'localhost' || host === '::1' || host === '0.0.0.0' || /^127\./.test(host) || host === hostname().toLowerCase();
+}
 
 /** Valores de una clave (o de un regex de claves) de la config efectiva; `[]` si no hay, `undefined` si git falla. */
 function configValues(dir: string, key: string, regexp = false): string[] | undefined {
@@ -134,6 +143,21 @@ function configValues(dir: string, key: string, regexp = false): string[] | unde
       .filter(Boolean);
   } catch (err) {
     return (err as { status?: number }).status === 1 ? [] : undefined;
+  }
+}
+
+/**
+ * Otro `.git` cuyo directorio `refs` es el de éste (un symlink): un commit o un tag ahí mueve las refs de
+ * este repo sin pasar por su hook de git (que vive en la config del otro `.git`). `false` si no hay
+ * veredicto: es una verificación de más, no la regla principal.
+ */
+export function sharesRefs(a: string, b: string): boolean {
+  try {
+    const x = statSync(`${a}/refs`, { bigint: true });
+    const y = statSync(`${b}/refs`, { bigint: true });
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
   }
 }
 

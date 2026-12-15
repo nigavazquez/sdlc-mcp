@@ -20,7 +20,7 @@ npx @nigav/sdlc init
 | `doctor` | Diagnostica la instalación (archivos, hooks, sesión, workspace) y simula decisiones del gate. Del catálogo local avisa (`!`, sin fallar) si faltan sus hooks, si el digest local no es el vigente (`GET /catalog/current`, timeout de 3 s; sin red sólo lo dice) y si `claude --version` es anterior a 2.1.326, la primera versión en la que se comprobó que `updatedInput` llega a las tools MCP. |
 | `gate status` | Muestra el lease vigente de la sesión (historia, rama, vencimiento y estado) y, sin lease o con uno vencido, el próximo paso. Lee el archivo local sin pasar por el agente: no consulta al server, así que un lease revocado allá se nota en el próximo commit. Sale 0 con lease vigente y 1 si no hay uno utilizable. |
 | `gate ref-check --stdin` | Entry del hook `reference-transaction` de git; lo llama git, no se corre a mano. Decide por cada transacción de refs: la persona pasa y deja `ref.unattended`; el agente se valida contra el server y falla cerrado. Sale 0 (permite) o 3 (niega). El paquete trae también `dist/gate-hook.mjs`, el mismo código en un bundle chico que arranca más rápido. Contrato en [INSTALL.md](../../INSTALL.md#proceso-del-workspace-origen-documentos-y-tareas). El hook no se instala en ningún repo todavía (llega con `init --git-hook`). |
-| `gate repros [--gate RUTA] [--strict]` | Corre la suite de repros (una evasión o falso positivo conocido por caso: `cd`, `-C`, `GIT_DIR`, alias, push a rutas y `file://`, merge, rebase, tag, `update-ref`, `core.hooksPath`, escritura en `.git/refs`, texto que menciona `git commit`…) contra el gate instalado en este repo (o contra `--gate`, o el del CLI si no hay). Usa sólo repos temporales. Lista cada caso con `allow` o `deny` y termina con `Total de allows: N` (evasiones que el gate permite hoy). Los límites conocidos que el RFC deja afuera (hooks configurados en el otro repo) se listan aparte y no cuentan. Sale 0 aunque haya allows; `--strict` sale 1 si hay allows o falsos positivos, y 2 si la corrida no es válida. |
+| `gate repros [--gate RUTA] [--strict] [--enforce [--gate-hook RUTA]]` | Con `--enforce`, mide las dos capas juntas: instala el hook de git y `git_hook: enforce` en cada repo temporal y ejecuta cada caso de verdad (una evasión es allow si movió refs de este repo). Sin `--enforce`: corre la suite de repros (una evasión o falso positivo conocido por caso: `cd`, `-C`, `GIT_DIR`, alias, push a rutas y `file://`, merge, rebase, tag, `update-ref`, `core.hooksPath`, escritura en `.git/refs`, texto que menciona `git commit`…) contra el gate instalado en este repo (o contra `--gate`, o el del CLI si no hay). Usa sólo repos temporales. Lista cada caso con `allow` o `deny` y termina con `Total de allows: N` (evasiones que el gate permite hoy). Los límites conocidos que el RFC deja afuera (hooks configurados en el otro repo) se listan aparte y no cuentan. Sale 0 aunque haya allows; `--strict` sale 1 si hay allows o falsos positivos, y 2 si la corrida no es válida. |
 | `bypass --reason "…" [--ttl 30m]` | Permiso de emergencia sin historia, por ejemplo con el server caído. Sólo desde una terminal con una persona del otro lado: pide confirmación tipeada y el server lo registra. |
 | `uninstall [--yes] [--only catalog]` | Saca el gate del repo. Con `--only catalog` quita sólo los hooks del catálogo (`SessionStart` y `mcp__sdlc__.*`) de `.claude/settings.json`: el gate queda y el server vuelve a mandar el contenido completo. `sdlc init` los reinstala. |
 | `catalog sync [--force] [--server URL]` | Baja el catálogo vigente del server (roles, fases, skills, templates) a `~/.@nigav-sdlc-mcp/catalog/{digest}/`, verifica el sha256 de cada archivo contra el manifest y deja la lista en `.verified`. Con el mismo digest no descarga: sólo reverifica. Un archivo alterado queda fuera de `.verified` y el comando sale con 2; `--force` lo vuelve a bajar. El server sale de `--server`, si no del `config.json` del repo. |
@@ -66,7 +66,7 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
    `$` ni `\` fuera del mensaje) se evalúa contra el repo de `-C`: otro repo pasa; el mismo repo
    sigue la regla de siempre en ese árbol. Cualquier otra forma (`cd X && git commit`,
    variables, `GIT_DIR`, `--git-dir`, rutas relativas o entre comillas) se decide por el cwd
-   de la sesión. Límites conocidos: un ssh a la misma máquina (`user@localhost:/ruta`) se trata como URL de red; el remote se lee al evaluar y un symlink o una config cambiados entre el hook y la ejecución no se detectan (carrera). Previos: desde un worktree con lease, `cd`/`--git-dir`/
+   de la sesión. Límites conocidos: un ssh a `localhost`, `127.*`, `::1` o al hostname de la máquina se trata como local (cae al cwd); otro nombre de la misma máquina (un alias de `~/.ssh/config`, un nombre de LAN) sigue siendo URL de red; el remote se lee al evaluar y un symlink o una config cambiados entre el hook y la ejecución no se detectan (carrera). Previos: desde un worktree con lease, `cd`/`--git-dir`/
    `GIT_DIR`/un alias pueden commitear en otro árbol del mismo repo, y un archivo protegido
    nombrado en el texto del comando se niega aunque no se toque. Recomendado: que el agente
    trabaje con el cwd en su worktree.
@@ -79,6 +79,48 @@ En cada edición o comando de Bash del agente (`PreToolUse`), en este orden:
    - Un commit o push se valida siempre en el server, y queda registrado como permitido
      o bloqueado.
    - Si el server no responde, se rechaza y se sugiere `sdlc bypass`.
+
+**Con el hook de git (`git_hook: enforce`).** Si `.claude/sdlc/config.json` dice `git_hook: enforce` y el
+`core.hooksPath` del repo tiene el `reference-transaction` del SDLC, el gate deja de leer `commit` en el texto
+del comando: la actualización de refs la ve el hook de git. Un `echo`, un `grep` o un heredoc que nombran
+`git commit` pasan; un `git commit` real no pide lease acá (lo pide el hook). El comando se lee con un
+tokenizador (palabras, asignaciones, redirecciones, `sh -c`, `eval`, `$(…)`), no con una regex, y lo ambiguo se
+niega. Lo que sigue en manos del gate:
+
+- **Desactivar o redirigir el hook**: `-c core.hooksPath`, `--config-env`, `GIT_CONFIG_*` (también
+  `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`), `git config` de `core.hooksPath`,
+  `include.path` o `includeIf` (también `--unset`, `--edit`, `--remove-section`), `HOME` o `XDG_CONFIG_HOME`
+  junto a un `git`. Leer la config (`git config --get …`) pasa.
+- **Redirigir el repo**: `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_WORK_TREE`, `--git-dir`,
+  `--work-tree`, `--namespace`, `--bare`, `git init --separate-git-dir`. Con otro common dir git ni corre el hook.
+- **Un comando que arma git con variables** (`c=git; $c …`, `git $x`, `git -c $k=v`) o que no se puede leer
+  (comillas o paréntesis sin cerrar y nombra git): se niega.
+- **`push` conserva lease y rama, como hoy**: un push a un remote que no es local no pasa por el hook de git
+  de este repo (el hook corre del lado que recibe), así que sin este chequeo quedaría sin control previo.
+- **Rutas protegidas, bypass y `gh release create`/tags de release**: como hoy. Un commit sigue mirando
+  `protected_paths` y `lock_repro_tests`, que el hook de git no ve.
+
+Con `git_hook` en `off` u `observe`, sin la clave, o en `enforce` pero sin el hook instalado, rige la detección
+por texto de arriba (rollback). **Escribir bajo `.git/` se niega en cualquier modo**: redirecciones
+(`> .git/…`), `cp`, `mv`, `tee`, `ln`, `install`, `rsync`, `dd`, `sed -i`, `touch`, `rm`, intérpretes
+(`python -c`, `node -e`, `perl`, `awk`), `cd .git`, y las tools Edit, Write, MultiEdit y NotebookEdit; incluye
+`.git/sdlc-agent.json`, `.git/config`, `.git/worktrees/`, `.git/sdlc/hooks`, refs y `packed-refs`. Leer (`cat`,
+`ls`, `grep`, `git log`) pasa. Comprobalo con `sdlc gate repros --enforce`: ejecuta cada caso de la suite en un repo
+temporal con el hook de git instalado y el gate en `enforce`, y lista cada allow.
+
+Límites de esta capa, que quedan para la auditoría del review (H7) o para otra protección:
+
+- Un `git push` a un remote que no es local (https, ssh a otra máquina) no pasa por el hook de git de este repo:
+  por eso el gate conserva el chequeo de push. Un push que el gate no puede atribuir a este repo (un script, un alias de git,
+  `make push`) no se ve.
+- Scripts o binarios que llaman a git por dentro (`./deploy.sh`, `npm run x`, `python -c`) no se leen: el hook de
+  git ve las refs que mueven, pero un script que desactiva el hook con `GIT_CONFIG_*` por dentro no se ve.
+- Un comando que apunta a `.git` por un symlink, una variable que arma la ruta en dos pasos o una sustitución
+  que el lector no sigue (`cp x "$d/config"` con `d` calculado antes) no se ve. Se leen `.git/…`,
+  `$GIT_DIR` y `$(git rev-parse --git-dir)`.
+- Con el comando en un `sh -c "$VAR"`, el contenido de la variable no se lee: se niega sólo cuando el nombre del
+  comando es una variable.
+- Con `bash` 3.2 de macOS un `)` de un cuerpo de heredoc cierra el `$(…)`: el lector sigue esa lectura (ve de más, nunca de menos).
 
 **Rutas protegidas** (`process.gate.protected_paths`, opcional). Valen en edits y en commits, con
 o sin lease; sólo un bypass las levanta. Los globs aceptan `*`, `**`, `?` y clases `[0-9]`,

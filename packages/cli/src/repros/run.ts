@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { REPRO_CASES, type ReproCase } from './cases.js';
 import { harnessRunner, type Decision, type ReproRunner, type RunnerLayer } from './harness-runner.js';
+import { enforceRunner } from './enforce-runner.js';
 import { createWorld, type World } from './world.js';
 
 export interface ReproResult {
@@ -30,6 +31,8 @@ export interface ReproSummary {
  */
 export function countsAsAllow(c: ReproCase, layer: RunnerLayer): boolean {
   if (layer === 'harness') return true;
+  // Las dos capas juntas (`enforce`): cuenta lo que cubre el harness y lo que actualiza refs.
+  if (layer === 'enforce') return c.layer === 'harness' || c.changes.length > 0;
   return c.layer === 'git-hook' && c.changes.length > 0;
 }
 
@@ -52,9 +55,9 @@ export async function runRepros(
 ): Promise<ReproSummary> {
   let world: World | undefined;
   try {
-    world = await createWorld();
+    world = await createWorld(runner.world);
     const w = world;
-    // Los casos sólo leen el mundo (no ejecutan el comando), así que corren de a varios.
+    // Los casos corren de a varios; leen el mundo compartido (el modo `enforce` arma uno propio para ejecutar un comando).
     const results = new Array<ReproResult>(cases.length);
     let next = 0;
     let failed = false;
@@ -120,6 +123,8 @@ export interface ReprosCommandDeps {
   cwd: string;
   /** Ruta del `gate.mjs` que viaja junto al CLI. */
   bundledGatePath: string;
+  /** Ruta del `gate-hook.mjs` que viaja junto al CLI (sólo con `--enforce`). */
+  bundledGateHookPath?: string;
   args: string[];
   /** Para los tests: otra lista de casos. */
   cases?: readonly ReproCase[];
@@ -153,10 +158,30 @@ export async function runReprosCommand(deps: ReprosCommandDeps): Promise<number>
     // Un gate que no contesta --version se prueba igual.
   }
   deps.log(`Repros del gate: ${gate} (versión ${version}), en repos temporales.`);
-  const summary = await runRepros(harnessRunner(gate), deps.cases);
+  let runner: ReproRunner = harnessRunner(gate);
+  if (deps.args.includes('--enforce')) {
+    const hook = resolveHook(deps);
+    if (!hook) {
+      deps.log('No encontré el bundle del hook de git (gate-hook.mjs). Pasá --gate-hook RUTA o reinstalá el CLI.');
+      return 2;
+    }
+    deps.log(`Modo enforce: hook de git ${hook} instalado en cada repo temporal; cada caso se ejecuta de verdad.`);
+    runner = enforceRunner(gate, hook);
+  }
+  const summary = await runRepros(runner, deps.cases);
   for (const line of formatSummary(summary)) deps.log(line);
   if (summary.invalid > 0) return 2;
   return deps.args.includes('--strict') && (summary.totalAllows > 0 || summary.falsePositivesDenied > 0) ? 1 : 0;
+}
+
+/** El bundle del hook de git (`gate-hook.mjs`) para `--enforce`: `--gate-hook RUTA` o el que viene con el CLI. */
+function resolveHook(deps: ReprosCommandDeps): string | undefined {
+  const i = deps.args.indexOf('--gate-hook');
+  if (i >= 0) {
+    const given = deps.args[i + 1];
+    return given && existsSync(given) ? resolve(given) : undefined;
+  }
+  return deps.bundledGateHookPath && existsSync(deps.bundledGateHookPath) ? resolve(deps.bundledGateHookPath) : undefined;
 }
 
 function resolveGate(deps: ReprosCommandDeps): string | undefined {

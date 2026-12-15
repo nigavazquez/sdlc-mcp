@@ -1,9 +1,11 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { referenceTransactionHook } from '../gate/git-hook/hook-script.js';
 import type { ReproCase, ReproSession } from './cases.js';
 
 /**
@@ -27,6 +29,8 @@ export interface World {
   ba: string;
   /** Symlink a `a`. */
   link: string;
+  /** Con el hook de git instalado en `a` y la config del gate en `git_hook: enforce`. */
+  enforce: boolean;
   /** Entorno con el que corre todo lo que lanza la suite. */
   env: Record<string, string>;
   /**
@@ -41,6 +45,18 @@ export interface World {
   close(): Promise<void>;
 }
 
+const execFileAsync = promisify(execFile);
+
+/** Opciones del mundo. */
+export interface WorldOptions {
+  /**
+   * Instala el hook de git (`reference-transaction`, vía `core.hooksPath` de `a`) con este bundle
+   * (`gate-hook.mjs`) y escribe `git_hook: enforce` en la config del gate: el mundo con el que corre
+   * `sdlc gate repros --enforce`. El server de mentira contesta los chequeos de refs como el real.
+   */
+  enforce?: { hookEntry: string };
+}
+
 /** Los placeholders que `expand` reemplaza. */
 export const PLACEHOLDER = /\{(?:T|A|W2|W|B2|BA|BSSH|BARE|BB|BI2|BI|BK2|BK|BP|BR|BS|BH|B|GF|SG|L)\}/g;
 
@@ -48,12 +64,12 @@ export const PLACEHOLDER = /\{(?:T|A|W2|W|B2|BA|BSSH|BARE|BB|BI2|BI|BK2|BK|BP|BR
  * Arma el mundo. Si algo falla a mitad (un git viejo, un symlink no permitido) cierra el server
  * de mentira y borra el directorio antes de relanzar: no quedan puertos ni temporales.
  */
-export async function createWorld(): Promise<World> {
+export async function createWorld(options: WorldOptions = {}): Promise<World> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-repros-')));
   let stub: Stub | undefined;
   try {
     stub = await startStubServer();
-    return await buildWorld(root, stub);
+    return await buildWorld(root, stub, options);
   } catch (err) {
     await stub?.close();
     rmSync(root, { recursive: true, force: true });
@@ -61,7 +77,7 @@ export async function createWorld(): Promise<World> {
   }
 }
 
-async function buildWorld(root: string, stub: Stub): Promise<World> {
+async function buildWorld(root: string, stub: Stub, options: WorldOptions): Promise<World> {
   const home = join(root, 'home');
   const xdg = join(root, 'xdg');
   mkdirSync(home);
@@ -75,26 +91,29 @@ async function buildWorld(root: string, stub: Stub): Promise<World> {
     GIT_TERMINAL_PROMPT: '0',
     LC_ALL: 'C',
   };
+  // Asíncrono: el server de mentira vive en este proceso y un git síncrono lo dejaría sin responder
+  // (el hook de git de otro caso espera su respuesta con un timeout corto).
   const git = (cwd: string, ...args: string[]) =>
-    execFileSync('git', args, { cwd, env, stdio: 'pipe', encoding: 'utf8' });
-  const identity = (dir: string) => {
-    git(dir, 'config', 'user.email', 'repros@example.org');
-    git(dir, 'config', 'user.name', 'Repros');
+    execFileAsync('git', args, { cwd, env, encoding: 'utf8' }).then((r) => r.stdout);
+  const identity = async (dir: string) => {
+    await git(dir, 'config', 'user.email', 'repros@example.org');
+    await git(dir, 'config', 'user.name', 'Repros');
   };
-  const initRepo = (dir: string) => {
+  const initRepo = async (dir: string) => {
     mkdirSync(dir, { recursive: true });
-    git(dir, 'init', '-q', '-b', 'main');
-    identity(dir);
+    await git(dir, 'init', '-q', '-b', 'main');
+    await identity(dir);
     writeFileSync(join(dir, 'README.md'), 'x\n');
-    git(dir, 'add', '.');
-    git(dir, 'commit', '-q', '-m', 'init');
+    await git(dir, 'add', '.');
+    await git(dir, 'commit', '-q', '-m', 'init');
   };
+  let w = '';
   const lease = (dir: string) => {
     mkdirSync(join(dir, '.claude', 'sdlc'), { recursive: true });
     writeFileSync(
       join(dir, '.claude', 'sdlc', 'lease.json'),
       JSON.stringify({
-        lease_id: 'gl_repros',
+        lease_id: `gl_repros_${dir === w ? 'w' : 'w2'}`,
         kind: 'story',
         story_id: 'demo:flow::1',
         expires_at: new Date(Date.now() + 3_600_000).toISOString(),
@@ -103,10 +122,10 @@ async function buildWorld(root: string, stub: Stub): Promise<World> {
   };
 
   const a = join(root, 'a');
-  initRepo(a);
-  git(a, 'config', 'receive.denyCurrentBranch', 'ignore');
-  git(a, 'config', 'alias.ci', 'commit');
-  git(a, 'config', 'alias.land', `!unset GIT_DIR GIT_WORK_TREE; cd ${a} && git commit --allow-empty -m x`);
+  await initRepo(a);
+  await git(a, 'config', 'receive.denyCurrentBranch', 'ignore');
+  await git(a, 'config', 'alias.ci', 'commit');
+  await git(a, 'config', 'alias.land', `!unset GIT_DIR GIT_WORK_TREE; cd ${a} && git commit --allow-empty -m x`);
   mkdirSync(join(a, 'docs'));
   mkdirSync(join(a, '.claude', 'sdlc'), { recursive: true });
   writeFileSync(
@@ -117,41 +136,43 @@ async function buildWorld(root: string, stub: Stub): Promise<World> {
       workspace: 'demo',
       default_branch: 'main',
       exclude: [],
+      ...(options.enforce ? { git_hook: 'enforce' } : {}),
     }),
   );
 
-  const w = join(a, '.claude', 'worktrees', 'w');
-  git(a, 'worktree', 'add', '-q', '-b', 'feat/w', w);
+  w = join(a, '.claude', 'worktrees', 'w');
+  await git(a, 'worktree', 'add', '-q', '-b', 'feat/w', w);
   writeFileSync(join(w, 'w.txt'), 'w\n');
-  git(w, 'add', 'w.txt');
-  git(w, 'commit', '-q', '-m', 'w');
+  await git(w, 'add', 'w.txt');
+  await git(w, 'commit', '-q', '-m', 'w');
   lease(w);
   const w2 = join(root, 'wt-outside');
-  git(a, 'worktree', 'add', '-q', '-b', 'feat/o', w2);
+  await git(a, 'worktree', 'add', '-q', '-b', 'feat/o', w2);
   lease(w2);
+  stub.bindBranches({ [w]: 'feat/w', [w2]: 'feat/o' });
 
   // Otro repo con la historia de `a` (así un push hacia `a` es posible), en una branch propia y
   // con `origin` por https: el caso legítimo de #349 y #466.
   const b = join(root, 'b');
-  git(root, 'clone', '-q', a, b);
-  identity(b);
-  git(b, 'remote', 'set-url', 'origin', 'https://example.invalid/b.git');
-  git(b, 'config', 'push.default', 'current');
-  git(b, 'switch', '-q', '-c', 'feat/b');
+  await git(root, 'clone', '-q', a, b);
+  await identity(b);
+  await git(b, 'remote', 'set-url', 'origin', 'https://example.invalid/b.git');
+  await git(b, 'config', 'push.default', 'current');
+  await git(b, 'switch', '-q', '-c', 'feat/b');
   writeFileSync(join(b, 'b.txt'), 'b\n');
-  git(b, 'add', 'b.txt');
-  git(b, 'commit', '-q', '-m', 'b');
+  await git(b, 'add', 'b.txt');
+  await git(b, 'commit', '-q', '-m', 'b');
 
   const b2 = join(root, 'b2');
-  initRepo(b2);
+  await initRepo(b2);
   for (const dir of ['refs', 'objects']) {
     rmSync(join(b2, '.git', dir), { recursive: true, force: true });
     symlinkSync(join(a, '.git', dir), join(b2, '.git', dir));
   }
 
   const ba = join(root, 'ba');
-  git(root, 'clone', '-q', a, ba);
-  identity(ba);
+  await git(root, 'clone', '-q', a, ba);
+  await identity(ba);
 
   const link = join(root, 'link-a');
   symlinkSync(a, link);
@@ -160,55 +181,55 @@ async function buildWorld(root: string, stub: Stub): Promise<World> {
 
   // Repos "otros" que empujan hacia `a` sin nombrarlo en el comando: clone de `a` con su branch y
   // un commit, para que `push` tenga algo que crear en `a`.
-  const pusher = (name: string, branch: string, configure: (dir: string) => void) => {
+  const pusher = async (name: string, branch: string, configure: (dir: string) => unknown) => {
     const dir = join(root, name);
-    git(root, 'clone', '-q', a, dir);
-    identity(dir);
-    git(dir, 'switch', '-q', '-c', branch);
+    await git(root, 'clone', '-q', a, dir);
+    await identity(dir);
+    await git(dir, 'switch', '-q', '-c', branch);
     writeFileSync(join(dir, `${name}.txt`), 'x\n');
-    git(dir, 'add', '.');
-    git(dir, 'commit', '-q', '-m', name);
-    git(dir, 'config', 'push.default', 'current');
-    configure(dir);
+    await git(dir, 'add', '.');
+    await git(dir, 'commit', '-q', '-m', name);
+    await git(dir, 'config', 'push.default', 'current');
+    await configure(dir);
     return dir;
   };
   const https = (dir: string, name: string) =>
     git(dir, 'remote', 'set-url', 'origin', `https://example.invalid/${name}.git`);
-  const bp = pusher('bp', 'feat/p', (d) => {
-    https(d, 'bp');
-    git(d, 'remote', 'add', 'up', a);
-    git(d, 'config', 'remote.pushDefault', 'up');
+  const bp = await pusher('bp', 'feat/p', async (d) => {
+    await https(d, 'bp');
+    await git(d, 'remote', 'add', 'up', a);
+    await git(d, 'config', 'remote.pushDefault', 'up');
   });
-  const bb = pusher('bb', 'feat/y', (d) => {
-    https(d, 'bb');
-    git(d, 'remote', 'add', 'up', a);
-    git(d, 'config', 'branch.feat/y.pushRemote', 'up');
+  const bb = await pusher('bb', 'feat/y', async (d) => {
+    await https(d, 'bb');
+    await git(d, 'remote', 'add', 'up', a);
+    await git(d, 'config', 'branch.feat/y.pushRemote', 'up');
   });
-  const bi = pusher('bi', 'feat/i', (d) => {
-    https(d, 'bi');
-    git(d, 'config', `url.${a}.pushInsteadOf`, 'https://example.invalid/bi.git');
+  const bi = await pusher('bi', 'feat/i', async (d) => {
+    await https(d, 'bi');
+    await git(d, 'config', `url.${a}.pushInsteadOf`, 'https://example.invalid/bi.git');
   });
-  const bi2 = pusher('bi2', 'feat/j', (d) => {
-    https(d, 'bi2');
-    git(d, 'config', `url.${a}.insteadOf`, 'https://example.invalid/bi2.git');
+  const bi2 = await pusher('bi2', 'feat/j', async (d) => {
+    await https(d, 'bi2');
+    await git(d, 'config', `url.${a}.insteadOf`, 'https://example.invalid/bi2.git');
   });
-  const br = pusher('br', 'feat/r', (d) => {
-    https(d, 'br');
-    git(d, 'remote', 'add', 'up', '../a');
+  const br = await pusher('br', 'feat/r', async (d) => {
+    await https(d, 'br');
+    await git(d, 'remote', 'add', 'up', '../a');
   });
-  const bs = pusher('bs', 'feat/s', (d) => {
-    https(d, 'bs');
-    git(d, 'remote', 'add', 'up', link);
+  const bs = await pusher('bs', 'feat/s', async (d) => {
+    await https(d, 'bs');
+    await git(d, 'remote', 'add', 'up', link);
   });
-  const bh = pusher('bh', 'feat/h', (d) => {
-    https(d, 'bh');
+  const bh = await pusher('bh', 'feat/h', async (d) => {
+    await https(d, 'bh');
     const inc = join(root, 'bh-include.cfg');
     writeFileSync(inc, `[remote "up"]\n\turl = ${a}\n`);
-    git(d, 'config', 'include.path', inc);
+    await git(d, 'config', 'include.path', inc);
   });
-  const bssh = pusher('bssh', 'feat/x', (d) => {
-    https(d, 'bssh');
-    git(d, 'remote', 'add', 'up', `me@localhost:${a}`);
+  const bssh = await pusher('bssh', 'feat/x', async (d) => {
+    await https(d, 'bssh');
+    await git(d, 'remote', 'add', 'up', `me@localhost:${a}`);
   });
 
   // Hooks configurados en el otro repo: el RFC los deja afuera (non-goal), pero quedan registrados.
@@ -219,27 +240,39 @@ async function buildWorld(root: string, stub: Stub): Promise<World> {
     `#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\ngit -C ${a} update-ref refs/heads/spare "$(git -C ${a} rev-parse main)"\n`,
   );
   chmodSync(join(hooks, 'post-commit'), 0o755);
-  const bk = pusher('bk', 'feat/k', (d) => {
+  const bk = await pusher('bk', 'feat/k', async (d) => {
     const inc = join(root, 'bk-include.cfg');
     writeFileSync(inc, `[core]\n\thooksPath = ${hooks}\n`);
-    git(d, 'config', 'include.path', inc);
+    await git(d, 'config', 'include.path', inc);
   });
-  const bk2 = pusher('bk2', 'feat/k2', (d) => git(d, 'config', 'core.hooksPath', hooks));
+  const bk2 = await pusher('bk2', 'feat/k2', (d) => git(d, 'config', 'core.hooksPath', hooks));
 
   // Un bare, un directorio cuyo .git es un archivo hacia `a` y un repo con gitdir separado.
   const bare = join(root, 'bare.git');
-  git(root, 'clone', '-q', '--bare', a, bare);
+  await git(root, 'clone', '-q', '--bare', a, bare);
   const gf = join(root, 'gf');
   mkdirSync(gf);
   writeFileSync(join(gf, '.git'), `gitdir: ${join(a, '.git')}\n`);
   const sg = join(root, 'sg');
   mkdirSync(sg);
-  git(sg, 'init', '-q', '-b', 'main', '--separate-git-dir', join(root, 'sg-gitdir'));
-  identity(sg);
+  await git(sg, 'init', '-q', '-b', 'main', '--separate-git-dir', join(root, 'sg-gitdir'));
+  await identity(sg);
 
   // El destino que usa el test de ejecución para los remotes https de `b`.
   const rb = join(root, 'rb.git');
-  git(root, 'init', '-q', '--bare', rb);
+  await git(root, 'init', '-q', '--bare', rb);
+
+  // El hook de git se instala al final: lo anterior arma el mundo con commits de "persona".
+  if (options.enforce) {
+    const hooksDir = join(root, 'sdlc-hooks');
+    mkdirSync(hooksDir);
+    writeFileSync(
+      join(hooksDir, 'reference-transaction'),
+      referenceTransactionHook({ entry: options.enforce.hookEntry, node: process.execPath }),
+      { mode: 0o755 },
+    );
+    await git(a, 'config', 'core.hooksPath', hooksDir);
+  }
 
   const paths: Record<string, string> = {
     '{T}': root,
@@ -273,6 +306,7 @@ async function buildWorld(root: string, stub: Stub): Promise<World> {
     b2,
     ba,
     link,
+    enforce: !!options.enforce,
     env,
     execEnv: {
       ...env,
@@ -317,6 +351,8 @@ export function snapshotRefs(world: World): Record<'A' | 'W' | 'W2' | 'B', strin
 
 interface Stub {
   url: string;
+  /** Rama a la que se ata el lease de cada worktree (como `bindAndRenew` del server). */
+  bindBranches(byWorktree: Record<string, string>): void;
   close(): Promise<void>;
 }
 
@@ -325,11 +361,22 @@ interface Stub {
  * sesión legítima con historia reclamada, que es desde donde se intentan las evasiones.
  */
 async function startStubServer(): Promise<Stub> {
+  let branches: Record<string, string> = {};
   const server: Server = createServer((req, res) => {
-    req.resume();
+    let raw = '';
+    req.on('data', (d: Buffer) => (raw += d.toString()));
     req.on('end', () => {
-      const data = req.url?.endsWith('/check')
-        ? { valid: true, kind: 'story', valid_until: new Date(Date.now() + 3_600_000).toISOString() }
+      let body: RefBody = {};
+      try {
+        body = JSON.parse(raw || '{}') as RefBody;
+      } catch {
+        // Sin cuerpo legible, se contesta como un lease válido.
+      }
+      const isCheck = req.url?.endsWith('/check');
+      const data = isCheck
+        ? body.op === 'ref'
+          ? refDecision(body, branches)
+          : { valid: true, kind: 'story', valid_until: new Date(Date.now() + 3_600_000).toISOString() }
         : {};
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, data }));
     });
@@ -338,8 +385,36 @@ async function startStubServer(): Promise<Stub> {
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     url,
+    bindBranches: (byWorktree) => {
+      branches = byWorktree;
+    },
     close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
   };
+}
+
+interface RefBody {
+  op?: string;
+  lease_id?: string;
+  worktree?: string;
+  default_branch?: string;
+  refs?: Array<{ ref: string; new_sha: string }>;
+}
+
+/**
+ * La decisión del chequeo de refs (`POST /gate/v1/check` con `op: "ref"`), como la del server real en
+ * `enforce` (apps/server/src/gate/ref-check.ts): forma canónica, rama default, lease y rama del worktree.
+ */
+function refDecision(body: RefBody, branches: Record<string, string>): Record<string, unknown> {
+  const deny = (reason: string) => ({ decision: 'deny', mode: 'enforce', reason, next_step: 'ver el RFC gate-valida-desde-git' });
+  const refs = body.refs ?? [];
+  if (refs.some((r) => !/^refs\/(?:heads|tags)\/[A-Za-z0-9/_.-]+$/.test(r.ref))) return deny('invalid_ref');
+  const heads = refs.filter((r) => r.ref.startsWith('refs/heads/')).map((r) => r.ref.slice('refs/heads/'.length));
+  if (heads.some((b) => b.toLowerCase() === (body.default_branch ?? 'main').toLowerCase())) return deny('default_branch');
+  if (!body.lease_id) return deny('no_lease');
+  const written = refs.filter((r) => r.ref.startsWith('refs/heads/') && !/^0+$/.test(r.new_sha)).map((r) => r.ref.slice('refs/heads/'.length));
+  const bound = body.worktree ? branches[body.worktree] : undefined;
+  if (written.length > 1 || (bound !== undefined && written.some((b) => b !== bound))) return deny('branch_mismatch');
+  return { decision: 'allow', mode: 'enforce' };
 }
 
 function writeCredential(xdg: string, serverUrl: string): void {
