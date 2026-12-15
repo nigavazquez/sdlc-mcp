@@ -75,10 +75,10 @@
           }
         },
         {
-          "project": "notion-prj",
+          "project": "backlog",
           "task_system": {
             "kind": "notion",
-            "secret_ref": "aws-sm://notion-prj",
+            "secret_ref": "aws-sm://notion-backlog",
             "settings": {
               "data_source_id": "0123456789abcdef0123456789abcdef",
               "properties": { "status": "Estado", "component": "Componente" },
