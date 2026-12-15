@@ -349,6 +349,49 @@ describe('instalación atómica y config inválida (review r1)', () => {
     expect(existsSync(join(repo, 'who.log'))).toBe(false);
   });
 
+  it('un hook encadenado que se borró después de init no rompe el commit de una persona, y doctor avisa (warn)', async () => {
+    withHusky();
+    await init({ gitHook: 'observe' });
+    rmSync(join(repo, '.husky', 'pre-commit'));
+    personCommit('sin el hook de husky');
+    const { checks } = await runDoctor({
+      cwd: repo,
+      log: () => undefined,
+      bundledGate: '// gate\n',
+      listWorkspaces: async () => [],
+      env: { XDG_CONFIG_HOME: xdg },
+      home: join(xdg, 'sin-catalogo'),
+      skipGitHookDryRun: true,
+      fetch: (async () => {
+        throw new Error('sin red');
+      }) as unknown as typeof fetch,
+    });
+    const c = checks.find((x) => x.name === 'hook de git: hooks encadenados que faltan')!;
+    expect(c.ok).toBe(false);
+    expect(c.advisory).toBe(true);
+    expect(c.detail).toContain('pre-commit');
+  });
+
+  it('husky v9 sin `husky install` en un worktree nuevo (.husky/_ ignorado): el commit de una persona pasa', async () => {
+    sh(join(repo, '.husky', '_', 'pre-commit'), 'echo v9 >> "$PWD/v9.log"');
+    writeFileSync(join(repo, '.gitignore'), '.husky/_\n');
+    git('config', '--local', 'core.hooksPath', '.husky/_');
+    git('add', '.gitignore');
+    git('commit', '-q', '-m', 'gitignore', '--no-verify');
+    await init({ gitHook: 'observe' });
+    personCommit('en el principal');
+    expect(read('v9.log')).toContain('v9');
+    const wt = join(repo, '..', 'wt-v9');
+    git('worktree', 'add', '-q', '-b', 'feat/v9', wt);
+    expect(existsSync(join(wt, '.husky', '_'))).toBe(false);
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'en el worktree'], {
+      cwd: wt,
+      stdio: 'pipe',
+      env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' },
+    });
+    expect(git('log', '-1', '--format=%s', 'feat/v9')).toBe('en el worktree');
+  });
+
   it('husky v9 reescribe el hooks path en cada install: doctor lo detecta y init --git-hook lo repara', async () => {
     withHusky();
     await init({ gitHook: 'enforce' });

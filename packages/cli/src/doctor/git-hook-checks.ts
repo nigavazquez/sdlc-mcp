@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import type { GateConfig } from '../gate/config.js';
 import { referenceTransactionHook } from '../gate/git-hook/hook-script.js';
 import {
+  brokenWrappers,
   chainDirOf,
   gitTooOld,
   gitVersion,
@@ -137,6 +138,15 @@ export async function gitHookChecks(
       bundleSame
         ? 'el bundle del hook es el de este CLI'
         : `el bundle ${paths.entry} es distinto del de este CLI: ${fix}`,
+    );
+  }
+  const broken = brokenWrappers(root, state);
+  if (broken.length > 0) {
+    add(
+      'hook de git: hooks encadenados que faltan',
+      false,
+      `${broken.join(', ')} ya no existe(n) en ${state.previous ?? 'el directorio previo'}: el wrapper los saltea y el commit sigue, pero ese hook no corre (¿husky sin install en este worktree?). Si es esperado, ignoralo; si no, reinstalá el hook previo`,
+      true,
     );
   }
   const missing = missingWrappers(root, state);

@@ -35,6 +35,10 @@ export const PREVIOUS_KEY = 'sdlc.previousHooksPath';
 export const PREVIOUS_INHERITED_KEY = 'sdlc.previousHooksPathInherited';
 const HOOKS_KEY = 'core.hooksPath';
 
+/**
+ * Límite conocido: `git` se resuelve por PATH. `init` lo corre una persona desde su terminal (no un agente),
+ * así que el PATH es el suyo; el hook instalado, en cambio, no usa PATH para `node` ni para el bundle.
+ */
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, {
     cwd,
@@ -186,7 +190,31 @@ export function chainDirAbs(root: string, state: GitHookState): string {
 }
 
 export function wrapperScript(prevDir: string, name: string): string {
-  return `#!/bin/sh\n# sdlc gate: delega en el hook que había antes de \`sdlc init --git-hook\`. No se edita a mano.\nexec ${shQuote(`${prevDir.replace(/\/+$/, '')}/${name}`)} "$@"\n`;
+  const target = shQuote(`${prevDir.replace(/\/+$/, '')}/${name}`);
+  // Si el hook destino no existe (husky v9 en un worktree nuevo sin `husky install`, o se borró después) no se
+  // rompe el commit de nadie: sin hook, sigue. Igual que `chain()` en hook-script.ts.
+  return `#!/bin/sh\n# sdlc gate: delega en el hook que había antes de \`sdlc init --git-hook\`. No se edita a mano.\nh=${target}\n[ -x "$h" ] || exit 0\nexec "$h" "$@"\n`;
+}
+
+/** Wrappers instalados cuyo hook destino ya no existe (o no es ejecutable), resueltos como git: contra la raíz. */
+export function brokenWrappers(root: string, state: GitHookState): string[] {
+  const out: string[] = [];
+  let names: string[] = [];
+  try {
+    names = readdirSync(state.hooksDir);
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    if (name === HOOK_NAME) continue;
+    const text = readHookFile(join(state.hooksDir, name));
+    const m = text ? /^h='((?:[^']|'\\'')*)'$/m.exec(text) : null;
+    if (!m) continue;
+    const target = resolve(root, unquote(m[1]!));
+    const st = statSync(target, { throwIfNoEntry: false });
+    if (!st?.isFile() || (st.mode & 0o111) === 0) out.push(name);
+  }
+  return out;
 }
 
 /** Hooks del directorio previo a los que les falta el wrapper (lo usa doctor). */
@@ -216,7 +244,8 @@ export function installGitHook(opts: InstallOptions): InstallResult {
 
   // Todo se arma en un directorio hermano y se intercambia al final: si algo falla (un agente inválido, disco
   // lleno) lo instalado antes queda intacto y el hooks path nunca apunta a un directorio vacío.
-  const entry = copyBundle(opts.entry, state.hooksDir);
+  const bundle = stageBundle(opts.entry, state.hooksDir);
+  const entry = bundle.dest;
   const hook = referenceTransactionHook({
     node: opts.node,
     entry,
@@ -246,8 +275,10 @@ export function installGitHook(opts: InstallOptions): InstallResult {
       throw err;
     }
     rmSync(old, { recursive: true, force: true });
+    renameSync(bundle.tmp, bundle.dest);
   } catch (err) {
     rmSync(staging, { recursive: true, force: true });
+    rmSync(bundle.tmp, { force: true });
     throw err;
   }
 
@@ -268,14 +299,13 @@ export function installGitHook(opts: InstallOptions): InstallResult {
  * caché de npx se pueden borrar al actualizar Node o el CLI, y el hook se rompería. `doctor` compara el sha
  * de la copia con el bundle del CLI instalado.
  */
-function copyBundle(src: string, hooksDir: string): string {
+function stageBundle(src: string, hooksDir: string): { tmp: string; dest: string } {
   const dest = join(dirname(hooksDir), 'gate-hook.mjs');
   const tmp = `${dest}.${process.pid}.tmp`;
   mkdirSync(dirname(dest), { recursive: true });
   copyFileSync(src, tmp);
   chmodSync(tmp, 0o644);
-  renameSync(tmp, dest);
-  return dest;
+  return { tmp, dest };
 }
 
 function unset(root: string, key: string): void {

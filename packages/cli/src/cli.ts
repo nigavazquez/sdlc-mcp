@@ -120,12 +120,16 @@ async function ask(question: string): Promise<string> {
 }
 
 /** El gate viaja al lado del CLI (`dist/gate.mjs`) tanto en el monorepo como en npm. */
+let gateHookText: string | undefined | null = null;
 function bundledGateHook(): string | undefined {
-  try {
-    return readFileSync(new URL('./gate-hook.mjs', import.meta.url), 'utf8');
-  } catch {
-    return undefined;
+  if (gateHookText === null) {
+    try {
+      gateHookText = readFileSync(new URL('./gate-hook.mjs', import.meta.url), 'utf8');
+    } catch {
+      gateHookText = undefined;
+    }
   }
+  return gateHookText;
 }
 
 function bundledGate(): string {
