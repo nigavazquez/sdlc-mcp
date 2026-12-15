@@ -11,7 +11,8 @@
     "dist/cli.mjs",
     "dist/gate.mjs",
     "dist/gate-hook.mjs",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=20"

@@ -295,7 +295,7 @@ function repoConfigSkipped(config: GateConfig, root: string, why: string, add: A
       : `no se consultó /gate/repo-config (${why}): sin ramas extra (${local.join(', ')})`,
     true,
   );
-  gatesCheck(config, undefined, add);
+  gatesCheck(config, undefined, add, sinOrigin);
 }
 
 /**
@@ -315,7 +315,7 @@ async function repoConfigCheck(
   const local = [...new Set([config.default_branch, ...(config.protected_branches ?? [])])];
   if (repo.startsWith('local:')) {
     add(name, true, `${local.join(', ')} (sin remote origin: no se consulta al server)`, true);
-    gatesCheck(config, undefined, add);
+    gatesCheck(config, undefined, add, true);
     return;
   }
   const res = await fetchRepoConfig(
@@ -375,11 +375,24 @@ function describeGates(g: {
  * puertas en ninguno de los dos lados no dice nada: el gate se comporta como siempre. Informativo
  * (no frena el exit code): son opcionales y un config sin ellas es válido.
  */
-function gatesCheck(config: GateConfig, server: RepoConfigData | undefined, add: Add): void {
+function gatesCheck(config: GateConfig, server: RepoConfigData | undefined, add: Add, sinOrigin = false): void {
   const name = 'puertas del gate';
   const local = describeGates(config);
+  if (!server && sinOrigin) {
+    // Sin remote origin no se consulta al server: no es una consulta fallida.
+    if (local.length > 0) add(name, true, `${local.join('; ')} (sin remote origin: no se compara con el server)`, true);
+    return;
+  }
   if (!server) {
-    if (local.length > 0) add(name, true, `${local.join('; ')} (no se pudo comparar con el server)`, true);
+    // Sin respuesta del server no se sabe si hay puertas: aviso (!), nunca ✓.
+    add(
+      name,
+      false,
+      local.length > 0
+        ? `${local.join('; ')} (no se pudo comparar con el server)`
+        : 'no se pudo comparar con el server (sin puertas en el config local)',
+      true,
+    );
     return;
   }
   const want = describeGates(server);

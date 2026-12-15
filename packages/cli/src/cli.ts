@@ -21,7 +21,7 @@ import { runServerInit, waitHealthy } from './server/init.js';
 import { runServerCredentials, type JiraFlags, type NotionFlags } from './server/credentials.js';
 import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { runServerDoctor } from './server/doctor.js';
-import { runServerEvalToken } from './server/eval-token.js';
+import { EVAL_TOKEN_USAGE, runServerEvalToken } from './server/eval-token.js';
 import { parseIntegrationsArgs, runServerIntegrations } from './server/integrations.js';
 import { pickCredentialsPrompter } from './server/credentials-prompter.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
@@ -436,6 +436,15 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (command === 'server' && args[0] === 'eval-token') {
     const rest = args.slice(1);
+    // Una flag con valor sin valor (al final o seguida de otra flag) no se ignora en silencio.
+    for (const f of ['--workspace', '--tenant', '--name', '--root']) {
+      const v = flag(rest, f);
+      if (rest.includes(f) && (v === undefined || v.startsWith('--'))) {
+        log(`✗ Falta el valor de ${f}.`);
+        log(EVAL_TOKEN_USAGE);
+        return 1;
+      }
+    }
     return runServerEvalToken({
       home: homedir(),
       name: flag(rest, '--name') ?? 'sdlc',
