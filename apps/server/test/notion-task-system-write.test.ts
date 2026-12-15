@@ -49,7 +49,7 @@ interface FakePage {
   id: string;
   props: Record<string, any>;
   markdown: string;
-  comments: Array<{ rich_text: Array<{ plain_text: string }> }>;
+  comments: Array<{ id: string; rich_text: Array<{ plain_text: string }> }>;
 }
 
 interface Call {
@@ -66,7 +66,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 /** Notion con estado: POST /pages crea, PATCH /pages/{id} mezcla propiedades, comentarios listan. */
-function fakeNotion(): { calls: Call[]; pages: Map<string, FakePage> } {
+function fakeNotion(opts: { editableComments?: boolean } = {}): { calls: Call[]; pages: Map<string, FakePage> } {
   const calls: Call[] = [];
   const pages = new Map<string, FakePage>();
   let seq = 0;
@@ -125,10 +125,23 @@ function fakeNotion(): { calls: Call[]; pages: Map<string, FakePage> } {
         }
         return json(render(p));
       }
+      const edit = /^\/v1\/comments\/(.+)$/.exec(u.pathname);
+      if (edit && call.method === 'PATCH') {
+        if (opts.editableComments === false) return json({ code: 'validation_error' }, 400);
+        for (const p of pages.values()) {
+          const c = p.comments.find((x) => x.id === edit[1]);
+          if (c) {
+            c.rich_text = call.body.rich_text.map((t: any) => ({ plain_text: t.text.content }));
+            return json({ id: c.id });
+          }
+        }
+        return json({ code: 'object_not_found' }, 404);
+      }
       if (u.pathname === '/v1/comments') {
         if (call.method === 'POST') {
           const p = pages.get(call.body.parent.page_id)!;
           p.comments.push({
+            id: `c${++seq}`,
             rich_text: call.body.rich_text.map((t: any) => ({ plain_text: t.text.content })),
           });
           return json({ id: 'c' });
@@ -309,20 +322,64 @@ describe('annotate', () => {
     expect(p.props['Etiquetas'].multi_select).toEqual([{ name: 'otra' }, { name: 'qa-passed' }]);
   });
 
-  it('un veredicto nuevo con el mismo marcador (QA falló y después pasó) agrega el comentario vigente; reintentarlo no repite', async () => {
-    const { pages } = fakeNotion();
+  const textsOf = (pages: Map<string, FakePage>, id: string) =>
+    pages.get(id)!.comments.map((c) => c.rich_text.map((t) => t.plain_text).join(''));
+
+  it('sin body suma las etiquetas y no publica comentario', async () => {
+    const { pages, calls } = fakeNotion();
+    const a = build();
+    const r = await a.createEpic({ project_key: '', title: 'E', description: '', labels: ['otra'] }, ctx);
+    await a.annotate(r.external_id, { labels: ['qa-passed'], body: '' }, ctx);
+    const p = pages.get(r.external_id)!;
+    expect(p.props['Etiquetas'].multi_select).toEqual([{ name: 'otra' }, { name: 'qa-passed' }]);
+    expect(p.comments).toHaveLength(0);
+    expect(calls.some((c) => c.path.startsWith('/v1/comments'))).toBe(false);
+  });
+
+  it('falla, pasa, vuelve a fallar con el mismo texto: el último veredicto queda vigente; un reintento igual al último no repite', async () => {
+    const { pages, calls } = fakeNotion();
     const a = build();
     const r = await a.createEpic({ project_key: '', title: 'E', description: '' }, ctx);
     const failed = { labels: [], body: `QA falló\n\n${marker}` };
     const passed = { labels: [], body: `QA aprobado\n\n${marker}` };
     await a.annotate(r.external_id, failed, ctx);
     await a.annotate(r.external_id, passed, ctx);
+    await a.annotate(r.external_id, failed, ctx); // igual a uno anterior que no es el último
+    expect(textsOf(pages, r.external_id)).toHaveLength(1);
+    expect(textsOf(pages, r.external_id)[0]).toContain('QA falló');
+    const writes = calls.filter((c) => c.path.startsWith('/v1/comments') && c.method !== 'GET').length;
+    await a.annotate(r.external_id, failed, ctx); // reintento igual al último
+    expect(calls.filter((c) => c.path.startsWith('/v1/comments') && c.method !== 'GET')).toHaveLength(writes);
+  });
+
+  it('si Notion rechaza editar el comentario, el veredicto distinto se agrega como comentario nuevo (falla, pasa, falla = 3; reintento no repite)', async () => {
+    const { pages } = fakeNotion({ editableComments: false });
+    const a = build();
+    const r = await a.createEpic({ project_key: '', title: 'E', description: '' }, ctx);
+    const failed = { labels: [], body: `QA falló\n\n${marker}` };
+    const passed = { labels: [], body: `QA aprobado\n\n${marker}` };
+    await a.annotate(r.external_id, failed, ctx);
     await a.annotate(r.external_id, passed, ctx);
     await a.annotate(r.external_id, failed, ctx);
-    const texts = pages.get(r.external_id)!.comments.map((c) => c.rich_text.map((t) => t.plain_text).join(''));
-    expect(texts).toHaveLength(2);
+    await a.annotate(r.external_id, failed, ctx);
+    const texts = textsOf(pages, r.external_id);
+    expect(texts).toHaveLength(3);
     expect(texts[0]).toContain('QA falló');
     expect(texts[1]).toContain('QA aprobado');
+    expect(texts[2]).toContain('QA falló');
+  });
+
+  it('un emoji en el borde de 2000 unidades queda entero en un solo ítem', async () => {
+    const { calls } = fakeNotion();
+    const a = build();
+    const r = await a.createEpic({ project_key: '', title: 'E', description: '' }, ctx);
+    await a.annotate(r.external_id, { labels: [], body: `${'x'.repeat(1999)}😀${'y'.repeat(10)}\n${marker}` }, ctx);
+    const post = calls.find((c) => c.path === '/v1/comments' && c.method === 'POST')!;
+    const items = (post.body.rich_text as Array<{ text: { content: string } }>).map((i) => i.text.content);
+    expect(items.every((c) => c.length <= 2000)).toBe(true);
+    expect(items.some((c) => c.includes('😀'))).toBe(true);
+    expect(items.every((c) => !/[\ud800-\udbff]$/.test(c) && !/^[\udc00-\udfff]/.test(c))).toBe(true);
+    expect(items.slice(0, -1).join('')).toBe(`${'x'.repeat(1999)}😀${'y'.repeat(10)}`);
   });
 
   it('el encabezado de criterios sale de spec.criteria_headings y los criterios de varias líneas no pierden texto', async () => {

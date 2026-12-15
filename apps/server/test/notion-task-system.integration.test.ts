@@ -116,6 +116,22 @@ cycle('NotionTaskSystemAdapter - ciclo de escritura real', () => {
       await adapter.annotate(story.external_id, annotation, ctx);
       await adapter.annotate(story.external_id, annotation, ctx);
 
+      // Veredicto distinto con el mismo marcador: Notion acepta editar el comentario (PATCH
+      // /v1/comments/{id}), así que queda un solo comentario con el texto nuevo, también con un
+      // emoji en el borde de los 2000 caracteres.
+      const second = {
+        labels: [],
+        body: `${'x'.repeat(1999)}😀 segundo veredicto\n\n${annotationMarker(`it:${stamp}`)}`,
+      };
+      await adapter.annotate(story.external_id, second, ctx);
+      const listed = await fetch(
+        `${NOTION_API_BASE}/v1/comments?block_id=${story.external_id}&page_size=100`,
+        { headers: { Authorization: `Bearer ${token}`, 'Notion-Version': NOTION_VERSION } },
+      ).then((r) => r.json() as Promise<{ results: Array<{ rich_text: Array<{ plain_text: string }> }> }>);
+      const texts = listed.results.map((c) => c.rich_text.map((t) => t.plain_text).join(''));
+      expect(texts).toHaveLength(1);
+      expect(texts[0]).toContain('😀 segundo veredicto');
+
       const read = await adapter.getItem(story.external_id, ctx);
       expect(read.type).toBe('story');
       expect(read.parent_id).toBe(epic.external_id);

@@ -46,7 +46,7 @@ const body = (t: TaskItem): TicketBody => ({
 });
 
 type Read =
-  | { ok: true; anchor: TaskItem; ticket: TaskItem; settings: TicketSourceSettings; label: string }
+  | { ok: true; anchor: TaskItem; ticket: TaskItem; settings: TicketSourceSettings; label: string; linksAreWork: boolean }
   | { ok: false; error: string };
 
 /** Una sola llamada getItems con el ancla y el ticket de la historia. */
@@ -74,7 +74,7 @@ async function readAnchorAndTicket(deps: TicketClaimDeps, flow: Flow, story: Sto
   const byKey = new Map(items.map((i) => [i.external_id, i]));
   const missing = keys.filter((k) => !byKey.has(k));
   if (missing.length > 0) return { ok: false, error: `no se pudo leer ${missing.join(', ')} en ${label} (no existe o el token no lo ve)` };
-  return { ok: true, anchor: byKey.get(anchorKey)!, ticket: byKey.get(story.external_id)!, settings: source.source.settings, label };
+  return { ok: true, anchor: byKey.get(anchorKey)!, ticket: byKey.get(story.external_id)!, settings: source.source.settings, label, linksAreWork: source.source.linksAreWork };
 }
 
 const bundleOf = (anchor: TaskItem, ticket: TaskItem): TicketSpecBundle => ({
@@ -100,11 +100,13 @@ export async function checkTicketClaim(
       error: `No se tomó la historia ${story.external_id}: ${read.error}. No se cambió nada.`,
     };
   }
-  const { anchor, ticket, settings, label } = read;
+  const { anchor, ticket, settings, label, linksAreWork } = read;
 
   // 0. ¿La historia sigue en el ticket? El ancla lista sus hijos (o sus links, si no tiene hijos).
   if (ticket.external_id !== anchor.external_id) {
-    const listed = (anchor.children?.length ?? 0) > 0 ? anchor.children! : (anchor.links ?? []).map((l) => l.target);
+    // Igual que ticket-read: sin hijos, los links son trabajo sólo si el origen lo dice (Jira sí, Notion no).
+    const listed =
+      (anchor.children?.length ?? 0) > 0 ? anchor.children! : linksAreWork ? (anchor.links ?? []).map((l) => l.target) : [];
     if (!listed.includes(story.external_id)) {
       return {
         ok: false,

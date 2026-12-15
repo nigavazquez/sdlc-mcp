@@ -19,6 +19,7 @@ import {
   NotionClient,
   NotionInvalidInputError,
   NotionResponseError,
+  NotionUnavailableError,
   type NotionClientOptions,
 } from './notion-client.js';
 import {
@@ -342,17 +343,25 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
   async annotate(id: string, annotation: Annotation, _ctx: TenantCtx): Promise<void> {
     this.require('comment', 'annotate');
     const page = normalizeNotionId(id);
-    if (!annotation.body) return;
+    // Las etiquetas se suman aunque no haya texto que comentar.
     await this.addLabels(page, annotation.labels);
+    if (!annotation.body) return;
     const marker = findAnnotationMarker(annotation.body);
-    // Idempotente por marcador Y contenido: un reintento (mismo texto) no repite el comentario,
-    // pero un veredicto nuevo con el mismo marcador (QA falló y después pasó) se agrega como
-    // comentario nuevo. La API de comentarios que usamos no edita: el último comentario con el
-    // marcador es el vigente.
-    if (marker && (await this.hasComment(page, marker, visibleBody(annotation.body, marker)))) return;
+    const rich_text = commentRichText(annotation.body, marker);
+    if (marker) {
+      // El comentario vigente de un marcador es el último. Un reintento igual al último no hace
+      // nada; un veredicto distinto lo actualiza (Notion acepta PATCH /v1/comments/{id}, probado
+      // contra la base real el 2026-12-14, Notion-Version 2026-12-01). Un veredicto igual a uno
+      // anterior que no es el último (falla, pasa, vuelve a fallar con el mismo texto) también
+      // se publica. Si el edit se rechaza (400/403/404/405), se agrega un comentario nuevo.
+      const last = await this.lastComment(page, marker);
+      const visible = visibleBody(annotation.body, marker);
+      if (last && last.visible === visible) return;
+      if (last && (await this.editComment(page, last.id, rich_text))) return;
+    }
     await this.client.json('add_comment', page, '/v1/comments', 'POST', {
       parent: { page_id: page },
-      rich_text: commentRichText(annotation.body, marker),
+      rich_text,
     });
   }
 
@@ -416,24 +425,43 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     });
   }
 
-  /** ¿Algún comentario de la página lleva el marcador? Recorre todas las páginas de comentarios. */
-  private async hasComment(page: string, marker: string, visible: string): Promise<boolean> {
+  /** Edita un comentario. `false` si Notion rechaza el edit (el caller agrega uno nuevo). */
+  private async editComment(page: string, commentId: string, rich_text: unknown[]): Promise<boolean> {
+    try {
+      await this.client.json('edit_comment', page, `/v1/comments/${commentId}`, 'PATCH', { rich_text });
+      return true;
+    } catch (err) {
+      if (err instanceof NotionUnavailableError && [400, 403, 404, 405].includes(err.status as number)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  /** El último comentario de la página con el marcador (el vigente), con su texto visible. Recorre todas las páginas. */
+  private async lastComment(
+    page: string,
+    marker: string,
+  ): Promise<{ id: string; visible: string } | undefined> {
+    let found: { id: string; visible: string } | undefined;
     let cursor: string | undefined;
     for (let n = 0; n < MAX_COMMENT_PAGES; n++) {
       const qs = `block_id=${page}&page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ''}`;
       const res = await this.client.json<{
-        results?: Array<{ rich_text?: Array<{ plain_text?: string }> }>;
+        results?: Array<{ id?: string; rich_text?: Array<{ plain_text?: string }> }>;
         has_more?: boolean;
         next_cursor?: string | null;
       }>('list_comments', page, `/v1/comments?${qs}`);
       for (const c of res.results ?? []) {
         const text = (c.rich_text ?? []).map((t) => t.plain_text ?? '').join('');
-        if (findAnnotationMarker(text) === marker && visibleBody(text, marker) === visible) return true;
+        if (findAnnotationMarker(text) === marker) {
+          found = { id: c.id ?? '', visible: visibleBody(text, marker) };
+        }
       }
-      if (!res.has_more || !res.next_cursor) return false;
+      if (!res.has_more || !res.next_cursor) return found;
       cursor = res.next_cursor;
     }
-    return false;
+    return found;
   }
 
   /** Lee los ítems con sus hijos y los links con la categoría del destino. `ids` ya son 32 hex. */
@@ -678,19 +706,29 @@ function visibleBody(body: string, marker: string): string {
   return body.split(marker).join('').trim();
 }
 
-/** rich_text del comentario en ítems de <= 2000 caracteres; el marcador va aparte, en gris. */
+/** Parte `text` en trozos de hasta `max` unidades UTF-16 sin separar un par sustituto. */
+function chunkText(text: string, max: number): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    let end = Math.min(i + max, text.length);
+    if (end < text.length) {
+      const c = text.charCodeAt(end - 1);
+      if (c >= 0xd800 && c <= 0xdbff) end--; // el par quedaría partido: el alto va al ítem siguiente
+    }
+    out.push(text.slice(i, end));
+    i = end;
+  }
+  return out;
+}
+
+/** rich_text del comentario en ítems de <= 2000 unidades; el marcador va aparte, en gris. */
 function commentRichText(body: string, marker: string | undefined): unknown[] {
   const visible = marker ? visibleBody(body, marker) : body.trim();
-  const out: unknown[] = [];
-  for (let i = 0; i < visible.length; i += RICH_TEXT_MAX) {
-    out.push({ text: { content: visible.slice(i, i + RICH_TEXT_MAX) } });
-  }
+  const out: unknown[] = chunkText(visible, RICH_TEXT_MAX).map((content) => ({ text: { content } }));
   if (marker) {
-    for (let i = 0; i < marker.length; i += RICH_TEXT_MAX) {
-      out.push({
-        text: { content: marker.slice(i, i + RICH_TEXT_MAX) },
-        annotations: { color: 'gray' },
-      });
+    for (const content of chunkText(marker, RICH_TEXT_MAX)) {
+      out.push({ text: { content }, annotations: { color: 'gray' } });
     }
   }
   return out;
