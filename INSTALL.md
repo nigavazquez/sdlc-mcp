@@ -659,7 +659,9 @@ transacción y aborta si el CLI niega. El CLI decide así:
   decide con su propia detección: agente niega, persona permite.
 - **Salida del CLI.** `0` permite y `3` niega (el sh lo traduce a `1` para git); cualquier otra salida es "el CLI se rompió".
 - **El hook del harness con `git_hook: enforce`** (historia #548). Cuando `.claude/sdlc/config.json` dice
-  `git_hook: enforce` y el `core.hooksPath` del repo trae el `reference-transaction`, el hook de Claude Code
+  `git_hook: enforce` y el `core.hooksPath` LOCAL del repo (`git config --local`; ni la global ni la del sistema
+  cuentan) apunta a `<git dir común>/sdlc/hooks` con un `reference-transaction` ejecutable con la marca del SDLC
+  (si no, rige el texto), el hook de Claude Code
   (`PreToolUse` de Bash) deja de leer `commit` en el texto del comando: un `echo`, un `grep` o un heredoc que lo
   nombran pasan, y un commit real lo decide este hook de git. El harness conserva lo que el hook de git no puede
   ver: negar desactivar o redirigir el hook (`-c core.hooksPath`, `--config-env`, `GIT_CONFIG_*`,
@@ -667,7 +669,10 @@ transacción y aborta si el CLI niega. El CLI decide así:
   `GIT_NAMESPACE`, `GIT_WORK_TREE`, `--git-dir`, `--work-tree`, `--namespace`: con otro common dir git no corre
   el hook), escribir bajo `.git/` (en cualquier modo, también con las tools Edit/Write: la caché
   `.git/sdlc-agent.json`, `.git/config`, refs, `.git/sdlc/hooks`), correr `sdlc bypass` y tocar las rutas
-  protegidas. El comando se lee con un tokenizador y lo ambiguo se niega (un `git` armado con variables).
+  protegidas. El comando se lee con un tokenizador y sólo pasa lo que se resuelve a un literal estático: se
+  decodifica lo determinista (`$'…'`, comillas) y se niega un nombre de comando, una clave de `-c`/`git config` o
+  un destino de escritura dinámicos (sustitución, variable, glob o llaves hacia `.git`, `=cmd`/`~user` de zsh) y
+  un shell que lee código por stdin, here-string o process substitution.
   **Límite: el `git push` conserva el chequeo de lease y rama del harness**, porque un push a un remote que no es
   local no pasa por el hook de este repo (git sólo corre `reference-transaction` en el lado que recibe, y ese
   lado es otro repo). Con `off`, `observe`, sin la clave o sin el hook instalado rige la detección por texto

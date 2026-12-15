@@ -264,8 +264,9 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
 
   // El hook de git se instala al final: lo anterior arma el mundo con commits de "persona".
   if (options.enforce) {
-    const hooksDir = join(root, 'sdlc-hooks');
-    mkdirSync(hooksDir);
+    // Donde lo instala `sdlc init --git-hook`: `<git dir común>/sdlc/hooks`, fuera del árbol versionado.
+    const hooksDir = join(a, '.git', 'sdlc', 'hooks');
+    mkdirSync(hooksDir, { recursive: true });
     writeFileSync(
       join(hooksDir, 'reference-transaction'),
       referenceTransactionHook({ entry: options.enforce.hookEntry, node: process.execPath }),

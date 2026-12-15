@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
 import { decidePre, type PreDecision } from '../src/gate/decide.js';
 import { scanBash } from '../src/gate/git-guard.js';
+import { referenceTransactionHook } from '../src/gate/git-hook/hook-script.js';
 import { scanShell } from '../src/gate/shell-scan.js';
+import { LEGIT_COMMANDS } from '../src/repros/legit.js';
 
 // Historia #548 (RFC gate-valida-desde-git, capa 2): el hook del harness protege la capa de git y,
 // con `git_hook: enforce`, deja de leer `commit`. Dos niveles: el lector de comandos (`scanBash`) y
@@ -179,6 +181,92 @@ describe('scanBash con enforce', () => {
     expect(scanBash('git -C /a/b status && cd ../c && git log; git -C "$d" log', true).dirs).toEqual(['/a/b', '../c']);
   });
 
+  it('lo dinámico (nombre del comando, clave, destino) se niega y lo determinista se decodifica', () => {
+    const HP = 'core.hooksPath=/dev/null';
+    for (const c of [
+      `$(echo git) -c ${HP} status`,
+      `"$(echo git)" -c ${HP} status`,
+      '`echo git` -c x=y status',
+      '/usr/bin/gi? status',
+      '/usr/bin/g[i]t status',
+      '{git,} status',
+      '=git status',
+      `$'\\x67it' -c ${HP} status`,
+      `git -c $'core.hooks\\x50ath=/dev/null' status`,
+      `git -c core.hooks$'\\x50'ath=/dev/null status`,
+      `git -c core.hooks{Path,x}=/dev/null status`,
+      `git -c core.hooksP?th=/dev/null status`,
+      `git config core.hooks$'\\x50'ath /dev/null`,
+      `git config $'core.hooks\\x50ath' /dev/null`,
+      `git config alias.zz '!sh /tmp/e.sh'`,
+      `git config --global alias.zz '!git -c ${HP} status'`,
+      `git config core.pager 'git -c ${HP} log'`,
+      `git -c core.pager='git -c ${HP} log' status`,
+      `git -c core.fsmonitor='git -c ${HP} status' status`,
+      `git rebase --exec 'git -c ${HP} status' HEAD`,
+      `git submodule foreach 'git -c ${HP} status'`,
+      `git bisect run sh -c 'git -c ${HP} status'`,
+      `git -ccore.hooksPath=/dev/null status`,
+      `printf x >> $'\\x2e'git/config`,
+      'printf x >> .g*/config',
+      'printf x >> .gi[t]/config',
+      'printf x >> [.]git/config',
+      'printf x >> .{git,x}/config',
+      'printf x >> $d/config',
+      'tee -a .g?t/config < /dev/null',
+      'cp /tmp/x .g*/config',
+      'cp /tmp/x $D/config',
+      'rm -rf $x',
+      'cd .g*; echo x > config',
+      'chmod -x .git/sdlc/hooks/reference-transaction',
+      'alias g=git; g status',
+    ]) {
+      expect(denied(c)?.reason, c).toBeTruthy();
+    }
+    // Un literal que se resuelve a algo inocuo pasa.
+    expect(denied("$'\\x65cho' hola")).toBeUndefined();
+    expect(denied('git -c $\'user.name\'=x log')).toBeUndefined();
+    expect(denied('printf x >> build/*.log')).toBeUndefined();
+    expect(denied('rm -rf build/* dist/*.map')).toBeUndefined();
+    expect(denied('ls .g* ')).toBeUndefined();
+  });
+
+  it('un shell que lee código que el gate no puede leer se niega; con -c, heredoc o un archivo, pasa', () => {
+    const HP = 'core.hooksPath=/dev/null';
+    for (const c of [
+      `echo "git -c ${HP} status" | sh`,
+      `sh <<< "git -c ${HP} status"`,
+      `bash -s <<< "git status"`,
+      `sh < <(echo "git -c ${HP} status")`,
+      `source <(echo "git -c ${HP} status")`,
+      `. <(echo "git status")`,
+      'source "$f"',
+      `bash`,
+      `env -S "git -c ${HP} status"`,
+      `env --split-string="git -c ${HP} status"`,
+      `env -S'git -c ${HP} status'`,
+      `sh -c -- 'git -c ${HP} status'`,
+      `zsh -fc 'git -c ${HP} status'`,
+      `script -q /dev/null git -c ${HP} status`,
+      `noglob git -c ${HP} status`,
+      `nocorrect git -c ${HP} status`,
+      `exec -a foo git -c ${HP} status`,
+      `command -p git -c ${HP} status`,
+      `case x in x) git -c ${HP} status;; esac`,
+      `for f in a b; do git -c ${HP} status; done`,
+      `[[ 1 ]] && git -c ${HP} status`,
+    ]) {
+      expect(denied(c)?.reason, c).toBeTruthy();
+    }
+    for (const c of ['sh -c \'echo hola\'', 'bash script.sh', 'sh <<EOF\necho hola\nEOF', 'source .venv/bin/activate', 'case x in x) echo ok;; esac', '[[ -f a ]] && echo si']) {
+      expect(denied(c), c).toBeUndefined();
+    }
+  });
+
+  it('los 61 comandos de uso diario del QA no se niegan', () => {
+    for (const c of LEGIT_COMMANDS) expect(denied(c)?.reason, c).toBeUndefined();
+  });
+
   it('niega un comando que no puede leer y nombra git', () => {
     expect(denied('git commit -m "sin cerrar')?.reason).toMatch(/no puede leer/);
     expect(denied('echo "sin cerrar')).toBeUndefined();
@@ -263,15 +351,21 @@ describe('decidePre', () => {
     git(repo, 'commit', '-q', '-m', 'init');
     worktree = join(repo, '.claude', 'worktrees', 'w');
     git(repo, 'worktree', 'add', '-q', '-b', 'feat/w', worktree);
-    hooks = join(base, 'hooks');
-    mkdirSync(hooks);
+    hooks = join(repo, '.git', 'sdlc', 'hooks');
+    mkdirSync(hooks, { recursive: true });
   });
 
   const install = () => {
-    writeFileSync(join(hooks, 'reference-transaction'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(hooks, 'reference-transaction'), referenceTransactionHook({ entry: '/x/gate-hook.mjs' }), { mode: 0o755 });
     git(repo, 'config', 'core.hooksPath', hooks);
   };
-  const uninstall = () => git(repo, 'config', '--unset', 'core.hooksPath');
+  const uninstall = () => {
+    try {
+      git(repo, 'config', '--unset', 'core.hooksPath');
+    } catch {
+      // ya no estaba
+    }
+  };
 
   describe('git_hook: enforce con el hook instalado', () => {
     beforeAll(install);
@@ -339,6 +433,42 @@ describe('decidePre', () => {
       uninstall();
       expect(bash('git commit --allow-empty -m x', config('enforce')).decision).toBe('deny');
       expect(bash('git commit --allow-empty -m x', config('enforce'), worktree)).toMatchObject({ decision: 'needs_lease' });
+    });
+
+    it('un core.hooksPath global con un hook propio no hace que el harness confíe: sólo cuenta la config local', () => {
+      uninstall();
+      const fake = join(base, 'fake-hooks');
+      mkdirSync(fake, { recursive: true });
+      writeFileSync(join(fake, 'reference-transaction'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const globalCfg = join(base, 'global.cfg');
+      writeFileSync(globalCfg, `[core]\n\thooksPath = ${fake}\n`);
+      const prev = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = globalCfg;
+      try {
+        expect(bash('git commit --allow-empty -m x', config('enforce')).decision).toBe('deny');
+      } finally {
+        if (prev === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = prev;
+      }
+    });
+
+    it('un core.hooksPath local que no es el del SDLC (otro directorio, o un hook sin la marca) tampoco', () => {
+      const fake = join(base, 'fake-local');
+      mkdirSync(fake, { recursive: true });
+      writeFileSync(join(fake, 'reference-transaction'), referenceTransactionHook({ entry: '/x/gate-hook.mjs' }), { mode: 0o755 });
+      git(repo, 'config', 'core.hooksPath', fake);
+      try {
+        expect(bash('git commit --allow-empty -m x', config('enforce')).decision).toBe('deny');
+      } finally {
+        uninstall();
+      }
+      writeFileSync(join(hooks, 'reference-transaction'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      git(repo, 'config', 'core.hooksPath', hooks);
+      try {
+        expect(bash('git commit --allow-empty -m x', config('enforce')).decision).toBe('deny');
+      } finally {
+        uninstall();
+      }
     });
   });
 

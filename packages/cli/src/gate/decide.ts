@@ -155,7 +155,7 @@ function decideBash(
   }
   // 2a. La capa de git (RFC gate-valida-desde-git, capa 2): escribir bajo `.git/` en cualquier modo; con el
   // hook de git en `enforce`, además no desactivarlo ni redirigir el repo, y el harness deja de leer `commit`.
-  const enforce = harnessTrustsGitHook(config, project.top);
+  const enforce = harnessTrustsGitHook(config, project.top, project.commonDir);
   const gitScan = scanBash(command, enforce);
   if (gitScan.denial) return deny(gitScan.denial.reason, gitScan.denial.next);
   // Otro `.git` con las `refs` de éste (symlink): su hook de git no es el nuestro. Con enforce el harness lo niega.

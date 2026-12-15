@@ -191,6 +191,8 @@ function resolveGate(deps: ReprosCommandDeps): string | undefined {
     // Absoluta: el gate corre con el cwd del repo descartable.
     return given && existsSync(given) ? resolve(given) : undefined;
   }
+  // `--enforce` mide el gate de este CLI (el que sabe del modo enforce), no uno viejo instalado en el repo.
+  if (deps.args.includes('--enforce')) return existsSync(deps.bundledGatePath) ? resolve(deps.bundledGatePath) : undefined;
   try {
     const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
       cwd: deps.cwd,

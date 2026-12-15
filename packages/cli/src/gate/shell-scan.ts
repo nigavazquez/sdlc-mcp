@@ -16,6 +16,8 @@ export interface Word {
   dynamic: boolean;
   /** La palabra entera es una variable (`$c`, `${c}`, `"$c"`). */
   bareVariable: boolean;
+  /** Su valor depende de algo que no se conoce (variable, sustitución, `=cmd`, `~user`): ni un patrón lo acota. */
+  opaque: boolean;
 }
 
 export interface Redirect {
@@ -126,6 +128,7 @@ class Scanner {
   }
 
   private flush(): void {
+    if (this.header === 'for') this.header = undefined;
     const c = this.cur;
     this.cur = emptySimple();
     if (c.words.length === 0 && c.assigns.length === 0 && c.redirects.length === 0) return;
@@ -133,16 +136,23 @@ class Scanner {
   }
 
   private addWord(w: Word): void {
+    if (this.header) {
+      if (this.header === 'case' && !w.dynamic && w.text === 'in') this.header = undefined;
+      return;
+    }
     // Una llave suelta abre un grupo o el cuerpo de una función: lo que sigue es otro comando.
     if (!w.dynamic && w.text === '{' && (this.cur.words.length > 0 || this.cur.assigns.length > 0)) this.flush();
     const cur = this.cur;
     if (cur.words.length === 0) {
       // Reservadas al principio del comando: se saltean (`if git …`, `then git …`, `{ git …`).
       if (!w.dynamic && OPENERS.has(w.text)) return;
-      if (!w.dynamic && NON_COMMANDS.has(w.text)) {
-        this.flushSkippingLine();
+      if (!w.dynamic && (w.text === 'case' || w.text === 'for' || w.text === 'select')) {
+        // `case x in`: el encabezado se descarta hasta `in`; en `for`/`select`, hasta el separador. Lo que sigue
+        // (`x) git …`) sí es un comando.
+        this.header = w.text === 'case' ? 'case' : 'for';
         return;
       }
+      if (!w.dynamic && NON_COMMANDS.has(w.text)) return;
       const m = ASSIGN.exec(w.text);
       if (m && !w.bareVariable) {
         cur.assigns.push({ name: m[1]!, value: { ...w, text: w.text.slice(m[0].length) } });
@@ -152,14 +162,7 @@ class Scanner {
     cur.words.push(w);
   }
 
-  /** `for x in a b` / `case x in`: el resto de la línea son datos, no un comando. */
-  private flushSkippingLine(): void {
-    const s = this.s;
-    while (this.i < s.length && s[this.i] !== '\n' && s[this.i] !== ';') {
-      if (s[this.i] === '$' && s[this.i + 1] === '(') this.addWord(this.word());
-      else this.i++;
-    }
-  }
+  private header: 'case' | 'for' | undefined;
 
   private redirect(fd?: string): void {
     const s = this.s;
@@ -273,6 +276,8 @@ class Scanner {
     let quotedAny = false;
     let sawLiteral = false;
     let variableParts = 0;
+    let opaque = false;
+    const start = this.i;
     while (this.i < s.length) {
       const c = s[this.i]!;
       // `<(` y `>(` son sustituciones de proceso, no redirecciones.
@@ -304,15 +309,17 @@ class Scanner {
         quotedAny = true;
         const r = this.doubleQuoted();
         text += r.text;
-        if (r.dynamic) dynamic = true;
+        if (r.dynamic) {
+          dynamic = true;
+          opaque = true;
+        }
         if (r.onlyVariable) variableParts++;
         else sawLiteral = true;
       } else if (c === '$' && s[this.i + 1] === "'") {
         const end = findAnsiEnd(s, this.i + 2);
         const body = end < 0 ? s.slice(this.i + 2) : s.slice(this.i + 2, end);
         if (end < 0) this.out.errors.push('comilla $\'…\' sin cerrar');
-        text += body;
-        if (body.includes('\\')) dynamic = true;
+        text += decodeAnsi(body);
         sawLiteral = true;
         quotedAny = true;
         this.i = end < 0 ? s.length : end + 1;
@@ -322,10 +329,14 @@ class Scanner {
         const r = this.expansion();
         text += r.text;
         dynamic = true;
+        opaque = true;
         if (r.variable) variableParts++;
         else sawLiteral = true;
       } else {
         if ((c === '*' || c === '?' || c === '[') && !heredocDelim) dynamic = true;
+        // zsh: `=git` es la ruta de git; `~user`, `~+` y `~-` se expanden.
+        if (this.i === start && c === '=' && s[this.i + 1] !== undefined && !SPACE.has(s[this.i + 1]!) && !OPERATOR_CHARS.has(s[this.i + 1]!)) dynamic = opaque = true;
+        if (this.i === start && c === '~' && /^~[A-Za-z0-9_+-]/.test(s.slice(this.i, this.i + 2))) dynamic = opaque = true;
         if (c === '{' && /^\{[^}\s]*(,|\.\.)[^}\s]*\}/.test(s.slice(this.i))) dynamic = true;
         text += c;
         sawLiteral = true;
@@ -333,7 +344,7 @@ class Scanner {
       }
     }
     this.lastWordQuoted = quotedAny;
-    return { text, dynamic, bareVariable: variableParts === 1 && !sawLiteral };
+    return { text, dynamic, opaque, bareVariable: variableParts === 1 && !sawLiteral };
   }
 
   /** `$x`, `${x}`, `$(…)`, `$((…))`, `` `…` ``, `<(…)`, `>(…)` fuera de comillas. Devuelve el texto tal cual. */
@@ -500,6 +511,39 @@ function findBacktick(s: string, from: number): number {
     else if (s[k] === '`') return k;
   }
   return -1;
+}
+
+/** El contenido de `$'…'`: las secuencias de escape de bash y zsh, resueltas. */
+export function decodeAnsi(body: string): string {
+  const simple: Record<string, string> = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+  let out = '';
+  for (let k = 0; k < body.length; k++) {
+    const c = body[k]!;
+    if (c !== '\\') {
+      out += c;
+      continue;
+    }
+    const n = body[++k];
+    if (n === undefined) out += '\\';
+    else if (n in simple) out += simple[n];
+    else if (n === 'x' || n === 'u' || n === 'U') {
+      const max = n === 'x' ? 2 : n === 'u' ? 4 : 8;
+      const m = new RegExp(`^[0-9A-Fa-f]{1,${max}}`).exec(body.slice(k + 1));
+      if (m) {
+        const cp = parseInt(m[0], 16);
+        out += cp === 0 ? '' : String.fromCodePoint(cp > 0x10ffff ? 0xfffd : cp);
+        k += m[0].length;
+      } else out += `\\${n}`;
+    } else if (/[0-7]/.test(n)) {
+      const m = /^[0-7]{1,3}/.exec(body.slice(k))!;
+      const cp = parseInt(m[0], 8) & 0xff;
+      out += cp === 0 ? '' : String.fromCharCode(cp);
+      k += m[0].length - 1;
+    } else if (n === 'c' && body[k + 1] !== undefined) {
+      out += String.fromCharCode(body[++k]!.charCodeAt(0) & 0x1f);
+    } else out += `\\${n}`;
+  }
+  return out;
 }
 
 function findAnsiEnd(s: string, from: number): number {
