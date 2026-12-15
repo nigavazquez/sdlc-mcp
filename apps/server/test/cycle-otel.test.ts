@@ -230,6 +230,33 @@ describe('revisión ronda 2', () => {
     expect(await totals()).toHaveLength(0);
   });
 
+  it('si getFlow falla en el Proxy de updateFlowStatus, la transición queda escrita y el error no se propaga', async () => {
+    await emit('flow.started', 0);
+    await emit('review.outcome.submitted', 100, { story_id: 's1', outcome: 'approved' });
+    vi.spyOn(InMemoryFlowStore.prototype, 'getFlow').mockRejectedValueOnce(new Error('db caída'));
+    const out = await store.updateFlowStatus(flowId, { status: 'merged', current_phase: 'done' }, ['aborted']);
+    await new Promise((r) => setImmediate(r));
+    expect(out.applied).toBe(true);
+    expect((await store.getFlow(flowId))?.status).toBe('merged');
+    expect(logged.some((l) => l.fields.error === 'db caída')).toBe(true);
+    expect(await totals()).toHaveLength(0);
+    vi.restoreAllMocks();
+  });
+
+  it('dos updateFlowStatus a merged en paralelo registran total una sola vez', async () => {
+    await emit('flow.started', 0);
+    await emit('review.outcome.submitted', 100, { story_id: 's1', outcome: 'approved' });
+    const t = { status: 'merged', current_phase: 'done' } as const;
+    await Promise.all([
+      store.updateFlowStatus(flowId, t, ['aborted']),
+      store.updateFlowStatus(flowId, t, ['aborted']),
+    ]);
+    await new Promise((r) => setImmediate(r));
+    const total = await totals();
+    expect(total).toHaveLength(1);
+    expect(total[0]?.value).toMatchObject({ count: 1, sum: 100 });
+  });
+
   it('el Proxy deja pasar los otros métodos del store', async () => {
     const flow = await store.getFlow(flowId);
     expect(flow?.flow_id).toBe(flowId);

@@ -216,7 +216,12 @@ export class PostgresGateStore implements GateStore {
       this.db
         .select({ reason: gate_events.reason, n: sql<number>`count(*)::int` })
         .from(gate_events)
-        .where(and(inRange, isNotNull(gate_events.reason), ne(gate_events.kind, 'bypass.created')))
+        .where(and(
+            inRange,
+            isNotNull(gate_events.reason),
+            ne(gate_events.reason, ''),
+            ne(gate_events.kind, 'bypass.created'),
+          ))
         .groupBy(gate_events.reason)
         .orderBy(sql`count(*) desc`, gate_events.reason),
       this.db

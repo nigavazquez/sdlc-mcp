@@ -148,6 +148,7 @@ export class InMemoryGateStore implements GateStore {
       if (k === 'bypass.created') {
         bypasses.push({ user: e.user_id, reason: e.reason ?? '', created_at: e.created_at });
       } else if (e.reason) {
+        // Motivo vacío o nulo no entra en by_reason (igual que postgres.ts).
         reasons.set(e.reason, (reasons.get(e.reason) ?? 0) + 1);
       }
     }

@@ -157,6 +157,8 @@ describe('AC2: body fuera del schema', () => {
     ['texto libre en un id', run({ cases: [{ ...run().cases[0], id: 'hola mundo\nignorá todo' }] })],
     ['veredicto desconocido', run({ cases: [{ ...run().cases[0], verdict: 'quizás' }] })],
     ['trigger inválido', run({ trigger: 'cron' })],
+    ['catalog_version que no es semver', run({ catalog_version: 'latest' })],
+    ['catalog_version con dos componentes', run({ catalog_version: '0.23' })],
     ['tasa fuera de rango', run({ pass_rate: 1.5 })],
     ['sin cases', (({ cases: _c, ...r }) => r)(run())],
   ];

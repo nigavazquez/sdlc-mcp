@@ -41,6 +41,11 @@ export function newEvalToken(input: {
 
 // Sólo identificadores y números: ningún campo acepta texto libre (prompts, transcripts, código).
 const Ident = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:/@+-]+$/);
+/** Versión del catálogo: `X.Y.Z` con pre-release/build opcionales (semver). */
+const SemVer = z
+  .string()
+  .max(64)
+  .regex(/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/);
 const Num = z.number().finite().min(0);
 
 export const EvalCaseResult = z
@@ -61,7 +66,7 @@ export const EvalCaseResult = z
 export const EvalRunBody = z
   .object({
     workspace: Ident,
-    catalog_version: Ident,
+    catalog_version: SemVer,
     catalog_digest: Ident,
     git_sha: z.string().regex(/^[0-9a-f]{7,64}$/i).nullable().optional(),
     trigger: z.enum(['pr', 'schedule', 'manual']),
