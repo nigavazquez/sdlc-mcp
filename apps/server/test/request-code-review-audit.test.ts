@@ -19,7 +19,7 @@ const PR_URL = 'https://github.com/Owner/Repo/pull/7';
 const qa = (): TenantCtx => testCtx({ tenantId: 't1', userId: 'quincy', roles: ['qa'], workspaces: ['demo'] });
 const hex = (n: number) => n.toString(16).padStart(40, '0');
 const commit = (n: number, o: Partial<PrCommit> = {}): PrCommit => ({
-  sha: hex(n), author: 'ana', committer: 'ana', committer_aliases: [], committer_verified: true, ...o,
+  sha: hex(n), author: 'ana', committer: 'ana', committer_login: 'ana', merges_base: false, ...o,
 });
 
 class FakeAdapter extends GitHubPullRequestAdapter {
@@ -123,8 +123,8 @@ describe('request_code_review audita los commits del PR (process.gate.audit)', (
     const out = await call(t);
     expect(out.ok).toBe(false);
     expect(out.error).toContain(hex(2).slice(0, 12));
-    expect(out.error).toContain('autor: ana');
-    expect(out.error).toContain('committer: beto');
+    expect(out.error).toContain('autor: `ana`');
+    expect(out.error).toContain('committer: `beto`');
     expect(out.error).toContain('ref.unattended');
     expect(out.error).toMatch(/Próximo paso/);
     // No avanzó nada: sin reviewers pedidos ni evento.
@@ -151,11 +151,75 @@ describe('request_code_review audita los commits del PR (process.gate.audit)', (
   });
 
   it('AC4: un committer de audit_ignore_committers no cuenta como sin registrar', async () => {
-    const adapter = new FakeAdapter([commit(1), commit(2, { committer: 'web-flow' })]);
+    const adapter = new FakeAdapter([commit(1), commit(2, { committer: 'web-flow', committer_login: 'web-flow', merges_base: true })]);
     const t = await setup({
       adapter, gate: { audit: 'enforce', audit_ignore_committers: ['web-flow'] }, recorded: [1],
     });
     expect((await call(t)).ok).toBe(true);
+  });
+
+  it('el aviso del PR lista los ignorados con sha y motivo, y escapa autores y committers', async () => {
+    const adapter = new FakeAdapter([
+      commit(1, { committer: 'web-flow', committer_login: 'web-flow', merges_base: true }),
+      commit(2, { author: '@octocat', committer: 'beto@x.com' }),
+    ]);
+    const t = await setup({
+      adapter, gate: { audit: 'warn', audit_ignore_committers: ['web-flow'] },
+    });
+    expect((await call(t)).ok).toBe(true);
+    const body = adapter.annotations[0]!;
+    expect(body).toContain(`${hex(1).slice(0, 12)} (merge de la rama base en la rama del PR (Update branch)`);
+    expect(body).toContain('@\u200boctocat');
+    expect(body).not.toMatch(/@(?!\u200b)/);
+  });
+
+  it('una ronda ok después de una con avisos actualiza el comentario del PR (y sin avisos previos no comenta)', async () => {
+    const adapter = new FakeAdapter([commit(1), commit(2)]);
+    const t = await setup({ adapter, gate: { audit: 'warn' }, recorded: [1] });
+    expect((await call(t)).ok).toBe(true);
+    expect(adapter.annotations).toHaveLength(1);
+    expect(adapter.annotations[0]).toContain('(aviso)');
+    // Ronda 2: el commit 2 ya está registrado.
+    await t.gateStore.insertEvents([allowed(2, { story_id: t.story.story_id })]);
+    await t.store.updateStory(t.story.story_id, { status: 'qa_passed' });
+    const out = await call(t);
+    expect(out.ok).toBe(true);
+    expect(adapter.annotations).toHaveLength(2);
+    expect(adapter.annotations[1]).toContain('<!-- sdlc-annotation:audit');
+    expect(adapter.annotations[1]).toMatch(/resuelto.*ya no hay commits/);
+
+    const limpio = new FakeAdapter([commit(1)]);
+    const t2 = await setup({ adapter: limpio, gate: { audit: 'warn' }, recorded: [1] });
+    expect((await call(t2)).ok).toBe(true);
+    expect(limpio.annotations).toHaveLength(0);
+  });
+
+  it('ronda truncada tras un aviso: el comentario dice que la auditoría fue parcial, no "resuelto"', async () => {
+    const first = new FakeAdapter([commit(1), commit(2)]);
+    const t = await setup({ adapter: first, gate: { audit: 'warn' }, recorded: [1] });
+    expect((await call(t)).ok).toBe(true);
+    // Ronda 2: más de 250 commits, y los auditados están todos registrados.
+    const second = new FakeAdapter([commit(1)], { truncated: true });
+    const t2 = await setup({ adapter: second, gate: { audit: 'warn' }, recorded: [1] });
+    await t2.store.appendEvent({
+      flow_id: t2.flow.flow_id, type: 'review.requested', actor: 'x',
+      payload: { story_id: t2.story.story_id, pr_url: PR_URL, audit: { unrecorded: [{ sha: hex(2) }] } },
+    } as never);
+    expect((await call(t2)).ok).toBe(true);
+    expect(second.annotations).toHaveLength(1);
+    expect(second.annotations[0]).toMatch(/parcial/);
+    expect(second.annotations[0]).not.toContain("(resuelto)");
+  });
+
+  it('el aviso previo cuenta sólo si es del mismo PR (pr_url)', async () => {
+    const adapter = new FakeAdapter([commit(1)]);
+    const t = await setup({ adapter, gate: { audit: 'warn' }, recorded: [1] });
+    await t.store.appendEvent({
+      flow_id: t.flow.flow_id, type: 'review.requested', actor: 'x',
+      payload: { story_id: t.story.story_id, pr_url: 'https://github.com/Owner/Repo/pull/99', audit: { unrecorded: [{ sha: hex(2) }] } },
+    } as never);
+    expect((await call(t)).ok).toBe(true);
+    expect(adapter.annotations).toHaveLength(0);
   });
 
   it('un ref.allowed de otra historia no habilita el commit', async () => {

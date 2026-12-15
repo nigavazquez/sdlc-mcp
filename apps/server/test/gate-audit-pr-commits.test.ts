@@ -3,7 +3,7 @@ import type { PrCommit } from '@sdlc/adapters-contracts';
 import { GitHubPullRequestAdapter } from '../src/adapters/github-pr-adapter.js';
 import { AzureDevOpsPullRequestAdapter } from '../src/adapters/azure-devops-pull-request.js';
 import { InMemoryGateStore } from '../src/gate/in-memory.js';
-import { auditPrCommits, AUDIT_MAX_COMMITS } from '../src/gate/audit.js';
+import { auditPrCommits, escapeIdentity, formatIgnored, formatUnrecorded, AUDIT_MAX_COMMITS } from '../src/gate/audit.js';
 import type { GateEventKind, GateEventRow } from '../src/gate/types.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -29,13 +29,18 @@ function ev(kind: GateEventKind, newSha: string, o: Partial<GateEventRow> = {}):
   };
 }
 
-const ghCommit = (n: number, o: { author?: string; committer?: string; verified?: boolean } = {}) => ({
+const ghCommit = (
+  n: number,
+  o: { author?: string; committer?: string; verified?: boolean; parents?: number; message?: string; cname?: string } = {},
+) => ({
   sha: hex(n),
+  parents: Array.from({ length: o.parents ?? 1 }, (_, i) => ({ sha: hex(900 + i) })),
   author: { login: o.author ?? 'dev' },
   committer: { login: o.committer ?? 'dev' },
   commit: {
+    message: o.message ?? 'feat: algo',
     author: { name: 'Dev', email: 'dev@x.com' },
-    committer: { name: o.committer ?? 'Dev', email: 'dev@x.com' },
+    committer: { name: o.cname ?? o.committer ?? 'Dev', email: 'dev@x.com' },
     verification: { verified: o.verified ?? false },
   },
 });
@@ -57,7 +62,7 @@ describe('GitHubPullRequestAdapter.listCommits', () => {
     mockFetch.mockImplementation(async (url: string) =>
       url.includes('/commits')
         ? resp([ghCommit(1, { author: 'ana', committer: 'web-flow', verified: true })])
-        : resp({ number: 7, commits: 1 }),
+        : resp({ number: 7, commits: 1, base: { ref: 'main' } }),
     );
     const out = await gh.listCommits(ref, ctx);
     expect(mockFetch.mock.calls.map((c) => c[0])).toContain(
@@ -65,8 +70,87 @@ describe('GitHubPullRequestAdapter.listCommits', () => {
     );
     expect(out).toEqual({
       truncated: false,
-      commits: [expect.objectContaining({ sha: hex(1), author: 'ana', committer: 'web-flow', committer_verified: true })],
+      commits: [expect.objectContaining({ sha: hex(1), author: 'ana', committer: 'web-flow', committer_login: 'web-flow', merges_base: false })],
     });
+  });
+
+  describe('merges_base (Update branch)', () => {
+    const upd = (n: number, o: Partial<Parameters<typeof ghCommit>[1]> = {}) =>
+      ghCommit(n, { committer: 'web-flow', verified: true, parents: 2, message: "Merge branch 'main' into feat/x", ...o });
+    const run = async (commits: unknown[], compare: (url: string) => unknown) => {
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.includes('/compare/')) {
+          const r = compare(url);
+          if (r instanceof Error) throw r;
+          return resp(r);
+        }
+        return url.includes('/commits') ? resp(commits) : resp({ number: 7, commits: commits.length, base: { ref: 'main' } });
+      });
+      return gh.listCommits(ref, ctx);
+    };
+
+    it('válido: el segundo padre está en la base (compare behind/identical)', async () => {
+      const out = await run([upd(1), upd(2)], (u) => ({ status: u.includes(hex(901)) ? 'behind' : 'identical' }));
+      expect(out.commits.map((c) => c.merges_base)).toEqual([true, true]);
+      expect(mockFetch.mock.calls.map((c) => String(c[0]))).toContain(
+        `https://api.github.com/repos/o/r/compare/heads/main...${hex(901)}`,
+      );
+    });
+
+    it('segundo padre fuera de la base (ahead o diverged): no es Update branch', async () => {
+      const out = await run([upd(1), upd(2)], (u) => ({ status: u.includes('...' + hex(901)) ? 'ahead' : 'diverged' }));
+      expect(out.commits.map((c) => c.merges_base)).toEqual([false, false]);
+    });
+
+    it('compare con error: falla cerrado, no se ignora', async () => {
+      const out = await run([upd(1)], () => new Error('boom'));
+      expect(out.commits[0]!.merges_base).toBe(false);
+    });
+
+    it('compare sólo para web-flow verificado con exactamente 2 padres; la base va como heads/<base> con barras', async () => {
+      mockFetch.mockImplementation(async (url: string) =>
+        url.includes('/compare/')
+          ? resp({ status: 'behind' })
+          : url.includes('/commits')
+            ? resp([
+                upd(1, { message: "Merge branch 'release/x' into feat/x" }),
+                upd(2, { parents: 3, message: "Merge branch 'release/x' into feat/x" }),
+                upd(3, { committer: 'mallory', message: "Merge branch 'release/x' into feat/x" }),
+                upd(4, { verified: false, message: "Merge branch 'release/x' into feat/x" }),
+              ])
+            : resp({ number: 7, commits: 4, base: { ref: 'release/x' } }),
+      );
+      const out = await gh.listCommits(ref, ctx);
+      expect(out.commits.map((c) => c.merges_base)).toEqual([true, false, false, false]);
+      const compares = mockFetch.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/compare/'));
+      expect(compares).toEqual([`https://api.github.com/repos/o/r/compare/heads/release/x...${hex(901)}`]);
+    });
+
+    it('un solo padre u otra base: no; sin firma verificada no hay login ni merges_base', async () => {
+      const out = await run(
+        [
+          upd(1, { parents: 1 }),
+          upd(2, { message: "Merge branch 'otra' into feat/x" }),
+          upd(3, { verified: false }),
+        ],
+        () => ({ status: 'behind' }),
+      );
+      expect(out.commits.map((c) => c.merges_base)).toEqual([false, false, false]);
+      expect(out.commits[2]!.committer_login).toBe('');
+    });
+  });
+
+  it('verificado de otro usuario con nombre web-flow: el login es el suyo, se audita aunque web-flow esté en la lista', async () => {
+    mockFetch.mockImplementation(async (url: string) =>
+      url.includes('/commits')
+        ? resp([ghCommit(1, { committer: 'mallory', cname: 'web-flow', verified: true })])
+        : resp({ number: 7, commits: 1, base: { ref: 'main' } }),
+    );
+    const r = await auditPrCommits(
+      { gateStore: new InMemoryGateStore(), adapter: gh }, ctx, { workspace: 'ws', story_id: 'S-1' }, ref, ['web-flow'],
+    );
+    expect(r.unrecorded.map((u) => u.sha)).toEqual([hex(1)]);
+    expect(r.ignored).toEqual([]);
   });
 
   it('pagina y marca truncated si el PR supera el tope', async () => {
@@ -121,7 +205,7 @@ describe('AzureDevOpsPullRequestAdapter.listCommits', () => {
     const out = await ado.listCommits(ref, ctx);
     expect(String(mockFetch.mock.calls[0]![0])).toContain('/pullRequests/42/commits?api-version=7.1&$top=100');
     expect(out.commits[0]).toMatchObject({
-      sha: hex(1), author: 'Ana', committer: 'Beto', committer_aliases: ['beto', 'beto@x.com'],
+      sha: hex(1), author: 'Ana', committer: 'Beto', committer_login: '', merges_base: false,
     });
     expect(out.truncated).toBe(false);
   });
@@ -176,7 +260,7 @@ describe('auditPrCommits', () => {
     listCommits: async () => ({ commits, truncated }),
   });
   const c = (n: number, o: Partial<PrCommit> = {}): PrCommit => ({
-    sha: hex(n), author: 'ana', committer: 'ana', committer_aliases: [], committer_verified: true, ...o,
+    sha: hex(n), author: 'ana', committer: 'ana', committer_login: 'ana', merges_base: false, ...o,
   });
   const ref = { url: 'u', pr_id: '1', _parsed: {} };
 
@@ -215,15 +299,52 @@ describe('auditPrCommits', () => {
     expect(r.status).toBe('ok');
   });
 
-  it('audit_ignore_committers: ignora al committer verificado, no al que el provider no respalda', async () => {
+  it('audit_ignore_committers compara sólo el login verificado: ni el nombre ni el email', async () => {
     const gateStore = new InMemoryGateStore();
-    const web = c(1, { committer: 'web-flow' });
-    const spoof = c(2, { committer: 'web-flow', committer_verified: false });
-    const byAlias = c(3, { committer: 'bot', committer_aliases: ['bot@x.com'] });
+    const bot = c(1, { committer: 'Bot', committer_login: 'ci-bot' });
+    // Otro usuario cuyo nombre es web-flow: el adapter lo mapea con committer_login de él.
+    const homonimo = c(2, { committer: 'web-flow', committer_login: 'mallory' });
+    const sinFirma = c(3, { committer: 'ci-bot', committer_login: '' });
     const r = await auditPrCommits(
-      { gateStore, adapter: fakeAdapter([web, spoof, byAlias]) }, ctx, scope, ref, ['Web-Flow', 'bot@x.com'],
+      { gateStore, adapter: fakeAdapter([bot, homonimo, sinFirma]) }, ctx, scope, ref, ['CI-Bot', 'web-flow', 'bot@x.com'],
+    );
+    expect(r.unrecorded.map((u) => u.sha)).toEqual([hex(2), hex(3)]);
+    expect(r.ignored).toEqual([{ sha: hex(1), committer: 'ci-bot', reason: expect.stringContaining('ci-bot') }]);
+  });
+
+  it('web-flow en la lista: se ignora el merge de Update branch y se audita el commit no-merge', async () => {
+    const gateStore = new InMemoryGateStore();
+    const update = c(1, { committer: 'web-flow', committer_login: 'web-flow', merges_base: true });
+    const api = c(2, { committer: 'web-flow', committer_login: 'web-flow', merges_base: false });
+    const r = await auditPrCommits(
+      { gateStore, adapter: fakeAdapter([update, api]) }, ctx, scope, ref, ['web-flow'],
     );
     expect(r.unrecorded.map((u) => u.sha)).toEqual([hex(2)]);
+    expect(r.ignored).toEqual([{ sha: hex(1), committer: 'web-flow', reason: expect.stringMatching(/Update branch/) }]);
+    expect(formatIgnored(r.ignored)).toContain(`${hex(1).slice(0, 12)} (`);
+  });
+
+  it('sin web-flow en la lista, el merge de Update branch se audita', async () => {
+    const update = c(1, { committer: 'web-flow', committer_login: 'web-flow', merges_base: true });
+    const r = await auditPrCommits({ gateStore: new InMemoryGateStore(), adapter: fakeAdapter([update]) }, ctx, scope, ref, []);
+    expect(r.unrecorded).toHaveLength(1);
+  });
+
+  it('escapeIdentity: code span, un @ no menciona, sin emails, imágenes, links ni referencias', () => {
+    expect(escapeIdentity('@octocat')).toBe('`@\u200boctocat`');
+    expect(escapeIdentity('ana@x.com')).toBe('`[email]`');
+    expect(escapeIdentity('Ana <ana@x.com>')).toBe('`Ana`');
+    expect(escapeIdentity('a`\nb')).toBe('`a b`');
+    expect(escapeIdentity('')).toBe('`desconocido`');
+    // Todo queda dentro de un code span sin backticks internos: no se renderiza como imagen, link ni referencia.
+    for (const evil of ['![x](http://e.com/p.png)', '[click](http://e.com)', 'owner/repo#12', 'x`](http://e.com) `y']) {
+      const out = escapeIdentity(evil);
+      expect(out.startsWith('`') && out.endsWith('`')).toBe(true);
+      expect(out.slice(1, -1)).not.toContain('`');
+    }
+    const txt = formatUnrecorded([{ sha: hex(1), author: '@octocat', committer: 'beto@x.com', unattended: false }]);
+    expect(txt).not.toMatch(/@(?!\u200b)/);
+    expect(txt).not.toContain('beto@x.com');
   });
 
   it('propaga el truncado del provider', async () => {

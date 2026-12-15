@@ -95,19 +95,19 @@ export interface PrCommit {
   sha: string;
   /** Login (GitHub) o nombre (ADO) del autor. */
   author: string;
-  /** Login (GitHub) o nombre (ADO) de quien committeó; `web-flow` en los commits hechos desde la web de GitHub. */
+  /** Login (GitHub) o nombre (ADO) de quien committeó; `web-flow` en los commits hechos desde la web de GitHub. Sólo para mostrar. */
   committer: string;
   /**
-   * Otros identificadores del committer (nombre, email) contra los que se compara
-   * `audit_ignore_committers`, siempre en minúsculas.
+   * Login del committer respaldado por el provider (GitHub: firma verificada), en minúsculas, o `''`.
+   * Es lo único contra lo que se compara `audit_ignore_committers`: nombres y emails son texto libre
+   * en git y cualquiera los puede escribir.
    */
-  committer_aliases: string[];
+  committer_login: string;
   /**
-   * El provider respalda la identidad del committer (GitHub: firma verificada). Sólo un commit
-   * con identidad respaldada puede ignorarse por `audit_ignore_committers`: el nombre del committer
-   * es texto libre en git y cualquiera lo puede escribir.
+   * Merge de la rama base en la rama del PR (lo que hace "Update branch"): dos padres y mensaje
+   * `Merge branch '<base>' into ...`. El resto de los commits de `web-flow` no es eso.
    */
-  committer_verified: boolean;
+  merges_base: boolean;
 }
 
 export interface ListCommitsResult {

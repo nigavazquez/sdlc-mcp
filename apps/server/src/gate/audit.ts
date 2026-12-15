@@ -20,9 +20,18 @@ export interface UnrecordedCommit {
   unattended: boolean;
 }
 
+/** Commit que la auditoría no miró, con el motivo. */
+export interface IgnoredCommit {
+  sha: string;
+  committer: string;
+  reason: string;
+}
+
 export interface AuditResult {
   status: 'ok' | 'unrecorded';
   unrecorded: UnrecordedCommit[];
+  /** Commits ignorados por `audit_ignore_committers`. */
+  ignored: IgnoredCommit[];
   /** El PR tiene más de `AUDIT_MAX_COMMITS` commits: se auditaron sólo los primeros. */
   truncated: boolean;
   /** Cuántos commits se miraron. */
@@ -38,10 +47,21 @@ export interface AuditDeps {
   adapter: Pick<PullRequestAdapter, 'listCommits'>;
 }
 
-/** ¿El commit se ignora por `audit_ignore_committers`? Sólo si el provider respalda la identidad del committer. */
-function isIgnored(c: PrCommit, ignore: ReadonlySet<string>): boolean {
-  if (ignore.size === 0 || !c.committer_verified) return false;
-  return [c.committer, ...c.committer_aliases].some((x) => ignore.has(x.toLowerCase()));
+/** Login que GitHub firma en los commits de su web (botón "Update branch", merge desde la UI y API de contenidos). */
+const WEB_FLOW = 'web-flow';
+
+/**
+ * Motivo por el que el commit se ignora, o `undefined` si se audita. Sólo cuenta el login que el
+ * provider respalda (`committer_login`): ni el nombre ni el email del committer, que son texto libre.
+ * `web-flow` firma también lo que un agente crea por la API de GitHub, así que sólo se ignora su merge
+ * de la rama base en la rama del PR.
+ */
+function ignoreReason(c: PrCommit, ignore: ReadonlySet<string>): string | undefined {
+  if (ignore.size === 0 || !c.committer_login || !ignore.has(c.committer_login)) return undefined;
+  if (c.committer_login === WEB_FLOW) {
+    return c.merges_base ? 'merge de la rama base en la rama del PR (Update branch) de web-flow' : undefined;
+  }
+  return `committer ${c.committer_login} en audit_ignore_committers`;
 }
 
 /**
@@ -57,7 +77,12 @@ export async function auditPrCommits(
 ): Promise<AuditResult> {
   const { commits, truncated } = await deps.adapter.listCommits(prRef, ctx, { limit: AUDIT_MAX_COMMITS });
   const ignore = new Set(ignoreCommitters.map((x) => x.toLowerCase()));
-  const candidates = commits.filter((c) => !isIgnored(c, ignore));
+  const ignored: IgnoredCommit[] = [];
+  const candidates = commits.filter((c) => {
+    const reason = ignoreReason(c, ignore);
+    if (reason) ignored.push({ sha: c.sha.toLowerCase(), committer: c.committer_login, reason });
+    return !reason;
+  });
   const shas = [...new Set(candidates.map((c) => c.sha.toLowerCase()))];
   const found = await deps.gateStore.findRefShas(ctx.tenantId, scope.workspace, scope.story_id, shas);
   const unrecorded: UnrecordedCommit[] = candidates
@@ -71,6 +96,7 @@ export async function auditPrCommits(
   return {
     status: unrecorded.length > 0 ? 'unrecorded' : 'ok',
     unrecorded,
+    ignored,
     truncated,
     checked: commits.length,
   };
@@ -115,13 +141,36 @@ export async function recordAuditUnrecorded(
 
 const SHOWN = 20;
 
+/**
+ * Nombre de autor o committer apto para un comentario: sin saltos de línea, ni backticks ni `<...>`,
+ * sin emails (en Azure DevOps el nombre puede ser un email) y con el `@` partido por un espacio de
+ * ancho cero, para que no mencione a nadie.
+ */
+export function escapeIdentity(name: string): string {
+  const clean = name
+    .replace(/[\r\n`]+/g, ' ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\S+@\S+\.\S+/g, '[email]')
+    .replace(/@/g, '@\u200b')
+    .trim();
+  // En un code span no se renderizan imágenes, links ni referencias (`owner/repo#N`); sin backticks adentro no se escapa.
+  return `\`${clean || 'desconocido'}\``;
+}
+
 /** Texto de la lista de commits sin registrar, para el rechazo, el PR y el plan. */
 export function formatUnrecorded(unrecorded: readonly UnrecordedCommit[]): string {
   const lines = unrecorded.slice(0, SHOWN).map(
     (c) =>
-      `- ${c.sha.slice(0, 12)} (autor: ${c.author || 'desconocido'}, committer: ${c.committer || 'desconocido'}` +
+      `- ${c.sha.slice(0, 12)} (autor: ${escapeIdentity(c.author)}, committer: ${escapeIdentity(c.committer)}` +
       `${c.unattended ? ', registrado como ref.unattended: sesión sin marca de agente' : ''})`,
   );
   if (unrecorded.length > SHOWN) lines.push(`- ... y ${unrecorded.length - SHOWN} más`);
+  return lines.join('\n');
+}
+
+/** Texto de los commits que la auditoría ignoró, con sha y motivo. */
+export function formatIgnored(ignored: readonly IgnoredCommit[]): string {
+  const lines = ignored.slice(0, SHOWN).map((c) => `- ${c.sha.slice(0, 12)} (${c.reason})`);
+  if (ignored.length > SHOWN) lines.push(`- ... y ${ignored.length - SHOWN} más`);
   return lines.join('\n');
 }

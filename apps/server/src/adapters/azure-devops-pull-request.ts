@@ -168,11 +168,9 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       sha: c.commitId.toLowerCase(),
       author: c.author?.name ?? c.author?.email ?? '',
       committer: c.committer?.name ?? c.committer?.email ?? '',
-      committer_aliases: [c.committer?.name, c.committer?.email]
-        .filter((x): x is string => !!x)
-        .map((x) => x.toLowerCase()),
-      // ADO no firma la identidad: sólo hay nombre y email que escribió quien commiteó.
-      committer_verified: true,
+      // ADO no firma la identidad: nombre y email los escribe quien commiteó, así que nada se ignora.
+      committer_login: '',
+      merges_base: false,
     }));
     return { commits, truncated: raw.length > limit };
   }
