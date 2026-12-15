@@ -35,7 +35,20 @@ export interface InstallInput {
   mcpName?: string;
   /** El nombre que había escrito un `init` anterior: si cambia, esa entrada se saca. */
   previousMcpName?: string;
+  /** Modo del hook de git (`--git-hook`); queda en config.json para el hook, `doctor` y `gate status`. */
+  gitHook?: 'off' | 'observe' | 'enforce';
+  /** Agentes con la marca `SDLC_AGENT` en su config (`--agent`). Claude escribe `env.SDLC_AGENT` en settings.json. */
+  agentMarks?: AgentMark[];
+  /** `agents` de la config anterior (binarios para el árbol de procesos): se conserva. */
+  ancestryAgents?: string[];
 }
+
+/** Agentes que `sdlc init --agent` sabe marcar. */
+export const AGENT_MARKS = ['claude', 'opencode'] as const;
+export type AgentMark = (typeof AGENT_MARKS)[number];
+
+/** Valor de `SDLC_AGENT` de cada agente (el RFC usa `claude-code` para Claude Code). */
+export const AGENT_MARK_VALUE: Record<AgentMark, string> = { claude: 'claude-code', opencode: 'opencode' };
 
 export interface FileChange {
   path: string;
@@ -88,7 +101,7 @@ export function planInstall(input: InstallInput): FileChange[] {
       before: c[PATHS.mcp],
       after: mergeMcp(c[PATHS.mcp], input.serverUrl, input.mcpName, input.previousMcpName),
     },
-    { path: PATHS.settings, before: c[PATHS.settings], after: mergeSettings(c[PATHS.settings]) },
+    { path: PATHS.settings, before: c[PATHS.settings], after: mergeSettings(c[PATHS.settings], input.agentMarks) },
     { path: PATHS.gate, before: c[PATHS.gate], after: input.gateSource },
     { path: PATHS.config, before: c[PATHS.config], after: configJson(input, c[PATHS.config]) },
     {
@@ -122,8 +135,12 @@ export function mergeMcp(
   return json(obj);
 }
 
-export function mergeSettings(before: string | undefined): string {
+export function mergeSettings(before: string | undefined, marks: readonly AgentMark[] = []): string {
   const obj = parseObject(before, PATHS.settings);
+  if (marks.includes('claude')) {
+    // Marca de agente del hook de git (RFC gate-valida-desde-git): el resto del env queda como está.
+    obj.env = { ...asObject(obj.env), SDLC_AGENT: AGENT_MARK_VALUE.claude };
+  }
   const hooks = asObject(obj.hooks);
   // Sin el PreToolUse `pre-sdlc` (retirado en la #131): `withoutGate` quita el de un
   // init anterior, así que reinstalar lo limpia.
@@ -178,6 +195,9 @@ function configJson(input: InstallInput, before: string | undefined): string {
     installed_from: installedFrom,
     ...(input.installedWith ? { installed_with: input.installedWith } : {}),
     ...(input.mcpName && input.mcpName !== DEFAULT_MCP_NAME ? { mcp_name: input.mcpName } : {}),
+    ...(input.gitHook ? { git_hook: input.gitHook } : {}),
+    ...(input.agentMarks && input.agentMarks.length > 0 ? { agent_marks: input.agentMarks } : {}),
+    ...(input.ancestryAgents ? { agents: input.ancestryAgents } : {}),
   });
 }
 

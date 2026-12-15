@@ -781,7 +781,8 @@ describe('criterio 2: sesión de persona', () => {
     expect(seen.events).toEqual([]);
   });
 
-  it('un ancestro agente de la lista hace de la sesión una de agente (sin SDLC_AGENT)', async () => {
+  // Con un nombre de proceso que no es un binario válido (p. ej. "node (vitest 1)") `readConfig` lo rechaza, igual que en producción.
+  it.skipIf(!/^[a-z0-9-]+$/.test(selfName))('un ancestro agente de la lista hace de la sesión una de agente (sin SDLC_AGENT)', async () => {
     // Quien lanza a git es este proceso: lo listamos como agente.
     const L = await lab({ extraConfig: { agents: [selfName] } });
     const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x']);

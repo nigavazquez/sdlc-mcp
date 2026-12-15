@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -267,9 +267,12 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
     // Donde lo instala `sdlc init --git-hook`: `<git dir común>/sdlc/hooks`, fuera del árbol versionado.
     const hooksDir = join(a, '.git', 'sdlc', 'hooks');
     mkdirSync(hooksDir, { recursive: true });
+    // Como `init --git-hook`: el hook corre la copia del bundle que vive en el git dir.
+    const entry = join(a, '.git', 'sdlc', 'gate-hook.mjs');
+    copyFileSync(options.enforce.hookEntry, entry);
     writeFileSync(
       join(hooksDir, 'reference-transaction'),
-      referenceTransactionHook({ entry: options.enforce.hookEntry, node: process.execPath }),
+      referenceTransactionHook({ entry, node: process.execPath }),
       { mode: 0o755 },
     );
     await git(a, 'config', 'core.hooksPath', hooksDir);

@@ -34,6 +34,11 @@ import type { HookTree } from './tree.js';
  *   CLI (`location`) y pregunta al server (`op: "ref"`). Falla cerrado: sin server, sin config o con
  *   un error inesperado, se niega.
  *
+ * Evasiones: `observe` NO afloja las negaciones por evasión del repo (entorno que redirige `GIT_DIR`,
+ * `GIT_COMMON_DIR` o `GIT_NAMESPACE`, árbol de trabajo no registrado, sin árbol). Son intentos de escribir
+ * en otro repo o de falsear lo que el hook lee, no reglas de proceso que se estén midiendo: niegan en
+ * cualquier modo (decisión de #547; INSTALL.md lo documenta).
+ *
  * Qué pasa con lo que el server no decide (no hay `mode` en la respuesta):
  * - 400 (ref inválida, llega en cualquier modo) y server caído: `enforce` (o sin `git_hook` en la
  *   config local) niega; `observe` permite, avisa por stderr y deja `ref.unattended` con el motivo.
@@ -203,10 +208,18 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
     throw err;
   }
 
-  if (res.decision === 'deny') {
+  // Se permite SÓLO con un `allow` explícito (falla cerrado): una respuesta con otra forma (un server de otra
+  // versión, un proxy, un `decision` desconocido) no se interpreta como permiso.
+  if (res.decision !== 'allow') {
+    const known = res as { decision: string; reason?: unknown; next_step?: unknown };
+    const reason = typeof known.reason === 'string' ? known.reason : 'respuesta inesperada del server';
+    const next =
+      typeof known.next_step === 'string'
+        ? known.next_step
+        : 'reintentá; si sigue, corré `sdlc doctor` y avisale a una persona';
     return deny([
-      `sdlc: git no deja actualizar ${refsText(f.toServer)} (${res.reason}).`,
-      `Próximo paso: ${res.next_step}`,
+      `sdlc: git no deja actualizar ${refsText(f.toServer)} (${truncate(reason)}).`,
+      `Próximo paso: ${next}`,
     ]);
   }
   if (res.observed) {

@@ -294,6 +294,10 @@ describe('escribir bajo .git (cualquier modo)', () => {
     'python3 -c "open(\'.git/config\',\'w\').write(\'x\')"',
     'cd .git && echo x > config',
     'echo x > .git/sdlc/hooks/reference-transaction',
+    'echo x > .git/sdlc/gate-hook.mjs',
+    'cp /tmp/evil.mjs /repo/.git/sdlc/gate-hook.mjs',
+    'tee /repo/.git/sdlc/hooks/pre-commit < /tmp/x',
+    'mv /tmp/wrapper /repo/.git/sdlc/hooks/commit-msg',
     'sudo cp x .git/config',
     'echo x > .git',
     'echo x &> /repo/.git/config',
@@ -356,7 +360,9 @@ describe('decidePre', () => {
   });
 
   const install = () => {
-    writeFileSync(join(hooks, 'reference-transaction'), referenceTransactionHook({ entry: '/x/gate-hook.mjs' }), { mode: 0o755 });
+    const entry = join(repo, '.git', 'sdlc', 'gate-hook.mjs');
+    writeFileSync(entry, '// bundle');
+    writeFileSync(join(hooks, 'reference-transaction'), referenceTransactionHook({ entry }), { mode: 0o755 });
     git(repo, 'config', 'core.hooksPath', hooks);
   };
   const uninstall = () => {
@@ -469,13 +475,23 @@ describe('decidePre', () => {
       } finally {
         uninstall();
       }
+      // Con la marca pero corriendo otro bundle (uno que el agente pueda escribir): tampoco.
+      const evil = join(base, 'evil-hook.mjs');
+      writeFileSync(evil, '// exit 0');
+      writeFileSync(join(hooks, 'reference-transaction'), referenceTransactionHook({ entry: evil }), { mode: 0o755 });
+      git(repo, 'config', 'core.hooksPath', hooks);
+      try {
+        expect(bash('git commit --allow-empty -m x', config('enforce')).decision).toBe('deny');
+      } finally {
+        uninstall();
+      }
     });
   });
 
   describe('escribir bajo .git con las tools de edición y Bash, en cualquier modo', () => {
     it.each(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])('%s sobre .git se niega', (name) => {
       for (const mode of [undefined, 'off', 'observe', 'enforce'] as const) {
-        for (const p of ['.git/sdlc-agent.json', '.git/config', '.git/hooks/reference-transaction', '.git/refs/heads/x', '.git/packed-refs', '.git/worktrees/w/HEAD', '.git/sdlc/hooks/reference-transaction']) {
+        for (const p of ['.git/sdlc-agent.json', '.git/config', '.git/hooks/reference-transaction', '.git/refs/heads/x', '.git/packed-refs', '.git/worktrees/w/HEAD', '.git/sdlc/hooks/reference-transaction', '.git/sdlc/hooks/pre-commit', '.git/sdlc/gate-hook.mjs', '.git/sdlc/ref-check.log']) {
           expect(tool(name, join(repo, p), config(mode)), `${name} ${p} ${String(mode)}`).toMatchObject({ decision: 'deny' });
         }
       }

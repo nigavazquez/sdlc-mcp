@@ -112,6 +112,11 @@ describe('GET /admin/api/workspaces/:id/metrics', () => {
       gateRow({}),
       gateRow({ kind: 'commit.blocked', lease_kind: null, reason: 'no_lease' }),
       gateRow({ kind: 'bypass.created', reason: 'hotfix', created_at: '2026-12-06T10:00:00.000Z' }),
+      gateRow({ kind: 'ref.allowed', lease_kind: 'story' }),
+      gateRow({ kind: 'ref.allowed', lease_kind: 'story' }),
+      gateRow({ kind: 'ref.blocked', lease_kind: null }),
+      gateRow({ kind: 'ref.unattended', lease_kind: null }),
+      gateRow({ kind: 'audit.unrecorded', lease_kind: null }),
       gateRow({ created_at: '2026-10-01T10:00:00.000Z' }), // fuera del rango
     ]);
 
@@ -140,6 +145,10 @@ describe('GET /admin/api/workspaces/:id/metrics', () => {
         protected_blocked: 0,
         release_allowed: 0,
         release_blocked: 0,
+        ref_allowed: 2,
+        ref_blocked: 1,
+        ref_unattended: 1,
+        audit_unrecorded: 1,
       },
     ]);
     // El bypass tiene su propia lista; by_reason sólo cuenta motivos de bloqueo.

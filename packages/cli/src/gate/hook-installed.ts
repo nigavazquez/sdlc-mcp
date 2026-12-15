@@ -32,7 +32,13 @@ export function harnessTrustsGitHook(config: GateConfig, projectTop: string, com
     if (dir !== expected) return false;
     const file = join(dir, 'reference-transaction');
     if ((statSync(file).mode & 0o111) === 0) return false;
-    return readFileSync(file, 'utf8').split('\n').slice(0, 4).some((l) => l.startsWith(HOOK_MARK));
+    const script = readFileSync(file, 'utf8');
+    if (!script.split('\n').slice(0, 4).some((l) => l.startsWith(HOOK_MARK))) return false;
+    // El hook corre la copia del bundle que `init --git-hook` deja en `<git dir común>/sdlc/gate-hook.mjs` (el sha
+    // lo verifica `doctor`): un hook que corre otro archivo (uno que el agente pueda escribir) no es el nuestro.
+    const m = /^'(?:[^']|'\\'')*' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
+    if (!m) return false;
+    return realpathSync(m[1]!.replace(/'\\''/g, "'")) === realpathSync(join(commonDir, 'sdlc', 'gate-hook.mjs'));
   } catch {
     return false;
   }
