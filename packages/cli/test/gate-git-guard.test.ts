@@ -215,6 +215,16 @@ describe('escribir bajo .git (cualquier modo)', () => {
     }
   });
 
+  it('copiar desde .git (un backup) lee; sólo el destino escribe', () => {
+    for (const enforce of [false, true]) {
+      expect(scanBash('cp -r .git /tmp/backup', enforce).denial).toBeUndefined();
+      expect(scanBash('rsync -a .git/ /tmp/backup/', enforce).denial).toBeUndefined();
+      expect(scanBash('cp -t /repo/.git/hooks /tmp/x', enforce).denial?.reason).toMatch(/\.git/);
+      expect(scanBash('cp --target-directory=/repo/.git /tmp/x', enforce).denial?.reason).toMatch(/\.git/);
+      expect(scanBash('cp /tmp/x /repo/.git/config', enforce).denial?.reason).toMatch(/\.git/);
+    }
+  });
+
   it('con enforce apagado no se niegan las opciones de hooks (rige el texto de hoy)', () => {
     expect(scanBash('git -c core.hooksPath=/dev/null status', false).denial).toBeUndefined();
     expect(scanBash('GIT_DIR=/x git status', false).denial).toBeUndefined();

@@ -222,9 +222,31 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   // 5. Nombrar .git en un comando que escribe.
   if (writesNaming(name, args)) {
     const anywhere = INTERPRETERS.test(name);
-    const hit = args.find((a) => pointsToDotGit(a.text, anywhere));
+    // Copiar desde `.git` (un backup) lee; sólo escribe el destino: el último argumento o el de `-t`.
+    const candidates = COPIERS.has(name) ? copyTargets(args) : args;
+    const hit = candidates.find((a) => pointsToDotGit(a.text, anywhere));
     if (hit) deny(ctx, `el comando ${name} escribe o puede escribir dentro de .git (${clip(hit.text)})`, DOTGIT_NEXT);
   }
+}
+
+const COPIERS = new Set(['cp', 'rsync', 'install', 'ln', 'scp']);
+
+/** Lo que un `cp`, `rsync`… escribe: el último argumento posicional y el valor de `-t`/`--target-directory`. */
+function copyTargets(args: Word[]): Word[] {
+  const out: Word[] = [];
+  const positional = args.filter((a) => !a.text.startsWith('-'));
+  const last = positional.at(-1);
+  if (last) out.push(last);
+  args.forEach((a, k) => {
+    if (a.text === '-t' || a.text === '--target-directory') {
+      const v = args[k + 1];
+      if (v) out.push(v);
+    } else if (a.text.startsWith('--target-directory=')) {
+      out.push({ ...a, text: a.text.slice('--target-directory='.length) });
+    }
+  });
+  // Un destino armado con una expansión que no se lee: se mira todo.
+  return out.some((w) => w.dynamic) ? args : out;
 }
 
 /** `true` si el comando, nombrando `.git`, no es de los que sólo leen. */
