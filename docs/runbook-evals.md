@@ -5,8 +5,7 @@ contra un agente real y chequean, sin un modelo de juez, qué tools llamó y qu�
 para enterarte de que un cambio al catálogo rompió algo antes de que lo note un flow.
 
 Requiere `@nigav/sdlc` 0.2.0 o posterior (`eval`, `eval new`, `server eval-token`; la 0.1.3 no los
-trae). Hasta que se publique la 0.2.0, usá el CLI compilado del repo: `node packages/cli/dist/cli.mjs`
-en lugar de `npx @nigav/sdlc` en los comandos de abajo. Fuera de este repo, `sdlc eval` necesita
+trae). Fuera de este repo, `sdlc eval` necesita
 `--server-cmd` con el comando que levanta tu server.
 
 Piezas: casos `sdlc.eval/v1` en `evals/`, una config `evals/config.yaml` con los destinos
