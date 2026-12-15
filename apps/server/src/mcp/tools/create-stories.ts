@@ -91,7 +91,10 @@ export function makeCreateStoriesTool(
       }
       // La épica pudo crearse antes de prender la exigencia: se vuelve a mirar acá,
       // antes del loop que escribe en el sistema de tareas.
-      if (approvals.required(flow.project) && flow.origin !== 'ticket') {
+      // Un flow del track liviano (armado con submit_change_note: tiene nota y no tiene RFC) no
+      // tiene RFC ni borrador de backlog que aprobar: la nota es su único documento.
+      const liviano = flow.change_note_ref !== undefined && flow.rfc_ref === undefined;
+      if (approvals.required(flow.project) && flow.origin !== 'ticket' && !liviano) {
         const sinRfc = await missingApproval(store, flow, 'rfc', 'create_stories', approvals.metrics);
         if (sinRfc) {
           return { ok: false, error: `No se creó ninguna story. ${sinRfc}`, next_actions: ['get_flow_state'] };
@@ -258,8 +261,9 @@ export function makeCreateStoriesTool(
       }
 
       const conBorrador = flow.backlog_draft !== undefined && flow.backlog_draft !== null;
-      const guard =
-        nuevas.length > 0 || (exigeAprobacion && conBorrador && reabiertas.length > 0)
+      const guard = liviano
+        ? {}
+        : nuevas.length > 0 || (exigeAprobacion && conBorrador && reabiertas.length > 0)
           ? await backlogGuard(store, flow, approvals, 'create_stories', { stories: nuevas }, ctx.userId)
           : {};
       if ('error' in guard) return { ok: false, error: `No se creó ninguna story. ${guard.error}`, ...(guard.approval ? { data: { approval: guard.approval } } : {}), next_actions: ['get_flow_state'] };
