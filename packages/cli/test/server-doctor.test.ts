@@ -199,13 +199,16 @@ describe('sdlc server doctor', () => {
     instance();
     const w = healthy();
     w.health = 'down';
-    expect((await runServerDoctor(deps(w))).results.find((x) => x.name === 'health')).toMatchObject({ status: 'fail' });
+    const down = await runServerDoctor(deps(w));
+    expect(down.results.find((x) => x.name === 'health')).toMatchObject({ status: 'fail' });
+    expect(down.exitCode).toBe(EXIT_DOCTOR_FAILED);
 
     w.health = 'hang';
     const t0 = Date.now();
     const r = await runServerDoctor(deps(w, { timeoutMs: 1_000 }));
     expect(Date.now() - t0).toBeLessThan(10_000);
     expect(r.results.find((x) => x.name === 'health')!.detail).toContain('no respondió en 1 s');
+    expect(r.exitCode).toBe(EXIT_DOCTOR_FAILED);
   }, 15_000);
 
   // #125: en una e2-micro `compose ps` tardó más de 3 s y `migrate --check` más de 8 s
