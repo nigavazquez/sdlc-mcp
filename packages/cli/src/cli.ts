@@ -21,6 +21,7 @@ import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { runServerDoctor } from './server/doctor.js';
 import { runServerEvalToken } from './server/eval-token.js';
 import { parseIntegrationsArgs, runServerIntegrations } from './server/integrations.js';
+import { pickCredentialsPrompter } from './server/credentials-prompter.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
 const USAGE = `Uso: sdlc <comando>
@@ -323,17 +324,12 @@ export async function main(argv: string[]): Promise<number> {
       ...(rest.includes('--yes') || unattended ? { yes: true } : {}),
       ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
       // Con todo por flag el token viene por stdin (no hay TTY) y no se pregunta nada.
-      prompter: unattended
-        ? {
-            ask: async (q) => {
-              throw new Error(`falta un flag para: ${q}`);
-            },
-            secret: async (q) => {
-              throw new Error(`falta un flag para: ${q}`);
-            },
-            confirm: async () => true,
-          }
-        : serverTerminalPrompter(),
+      prompter: pickCredentialsPrompter({
+        unattended,
+        tokenStdin: rest.includes('--token-stdin'),
+        isTTY: Boolean(process.stdin.isTTY),
+        terminal: serverTerminalPrompter,
+      }),
       docker: systemDocker,
       fetch,
       log,

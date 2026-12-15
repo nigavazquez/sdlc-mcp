@@ -249,7 +249,7 @@ Con `SECRETS_BACKEND=aws` (el deploy en AWS) los `secret_ref` se leen de Secrets
 | Drive | `sdlc server credentials drive` (genera un refresh token nuevo) o repetir el script y reemplazar `SECRET_GDRIVE_USER` | [myaccount.google.com/permissions](https://myaccount.google.com/permissions) → quitar el acceso de la app |
 | GitHub | token nuevo y después `sdlc server credentials github` o reemplazar `SECRET_GITHUB_TOKEN` | borrar el token en GitHub |
 | Jira | API token nuevo del usuario de servicio y después `sdlc server credentials jira` o reemplazar `SECRET_JIRA_{WORKSPACE}` | revocar el token en [id.atlassian.com](https://id.atlassian.com/manage-profile/security/api-tokens) o quitarle el acceso al proyecto al usuario |
-| Notion | token nuevo (*Configuración* de la integración) y después `sdlc server credentials notion` o reemplazar `SECRET_NOTION_{WORKSPACE}` | borrar la integración en Notion o quitarle la conexión a la base |
+| Notion | token nuevo (*Configuration → API token* de la integración) y después `sdlc server credentials notion` o reemplazar `SECRET_NOTION_{WORKSPACE}` | borrar la integración en Notion o quitarle la conexión a la base |
 | `OAUTH_SIGNING_SECRET` / `ADMIN_SESSION_SECRET` | editar el `.env` y recrear el server | — |
 
 Rotar `OAUTH_SIGNING_SECRET` o `ADMIN_SESSION_SECRET` invalida todos los tokens MCP y todas las sesiones: las personas tienen que volver a hacer `sdlc login`.

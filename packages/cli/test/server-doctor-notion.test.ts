@@ -112,6 +112,20 @@ describe('sdlc server doctor: Notion (#457)', () => {
     }
   });
 
+  it('#537: /users/me responde y la base falla por red: una sola línea fail, la de notion base', async () => {
+    instance(`SECRET_NOTION_PRJ=${TOKEN}\n`);
+    const d = deps([ws()]);
+    d.fetch = (async (url: string) => {
+      if (url.endsWith('/v1/users/me')) return new Response('{}', { status: 200 });
+      throw new Error('ETIMEDOUT');
+    }) as unknown as typeof fetch;
+    const r = await runServerDoctor(d);
+    expect(r.exitCode).toBe(2);
+    const notion = r.results.filter((x) => x.name.startsWith('workspace prj: notion'));
+    expect(notion.filter((x) => x.status === 'fail').map((x) => x.name)).toEqual(['workspace prj: notion base']);
+    expect(notion.filter((x) => x.name === 'workspace prj: notion responde').map((x) => x.status)).toEqual(['ok']);
+  });
+
   it('propiedades que faltan o de otro tipo, y nombres de settings.properties', async () => {
     instance(`SECRET_NOTION_PRJ=${TOKEN}\n`);
     const { Estado: _e, ...sinEstado } = PROPS;

@@ -292,7 +292,7 @@ export async function notionStep(ctx: StepContext): Promise<StepResult> {
 
   const me = await get('/v1/users/me');
   if (me.status === 401) {
-    throw new StepFailed('Notion rechazó el token (401). Copiá el token de la integración interna (pestaña Configuración) y reintentá.');
+    throw new StepFailed('Notion rechazó el token (401). Copiá el token de la integración interna (Configuration → API token) y reintentá.');
   }
   if (!me.ok) throw new StepFailed(`Notion respondió ${me.status} en /v1/users/me.`);
   const who = ((await me.json().catch(() => ({}))) as { name?: string }).name ?? 'la integración';

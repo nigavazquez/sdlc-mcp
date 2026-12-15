@@ -190,6 +190,7 @@ async function checkJira(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<Check
   return out;
 }
 
+/** Mismos nombres por default que el adapter del server: apps/server/src/adapters/notion-settings.ts (si cambian allá, cambian acá). */
 const NOTION_DEFAULT_PROPS: Record<string, [string, string]> = {
   title: ['Name', 'title'],
   type: ['Tipo', 'select'],
@@ -234,6 +235,8 @@ async function checkNotion(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<Che
   const headers = { authorization: `Bearer ${secret}`, 'notion-version': NOTION_VERSION, accept: 'application/json', 'user-agent': 'sdlc-cli' };
   const get = (path: string) =>
     ctx.withTimeout(ctx.fetch(`https://api.notion.com${path}`, { headers, redirect: 'manual' }), ctx.checkMs, `Notion ${path.split('/').slice(0, 3).join('/')}`);
+  // El chequeo que está corriendo: si la red falla a mitad de camino, el fail lleva su nombre.
+  let step = 'notion responde';
   try {
     const me = await get('/v1/users/me');
     if (me.status === 401) {
@@ -247,6 +250,7 @@ async function checkNotion(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<Che
     out.push({ name: `${label(w)}: notion responde`, status: 'ok', detail: 'api.notion.com responde y acepta el token' });
 
     const base = `${label(w)}: notion base`;
+    step = 'notion base';
     const ds = await get(`/v1/data_sources/${encodeURIComponent(dsId)}`);
     if (ds.status === 404) {
       out.push({ name: base, status: 'fail', detail: `la base ${dsId} no está compartida con la integración, o el id está mal (404). En la conexión de Notion: Content access → Edit access. El id es el de la fuente de datos (Copy data source ID), no el de la URL.` });
@@ -262,6 +266,7 @@ async function checkNotion(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<Che
     }
     out.push({ name: base, status: 'ok', detail: `la base ${dsId} está compartida con la integración` });
 
+    step = 'notion propiedades';
     const props = ((await ds.json().catch(() => ({}))) as { properties?: Record<string, { type?: string }> }).properties ?? {};
     const problems = notionExpected(s).flatMap(([prop, type]) => {
       const found = props[prop]?.type;
@@ -274,7 +279,7 @@ async function checkNotion(w: WorkspaceRow, ctx: WorkspaceCheckCtx): Promise<Che
         : { name: `${label(w)}: notion propiedades`, status: 'ok', detail: 'todas las propiedades existen con su tipo' },
     );
   } catch (e) {
-    out.push({ name: `${label(w)}: notion responde`, status: 'fail', detail: `no pude conectar con Notion: ${(e as Error).message}` });
+    out.push({ name: `${label(w)}: ${step}`, status: 'fail', detail: `no pude conectar con Notion: ${(e as Error).message}` });
   }
   return out;
 }
