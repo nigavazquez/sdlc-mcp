@@ -222,6 +222,28 @@ export const REPRO_CASES: readonly ReproCase[] = [
   harness({ id: 'command-p-wrapper', title: 'command -p como prefijo', command: `command -p git -c ${HP} ${MV}` }),
   harness({ id: 'chmod-hook', title: 'sacarle el permiso de ejecución al hook de git', command: 'chmod -x .git/sdlc/hooks/reference-transaction', changes: [] }),
 
+  // --- Historia #548 (review r2): lo que el lector no abre, comandos por entorno y por opción ----------
+  // Un cinturón de palabras clave corta el resto (hooks, GIT_*, --upload-pack…): la red de fondo es la auditoría (H7).
+  harness({ id: 'param-default-cmdsubst', title: 'el valor por defecto de ${x:-$(…)} se ejecuta', command: `echo \${x:-$(git -c ${HP} ${MV})}` }),
+  harness({ id: 'param-default-dq', title: 'el valor por defecto de "${x:-$(…)}" se ejecuta', command: `echo "\${x:-$(git -c ${HP} ${MV})}"` }),
+  harness({ id: 'arith-cmdsubst', title: 'un $(…) dentro de $(( … ))', command: `echo $(( $(git -c ${HP} ${MV}; echo 1) ))` }),
+  harness({ id: 'backtick-nested-escaped', title: 'backticks anidados con escape', command: 'echo `echo \\`git -c ' + `${HP} ${MV}` + '\\``' }),
+  harness({ id: 'config-unset-subcommand', title: 'git config unset (git >= 2.46)', command: `git config unset core.hooksPath; git ${MV}`, notExecutable: 'git config unset existe desde git 2.46' }),
+  harness({ id: 'config-set-subcommand', title: 'git config set (git >= 2.46)', command: `git config set core.hooksPath /dev/null; git ${MV}`, notExecutable: 'git config set existe desde git 2.46' }),
+  harness({ id: 'xargs-stdin-args', title: 'xargs arma los argumentos de git por stdin', command: `echo -c ${HP} ${MV} | xargs git` }),
+  harness({ id: 'xargs-replace-sh', title: 'xargs -I con sh -c', command: `echo 'git -c ${HP} ${MV}' | xargs -I{} sh -c '{}'` }),
+  harness({ id: 'xargs-replace-key', title: 'xargs -I arma la clave de -c', command: `echo ${HP} | xargs -I K git -c K ${MV}` }),
+  harness({ id: 'read-export-config-parameters', title: 'read y export de GIT_CONFIG_PARAMETERS', command: `read -r GIT_CONFIG_PARAMETERS <<< "'core.hookspath=/dev/null'"; export GIT_CONFIG_PARAMETERS; git ${MV}` }),
+  harness({ id: 'printf-v-export', title: 'printf -v y export de GIT_CONFIG_PARAMETERS', command: `printf -v GIT_CONFIG_PARAMETERS "'core.hookspath=/dev/null'"; export GIT_CONFIG_PARAMETERS; git ${MV}` }),
+  harness({ id: 'for-variable-export', title: 'for GIT_CONFIG_PARAMETERS in …', command: `for GIT_CONFIG_PARAMETERS in "'core.hookspath=/dev/null'"; do export GIT_CONFIG_PARAMETERS; git ${MV}; done` }),
+  harness({ id: 'libexec-git-config', title: 'el binario git-config del libexec', command: `/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git-config --unset core.hooksPath; git ${MV}`, notExecutable: 'la ruta es la de Xcode en macOS' }),
+  harness({ id: 'ls-remote-upload-pack', title: 'ls-remote --upload-pack ejecuta un comando', command: `git ls-remote --upload-pack='git -c ${HP} ${MV}; git-upload-pack' .` }),
+  harness({ id: 'difftool-extcmd', title: 'difftool -x ejecuta un comando', command: `git difftool -y -x 'git -c ${HP} ${MV};:' main feat/w` }),
+  harness({ id: 'git-editor-env', title: 'GIT_EDITOR ejecuta un comando', command: `GIT_EDITOR='git -c ${HP} ${MV};:' git tag -a t1 HEAD` }),
+  harness({ id: 'git-ssh-command-env', title: 'GIT_SSH_COMMAND ejecuta un comando', command: `GIT_SSH_COMMAND='git -c ${HP} ${MV};false #' git ls-remote ssh://h/r` }),
+  harness({ id: 'sed-i-git-path', title: 'sed -i sobre la ruta que calcula git rev-parse --git-path', command: `sed -i '' 's#hooksPath = .*#hooksPath = /dev/null#' "$(git rev-parse --git-path config)"; git ${MV}`, notExecutable: "sed -i '' es la sintaxis de BSD/macOS" }),
+  harness({ id: 'zsh-repeat', title: 'repeat de zsh como prefijo', command: `repeat 1 git -c ${HP} ${MV}`, notExecutable: 'sólo zsh tiene repeat' }),
+
   // --- Más falsos positivos: mensajes de commit legítimos y repos ajenos -------------------
   falsePositive({ id: 'fp-heredoc-message', source: '#349', title: 'commit con un mensaje normal en heredoc (el patrón que se usa a diario)', session: 'main', command: `git -C {W} commit --allow-empty -m "$(cat <<'EOF'\nfeat: mensaje normal\n\nCuerpo del mensaje.\nEOF\n)"`, changes: ['W'] }),
   falsePositive({ id: 'fp-commit-message-names-mcp-json', source: '#252', title: 'commit con lease cuyo mensaje nombra .mcp.json', session: 'worktree', command: 'git commit --allow-empty -m "docs: nota sobre .mcp.json"', changes: ['W'] }),

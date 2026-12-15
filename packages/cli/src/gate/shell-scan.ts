@@ -46,6 +46,8 @@ export interface Scan {
   commands: Simple[];
   /** Algo que el lector no pudo cerrar (comilla o paréntesis sin cerrar, demasiado anidado). */
   errors: string[];
+  /** Variables que un `for NOMBRE in …` asigna: git las lee del entorno como cualquier otra. */
+  loopVars: string[];
 }
 
 const MAX_DEPTH = 8;
@@ -58,7 +60,7 @@ const OPENERS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '
 const NON_COMMANDS = new Set(['fi', 'done', 'esac', '}', 'in', 'for', 'select', 'case', ';;']);
 
 export function scanShell(src: string, depth = 0): Scan {
-  const scan: Scan = { commands: [], errors: [] };
+  const scan: Scan = { commands: [], errors: [], loopVars: [] };
   if (depth > MAX_DEPTH) {
     scan.errors.push('demasiado anidado');
     return scan;
@@ -138,6 +140,10 @@ class Scanner {
   private addWord(w: Word): void {
     if (this.header) {
       if (this.header === 'case' && !w.dynamic && w.text === 'in') this.header = undefined;
+      else if (this.header === 'for' && !this.sawLoopVar) {
+        this.sawLoopVar = true;
+        this.out.loopVars.push(w.text);
+      }
       return;
     }
     // Una llave suelta abre un grupo o el cuerpo de una función: lo que sigue es otro comando.
@@ -150,6 +156,7 @@ class Scanner {
         // `case x in`: el encabezado se descarta hasta `in`; en `for`/`select`, hasta el separador. Lo que sigue
         // (`x) git …`) sí es un comando.
         this.header = w.text === 'case' ? 'case' : 'for';
+        this.sawLoopVar = false;
         return;
       }
       if (!w.dynamic && NON_COMMANDS.has(w.text)) return;
@@ -163,6 +170,7 @@ class Scanner {
   }
 
   private header: 'case' | 'for' | undefined;
+  private sawLoopVar = false;
 
   private redirect(fd?: string): void {
     const s = this.s;
@@ -256,7 +264,7 @@ class Scanner {
           this.out.errors.push('backtick sin cerrar');
           return;
         }
-        this.nested(text.slice(k + 1, end));
+        this.nested(unescapeBacktick(text.slice(k + 1, end)));
         k = end;
       }
     }
@@ -266,6 +274,7 @@ class Scanner {
     const inner = scanShell(src, this.depth + 1);
     this.out.commands.push(...inner.commands);
     this.out.errors.push(...inner.errors);
+    this.out.loopVars.push(...inner.loopVars);
   }
 
   /** Una palabra: hasta un espacio u operador sin comillas. */
@@ -359,16 +368,22 @@ class Scanner {
         this.i = s.length;
         return { text: s.slice(from), variable: false };
       }
-      this.nested(s.slice(this.i + 1, end));
+      this.nested(unescapeBacktick(s.slice(this.i + 1, end)));
       this.i = end + 1;
       return { text: s.slice(from, this.i), variable: false };
     }
     if (c === '<' || c === '>' || (c === '$' && s[this.i + 1] === '(')) {
       const open = c === '$' ? this.i + 1 : this.i + 1;
       if (c === '$' && s[this.i + 2] === '(') {
-        // Aritmética: $(( … )).
-        const end = s.indexOf('))', this.i + 3);
-        this.i = end < 0 ? s.length : end + 2;
+        // Aritmética: $(( … )); lo que tenga adentro (`$(…)`) se ejecuta, así que se abre.
+        const close = matchParen(s, open);
+        if (close < 0 || s[close - 1] !== ')') {
+          this.out.errors.push('aritmética sin cerrar');
+          this.i = s.length;
+          return { text: s.slice(from), variable: false };
+        }
+        this.expansionsIn(s.slice(this.i + 3, close - 1));
+        this.i = close + 1;
         return { text: s.slice(from, this.i), variable: false };
       }
       const end = matchParen(s, open);
@@ -389,6 +404,8 @@ class Scanner {
         this.i = s.length;
         return { text: s.slice(from), variable: true };
       }
+      // `${x:-$(…)}`: el valor por defecto se ejecuta.
+      this.expansionsIn(s.slice(this.i + 2, end));
       this.i = end + 1;
       return { text: s.slice(from, this.i), variable: true };
     }
@@ -455,7 +472,15 @@ function emptySimple(): Simple {
  * Índice del `)` que cierra el `(` de `open`. Cuenta paréntesis y respeta comillas, pero NO entiende
  * heredocs: es la lectura de bash 3.2.
  */
-function matchParen(s: string, open: number): number {
+const MAX_NESTING = 48;
+
+/** Un backtick anidado va escapado (`\``): se desescapa antes de leer el comando de adentro. */
+function unescapeBacktick(src: string): string {
+  return src.replace(/\\([`$\\])/g, '$1');
+}
+
+function matchParen(s: string, open: number, level = 0): number {
+  if (level > MAX_NESTING) return -1;
   let depth = 0;
   for (let k = open; k < s.length; k++) {
     const c = s[k]!;
@@ -465,7 +490,7 @@ function matchParen(s: string, open: number): number {
       if (end < 0) return -1;
       k = end;
     } else if (c === '"') {
-      k = skipDouble(s, k + 1);
+      k = skipDouble(s, k + 1, level + 1);
       if (k < 0) return -1;
     } else if (c === '(') depth++;
     else if (c === ')') {
@@ -477,13 +502,13 @@ function matchParen(s: string, open: number): number {
 }
 
 /** Posición del `"` que cierra, o -1. Entra a `$(…)` para que sus comillas no cierren la cadena. */
-function skipDouble(s: string, from: number): number {
+function skipDouble(s: string, from: number, level: number): number {
   for (let k = from; k < s.length; k++) {
     const c = s[k]!;
     if (c === '\\') k++;
     else if (c === '"') return k;
     else if (c === '$' && s[k + 1] === '(') {
-      const end = matchParen(s, k + 1);
+      const end = matchParen(s, k + 1, level + 1);
       if (end < 0) return -1;
       k = end;
     }

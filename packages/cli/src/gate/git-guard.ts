@@ -1,4 +1,4 @@
-import { scanShell, type Scan, type Simple, type Word } from './shell-scan.js';
+import { decodeAnsi, scanShell, type Scan, type Simple, type Word } from './shell-scan.js';
 
 /**
  * Lo que el hook del harness protege de la capa de git (historia #548, RFC gate-valida-desde-git,
@@ -71,12 +71,12 @@ const EXEC_KEY =
 const DOT_GIT_PATH = /^(?:[^\s]*[/=:])?\.git(?:\/\S*)?$/;
 const DOT_GIT_ANYWHERE = /(?:^|[^A-Za-z0-9._-])\.git(?![A-Za-z0-9._-])/;
 const GIT_DIR_EXPANSION =
-  /(?:\$\{?GIT_(?:COMMON_)?DIR\}?|\$\(\s*git\s[^)]*--(?:absolute-)?git-(?:common-)?dir[^)]*\))(?:\/\S*)?$/;
+  /(?:\$\{?GIT_(?:COMMON_)?DIR\}?|\$\(\s*git\s[^)]*--(?:absolute-)?git-(?:common-)?dir[^)]*\)|\$\(\s*git\s[^)]*--git-path[^)]*\))(?:\/\S*)?$/;
 
 /** `true` si la palabra apunta dentro de `.git` o de un directorio que se calcula como tal. */
 export function pointsToDotGit(text: string, anywhere = false): boolean {
   if (DOT_GIT_PATH.test(text) || GIT_DIR_EXPANSION.test(text)) return true;
-  return anywhere && (DOT_GIT_ANYWHERE.test(text) || /\$\{?GIT_(?:COMMON_)?DIR\b|--(?:absolute-)?git-(?:common-)?dir/.test(text));
+  return anywhere && (DOT_GIT_ANYWHERE.test(text) || /\$\{?GIT_(?:COMMON_)?DIR\b|--(?:absolute-)?git-(?:common-)?dir|--git-path/.test(text));
 }
 
 /** Expande llaves `{a,b}` (hasta 64 alternativas): lo justo para ver si una ruta puede llegar a `.git`. */
@@ -95,6 +95,53 @@ function expandBraces(text: string, budget = 64): string[] {
   return out;
 }
 
+/** Coincide el patrón (`*`, `?`, `[…]`) con el texto entero? Lineal en el patrón por el largo del texto (4). */
+function globMatches(pat: string, text: string): boolean {
+  // `reach[j]`: con los primeros caracteres del patrón consumidos, se puede estar en la posición j del texto.
+  let reach = new Array<boolean>(text.length + 1).fill(false);
+  reach[0] = true;
+  for (let p = 0; p < pat.length; p++) {
+    const ch = pat[p]!;
+    const next = new Array<boolean>(text.length + 1).fill(false);
+    if (ch === '*') {
+      let on = false;
+      for (let j = 0; j <= text.length; j++) {
+        on = on || reach[j]!;
+        next[j] = on;
+      }
+    } else {
+      let set: ((c: string) => boolean) | undefined;
+      if (ch === '[') {
+        const end = pat.indexOf(']', p + 2);
+        if (end < 0) return true;
+        let body = pat.slice(p + 1, end);
+        const neg = body[0] === '!' || body[0] === '^';
+        if (neg) body = body.slice(1);
+        set = (c) => classHas(body, c) !== neg;
+        p = end;
+      } else if (ch === '?') set = () => true;
+      else {
+        const lit = ch;
+        set = (c) => c === lit;
+      }
+      for (let j = 0; j < text.length; j++) if (reach[j] && set(text[j]!)) next[j + 1] = true;
+    }
+    reach = next;
+  }
+  return reach[text.length]!;
+}
+
+/** `[a-z.]`: el carácter está en el cuerpo de la clase (rangos simples). */
+function classHas(body: string, c: string): boolean {
+  for (let k = 0; k < body.length; k++) {
+    if (body[k + 1] === '-' && k + 2 < body.length) {
+      if (c >= body[k]! && c <= body[k + 2]!) return true;
+      k += 2;
+    } else if (body[k] === c) return true;
+  }
+  return false;
+}
+
 /** Un patrón de un componente de ruta (con `*`, `?` o `[…]`) que puede llegar a ser `.git`. */
 function componentMayBeDotGit(c: string): boolean {
   if (c === '.git') return true;
@@ -102,23 +149,7 @@ function componentMayBeDotGit(c: string): boolean {
   // Un punto inicial sólo lo cubre un `.` explícito (o un corchete que lo nombre).
   if ((c[0] === '*' || c[0] === '?') && !c.startsWith('.')) return false;
   if (c[0] === '[' && !/^\[[^\]]*\./.test(c)) return false;
-  let re = '';
-  for (let k = 0; k < c.length; k++) {
-    const ch = c[k]!;
-    if (ch === '*') re += '.*';
-    else if (ch === '?') re += '.';
-    else if (ch === '[') {
-      const end = c.indexOf(']', k + 2);
-      if (end < 0) return true;
-      re += `[${c.slice(k + 1, end).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`;
-      k = end;
-    } else re += ch.replace(/[.+^${}()|\\]/g, '\\$&');
-  }
-  try {
-    return new RegExp(`^${re}$`).test('.git');
-  } catch {
-    return true;
-  }
+  return globMatches(c, '.git');
 }
 
 /** Una ruta con globs o llaves que, al expandirse, puede nombrar un componente `.git`. */
@@ -155,19 +186,74 @@ interface Ctx {
  */
 export function scanBash(command: string, enforce: boolean): BashScan {
   const ctx: Ctx = { enforce, push: false, commit: false, dirs: [], sawGit: false, homeAssigned: false };
+  try {
+    scanInto(command, ctx);
+  } catch (err) {
+    // Un comando que el lector no puede recorrer (anidamiento que desborda, entrada hostil): en enforce se niega.
+    if (enforce) deny(ctx, `el gate no pudo leer el comando (${err instanceof Error ? err.name : 'error'})`, AMBIGUOUS_NEXT);
+  }
+  return { ...(ctx.denial ? { denial: ctx.denial } : {}), push: ctx.push, commit: ctx.commit, dirs: ctx.dirs };
+}
+
+/** Largo máximo del comando que el gate lee con enforce: más allá se niega (un comando legítimo no lo alcanza). */
+export const MAX_COMMAND_LENGTH = 20_000;
+
+/**
+ * Cinturón de palabras clave (enforce), sobre el texto crudo, con `$'…'` decodificado y sin comillas ni barras:
+ * lo que desactiva el hook, redirige el repo o hace que git ejecute un comando por entorno o por opción. No
+ * depende de leer bien el shell: es una red para lo que el lector no alcance, y la auditoría (H7) es el fondo.
+ */
+const BELT =
+  /hookspath|git_config_|--config-env|git_dir|git_common_dir|git_namespace|git_work_tree|git_exec_path|git_editor|git_sequence_editor|git_ssh|git_askpass|git_pager|git_external_diff|git-config|--upload-pack|--receive-pack|--exec=|--extcmd|--open-files-in-pager/;
+/** Opciones cortas que ejecutan un comando (distinguen mayúsculas, por eso no van en `BELT`). */
+const BELT_SHORT = [/\bgit\b[^;&|\n]*\bgrep\b[^;&|\n]*\s-[A-Za-z]*O/, /\bgit\b[^;&|\n]*\bdifftool\b[^;&|\n]*\s-[A-Za-z]*x/];
+/** La única mención de la clave del hook que pasa: leerla (`git config --get core.hooksPath`). */
+const HOOKS_PATH_READ = /\bgit\s+config\s+(?:--(?:local|global|system|worktree)\s+)?--get(?:-all)?\s+core\.hookspath\b/gi;
+const CONFIG_WRITE =
+  /\bgit\b[^;&|\n]*\bconfig\b[^;&|\n]*(?:\b(?:set|unset|edit)\b|--edit|--add|--replace-all|--unset(?:-all)?|--rename-section|--remove-section)/;
+
+function beltHit(command: string): string | undefined {
+  const decoded = command.replace(/\$'((?:[^'\\]|\\.)*)'/g, (_m, body: string) => decodeAnsi(body));
+  for (const variant of [command, decoded, decoded.replace(/['"\\]/g, '')]) {
+    for (const re of BELT_SHORT) if (re.test(variant)) return 'git grep -O / difftool -x';
+    const lower = variant.toLowerCase().replace(HOOKS_PATH_READ, 'git config --get');
+    const hit = BELT.exec(lower);
+    if (hit) return hit[0];
+    if (CONFIG_WRITE.test(lower)) return 'git config (escribir)';
+  }
+  return undefined;
+}
+
+function scanInto(command: string, ctx: Ctx): void {
+  const { enforce } = ctx;
+  if (enforce) {
+    if (command.length > MAX_COMMAND_LENGTH) {
+      deny(ctx, `el comando es demasiado largo para leerlo (${command.length} caracteres)`, AMBIGUOUS_NEXT);
+      return;
+    }
+    const word = beltHit(command);
+    if (word) {
+      deny(
+        ctx,
+        `el comando nombra «${word}»: con el hook de git en enforce no se desactiva ni se redirige el hook, ni se hace que git corra un comando por entorno u opción`,
+        HOOK_NEXT,
+      );
+      return;
+    }
+  }
   const scan = scanShell(command);
   processScan(scan, ctx, 0);
+  for (const v of scan.loopVars) hazardAssign(v, ctx);
   if (!ctx.denial && enforce && ctx.homeAssigned && ctx.sawGit) {
     deny(ctx, 'el comando cambia HOME o XDG_CONFIG_HOME y corre git: git leería otra config (con otro core.hooksPath)', HOOK_NEXT);
   }
-  if (!ctx.denial && enforce && scan.errors.length > 0 && /\bgit\b/.test(command)) {
+  if (!ctx.denial && enforce && scan.errors.length > 0) {
     deny(
       ctx,
-      `el gate no puede leer el comando (${scan.errors[0]}) y nombra git`,
-      'simplificá el comando (comillas y paréntesis balanceados; para un mensaje de commit usá -F <archivo>)',
+      `el gate no puede leer el comando (${scan.errors[0]})`,
+      'simplificá el comando (comillas y paréntesis balanceados, poco anidamiento; para un mensaje de commit usá -F <archivo>)',
     );
   }
-  return { ...(ctx.denial ? { denial: ctx.denial } : {}), push: ctx.push, commit: ctx.commit, dirs: ctx.dirs };
 }
 
 function deny(ctx: Ctx, reason: string, next: string): void {
@@ -187,7 +273,7 @@ function processScan(scan: Scan, ctx: Ctx, depth: number): void {
 
 function nested(src: string, ctx: Ctx, depth: number): void {
   const inner = scanShell(src, depth + 1);
-  if (ctx.enforce && inner.errors.length > 0 && /\bgit\b/.test(src)) {
+  if (ctx.enforce && inner.errors.length > 0) {
     deny(ctx, `el gate no puede leer un comando anidado (${inner.errors[0]})`, AMBIGUOUS_NEXT);
     return;
   }
@@ -202,13 +288,15 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
       deny(ctx, `una redirección escribe dentro de .git (${clip(r.target.text)})`, DOTGIT_NEXT);
       return;
     }
-    if (ctx.enforce && r.target.opaque) {
-      deny(ctx, `el destino de una redirección no se puede resolver (${clip(r.target.text)})`, AMBIGUOUS_NEXT);
-      return;
-    }
   }
   // 2. Asignaciones del comando (`GIT_DIR=x git …`).
-  for (const a of sc.assigns) hazardAssign(a.name, ctx);
+  for (const a of sc.assigns) {
+    hazardAssign(a.name, ctx);
+    // `d=.git; echo x > $d/config`: la variable lleva a .git.
+    if (ctx.enforce && pointsToDotGit(a.value.text, true)) {
+      deny(ctx, `la variable ${a.name} apunta a .git: un destino armado con ella no se puede verificar`, DOTGIT_NEXT);
+    }
+  }
   if (ctx.denial) return;
   if (sc.words.length === 0) return;
 
@@ -254,8 +342,16 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   const args = ws.slice(1);
   if (ASSIGNERS.has(name)) {
     for (const a of args) {
-      const m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(a.text);
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:=|$)/.exec(a.text);
       if (m) hazardAssign(m[1]!, ctx);
+    }
+    if (ctx.denial) return;
+  }
+  // `read NOMBRE`, `printf -v NOMBRE`, `mapfile NOMBRE`: el shell asigna una variable que git lee del entorno.
+  if (name === 'read' || name === 'mapfile' || name === 'readarray' || name === 'printf' || name === 'getopts') {
+    const names = name === 'printf' ? args.slice(args.findIndex((a) => a.text === '-v') + 1, args.findIndex((a) => a.text === '-v') + 2) : args;
+    if (name !== 'printf' || args.some((a) => a.text === '-v')) {
+      for (const a of names) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.text)) hazardAssign(a.text, ctx);
     }
     if (ctx.denial) return;
   }
@@ -312,11 +408,6 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
     if (hit) {
       deny(ctx, `el comando ${name} escribe o puede escribir dentro de .git (${clip(hit.text)})`, DOTGIT_NEXT);
       return;
-    }
-    // Con enforce, un destino que sigue dinámico (variable, sustitución) en un comando que escribe no se verifica.
-    if (ctx.enforce && WRITERS.has(name)) {
-      const dyn = candidates.find((a) => a.opaque && !a.text.startsWith('-'));
-      if (dyn) deny(ctx, `el destino de ${name} no se puede resolver a un literal (${clip(dyn.text)})`, AMBIGUOUS_NEXT);
     }
   }
 }
@@ -560,6 +651,14 @@ function configCommand(args: Word[], ctx: Ctx, depth: number): void {
     }
     if (!t.startsWith('-')) positional.push(a);
   }
+  // git >= 2.46: `git config set|unset|edit|get|list …` (el subcomando no es la clave).
+  const verb = positional[0]?.text;
+  if (verb === 'get' || verb === 'list') return;
+  if (verb === 'edit' || verb === 'rename-section' || verb === 'remove-section') {
+    deny(ctx, `git config ${verb} puede quitar o cambiar core.hooksPath`, HOOK_NEXT);
+    return;
+  }
+  if (verb === 'set' || verb === 'unset') positional.shift();
   const keyWord = positional[0];
   if (!keyWord) return;
   const key = keyWord.text.toLowerCase();

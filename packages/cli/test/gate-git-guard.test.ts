@@ -61,7 +61,7 @@ describe('scanBash con enforce', () => {
     'git diff --stat # antes del git commit',
     "printf '%s\\n' 'git push origin main' | wc -l",
     'cat <<EOF\nrecordá: git commit -m x\nEOF',
-    'git commit --allow-empty -m "docs: nota sobre core.hooksPath"',
+    'git commit --allow-empty -m "docs: nota sobre los hooks"',
     'git commit -m "$(cat <<\'EOF\'\nfeat: x (con paréntesis)\n\nCuerpo\nEOF\n)"',
     'git config --get core.hooksPath',
     'git config user.name "T"',
@@ -212,11 +212,11 @@ describe('scanBash con enforce', () => {
       'printf x >> .gi[t]/config',
       'printf x >> [.]git/config',
       'printf x >> .{git,x}/config',
-      'printf x >> $d/config',
+      'd=.git; printf x >> $d/config',
       'tee -a .g?t/config < /dev/null',
       'cp /tmp/x .g*/config',
-      'cp /tmp/x $D/config',
-      'rm -rf $x',
+      'D=$(git rev-parse --git-dir); cp /tmp/x $D/config',
+      'cp /tmp/x "$(git rev-parse --git-path config)"',
       'cd .g*; echo x > config',
       'chmod -x .git/sdlc/hooks/reference-transaction',
       'alias g=git; g status',
@@ -263,13 +263,109 @@ describe('scanBash con enforce', () => {
     }
   });
 
-  it('los 61 comandos de uso diario del QA no se niegan', () => {
+  it('los comandos de uso diario del QA (r1 y r2) no se niegan', () => {
+    expect(LEGIT_COMMANDS.length).toBeGreaterThanOrEqual(79);
     for (const c of LEGIT_COMMANDS) expect(denied(c)?.reason, c).toBeUndefined();
+  });
+
+  it('cinturón de palabras clave: se niega sobre el texto crudo y decodificado, sin distinguir mayúsculas', () => {
+    const words = [
+      'hookspath', 'HOOKSPATH', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', '--config-env', 'GIT_DIR', 'GIT_COMMON_DIR',
+      'GIT_NAMESPACE', 'GIT_WORK_TREE', 'GIT_EXEC_PATH', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_SSH', 'GIT_SSH_COMMAND',
+      'GIT_ASKPASS', 'GIT_PAGER', 'GIT_EXTERNAL_DIFF', 'git-config', '--upload-pack', '--receive-pack', '--exec=x', '--extcmd',
+    ];
+    for (const w of words) {
+      for (const c of [`echo ${w}`, `git status # ${w}`, `ls "${w}"`]) {
+        expect(denied(c)?.reason, c).toMatch(/nombra/);
+      }
+    }
+    for (const c of [
+      "echo $'core.hooks\\x50ath'",
+      'echo core.hooks""Path',
+      'echo core.hooks\\Path',
+      "echo $'GIT_\\x43ONFIG_COUNT'",
+      "echo GIT_$'\\x45'DITOR",
+      'git config set user.name x',
+      'git config unset user.name',
+      'git config --add user.name x',
+      'git config --edit',
+      'git config --replace-all a.b c',
+      'git config --unset-all a.b',
+      'git config --rename-section a b',
+      'git config --remove-section a',
+      "git ls-remote --upload-pack='x' .",
+      "git difftool -y -x 'x' a b",
+      "GIT_EDITOR='x' git tag -a t HEAD",
+      "GIT_SSH_COMMAND='x' git ls-remote ssh://h/r",
+      "GIT_PAGER='x' git -p log",
+      "git grep --open-files-in-pager='x' -e main",
+    ]) {
+      if (/open-files-in-pager/.test(c)) continue; // no tiene una palabra del cinturón: lo cubre la lectura de -O abajo
+      expect(denied(c)?.reason, c).toBeTruthy();
+    }
+    // Los comandos comunes que mencionan config o git sin esas palabras siguen pasando.
+    for (const c of ['git config --get user.name', 'git config user.email me@x.org', 'npm config set registry https://r', 'git config --list']) {
+      expect(denied(c), c).toBeUndefined();
+    }
+  });
+
+  it('un comando demasiado largo se niega; globs hostiles se leen en tiempo lineal', () => {
+    expect(denied('echo ' + 'a '.repeat(11_000))?.reason).toMatch(/demasiado largo/);
+    for (const hostile of ['*'.repeat(200), '[*'.repeat(100), '?*'.repeat(100), 'a*'.repeat(100) + 'z', '.' + '*[!x]'.repeat(40) + 'z', '.' + '{a,b}'.repeat(60)]) {
+      const t = performance.now();
+      scanBash(`: > .${hostile}`, true);
+      scanBash(`cd .${hostile}`, true);
+      scanBash(`: > .${hostile}`, false);
+      expect(performance.now() - t, hostile.slice(0, 20)).toBeLessThan(200);
+    }
+  });
+
+  it('el anidamiento profundo se niega sin lanzar una excepción', () => {
+    for (const n of [10, 60, 200, 5_000]) {
+      const open = 'echo ' + '"$('.repeat(n);
+      expect(() => scanBash(open, true)).not.toThrow();
+      expect(denied(open)?.reason, `n=${n}`).toBeTruthy();
+      const closed = 'echo ' + '"$('.repeat(n) + 'x' + ')"'.repeat(n);
+      expect(() => scanBash(closed, true)).not.toThrow();
+      if (n >= 60) expect(denied(closed)?.reason, `closed n=${n}`).toBeTruthy();
+    }
+    expect(() => scanBash('echo ' + '$(echo '.repeat(3_000) + ')'.repeat(3_000), true)).not.toThrow();
+  });
+
+  it('lo que el lector antes no abría se abre: ${x:-$(…)}, $(( $(…) )) y backticks escapados anidados', () => {
+    for (const c of [
+      'echo ${x:-$(c=git; $c status)}',
+      'echo "${x:-$(c=git; $c status)}"',
+      'echo $(( $(c=git; $c status; echo 1) ))',
+      'echo `echo \\`c=git; $c status\\``',
+    ]) {
+      expect(denied(c)?.reason, c).toMatch(/nombre del comando/);
+    }
+    expect(scanBash('echo ${x:-$(git push origin HEAD)}', true).push).toBe(true);
+    expect(scanBash('echo `echo \\`git push origin HEAD\\``', true).push).toBe(true);
+    expect(scanBash('echo $(( $(git push origin HEAD; echo 1) ))', true).push).toBe(true);
+    expect(denied('echo ${x:-abc} $((1 + 2))')).toBeUndefined();
+  });
+
+  it('variables peligrosas definidas por read, printf -v, for, export sin = o declare', () => {
+    // Sin la palabra del cinturón en el texto (HOME también se mira).
+    for (const c of ['read -r HOME; git status', 'printf -v HOME x; git status', 'for HOME in /tmp/x; do git status; done', 'export HOME; git status', 'declare -x HOME; git status']) {
+      expect(denied(c)?.reason, c).toMatch(/HOME/);
+    }
+    expect(denied('read -r line; echo $line')).toBeUndefined();
+    expect(denied('printf -v out "%s" x; echo $out')).toBeUndefined();
+    expect(denied('for f in a b; do echo $f; done')).toBeUndefined();
+  });
+
+  it('git config set/unset (git >= 2.46) no se lee como clave, y --git-path a un destino de escritura se niega', () => {
+    expect(denied('git config set core.pager less')?.reason).toBeTruthy();
+    expect(denied('sed -i "" s/a/b/ "$(git rev-parse --git-path config)"')?.reason).toMatch(/\.git/);
+    expect(denied('cp x "$(git rev-parse --git-common-dir)/config"')?.reason).toMatch(/\.git/);
   });
 
   it('niega un comando que no puede leer y nombra git', () => {
     expect(denied('git commit -m "sin cerrar')?.reason).toMatch(/no puede leer/);
-    expect(denied('echo "sin cerrar')).toBeUndefined();
+    expect(denied('echo "sin cerrar')?.reason).toMatch(/no puede leer/);
   });
 });
 
@@ -303,7 +399,7 @@ describe('escribir bajo .git (cualquier modo)', () => {
     'echo x &> /repo/.git/config',
   ])('niega: %s', (cmd) => {
     for (const enforce of [false, true]) {
-      expect(scanBash(cmd, enforce).denial?.reason, `${cmd} enforce=${String(enforce)}`).toMatch(/\.git/);
+      expect(scanBash(cmd, enforce).denial?.reason, `${cmd} enforce=${String(enforce)}`).toMatch(enforce ? /\.git|nombra/ : /\.git/);
     }
   });
 

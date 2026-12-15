@@ -95,6 +95,21 @@ niega. Lo que sigue en manos del gate:
   junto a un `git`. Leer la config (`git config --get …`) pasa.
 - **Redirigir el repo**: `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_WORK_TREE`, `--git-dir`,
   `--work-tree`, `--namespace`, `--bare`, `git init --separate-git-dir`. Con otro common dir git ni corre el hook.
+- **Cinturón de palabras clave** (antes de leer el comando; sobre el texto crudo, con `$'…'` decodificado y sin
+  comillas ni barras; sin distinguir mayúsculas): se niega si aparece `hookspath`, `GIT_CONFIG_`, `--config-env`,
+  `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`, `GIT_WORK_TREE`, `GIT_EXEC_PATH`, `GIT_EDITOR`,
+  `GIT_SEQUENCE_EDITOR`, `GIT_SSH` (y `GIT_SSH_COMMAND`), `GIT_ASKPASS`, `GIT_PAGER`, `GIT_EXTERNAL_DIFF`,
+  `git-config`, `--upload-pack`, `--receive-pack`, `--exec=`, `--extcmd`, `--open-files-in-pager`, `git grep -O`,
+  `git difftool -x`, o un `git … config` seguido de `set`, `unset`, `edit`, `--add`, `--replace-all`, `--unset`,
+  `--unset-all`, `--rename-section` o `--remove-section`. Es una red para lo que el lector no alcance, no una lectura
+  del shell: cuesta falsos positivos (un mensaje de commit que nombra `hookspath` o un `GIT_EDITOR=true git rebase
+  --continue` se niegan; usá `-F <archivo>`). Pasa leer la clave: `git config --get core.hooksPath`. La red de
+  fondo de todo lo demás es la auditoría (H7).
+- **Límites del lector, con tope**: un comando de más de 20.000 caracteres, o con más de ~48 niveles de
+  `"$(…)`, se niega; lo que el lector no puede abrir (`${x:-$(…)}`, `$(( $(…) ))` y backticks anidados sí se abren;
+  una comilla o paréntesis sin cerrar, no) se niega. Las variables que define `read`, `printf -v`, `for NOMBRE in`,
+  `export NOMBRE` o `declare -x` se miran por nombre (las de arriba y `HOME`). Una variable asignada a `.git` (`d=.git`)
+  se niega; un destino de escritura armado con una variable cualquiera, no (la auditoría lo ve).
 - **Sólo pasa lo que se resuelve a un literal estático.** El lector decodifica lo determinista (comillas, barras,
   `$'\x67it'`) y niega lo que sigue dinámico: un nombre de comando con `$(…)`, backticks, variables, globs
   (`/usr/bin/gi?`), llaves (`{git,}`), `=git` de zsh o `~user`; una clave de `-c` o de `git config` armada así;
@@ -123,6 +138,10 @@ temporal con el hook de git instalado y el gate en `enforce`, y lista cada allow
 
 Límites de esta capa, que quedan para la auditoría del review (H7) o para otra protección:
 
+- `xargs`, `pnpm exec`, `npx` y `repeat` (zsh) que invocan git o un shell con argumentos armados por otro
+  comando o por stdin: se lee el texto del comando, no lo que llega por el pipe, salvo que el cinturón de
+  palabras clave lo corte. Un `sed -i` sobre una ruta calculada por `$(git rev-parse --git-path …)` se niega;
+  sobre una ruta que arma cualquier otra cosa (una variable), no.
 - Un `git push` a un remote que no es local (https, ssh a otra máquina) no pasa por el hook de git de este repo:
   por eso el gate conserva el chequeo de push. Un push que el gate no puede atribuir a este repo (un script, un alias de git,
   `make push`) no se ve.

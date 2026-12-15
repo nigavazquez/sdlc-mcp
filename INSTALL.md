@@ -672,7 +672,10 @@ transacción y aborta si el CLI niega. El CLI decide así:
   protegidas. El comando se lee con un tokenizador y sólo pasa lo que se resuelve a un literal estático: se
   decodifica lo determinista (`$'…'`, comillas) y se niega un nombre de comando, una clave de `-c`/`git config` o
   un destino de escritura dinámicos (sustitución, variable, glob o llaves hacia `.git`, `=cmd`/`~user` de zsh) y
-  un shell que lee código por stdin, here-string o process substitution.
+  un shell que lee código por stdin, here-string o process substitution. Antes de leer el comando, un cinturón de
+  palabras clave (`hookspath`, `GIT_CONFIG_`, `GIT_DIR`, `GIT_EDITOR`, `GIT_SSH`, `--upload-pack`, `git config set`
+  y las demás de [packages/cli/README.md](packages/cli/README.md#cómo-decide-el-gate)) niega aunque el lector no
+  llegue a entender el comando; la red de fondo es la auditoría (H7).
   **Límite: el `git push` conserva el chequeo de lease y rama del harness**, porque un push a un remote que no es
   local no pasa por el hook de este repo (git sólo corre `reference-transaction` en el lado que recibe, y ese
   lado es otro repo). Con `off`, `observe`, sin la clave o sin el hook instalado rige la detección por texto
