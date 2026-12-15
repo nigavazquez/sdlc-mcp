@@ -20,7 +20,7 @@ describe('configuraciones de ejemplo', () => {
     expect(problems).toEqual([]);
     const projects = config!.tenants.flatMap((t) => t.projects);
     // Estándar sin cambios, estándar con dos destinos de documentos y Jira con tickets existentes.
-    expect(projects.map((p) => p.project)).toEqual(['platform', 'platform-docs', 'prj']);
+    expect(projects.map((p) => p.project)).toEqual(['platform', 'platform-docs', 'prj', 'backlog']);
     expect(projects.find((p) => p.project === 'platform')?.process).toBeUndefined();
     expect(Array.isArray(projects.find((p) => p.project === 'platform-docs')?.doc_store)).toBe(true);
     expect(projects.find((p) => p.project === 'prj')?.process?.creation.default).toBe('external');

@@ -1,6 +1,7 @@
 import type { TaskItem, TenantCtx } from '@sdlc/adapters-contracts';
 import { approvalRefsOf, currentApprovals, type Flow, type Story } from '@sdlc/core';
-import { JiraSettings, type TaskSystemProvider } from '../adapters/task-system-provider.js';
+import type { TaskSystemProvider } from '../adapters/task-system-provider.js';
+import { ticketSourceFor, type TicketSourceSettings } from '../adapters/ticket-source.js';
 import type { IntegrationConfigStore } from '../integrations/types.js';
 import type { FlowStore } from '../state/index.js';
 import { invalidateApprovalsWithEvents, missingApproval } from '../approvals/policy.js';
@@ -45,7 +46,7 @@ const body = (t: TaskItem): TicketBody => ({
 });
 
 type Read =
-  | { ok: true; anchor: TaskItem; ticket: TaskItem; settings: ReturnType<typeof JiraSettings.parse> }
+  | { ok: true; anchor: TaskItem; ticket: TaskItem; settings: TicketSourceSettings; label: string; linksAreWork: boolean }
   | { ok: false; error: string };
 
 /** Una sola llamada getItems con el ancla y el ticket de la historia. */
@@ -53,8 +54,12 @@ async function readAnchorAndTicket(deps: TicketClaimDeps, flow: Flow, story: Sto
   const anchorKey = flow.spec_ref?.external_id;
   if (!anchorKey) return { ok: false, error: 'el flow no tiene ticket ancla registrado' };
   const cfg = await deps.integrations?.getTaskSystemConfig(ctx.tenantId, flow.project);
-  const parsed = cfg?.kind === 'jira' ? JiraSettings.safeParse(cfg.settings) : undefined;
-  if (!parsed?.success) return { ok: false, error: 'la config de Jira del workspace falta o es inválida; corregila con sdlc server integrations validate' };
+  const source = ticketSourceFor(cfg);
+  if (!source.ok) {
+    const system = source.reason === 'invalid' ? source.label : 'Jira o Notion';
+    return { ok: false, error: `la config de ${system} del workspace falta o es inválida; corregila con sdlc server integrations validate` };
+  }
+  const label = source.source.label;
   const keys = [...new Set([anchorKey, story.external_id])];
   let items: TaskItem[];
   try {
@@ -63,13 +68,13 @@ async function readAnchorAndTicket(deps: TicketClaimDeps, flow: Flow, story: Sto
   } catch (err) {
     return {
       ok: false,
-      error: `no se pudo leer Jira (${(err as Error).message}); ${isRetryable(err) ? 'reintentá en unos minutos' : 'revisá la config o las claves'}`,
+      error: `no se pudo leer ${label} (${(err as Error).message}); ${isRetryable(err) ? 'reintentá en unos minutos' : 'revisá la config o las claves'}`,
     };
   }
   const byKey = new Map(items.map((i) => [i.external_id, i]));
   const missing = keys.filter((k) => !byKey.has(k));
-  if (missing.length > 0) return { ok: false, error: `no se pudo leer ${missing.join(', ')} en Jira (no existe o el token no lo ve)` };
-  return { ok: true, anchor: byKey.get(anchorKey)!, ticket: byKey.get(story.external_id)!, settings: parsed.data };
+  if (missing.length > 0) return { ok: false, error: `no se pudo leer ${missing.join(', ')} en ${label} (no existe o el token no lo ve)` };
+  return { ok: true, anchor: byKey.get(anchorKey)!, ticket: byKey.get(story.external_id)!, settings: source.source.settings, label, linksAreWork: source.source.linksAreWork };
 }
 
 const bundleOf = (anchor: TaskItem, ticket: TaskItem): TicketSpecBundle => ({
@@ -95,11 +100,13 @@ export async function checkTicketClaim(
       error: `No se tomó la historia ${story.external_id}: ${read.error}. No se cambió nada.`,
     };
   }
-  const { anchor, ticket, settings } = read;
+  const { anchor, ticket, settings, label, linksAreWork } = read;
 
   // 0. ¿La historia sigue en el ticket? El ancla lista sus hijos (o sus links, si no tiene hijos).
   if (ticket.external_id !== anchor.external_id) {
-    const listed = (anchor.children?.length ?? 0) > 0 ? anchor.children! : (anchor.links ?? []).map((l) => l.target);
+    // Igual que ticket-read: sin hijos, los links son trabajo sólo si el origen lo dice (Jira sí, Notion no).
+    const listed =
+      (anchor.children?.length ?? 0) > 0 ? anchor.children! : linksAreWork ? (anchor.links ?? []).map((l) => l.target) : [];
     if (!listed.includes(story.external_id)) {
       return {
         ok: false,
@@ -146,7 +153,7 @@ export async function checkTicketClaim(
     return {
       ok: false,
       error:
-        `No se tomó la historia ${story.external_id}: la descripción de ${changed.map((c) => c.item.external_id).join(', ')} cambió en Jira desde que se confirmó el borrador. ` +
+        `No se tomó la historia ${story.external_id}: la descripción de ${changed.map((c) => c.item.external_id).join(', ')} cambió en ${label} desde que se confirmó el borrador. ` +
         'Se invalidó la aprobación de los criterios. Corré sync_ticket_spec({flow_id}) para rearmar el borrador y pedile a un product-manager (o tech-lead) que confirme de nuevo con el link nuevo.',
       next_actions: [`sync_ticket_spec({flow_id:"${flow.flow_id}"})`],
     };
@@ -160,7 +167,7 @@ export async function checkTicketClaim(
       ok: false,
       error:
         `No se tomó la historia ${story.external_id}: el ancla ${anchor.external_id} tiene ${pending.length} punto(s) ${settings.spec?.pending_marker ?? 'PROPUESTO'} sin resolver. ` +
-        `Cerralos en Jira y volvé a llamar claim_story:\n${pending.map((p) => `- ${p}`).join('\n')}`,
+        `Cerralos en ${label} y volvé a llamar claim_story:\n${pending.map((p) => `- ${p}`).join('\n')}`,
     };
   }
 

@@ -31,6 +31,16 @@ export interface GateConfig {
   protected_paths?: GateProtectedPath[];
   lock_repro_tests?: boolean;
   release?: { tag_patterns: string[] };
+  /**
+   * Modo del hook de git (`process.gate.git_hook`) que `sdlc init --git-hook` copia acá (H5). Lo
+   * decide el server; el hook sólo lo usa cuando el server no contesta o rechaza el pedido (400) y
+   * no hay modo en la respuesta. `observe` no niega nunca; sin la clave (o con otro valor) se niega.
+   */
+  git_hook?: 'off' | 'observe' | 'enforce';
+  /** Binarios que cuentan como agente al recorrer el árbol de procesos (`process.gate.agents`). */
+  agents?: string[];
+  /** Agentes con la marca `SDLC_AGENT` en su config (`sdlc init --agent`): `doctor` la verifica en cada uno. */
+  agent_marks?: Array<'claude' | 'opencode'>;
 }
 
 /** El nombre por defecto del server MCP en `.mcp.json`. */
@@ -115,6 +125,24 @@ export function readConfig(projectDir: string): GateConfig {
       tags.some((t) => typeof t !== 'string' || !t))
   ) {
     throw new Error(`${CONFIG_PATH}: release.tag_patterns tiene que ser una lista de globs`);
+  }
+  if (raw.git_hook !== undefined && !['off', 'observe', 'enforce'].includes(raw.git_hook)) {
+    throw new Error(`${CONFIG_PATH}: git_hook tiene que ser off, observe o enforce`);
+  }
+  if (
+    raw.agents !== undefined &&
+    (!Array.isArray(raw.agents) ||
+      raw.agents.some((a) => typeof a !== 'string' || !/^[a-z0-9-]+$/.test(a)))
+  ) {
+    throw new Error(
+      `${CONFIG_PATH}: agents tiene que ser una lista de binarios en minúsculas, números y guiones (por ejemplo claude, cursor-agent)`,
+    );
+  }
+  if (
+    raw.agent_marks !== undefined &&
+    (!Array.isArray(raw.agent_marks) || raw.agent_marks.some((a) => a !== 'claude' && a !== 'opencode'))
+  ) {
+    throw new Error(`${CONFIG_PATH}: agent_marks tiene que ser una lista de claude u opencode`);
   }
   return { ...(raw as GateConfig), exclude };
 }

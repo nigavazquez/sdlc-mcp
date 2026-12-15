@@ -127,7 +127,8 @@ describe('claim_story idempotente para el assignee (#177)', () => {
     });
   }
 
-  for (const status of ['in_review', 'qa_passed', 'merged'] as const) {
+  // in_review sin QA se reabre (claim-story-clave-e-in-review.test.ts, #467).
+  for (const status of ['qa_passed', 'merged'] as const) {
     it(`${status}: el mismo assignee es rechazado`, async () => {
       const { claim, setStatus } = await setup();
       await claim();

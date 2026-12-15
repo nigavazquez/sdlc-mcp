@@ -6,7 +6,8 @@ import type { TaskSystemProvider } from '../../adapters/task-system-provider.js'
 import type { Catalog } from '@sdlc/catalog';
 import type { FlowStore } from '../../state/index.js';
 import { resolveStoryComponent, scenarioForStory, storyBranchFields, storyTargetFields } from './story-component.js';
-import { resolveStoryForCtx } from './flow-access.js';
+import { resolveBareStoryKey, resolveStoryForCtx } from './flow-access.js';
+import { canTransition } from '../../stories/index.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { SkillsHaveInput } from '../shape/skills-have.js';
@@ -48,10 +49,17 @@ export function makeClaimStoryTool(
   const tool = {
     name: 'claim_story',
     description:
-      'Marks a story as claimed by the given developer. Idempotent if the same developer re-claims while the story is claimed, in_progress or blocked: returns the bundle with idempotent=true and a fresh gate_lease, without changing the status or emitting story.claimed (use it to recover the lease in a new session; for blocked, the next step is report_progress in_progress). Other developers, and stories in in_review, qa_passed or merged, are rejected. Otherwise transitions the external work item to Active and emits story.claimed. In a flow with ticket origin, a story in created first re-reads the anchor and its ticket (one batch) and is rejected, changing nothing, if the description changed since the confirmation (the approval is invalidated: run sync_ticket_spec), the anchor has PROPUESTO points, the ticket has an open "is blocked by", or Jira does not answer; on success it returns ticket_spec (the anchor and ticket description in markdown, never stored).',
+      'Marks a story as claimed by the given developer. Idempotent if the same developer re-claims while the story is claimed, in_progress or blocked: returns the bundle with idempotent=true and a fresh gate_lease, without changing the status or emitting story.claimed (use it to recover the lease in a new session; for blocked, the next step is report_progress in_progress). Also re-claimable by the assignee in in_review without QA result (back to in_progress, fresh lease). Others, qa_passed and merged are rejected. Otherwise transitions the external work item to Active and emits story.claimed. In a flow with ticket origin, a story in created first re-reads the anchor and its ticket (one batch) and is rejected, changing nothing, if the description changed since the confirmation (the approval is invalidated: run sync_ticket_spec), the anchor has PROPUESTO points, the ticket has an open "is blocked by", or Jira does not answer; on success it returns ticket_spec (the anchor and ticket description in markdown, never stored).',
     inputSchema: ClaimStoryInput,
     handler: async (input: ClaimStoryInput, ctx: TenantCtx) => {
-      const resolved = await resolveStoryForCtx(store, ctx, input.story_id);
+      // Una clave sola (KAN-5, 380) se acepta si es única en los workspaces del usuario.
+      let storyId = input.story_id;
+      if (!storyId.includes('::')) {
+        const bare = await resolveBareStoryKey(store, ctx, storyId);
+        if (!bare.ok) return { ok: false, error: bare.error };
+        storyId = bare.storyId;
+      }
+      const resolved = await resolveStoryForCtx(store, ctx, storyId);
       if (!resolved.ok) return { ok: false, error: resolved.error };
       const { story, flow } = resolved;
 
@@ -171,6 +179,43 @@ export function makeClaimStoryTool(
             story.status === 'in_progress'
               ? ['report_progress({status:"in_review", pr_url})']
               : ['report_progress({status:"in_progress"})'],
+        };
+      }
+      // Corregir antes del QA: el mismo assignee vuelve a in_progress con lease nuevo mientras la
+      // story siga en in_review. Un resultado de QA saca a la story de in_review (passed → qa_passed,
+      // blocked → blocked), así que en in_review nunca hay QA enviado.
+      if (story.status === 'in_review' && story.assignee === input.developer_id && canTransition('in_review', 'in_progress')) {
+        const taskSystem = await taskSystemProvider.resolve(ctx, flow);
+        await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'claim_story', flow, logger);
+        const reopened = await store.updateStory(story.story_id, { status: 'in_progress' });
+        await store.appendEvent({
+          flow_id: flow.flow_id,
+          type: 'progress.reported',
+          actor: ctx.userId,
+          payload: {
+            story_id: story.story_id,
+            status: 'in_progress',
+            pr_url: reopened.pr_url ?? null,
+            notes: 'reclaimed_in_review',
+          },
+        });
+        const ticketSpec =
+          flow.origin === 'ticket'
+            ? await readTicketSpecBundle({ store, taskSystemProvider, integrations }, flow, reopened, ctx)
+            : {};
+        return {
+          ok: true,
+          data: { ...(await buildBundle(reopened)), reopened: true, ...ticketSpec, ...(await gateLease(reopened)), ...(await reproFields()) },
+          next_actions: ['report_progress({status:"in_review", pr_url})'],
+        };
+      }
+      // QA passed: sigue en review, no hay nada que corregir hasta que el review decida.
+      if (story.status === 'qa_passed' && story.assignee === input.developer_id) {
+        return {
+          ok: false,
+          error:
+            'Cannot claim story: el QA ya pasó (status=qa_passed) y la historia espera el review. ' +
+            'Esperá el review; si pide cambios, la historia vuelve a in_progress y la reclamás de nuevo.',
         };
       }
       if (story.status !== 'created') {

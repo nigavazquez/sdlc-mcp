@@ -1,8 +1,11 @@
 import type {
   Annotation,
+  ListCommitsResult,
+  PrCommit,
   CommentableLines,
   PrDetails,
   PublishReviewInput,
+  PublishReviewResult,
   PullRequestAdapter,
   PullRequestRef,
   RequestReviewInput,
@@ -118,11 +121,48 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
     };
   }
 
+  /** `GET .../pullRequests/{id}/commits`: los commits del PR, paginados con `$top` y `$skip`, hasta `limit` (default 250). */
+  async listCommits(
+    ref: PullRequestRef,
+    _ctx: TenantCtx,
+    opts: { limit?: number } = {},
+  ): Promise<ListCommitsResult> {
+    const limit = opts.limit ?? 250;
+    type Item = {
+      commitId: string;
+      author?: { name?: string; email?: string };
+      committer?: { name?: string; email?: string };
+    };
+    const raw: Item[] = [];
+    const pageSize = 100;
+    while (raw.length <= limit) {
+      const data = (await this.request(
+        `${this.baseUrl(ref)}/commits?${API_VERSION}&$top=${pageSize}&$skip=${raw.length}`,
+        { method: 'GET' },
+      )) as { value?: Item[] };
+      const items = data.value ?? [];
+      raw.push(...items);
+      if (items.length < pageSize) break;
+    }
+    const commits: PrCommit[] = raw.slice(0, limit).map((c) => ({
+      sha: c.commitId.toLowerCase(),
+      author: c.author?.name ?? c.author?.email ?? '',
+      committer: c.committer?.name ?? c.committer?.email ?? '',
+      committer_aliases: [c.committer?.name, c.committer?.email]
+        .filter((x): x is string => !!x)
+        .map((x) => x.toLowerCase()),
+      // ADO no firma la identidad: sólo hay nombre y email que escribió quien commiteó.
+      committer_verified: true,
+    }));
+    return { commits, truncated: raw.length > limit };
+  }
+
   async getFileAtRef(
     ref: PullRequestRef,
     path: string,
     gitRef: string,
     _ctx: TenantCtx,
+    opts?: { signal?: AbortSignal },
   ): Promise<string | null> {
     const { org, project, repo } = ref._parsed;
     // Un sha de commit (40 hex) se lee como commit; cualquier otra cosa, como branch.
@@ -133,7 +173,11 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       `?path=${encodeURIComponent('/' + path.replace(/^\//, ''))}` +
       `&versionDescriptor.version=${encodeURIComponent(gitRef)}&versionDescriptor.versionType=${versionType}` +
       `&includeContent=true&$format=text&${API_VERSION}`;
-    return (await this.request(url, { method: 'GET' }, { raw: true })) as string | null;
+    return (await this.request(
+      url,
+      { method: 'GET', ...(opts?.signal ? { signal: opts.signal } : {}) },
+      { raw: true },
+    )) as string | null;
   }
 
   /**
@@ -260,7 +304,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
   async publishReview(
     input: PublishReviewInput,
     ctx: TenantCtx,
-  ): Promise<{ published_inline: number }> {
+  ): Promise<PublishReviewResult> {
     const ref = input.pr_ref;
     const vote = input.outcome === 'approved' ? 10 : -10;
     await this.request(
@@ -269,21 +313,24 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
     );
 
     const threads = await this.listThreads(ref);
+    // El hilo de un hallazgo que se arregló o se cerró ya no sirve: si el hallazgo reaparece, va un
+    // hilo nuevo. El resumen nace cerrado (es un registro), así que a él no se le aplica.
     const findFirst = (marker: string, inlineOnly = false) =>
       threads.find(
         (t) =>
           !t.isDeleted &&
-          (!inlineOnly || t.threadContext != null) &&
+          (!inlineOnly || (t.threadContext != null && t.status !== 'fixed' && t.status !== 'closed')) &&
           (t.comments?.[0]?.content ?? '').includes(marker),
       );
 
     let inline = 0;
+    let alreadyOpen = 0;
     const moved: FindingComment[] = [];
     for (const c of input.comments) {
       const marker = findingMarker(c.key);
       // Sólo threads en línea: un hallazgo movido al resumen no cuenta como publicado.
       if (findFirst(marker, true)) {
-        inline++;
+        alreadyOpen++;
         continue;
       }
       const content = c.body.includes(marker) ? c.body : `${c.body}\n\n${marker}`;
@@ -334,7 +381,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
         }),
       });
     }
-    return { published_inline: inline };
+    return { published_inline: inline, already_open: alreadyOpen };
   }
 
   /** Pasa a `fixed` los threads de los hallazgos `keys`; los demás no se tocan. */
@@ -427,7 +474,7 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
       throw new PrRateLimitError('ADO rate limit reached; retry later');
     }
     if (res.status === 401 || res.status === 403) {
-      throw new PrAuthError(`ADO auth failed (${res.status})`);
+      throw new PrAuthError(`ADO auth failed (${res.status})`, res.status);
     }
     if (res.status === 404) {
       if (mode.raw) return null;

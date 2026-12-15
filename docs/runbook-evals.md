@@ -4,14 +4,14 @@ Las evals corren las instrucciones de tu catálogo (`CLAUDE.md`, skills, subagen
 contra un agente real y chequean, sin un modelo de juez, qué tools llamó y qué escribió. Sirven
 para enterarte de que un cambio al catálogo rompió algo antes de que lo note un flow.
 
-Requiere `@nigav/sdlc` 0.2.0 o posterior (`eval`, `eval new`, `server eval-token`; la 0.1.3 no los
-trae). Hasta que salga, usá el CLI compilado del repo: `node packages/cli/dist/cli.mjs` en lugar de
-`npx @nigav/sdlc` en los comandos de abajo. Fuera de este repo, `--target` con un server propio
-necesita igual `--server-cmd` (o la imagen del server).
+Requiere una versión de `@nigav/sdlc` posterior a la 0.1.3 (`eval`, `eval new`, `server eval-token`;
+la 0.1.3 no los trae). Hasta que salga, usá el CLI compilado del repo: `node packages/cli/dist/cli.mjs`
+en lugar de `npx @nigav/sdlc` en los comandos de abajo. Fuera de este repo, `sdlc eval` necesita
+`--server-cmd` con el comando que levanta tu server.
 
 Piezas: casos `sdlc.eval/v1` en `evals/`, una config `evals/config.yaml` con los destinos
 (agente + modelos), el comando `sdlc eval` y un workflow de GitHub Actions. Un ejemplo para copiar
-está en `examples/evals/` (config, un caso y el workflow); el set de este repo, en `evals/`.
+está en `examples/evals/` (config, un caso y el workflow; ver [examples/evals](../examples/evals/README.md)); el set de este repo, en `evals/`.
 
 ## 1. Escribir un caso
 
@@ -70,7 +70,7 @@ corre cada caso con el agente del destino. Los casos de este repo asumen un serv
 | `--target ID` | Corre un solo destino de `evals/config.yaml`. |
 | `--model proveedor/modelo` | Pisa el modelo de todas las fases en una corrida puntual. |
 | `--case ID` | Un solo caso. |
-| `--changed-since REF` | Sólo los casos cuyo `covers` toca el diff contra `REF` (todos si cambia `CLAUDE.md`, `AGENTS.md` o `packages/catalog/catalog.yaml`). |
+| `--changed-since REF` | Sólo los casos cuyo `covers` toca el diff contra `REF`, más los casos cuyo YAML cambió (todos si cambia `CLAUDE.md`, `AGENTS.md`, `packages/catalog/catalog.yaml` o `evals/config.yaml`). |
 | `--threshold`, `--max-budget-usd`, `--retries` | Pisan umbral (default 0.9), tope por intento (0.5 USD) y reintentos (1). |
 | `--json` | Salida para máquinas. |
 

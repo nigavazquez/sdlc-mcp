@@ -176,6 +176,8 @@ describe('start_flow con external_ref: ancla con subtareas', () => {
     expect(r.data.backlog.approval.url).toMatch(/^https:\/\/sdlc\.example\/approve\//);
     expect(r.data.backlog.doc_url).toBe('https://docs.example/backlog');
     expect(publish).toHaveBeenCalledTimes(1);
+    // La épica es el ancla: el flow ticket no sugiere create_epic.
+    expect(JSON.stringify(r.next_actions)).not.toContain('create_epic');
     const events = (await store.listEvents(flow!.flow_id)).map((e) => e.type);
     expect(events).toEqual(expect.arrayContaining(['flow.started', 'spec.registered', 'backlog.draft.submitted', 'approval.requested']));
   });
@@ -432,6 +434,38 @@ describe('start_flow con external_ref: errores de Jira', () => {
     const r2 = await start(bad.tool);
     expect(r2.ok).toBe(false);
     expect(r2.error).not.toMatch(/reintent/i);
+  });
+});
+
+describe('start_flow con external_ref: config del origen ticket (TicketSource)', () => {
+  const github = { kind: 'github', secret_ref: 'aws-sm://gh', settings: { owner: 'org', repo: 'tasks' } };
+  const ticketProcess = ProcessConfig.parse({ flow_origins: ['ticket', 'standard'] });
+  const badJira = { ...jiraCfg, settings: { ...jiraCfg.settings, site: 'no es un site' } };
+
+  it('un task_system que no es origen ticket da el error de siempre, sin leer nada', async () => {
+    const { tool, jira } = setup(anchorWithSubs(), { cfg: { task_system: github, process: ticketProcess } as never });
+    const r = await start(tool);
+    expect(r.ok).toBe(false);
+    expect(r.error).toBe(
+      'external_ref: el workspace no tiene Jira ni Notion como task_system, así que no hay de dónde leer el ticket ancla.',
+    );
+    expect(jira.calls).toEqual([]);
+  });
+
+  it('con settings de Jira inválidos apunta a sdlc server integrations validate, sin leer nada', async () => {
+    const { tool, jira } = setup(anchorWithSubs(), { cfg: { task_system: badJira, process: ticketProcess } as never });
+    const r = await start(tool);
+    expect(r.ok).toBe(false);
+    expect(r.error).toBe(
+      'external_ref: la config de Jira del workspace es inválida; corregila con sdlc server integrations validate.',
+    );
+    expect(jira.calls).toEqual([]);
+  });
+
+  it('una clave mal formada se rechaza antes que la config inválida', async () => {
+    const { tool } = setup(anchorWithSubs(), { cfg: { task_system: badJira, process: ticketProcess } as never });
+    const r = await start(tool, { external_ref: 'prj-101' });
+    expect(r.error).toBe('external_ref: "prj-101" no es una clave de Jira (PRJ-101).');
   });
 });
 

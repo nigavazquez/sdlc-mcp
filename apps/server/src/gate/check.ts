@@ -5,6 +5,7 @@ import type { StoryStatus } from '@sdlc/core';
 import type { FlowStore } from '../state/store.js';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
 import { hashLeaseId, STORY_LEASE_TTL_MS } from './lease.js';
+import { sanitizeTrigger, textRuleOf } from './trigger.js';
 import { GATE_EVENT_KINDS, type GateEventRow, type GateLease, type GateStore } from './types.js';
 
 /**
@@ -16,11 +17,22 @@ import { GATE_EVENT_KINDS, type GateEventRow, type GateLease, type GateStore } f
  */
 
 /** Statuses en los que se trabaja sobre la story; fuera de estos el lease no vale. */
-const ACTIVE_STORY_STATUSES: ReadonlySet<StoryStatus> = new Set([
+export const ACTIVE_STORY_STATUSES: ReadonlySet<StoryStatus> = new Set([
   'claimed',
   'in_progress',
   'in_review',
 ]);
+
+/**
+ * Kinds que el cliente puede mandar a `/events`. `ref.allowed`, `ref.blocked` y `audit.unrecorded` los
+ * escribe sólo el server (la auditoría busca `ref.allowed`); `ref.unattended` lo manda el hook de git
+ * en sesiones de persona, sin esperar al server.
+ */
+const SERVER_ONLY_KINDS: readonly string[] = ['ref.allowed', 'ref.blocked', 'audit.unrecorded'];
+const CLIENT_EVENT_KINDS = GATE_EVENT_KINDS.filter((k) => !SERVER_ONLY_KINDS.includes(k)) as [
+  (typeof GATE_EVENT_KINDS)[number],
+  ...(typeof GATE_EVENT_KINDS)[number][],
+];
 
 export const MAX_EVENTS_PER_BATCH = 50;
 
@@ -45,7 +57,7 @@ export const EventsRequest = z
       .array(
         z
           .object({
-            kind: z.enum(GATE_EVENT_KINDS),
+            kind: z.enum(CLIENT_EVENT_KINDS),
             branch: shortText.optional(),
             lease_id: z.string().min(1).max(200).optional(),
             reason: z.string().max(500).optional(),
@@ -72,7 +84,7 @@ export type CheckResult =
   | { valid: true; kind: 'story' | 'bypass'; story_id?: string; valid_until: string }
   | { valid: false; reason: CheckReason; next_step: string };
 
-const NEXT_STEP: Record<CheckReason, string> = {
+export const NEXT_STEP: Record<CheckReason, string> = {
   expired: 'el lease venció: volvé a reclamar la historia con claim_story',
   revoked: 'el lease fue reemplazado por otro claim: volvé a reclamar la historia con claim_story',
   story_inactive:
@@ -95,6 +107,9 @@ const checkCounter = lazyCounter('gate.check', {
 });
 const eventsCounter = lazyCounter('gate.events', {
   description: 'Eventos recibidos del gate, por tipo',
+});
+const gateTextBlocksTotal = lazyCounter('gate_text_blocks_total', {
+  description: 'Bloqueos del gate por texto del comando, por regla (baseline de falsos positivos)',
 });
 const gateEventsTotal = lazyCounter('sdlc.gate.events_total', {
   description: 'Eventos del gate por workspace, tipo, motivo y regla',
@@ -165,7 +180,7 @@ async function evaluate(
   };
 }
 
-async function storyIsActive(flowStore: FlowStore, lease: GateLease): Promise<boolean> {
+export async function storyIsActive(flowStore: FlowStore, lease: GateLease): Promise<boolean> {
   if (!lease.story_id) return false;
   const story = await flowStore.getStory(lease.story_id);
   if (!story || !ACTIVE_STORY_STATUSES.has(story.status)) return false;
@@ -205,13 +220,15 @@ export async function recordEvents(
       lease_kind: own ? lease.kind : null,
       story_id: own ? lease.story_id : null,
       reason: e.reason ?? null,
-      detail: { ...withoutLeaseId(e.detail ?? {}), at: e.at },
+      detail: { ...withSafeTrigger(withoutLeaseId(e.detail ?? {})), at: e.at },
       created_at: now,
     });
   }
   await deps.gateStore.insertEvents(rows);
   for (const r of rows) {
     eventsCounter.add(1, { kind: r.kind });
+    const textRule = textRuleOf(r.kind, r.detail);
+    if (textRule) gateTextBlocksTotal.add(1, { rule: textRule });
     const rule = r.detail?.rule;
     gateEventsTotal.add(1, {
       workspace: req.workspace,
@@ -221,6 +238,13 @@ export async function recordEvents(
     });
   }
   return { stored: rows.length };
+}
+
+/** `detail.trigger` es un pedazo del comando: se redacta y se trunca acá, no se confía en el cliente. */
+function withSafeTrigger(detail: Record<string, unknown>): Record<string, unknown> {
+  if (!('trigger' in detail)) return detail;
+  const { trigger, ...rest } = detail;
+  return typeof trigger === 'string' ? { ...rest, trigger: sanitizeTrigger(trigger) } : rest;
 }
 
 /** Por si el gate mandara el lease dentro de `detail`: el secreto no se persiste. */

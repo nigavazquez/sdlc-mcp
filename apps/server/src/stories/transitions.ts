@@ -10,7 +10,8 @@ const TRANSITIONS: Record<StoryStatus, StoryStatus[]> = {
   created: ['claimed', 'discarded'],
   claimed: ['in_progress', 'in_review', 'discarded'],
   in_progress: ['in_review', 'discarded'],
-  in_review: ['qa_passed', 'blocked', 'discarded'],
+  // in_review → in_progress: el re-claim del assignee antes del QA (claim_story).
+  in_review: ['qa_passed', 'blocked', 'in_progress', 'discarded'],
   qa_passed: ['merged', 'in_progress', 'discarded'],
   blocked: ['in_progress', 'in_review', 'discarded'],
   merged: [],

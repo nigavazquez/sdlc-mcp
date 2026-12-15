@@ -86,6 +86,9 @@ export async function updateDocStatus(
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   let lastError = '';
+  // Hash del sello que un intento anterior ya publicó con contenido aprobado: si el intento falló
+  // después de publicar (p. ej. al emitir el evento), el reintento lee ese sello y no es una edición.
+  let sealedSha: string | undefined;
   for (let attempt = 1; attempt <= DOC_STATUS_ATTEMPTS; attempt++) {
     try {
       const flow = await deps.store.getFlow(flowId);
@@ -113,13 +116,15 @@ export async function updateDocStatus(
       // Sólo se ancla el sello si lo que había en el doc store es exactamente lo aprobado:
       // si alguien lo editó entre el submit y la aprobación (o durante los reintentos),
       // sellarlo no lo "blanquea" para verify_artifact.
-      const approvedContent = sha256Of(markdown) === approval.sha256;
+      const fetchedSha = sha256Of(markdown);
+      const approvedContent = fetchedSha === approval.sha256 || (sealedSha !== undefined && fetchedSha === sealedSha);
       if (!approvedContent) {
         deps.log?.warn(
           { evt: 'doc.status.content_changed', flow_id: flowId, artifact },
           'the published document differs from the approved sha256; the seal is not anchored',
         );
       }
+      if (approvedContent) sealedSha = sha256Of(sealed);
       await ds.publish(
         {
           title,

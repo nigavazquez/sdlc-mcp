@@ -219,7 +219,10 @@ describe('sdlc init', () => {
       default_branch: 'main',
       exclude: ['docs/backlog/**'],
       installed_from: git('rev-parse', 'HEAD'),
+      // Sin --agent la marca de agente es la de claude (#547).
+      agent_marks: ['claude'],
     });
+    expect(readJson('.claude/settings.json').env).toEqual({ SDLC_AGENT: 'claude-code' });
     expect(read('.gitignore')).toMatch(
       /node_modules\/\n\n# sdlc \(gate\)\n\.claude\/sdlc\/lease\.json\n\.claude\/sdlc\/cache\.json\n\.claude\/worktrees\/\n/,
     );

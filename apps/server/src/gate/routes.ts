@@ -8,6 +8,7 @@ import {
   recordEvents,
   type GateCheckDeps,
 } from './check.js';
+import { RefCheckRequest, checkRef } from './ref-check.js';
 import { RepoConfigQuery, repoConfig, type RepoConfigDeps } from './repo-config.js';
 import { ReleaseCheckRequest, releaseCheck } from './release-check.js';
 import { lazyCounter } from '../telemetry/meter.js';
@@ -35,6 +36,15 @@ export function registerGateRoutes(app: FastifyInstance, deps: GateRoutesDeps): 
   app.post('/gate/v1/check', async (req, reply) => {
     const ctx = await authenticateOrReply(deps, req, reply);
     if (!ctx) return reply;
+    // `op: "ref"` es el chequeo de refs del hook de git; sin `op` rige el chequeo de lease de siempre.
+    if ((req.body as { op?: unknown } | null | undefined)?.op !== undefined) {
+      const ref = RefCheckRequest.safeParse(req.body);
+      if (!ref.success)
+        return reply.code(400).send({ ok: false, error: 'Invalid input', issues: ref.error.issues });
+      const out = await checkRef({ ...deps, logger: log }, ctx, ref.data);
+      if ('error' in out) return reply.code(403).send({ ok: false, error: out.error });
+      return { ok: true, data: out.result };
+    }
     const parsed = CheckRequest.safeParse(req.body ?? {});
     if (!parsed.success)
       return reply

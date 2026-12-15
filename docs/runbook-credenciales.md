@@ -1,8 +1,8 @@
-# Runbook: credenciales externas de una instancia (Google, Drive, GitHub, Jira)
+# Runbook: credenciales externas de una instancia (Google, Drive, GitHub, Jira, Notion)
 
 Las credenciales que una instancia necesita de afuera, para los dos caminos de [INSTALL.md](../INSTALL.md):
 
-- **Con el CLI** (camino B): `sdlc server init` las guía y cada una se puede saltear y completar después con `npx @nigav/sdlc server credentials google|drive|github|jira --name {instancia}`.
+- **Con el CLI** (camino B): `sdlc server init` las guía y cada una se puede saltear y completar después con `npx @nigav/sdlc server credentials google|drive|github|jira|notion --name {instancia}`.
 - **Desde el repo** (camino C): se cargan a mano en `infra/.env.local` y se recrea el server.
 
 Cada credencial tiene abajo un bloque por camino. Lo que se hace en la consola de Google o en GitHub es igual en los dos.
@@ -31,6 +31,7 @@ Los nombres coinciden en todos los documentos: las integraciones guardan un `sec
 | Pull requests | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
 | Documentos | `google-drive` | `aws-sm://gdrive-user` | `SECRET_GDRIVE_USER` |
 | Backlog (Jira) | `jira` | `aws-sm://jira-prj` | `SECRET_JIRA_PRJ` |
+| Backlog (Notion) | `notion` | `aws-sm://notion-prj` | `SECRET_NOTION_PRJ` |
 
 ## 1. Login de las personas (Google OIDC)
 
@@ -175,9 +176,66 @@ Pide el sitio, la clave del proyecto, el email, el workspace y el API token (sin
 | `spec` | Encabezados que delimitan el alcance (`scope_headings`) y los criterios (`criteria_headings`), y el marcador de puntos abiertos (`pending_marker`) | encabezados y marcador por defecto |
 | `qa_comment` | Deja el resultado del QA como comentario del ticket; exige `comment` en `capabilities` | `false` |
 
+## 5. Notion (lectura y escritura)
+
+Es para que un workspace use una base de Notion como backlog: crea épicas e historias, las mueve de estado, comenta, y puede arrancar un flow desde una página ancla (`start_flow` con `external_ref`). A diferencia de Jira, **la integración escribe**.
+
+**Crear la integración**
+
+1. Entrar a [notion.so/profile/integrations](https://www.notion.so/profile/integrations) (redirige a *Connections* en `app.notion.com/developers/connections`) → **+ New connection**. Poner el *Connection name*, elegir *Authentication method* **API token** y *Create connection*.
+2. En la conexión, pestaña *Configuration*: copiar el token del campo **API token** con el botón de copiar. Al final de esa pestaña están las capabilities:
+   - **Content**: *Read content*, *Update content* e *Insert content*.
+   - **Comments**: *Read comments* e *Insert comments*. Sin ellas, leer o crear comentarios da `403 restricted_resource` (`doctor` e `integrations check` lo avisan). Si no querés comentarios, sacá `comment` de `capabilities`.
+   - **User capabilities**: *No user information*. No hace falta más: con eso el token valida igual (se probó contra Notion real con `GET /v1/users/me`).
+3. Compartir con la conexión **sólo la base del backlog**: en la conexión, pestaña *Content access* → **Edit access** → marcar la base → **Save**. La conexión sólo ve lo que se le comparte; no compartas el workspace entero. (Desde la página de la base también hay un menú para agregar conexiones, pero el nombre exacto cambia entre versiones de Notion: el camino verificado es el de la conexión.)
+4. Copiar el id de la fuente de datos: en la base, el ícono de ajustes de la vista (*Settings*) → **Manage data sources** → **⋯** junto a la fuente → **Copy data source ID**. No es el id de la URL de la base (ese es el de la base, no el de la fuente de datos): contra Notion real, con el id de la URL la API responde 404 aunque la base esté compartida, y `credentials notion` dice que la base no está compartida.
+
+**La base y sus propiedades**
+
+Notion no se crea desde sdlc-mcp: se valida. La base necesita estas propiedades (los nombres por default se cambian con `settings.properties`):
+
+| Propiedad | Tipo | Para qué |
+|---|---|---|
+| `Name` | título | Título del ítem |
+| `Tipo` | select | `Épica`, `Historia` o `Subtarea` (cambian con `type_values`) |
+| `Estado` | status | Estado del ítem; se agrega una opción por cada estado de sdlc que uses (ver `state_map`) |
+| `Padre` | relation a la misma base | Épica de la historia, historia de la subtarea |
+| `Componente` | select | Componente del ítem; con origen `ticket` se resuelve a un repo con `component_map` |
+| `Bloqueado por` | relation a la misma base | Bloqueos entre ítems |
+| `Etiquetas` | multi-select | Etiquetas y marcas del server |
+| (opcional) estimación | number | Se activa con `settings.properties.estimate` |
+
+**Con el CLI** (camino B):
+
+```
+npx @nigav/sdlc server credentials notion --name {instancia} --workspace {workspace} --data-source {id-de-la-base}
+```
+
+Pide el token sin eco (o `--token-stdin`). Lo valida con `GET /v1/users/me` y, si pasás `--data-source`, confirma con `GET /v1/data_sources/{id}` que la base está compartida con la integración. Si Notion responde 401, dice que rechazó el token y no guarda nada; si la base no está compartida (404), lo avisa y tampoco guarda. Escribe `SECRET_NOTION_{WORKSPACE}`, recrea el server y muestra el `secret_ref` a usar. Sin preguntas: `--workspace`, `--data-source` y el token por `--token-stdin`.
+
+**Desde el repo** (camino C): `SECRET_NOTION_PRJ=ntn_…` en `infra/.env.local` y recrear el server. Para renovar, reemplazar el token y recrear.
+
+**Después**: crear en el panel la integración del workspace (`task_system` de tipo `notion`, `secret_ref: aws-sm://notion-prj` y los settings de abajo; ejemplo completo en [infra/integrations.example.json](../infra/integrations.example.json)), y verificar con `sdlc server doctor` y `sdlc server integrations check {workspace}`.
+
+### Settings de Notion
+
+| Campo | Qué es | Default |
+|---|---|---|
+| `data_source_id` | Id de la base (32 hex o UUID) | obligatorio |
+| `properties` | Nombre de cada propiedad: `title`, `type`, `status`, `parent`, `component`, `blocked_by`, `labels` y opcional `estimate` | `Name`, `Tipo`, `Estado`, `Padre`, `Componente`, `Bloqueado por`, `Etiquetas` |
+| `type_values` | Valor de `Tipo` para `epic`, `story` y `subtask` | `Épica`, `Historia`, `Subtarea` |
+| `state_map` | Estado de sdlc → opción de la propiedad de estado (si no está, se usa el nombre tal cual). La opción tiene que existir en la base: no se crea | `{}` |
+| `capabilities` | Subconjunto de `read`, `create`, `transition`, `comment`; tiene que incluir `read` | las cuatro |
+| `component_map` | Valor de `Componente` → `{ repo, base_branch }`. Obligatorio con origen `ticket` | — |
+| `children`, `blocked_by_link`, `spec`, `qa_comment` | Los mismos que en Jira ([tabla](#settings-de-jira)); con Notion `blocked_by_link` es `Bloqueado por`, `is blocked by` | ver Jira |
+
+`sdlc server integrations validate` rechaza las claves que el esquema no conoce (por ejemplo `properties.statuss`) **sólo en Notion**: en Jira y en los demás, una clave desconocida se ignora sin avisar.
+
+**Comentarios.** En Notion un marcador de anotación (QA, review) edita el último comentario con ese marcador (`PATCH /v1/comments/{id}`): con el mismo texto no hace nada. Sólo si Notion rechaza el edit (400/403/404/405) agrega otro comentario, y vale el último.
+
 ## Cómo se resuelven los `secret_ref`
 
-Con `SECRETS_BACKEND=env`, el que usan los dos caminos, el server lee `aws-sm://{nombre}` de la variable `SECRET_{NOMBRE}` del `.env`: mayúsculas, y cualquier otro carácter se convierte en `_`. Por ejemplo, `aws-sm://gdrive-user` se lee de `SECRET_GDRIVE_USER` y `aws-sm://github-token` de `SECRET_GITHUB_TOKEN` y `aws-sm://jira-prj` de `SECRET_JIRA_PRJ`. Los valores nunca pasan por la base de datos.
+Con `SECRETS_BACKEND=env`, el que usan los dos caminos, el server lee `aws-sm://{nombre}` de la variable `SECRET_{NOMBRE}` del `.env`: mayúsculas, y cualquier otro carácter se convierte en `_`. Por ejemplo, `aws-sm://gdrive-user` se lee de `SECRET_GDRIVE_USER` y `aws-sm://github-token` de `SECRET_GITHUB_TOKEN`, `aws-sm://jira-prj` de `SECRET_JIRA_PRJ` y `aws-sm://notion-prj` de `SECRET_NOTION_PRJ`. Los valores nunca pasan por la base de datos.
 
 Si una integración falla con `Env var SECRET_… not set`, falta la variable en el `.env` o no se recreó el server después de agregarla.
 
@@ -191,6 +249,7 @@ Con `SECRETS_BACKEND=aws` (el deploy en AWS) los `secret_ref` se leen de Secrets
 | Drive | `sdlc server credentials drive` (genera un refresh token nuevo) o repetir el script y reemplazar `SECRET_GDRIVE_USER` | [myaccount.google.com/permissions](https://myaccount.google.com/permissions) → quitar el acceso de la app |
 | GitHub | token nuevo y después `sdlc server credentials github` o reemplazar `SECRET_GITHUB_TOKEN` | borrar el token en GitHub |
 | Jira | API token nuevo del usuario de servicio y después `sdlc server credentials jira` o reemplazar `SECRET_JIRA_{WORKSPACE}` | revocar el token en [id.atlassian.com](https://id.atlassian.com/manage-profile/security/api-tokens) o quitarle el acceso al proyecto al usuario |
+| Notion | token nuevo (*Configuration → API token* de la integración) y después `sdlc server credentials notion` o reemplazar `SECRET_NOTION_{WORKSPACE}` | borrar la integración en Notion o quitarle la conexión a la base |
 | `OAUTH_SIGNING_SECRET` / `ADMIN_SESSION_SECRET` | editar el `.env` y recrear el server | — |
 
 Rotar `OAUTH_SIGNING_SECRET` o `ADMIN_SESSION_SECRET` invalida todos los tokens MCP y todas las sesiones: las personas tienen que volver a hacer `sdlc login`.
@@ -209,5 +268,7 @@ En el chequeo `configuración`:
 - **Sin doc store o sin PRs:** son advertencias, porque se configuran en el panel por workspace.
 
 Con Jira configurado, `sdlc server doctor` revisa por workspace que el `secret_ref` tenga su variable en el `.env`, que Jira responda y el token vea el proyecto, y avisa si el token tiene permisos de escritura de más. `sdlc server integrations check {workspace}` prueba cada adapter (Jira lee el proyecto, cada repo de `component_map` existe y cada destino de documentos publica y borra un archivo de prueba).
+
+Con Notion configurado, `doctor` suma tres líneas por workspace: `notion responde` (el token vale), `notion base` (la base está compartida con la integración) y `notion propiedades` (existen con su tipo). `integrations check` además revisa las opciones de `state_map` y los permisos de comentarios.
 
 Desde el repo no hay `doctor` de servidor: mirar `curl -s {PUBLIC_URL}/health`, el log `effective config resolved` (`dc logs server`) y entrar al panel con un email de `ADMIN_EMAILS`.

@@ -211,6 +211,11 @@ export interface FlowStore {
     blockedFrom: readonly FlowStatus[],
   ): Promise<FlowStatusWriteResult>;
   listFlows(tenantId: string, project?: string): Promise<Flow[]>;
+  /**
+   * Flows activos (status distinto de `merged` y `aborted`) por workspace, en una sola
+   * consulta agregada. Los workspaces sin flows activos no aparecen en el mapa.
+   */
+  countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>>;
   appendEvent(input: AppendEventInput): Promise<FlowEvent>;
   listEvents(flowId: string): Promise<FlowEvent[]>;
   /**
@@ -225,6 +230,11 @@ export interface FlowStore {
   createStory(input: CreateStoryInput): Promise<Story>;
   getStory(storyId: string): Promise<Story | undefined>;
   listStoriesByFlow(flowId: string): Promise<Story[]>;
+  /**
+   * Historias vivas (ni merged ni discarded) del tenant con ese `external_id`, en una sola consulta.
+   * `projects` limita a esos workspaces; sin él, a todo el tenant. Alimenta `claim_story` con la clave sola.
+   */
+  listLiveStoriesByExternalId(tenantId: string, externalId: string, projects?: string[]): Promise<Story[]>;
   updateStory(storyId: string, patch: UpdateStoryInput): Promise<Story>;
   /** Registra una aprobación. No mira vigencia ni roles: eso lo decide quien llama. */
   recordApproval(input: RecordApprovalInput): Promise<Approval>;

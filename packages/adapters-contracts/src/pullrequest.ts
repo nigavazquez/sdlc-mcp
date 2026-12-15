@@ -71,6 +71,13 @@ export interface FindingComment {
   body: string;
 }
 
+export interface PublishReviewResult {
+  /** Hilos en línea creados en esta llamada. */
+  published_inline: number;
+  /** Hallazgos que ya tenían un hilo abierto y no se republicaron. */
+  already_open: number;
+}
+
 export interface PublishReviewInput {
   pr_ref: PullRequestRef;
   outcome: ReviewOutcome;
@@ -81,6 +88,33 @@ export interface PublishReviewInput {
   /** Resumen, sin marcador: el adapter lo agrega. */
   body: string;
   comments: FindingComment[];
+}
+
+/** Un commit del PR (los que no están en la rama base). */
+export interface PrCommit {
+  sha: string;
+  /** Login (GitHub) o nombre (ADO) del autor. */
+  author: string;
+  /** Login (GitHub) o nombre (ADO) de quien committeó; `web-flow` en los commits hechos desde la web de GitHub. */
+  committer: string;
+  /**
+   * Otros identificadores del committer (nombre, email) contra los que se compara
+   * `audit_ignore_committers`, siempre en minúsculas.
+   */
+  committer_aliases: string[];
+  /**
+   * El provider respalda la identidad del committer (GitHub: firma verificada). Sólo un commit
+   * con identidad respaldada puede ignorarse por `audit_ignore_committers`: el nombre del committer
+   * es texto libre en git y cualquiera lo puede escribir.
+   */
+  committer_verified: boolean;
+}
+
+export interface ListCommitsResult {
+  /** Hasta `limit` commits, en el orden del provider. */
+  commits: PrCommit[];
+  /** El PR tiene más de `limit` commits: la lista está incompleta. */
+  truncated: boolean;
 }
 
 export interface PullRequestAdapter {
@@ -102,6 +136,7 @@ export interface PullRequestAdapter {
     path: string,
     gitRef: string,
     ctx: TenantCtx,
+    opts?: { signal?: AbortSignal },
   ): Promise<string | null>;
   /**
    * Archivos cambiados del PR (path -> dónde se puede comentar en línea). `sha` es el commit
@@ -115,15 +150,22 @@ export interface PullRequestAdapter {
   /**
    * Publica un solo review con el resumen y los comentarios en línea. Idempotente por
    * `review_key`; un hallazgo que ya tiene su hilo no se publica de nuevo. Un comentario
-   * que el provider rechaza se mueve al resumen.
+   * que el provider rechaza se mueve al resumen. `published_inline` cuenta los hilos nuevos;
+   * `already_open` los hallazgos que ya tenían un hilo abierto y no se republicaron (los dos
+   * providers cumplen el mismo contrato: lo que no está en ninguno de los dos fue al resumen).
    */
-  publishReview(input: PublishReviewInput, ctx: TenantCtx): Promise<{ published_inline: number }>;
+  publishReview(input: PublishReviewInput, ctx: TenantCtx): Promise<PublishReviewResult>;
   /** Resuelve los hilos de los hallazgos `keys`; los demás no cambian. */
   resolveFindingThreads(
     ref: PullRequestRef,
     keys: string[],
     ctx: TenantCtx,
   ): Promise<{ resolved: number }>;
+  /**
+   * Commits del PR (los que no están en la rama base: no incluye los de la base que entraron por un
+   * merge). Pagina hasta `limit` y marca `truncated` si hay más. Los errores del provider se propagan.
+   */
+  listCommits(ref: PullRequestRef, ctx: TenantCtx, opts?: { limit?: number }): Promise<ListCommitsResult>;
   /** Parse a pr_url into a PullRequestRef. Throws if URL format is unrecognised. */
   parsePrUrl(url: string): PullRequestRef;
 }

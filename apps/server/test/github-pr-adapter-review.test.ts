@@ -76,7 +76,7 @@ describe('GitHub publishReview', () => {
   it('el mismo review dos veces no duplica', async () => {
     f.mockResolvedValueOnce(json([{ body: '<!-- sdlc-review:s1%3A1 -->\nx' }]));
     const r = await gh.publishReview(input, ctx);
-    expect(r.published_inline).toBe(0);
+    expect(r).toEqual({ published_inline: 0, already_open: 2 });
     expect(reviewPosts()).toHaveLength(0);
   });
 
@@ -175,7 +175,7 @@ describe('GitHub publishReview', () => {
       .mockResolvedValueOnce(json({ errors: [{ message: 'boom' }] }))
       .mockResolvedValueOnce(json({}));
     const r = await gh.publishReview(input, ctx);
-    expect(r.published_inline).toBe(1);
+    expect(r).toEqual({ published_inline: 1, already_open: 1 });
   });
 
   it('pagina reviews y comentarios (más de 100)', async () => {

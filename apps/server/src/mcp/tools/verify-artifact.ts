@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
-import type { FlowEvent } from '@sdlc/core';
 import type { FlowStore } from '../../state/index.js';
 import { resolveFlowForCtx } from './flow-access.js';
 import { isNoOpDocStoreAdapter } from '../../adapters/doc-store-provider.js';
@@ -114,15 +113,15 @@ function sha256de(texto: string): string {
   return createHash('sha256').update(texto, 'utf8').digest('hex');
 }
 
+type SelloStatus = ReturnType<typeof docStatusOf>;
+
 /** ¿El documento traído es exactamente el que el server publicó al sellar esta versión? */
-function selloCoincide(events: FlowEvent[], artifact: 'prd' | 'rfc', anchorSha: string, actualSha: string): boolean {
-  const st = docStatusOf(events, artifact, anchorSha);
+function selloCoincide(st: SelloStatus, actualSha: string): boolean {
   return st?.status === 'updated' && st.published_sha256 === actualSha;
 }
 
 /** Hay un sello aplicado pero sin hash registrado: documentos anteriores al fix o con contenido distinto al aprobado. */
-function selloSinHash(events: FlowEvent[], artifact: 'prd' | 'rfc', anchorSha: string): boolean {
-  const st = docStatusOf(events, artifact, anchorSha);
+function selloSinHash(st: SelloStatus): boolean {
   return st?.status === 'updated' && !st.published_sha256;
 }
 
@@ -352,8 +351,9 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
       // No es un hash más laxo: es igualdad exacta contra el sha256 de los bytes que el
       // server publicó (`published_sha256` del `doc.status.updated` de esta versión). Una
       // edición posterior, incluida la de la línea Estado, cambia los bytes y da mismatch.
-      const eventos = input.kind === 'change_note' ? [] : await store.listEvents(flow.flow_id);
-      if (input.kind !== 'change_note' && selloCoincide(eventos, input.kind, ref.sha256, actual_sha256)) {
+      const sello: SelloStatus =
+        input.kind === 'change_note' ? undefined : docStatusOf(await store.listEvents(flow.flow_id), input.kind, ref.sha256);
+      if (selloCoincide(sello, actual_sha256)) {
         return {
           ok: true,
           data: {
@@ -368,7 +368,7 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
 
       // Aprobado y sellado sin hash del sello (sellado antes de #295, o con un contenido
       // distinto al aprobado): reenviar invalidaría la aprobación, así que no se sugiere.
-      if (input.kind !== 'change_note' && selloSinHash(eventos, input.kind, ref.sha256)) {
+      if (selloSinHash(sello)) {
         return {
           ok: false,
           error:

@@ -62,6 +62,25 @@ export class InMemoryGateStore implements GateStore {
     this.events.push(...rows.map((r) => ({ ...r, detail: { ...r.detail } })));
   }
 
+  async findRefShas(
+    tenantId: string,
+    workspaceId: string,
+    storyId: string,
+    shas: string[],
+  ): Promise<{ recorded: Set<string>; unattended: Set<string> }> {
+    const wanted = new Set(shas);
+    const recorded = new Set<string>();
+    const unattended = new Set<string>();
+    for (const e of this.events) {
+      if (e.tenant_id !== tenantId || e.workspace_id !== workspaceId) continue;
+      const sha = typeof e.detail['new_sha'] === 'string' ? e.detail['new_sha'].toLowerCase() : '';
+      if (!wanted.has(sha)) continue;
+      if (e.kind === 'ref.allowed' && (e.story_id === storyId || e.lease_kind === 'bypass')) recorded.add(sha);
+      else if (e.kind === 'ref.unattended') unattended.add(sha);
+    }
+    return { recorded, unattended };
+  }
+
   async issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease> {
     const lease: GateLease = {
       ...input,
@@ -100,6 +119,10 @@ export class InMemoryGateStore implements GateStore {
           protected_blocked: 0,
           release_allowed: 0,
           release_blocked: 0,
+          ref_allowed: 0,
+          ref_blocked: 0,
+          ref_unattended: 0,
+          audit_unrecorded: 0,
         };
         repos.set(e.repo, r);
       }
@@ -110,6 +133,10 @@ export class InMemoryGateStore implements GateStore {
       else if (k === 'protected.blocked') r.protected_blocked += 1;
       else if (k === 'release.allowed') r.release_allowed += 1;
       else if (k === 'release.blocked') r.release_blocked += 1;
+      else if (k === 'ref.allowed') r.ref_allowed += 1;
+      else if (k === 'ref.blocked') r.ref_blocked += 1;
+      else if (k === 'ref.unattended') r.ref_unattended += 1;
+      else if (k === 'audit.unrecorded') r.audit_unrecorded += 1;
       if (k === 'bypass.created') {
         bypasses.push({ user: e.user_id, reason: e.reason ?? '', created_at: e.created_at });
       } else if (e.reason) {

@@ -99,6 +99,38 @@ export class PostgresGateStore implements GateStore {
     await this.db.insert(gate_events).values(rows.map(toEventValues));
   }
 
+  async findRefShas(
+    tenantId: string,
+    workspaceId: string,
+    storyId: string,
+    shas: string[],
+  ): Promise<{ recorded: Set<string>; unattended: Set<string> }> {
+    const recorded = new Set<string>();
+    const unattended = new Set<string>();
+    if (shas.length === 0) return { recorded, unattended };
+    const sha = sql<string>`lower(${gate_events.detail}->>'new_sha')`;
+    // `ref.allowed` usa el índice parcial por new_sha; `ref.unattended` busca sólo los shas dudosos.
+    const rows = await this.db
+      .select({ kind: gate_events.kind, sha, story_id: gate_events.story_id, lease_kind: gate_events.lease_kind })
+      .from(gate_events)
+      .where(
+        and(
+          eq(gate_events.tenant_id, tenantId),
+          eq(gate_events.workspace_id, workspaceId),
+          or(eq(gate_events.kind, 'ref.allowed'), eq(gate_events.kind, 'ref.unattended')),
+          sql`${gate_events.detail}->>'new_sha' in (${sql.join(
+            shas.flatMap((s) => [sql`${s}`, sql`${s.toUpperCase()}`]),
+            sql`, `,
+          )})`,
+        ),
+      );
+    for (const r of rows) {
+      if (r.kind === 'ref.allowed' && (r.story_id === storyId || r.lease_kind === 'bypass')) recorded.add(r.sha);
+      else if (r.kind === 'ref.unattended') unattended.add(r.sha);
+    }
+    return { recorded, unattended };
+  }
+
   async issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease> {
     // Lease y evento juntos: un bypass sin registro sería justo lo que el gate no permite.
     const row = await this.db.transaction(async (tx) => {
@@ -146,6 +178,10 @@ export class PostgresGateStore implements GateStore {
           protected_blocked: n('protected.blocked'),
           release_allowed: n('release.allowed'),
           release_blocked: n('release.blocked'),
+          ref_allowed: n('ref.allowed'),
+          ref_blocked: n('ref.blocked'),
+          ref_unattended: n('ref.unattended'),
+          audit_unrecorded: n('audit.unrecorded'),
         })
         .from(gate_events)
         .where(inRange)

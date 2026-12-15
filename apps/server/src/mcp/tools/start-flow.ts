@@ -9,7 +9,7 @@ import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import { abortFlowAsCompensation } from './abort-flow.js';
-import { JIRA_KEY_RE, JiraSettings } from '../../adapters/task-system-provider.js';
+import { ticketSourceFor } from '../../adapters/task-system-provider.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { Labels } from '../../config/labels.js';
 import { APPROVALS_OFF, type ApprovalPolicy } from '../../approvals/policy.js';
@@ -59,7 +59,7 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
   return {
     name: 'start_flow',
     description:
-      'Starts a new SDLC flow for the tenant. `project` is the workspace_id and `initiative_type` (improvement|feature|refactor|fix) is required. Returns the flow_id used by every subsequent tool call. Always call this first; the flow goes through PRD → RFC → shaping → implementation → QA → review. With `external_ref` (a Jira anchor ticket, workspaces with ticket origin) the flow is built from the ticket instead: it reads the anchor and its subtasks or links, validates the spec, resolves each ticket\'s repo by Component and returns status spec_ready with the Backlog approval link.',
+      'Starts a new SDLC flow for the tenant. `project` is the workspace_id and `initiative_type` (improvement|feature|refactor|fix) is required. Returns the flow_id used by every subsequent tool call. Always call this first; the flow goes through PRD → RFC → shaping → implementation → QA → review. With `external_ref` (a Jira ticket or Notion page anchor, workspaces with ticket origin) the flow is built from the ticket instead: it reads the anchor and its subtasks or links, validates the spec, resolves each ticket\'s repo by Component and returns status spec_ready with the Backlog approval link.',
     inputSchema: StartFlowInput,
     handler: async (input: StartFlowInput, ctx: TenantCtx) => {
       // El project es el workspace_id: exigir membresía si el ctx trae el claim `workspaces`.
@@ -259,6 +259,8 @@ interface TicketSpec {
   flowSpec: NonNullable<Parameters<FlowStore['createFlow']>[0]['spec']>;
   draft: Extract<ReturnType<typeof buildTicketDraft>, { ok: true }>['draft'];
   anchor: TaskItem;
+  /** Nombre del task system origen, para los mensajes. */
+  label: string;
 }
 
 type ReadResult =
@@ -278,20 +280,20 @@ async function readTicketSpec(
   store: FlowStore,
   deps: StartFlowTicketDeps | undefined,
 ): Promise<ReadResult> {
-  if (!deps || taskCfg?.kind !== 'jira') {
+  const source = ticketSourceFor(taskCfg);
+  if (!deps || (!source.ok && source.reason === 'unsupported')) {
     return {
       ok: false,
-      error: 'external_ref: el workspace no tiene Jira como task_system, así que no hay de dónde leer el ticket ancla.',
+      error: 'external_ref: el workspace no tiene Jira ni Notion como task_system, así que no hay de dónde leer el ticket ancla.',
     };
   }
-  if (!JIRA_KEY_RE.test(key)) {
-    return { ok: false, error: `external_ref: "${key}" no es una clave de Jira (PRJ-101).` };
+  // Una clave mal formada se rechaza antes que una config inválida.
+  const normalized = (source.ok ? source.source : source).normalizeKey(key);
+  if (!normalized.ok) return { ok: false, error: `external_ref: ${normalized.error}` };
+  key = normalized.key;
+  if (!source.ok) {
+    return { ok: false, error: `external_ref: la config de ${source.label} del workspace es inválida; corregila con sdlc server integrations validate.` };
   }
-  const settings = JiraSettings.safeParse(taskCfg.settings);
-  if (!settings.success) {
-    return { ok: false, error: 'external_ref: la config de Jira del workspace es inválida; corregila con sdlc server integrations validate.' };
-  }
-  const s = settings.data;
 
   // Un ancla es de un solo flow vivo. (El índice único de Postgres cierra la carrera.)
   const flows = await store.listFlows(ctx.tenantId, project);
@@ -319,7 +321,7 @@ async function readTicketSpec(
 
   const read = await readAnchorDraft({
     key,
-    settings: s,
+    source: source.source,
     flow: provisional,
     ctx,
     taskSystemProvider: deps.taskSystemProvider,
@@ -332,6 +334,7 @@ async function readTicketSpec(
     spec: {
       anchor,
       draft,
+      label: source.source.label,
       flowSpec: {
         spec_ref: {
           external_id: anchor.external_id,
@@ -423,7 +426,7 @@ async function ticketFlowResponse(
     next_actions: [
       `Pedile a una persona con rol product-manager (o tech-lead) que revise el Backlog${docUrl ? ` (${docUrl})` : ''} y apruebe los criterios en ${stored.approval.url} (vence ${stored.approval.expires_at}). Vos no abras el link.`,
       ...(draft.pending.length > 0
-        ? [`El ancla tiene ${draft.pending.length} punto(s) PROPUESTO sin resolver: hay que cerrarlos en Jira antes de tomar historias.`]
+        ? [`El ancla tiene ${draft.pending.length} punto(s) PROPUESTO sin resolver: hay que cerrarlos en ${spec.label} antes de tomar historias.`]
         : []),
       'get_flow_state',
     ],

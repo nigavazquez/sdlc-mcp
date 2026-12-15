@@ -1,0 +1,98 @@
+name: Evals
+
+# Copialo a .github/workflows/evals.yml. No lo marques como check required.
+#
+# Secrets del repo (los carga una persona):
+#   ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY  uno por destino de evals/config.yaml.
+#       Un destino sin su secret se saltea con aviso; el job no falla.
+#   SDLC_EVAL_TOKEN   token de reporte (`sdlc server eval-token create --workspace <id>`).
+# Variables del repo:
+#   SDLC_SERVER_URL        el server SDLC de tu empresa.
+#   SDLC_WORKSPACE         el workspace al que se reporta.
+#   SDLC_SERVER_VERSION    versión de la imagen del server (ghcr.io/nigavazquez/sdlc-mcp:<versión>).
+
+on:
+  pull_request:
+    paths:
+      - 'CLAUDE.md'
+      - 'AGENTS.md'
+      - '.claude/skills/**'
+      - '.claude/agents/**'
+      - 'evals/**'
+  schedule:
+    - cron: '0 6 * * 1' # lunes, set completo
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    # PRs desde forks: no corre ni lee secrets.
+    if: github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: claude, secret: ANTHROPIC_API_KEY }
+          - { target: openai, secret: OPENAI_API_KEY }
+          - { target: gemini, secret: GEMINI_API_KEY }
+          - { target: opencode-free, secret: '' }
+    steps:
+      - name: Destino sin secret
+        id: gate
+        env:
+          TARGET: ${{ matrix.target }}
+          SECRET_NAME: ${{ matrix.secret }}
+          HAS_SECRET: ${{ matrix.secret == '' || secrets[matrix.secret] != '' }}
+        run: |
+          if [ "$HAS_SECRET" = "true" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Destino $TARGET salteado::falta el secret $SECRET_NAME en el repo."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - if: steps.gate.outputs.run == 'true' && matrix.target == 'claude'
+        run: npm i -g @anthropic-ai/claude-code
+      - if: steps.gate.outputs.run == 'true' && matrix.target != 'claude'
+        run: npm i -g opencode-ai
+      - name: Correr las evals
+        if: steps.gate.outputs.run == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          # Cada destino recibe sólo su secret.
+          ANTHROPIC_API_KEY: ${{ matrix.secret == 'ANTHROPIC_API_KEY' && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ matrix.secret == 'OPENAI_API_KEY' && secrets.OPENAI_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ matrix.secret == 'GEMINI_API_KEY' && secrets.GEMINI_API_KEY || '' }}
+          SDLC_EVAL_TOKEN: ${{ secrets.SDLC_EVAL_TOKEN }}
+          SDLC_SERVER_URL: ${{ vars.SDLC_SERVER_URL }}
+          WORKSPACE: ${{ vars.SDLC_WORKSPACE }}
+          SERVER_VERSION: ${{ vars.SDLC_SERVER_VERSION }}
+        run: |
+          # Server en memoria desde la imagen, con las confirmaciones apagadas.
+          server="docker run --rm --init --network host -e PORT -e HOST -e PUBLIC_URL -e OAUTH_SIGNING_SECRET -e TENANT_ID -e LOG_LEVEL"
+          server="$server -e BACKLOG_APPROVAL_REQUIRED=false -e APPROVALS_REQUIRED=false ghcr.io/nigavazquez/sdlc-mcp:$SERVER_VERSION"
+          args=(--dir evals --target "$TARGET" --threshold 0.9 --max-budget-usd 0.5 --server-cmd "$server")
+          if [ "$EVENT" = "pull_request" ]; then
+            args+=(--changed-since "origin/$BASE_REF")
+            trigger=pr
+          else
+            trigger=schedule
+          fi
+          if [ -n "$SDLC_EVAL_TOKEN" ] && [ -n "$WORKSPACE" ]; then
+            args+=(--report --trigger "$trigger" --workspace "$WORKSPACE")
+          else
+            echo "::warning title=Sin reporte::faltan SDLC_EVAL_TOKEN o la variable SDLC_WORKSPACE."
+          fi
+          npx --yes @nigav/sdlc eval "${args[@]}"

@@ -2,11 +2,13 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
-import { gitDashCDir, sameRepo } from './command-dir.js';
+import { gitDashCDir, pushRemoteIsLocal, sameRepo } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
+import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
 import { scanRelease, type ReleaseOp } from './release-cmd.js';
 import { readLease } from './session-files.js';
+import { triggerSegment } from './trigger.js';
 
 /**
  * Decisiones locales del gate en PreToolUse (historia #10): pasos 1-6 del orden de
@@ -22,6 +24,8 @@ export type PreDecision =
       /** Raíz de la sesión: el checkout principal o el worktree. Ahí vive `lease.json`. */
       root: string;
       branch: string;
+      /** Segmento del comando que activó `COMMIT_OR_PUSH` (sólo commits; va a `detail.trigger`). */
+      trigger?: string;
       /** Ruta relativa a `root` (sólo en edits). */
       path?: string;
       /**
@@ -60,7 +64,8 @@ export interface ProtectedEvent {
   reason: string;
   detail:
     | { rule: 'path'; path: string; glob: string }
-    | { rule: 'repro_test'; path: string; action: 'edit' | 'commit' };
+    | { rule: 'repro_test'; path: string; action: 'edit' | 'commit' }
+    | { rule: 'protected_text'; trigger: string };
 }
 
 /** Lo que el gate de release registra cuando bloquea un tag (`release.blocked`). */
@@ -68,7 +73,9 @@ export interface ReleaseBlockedEvent {
   kind: 'release.blocked';
   branch: string;
   reason: string;
-  detail: { tag: string; commit_sha: string; via: string };
+  detail:
+    | { tag: string; commit_sha: string; via: string }
+    | { rule: 'release_scan'; trigger: string };
 }
 
 /** Evento que acompaña a un deny y que `run.ts` registra en el server (un solo camino). */
@@ -134,26 +141,34 @@ function decideBash(
     return deny(
       'el comando toca archivos protegidos del SDLC',
       'esos archivos sólo los cambia `sdlc init`; pedile a la persona que lo corra',
+      textEvent(project, command, (s) => PROTECTED_IN_COMMANDS.some((p) => s.includes(p))),
     );
   }
   if (BYPASS_COMMAND.test(command)) {
     return deny(
       '`sdlc bypass` no se puede correr desde el agente',
       'si hace falta un bypass, pedile a la persona que lo corra en su terminal',
+      textEvent(project, command, (s) => BYPASS_COMMAND.test(s)),
     );
   }
   // 2b. Releases: sólo con `release` en la config; sin él, el comportamiento es el de siempre.
   if (config.release) {
-    const dashC = gitDashCDir(command);
-    const dir = nearestExistingDir(dashC ?? cwd);
-    const t = gitTree(dir);
-    const same = t && (dashC ? sameRepo(t.commonDir, project.commonDir) : t.commonDir === project.commonDir);
+    const { dashC, dir, tree: t, same } = commandTree(command, cwd, project);
     if (t && same) {
       const scan = scanRelease(command, dir, config.release.tag_patterns);
       if (scan.unresolved) {
         return deny(
           `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${scan.unresolved}`,
           'corré `git push`/`git tag`/`gh release create` como comando simple (sin `sh -c`/`eval`/`timeout`/`env -u`/`sudo -u`/`$(…)`/variables) para que el gate verifique la aprobación del release',
+          {
+            kind: 'release.blocked',
+            branch: t.branch,
+            reason: 'release_scan',
+            detail: {
+              rule: 'release_scan',
+              trigger: triggerSegment(command, (s) => RELEASE_WORDS.test(s)),
+            },
+          },
         );
       }
       if (scan.ops.length > 0) {
@@ -163,7 +178,7 @@ function decideBash(
           // de commit/push completa: rutas protegidas, lock del repro, bypass y lease.
           const full = commitDecision(command, cwd, project, config);
           if (full.decision === 'deny') return full;
-          if (full.decision === 'needs_lease') lease = full;
+          if (full.decision === 'needs_lease') lease = withTrigger(full, command);
         }
         return {
           decision: 'needs_release',
@@ -177,7 +192,31 @@ function decideBash(
   }
   // 3. Bash que no es commit ni push.
   if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
-  return commitDecision(command, cwd, project, config);
+  return withTrigger(commitDecision(command, cwd, project, config), command);
+}
+
+/** Segmentos que huelen a crear o pushear un tag de release (para el `trigger` de `release_scan`). */
+const RELEASE_WORDS =
+  /\b(?:git|gh)\b.*\b(?:push|tag|release)\b|\b(?:push|tag|release)\b.*\b(?:git|gh)\b/;
+
+/** Bloqueo por texto de un comando con archivos protegidos o del subcomando de excepción (`protected_text`). */
+function textEvent(
+  project: GitTree,
+  command: string,
+  matches: (segment: string) => boolean,
+): ProtectedEvent {
+  return {
+    kind: 'protected.blocked',
+    branch: project.branch,
+    reason: 'protected_text',
+    detail: { rule: 'protected_text', trigger: triggerSegment(command, matches) },
+  };
+}
+
+/** Un `needs_lease` de commit lleva el segmento que activó `COMMIT_OR_PUSH` (`commit_regex`). */
+function withTrigger<T extends PreDecision>(d: T, command: string): T {
+  if (d.decision !== 'needs_lease' || d.action !== 'commit') return d;
+  return { ...d, trigger: triggerSegment(command, (s) => COMMIT_OR_PUSH.test(s)) };
 }
 
 /** Rama de commit/push: repo del comando, ubicación, lock del repro y rutas protegidas. */
@@ -188,11 +227,8 @@ function commitDecision(
   config: GateConfig,
 ): PreDecision {
   // Única excepción al cwd de la sesión: `git -C <ruta absoluta> commit|push` en su forma exacta.
-  const dashC = gitDashCDir(command);
-  const tree = gitTree(nearestExistingDir(dashC ?? cwd));
+  const { dashC, tree, same } = commandTree(command, cwd, project);
   // 4. Un commit en otro repo no es asunto de este gate.
-  const same =
-    tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
   if (!tree || !same) return { decision: 'allow' };
   const base = location(tree, config, { action: 'commit' });
   const lease = config.lock_repro_tests === true ? readLease(tree.top) : undefined;
@@ -206,6 +242,26 @@ function commitDecision(
   if (locked) return locked;
   const hit = hasProtected ? firstProtected(files, config, tree.branch) : undefined;
   return hit ? withProtected(base, tree, hit) : base;
+}
+
+/**
+ * Árbol del comando y si es del repo del proyecto. Con `git -C` es el destino de `-C`; si el stat
+ * que compara los repos falla, no hay veredicto y se decide por el cwd (nunca allow por no saber).
+ */
+function commandTree(command: string, cwd: string, project: GitTree) {
+  let dashC = gitDashCDir(command);
+  let dir = nearestExistingDir(dashC ?? cwd);
+  let tree = gitTree(dir);
+  let same = tree && (dashC ? sameRepo(tree.commonDir, project.commonDir) : tree.commonDir === project.commonDir);
+  // Un push hacia otro repo cuyo remote es local podría escribir refs de éste: se decide por el cwd.
+  if (dashC && tree && same === false && pushRemoteIsLocal(command, dir)) same = undefined;
+  if (dashC && tree && same === undefined) {
+    dashC = undefined;
+    dir = nearestExistingDir(cwd);
+    tree = gitTree(dir);
+    same = tree && tree.commonDir === project.commonDir;
+  }
+  return { dashC, dir, tree, same };
 }
 
 function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConfig): PreDecision {
@@ -339,42 +395,19 @@ function location(
   config: GateConfig,
   what: { action: 'edit' | 'commit'; path?: string },
 ): PreDecision {
-  const needs = (): PreDecision => ({
+  const denied = locationDeny(tree, config);
+  if (denied) return deny(denied.reason, denied.next);
+  return {
     decision: 'needs_lease',
     action: what.action,
     root: tree.top,
     branch: tree.branch,
     ...(what.path ? { path: what.path } : {}),
-  });
-
-  if (tree.top === tree.mainRoot) {
-    const isDefault = tree.branch === config.default_branch;
-    const isProtected = !isDefault && (config.protected_branches ?? []).includes(tree.branch);
-    if (isDefault || isProtected || tree.branch === 'HEAD') {
-      const what =
-        tree.branch === 'HEAD'
-          ? 'un HEAD detached'
-          : isProtected
-            ? `la branch protegida (${tree.branch})`
-            : `la branch default (${config.default_branch})`;
-      return deny(
-        `no se trabaja sobre ${what} del checkout principal`,
-        'creá una branch (`git switch -c feat/…`) o un worktree en .claude/worktrees/',
-      );
-    }
-    return needs();
-  }
-
-  const worktrees = join(tree.mainRoot, '.claude', 'worktrees') + sep;
-  if (tree.top.startsWith(worktrees)) return needs();
-  return deny(
-    `el worktree ${tree.top} está fuera de .claude/worktrees/`,
-    `creá el worktree en ${worktrees}`,
-  );
+  };
 }
 
-function deny(reason: string, next: string): PreDecision {
-  return { decision: 'deny', reason, next };
+function deny(reason: string, next: string, event?: DenyEvent): PreDecision {
+  return { decision: 'deny', reason, next, ...(event ? { event } : {}) };
 }
 
 /** Ruta absoluta con los symlinks resueltos (macOS: /tmp → /private/tmp), aunque no exista. */

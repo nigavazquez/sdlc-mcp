@@ -138,7 +138,10 @@ export function cell(s: string): string {
 /** Código inline que sobrevive a backticks en el comando. */
 function code(s: string): string {
   const text = inline(s);
-  return text.includes('`') ? `\`\` ${text} \`\`` : `\`${text}\``;
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length));
+  if (longest === 0) return `\`${text}\``;
+  const fence = '`'.repeat(longest + 1);
+  return `${fence} ${text} ${fence}`;
 }
 
 function altText(s: string): string {
@@ -147,5 +150,7 @@ function altText(s: string): string {
 
 /** Codifica los caracteres que cerrarían el link o la imagen antes de tiempo. */
 export function safeUrl(url: string): string {
-  return url.trim().replace(/[\s()<>]/g, (c) => encodeURIComponent(c));
+  return url.trim().replace(/[\s()<>]/g, (c) =>
+    c === '(' ? '%28' : c === ')' ? '%29' : encodeURIComponent(c),
+  );
 }

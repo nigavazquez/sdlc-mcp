@@ -13,6 +13,9 @@
  *   `annotationMarker`), el adapter es idempotente por ese marcador: reanotar con
  *   el mismo marcador **actualiza** el comentario existente en vez de duplicarlo.
  *   Sin marcador, cada llamada agrega un comentario nuevo.
+ *   Notion también actualiza (edita el último comentario con el marcador). Sólo si Notion
+ *   rechaza el edit (400/403/404/405), o no se puede ubicar el último comentario, **agrega**
+ *   otro comentario con ese marcador, y vale el último (el más reciente) de los que lo llevan.
  *
  * Un adapter que todavía no sabe anotar tira un error explícito: anotar en
  * silencio "nada" haría creer que la marca quedó puesta.

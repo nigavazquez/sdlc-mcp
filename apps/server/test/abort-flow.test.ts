@@ -90,6 +90,8 @@ const explodingProvider = {
   },
 } as never;
 const catalogStub = {} as never;
+/** Estas pruebas se cortan antes de llegar al plan: el catálogo no se consulta. */
+const noReviewLevels = { reviewLevels: {} };
 
 type Res<T = unknown> = { ok: boolean; data?: T; error?: string };
 
@@ -519,7 +521,7 @@ const terminalCases: TerminalCase[] = [
         assignee: 'alice',
         pr_url: 'https://github.com/acme/app/pull/1',
       });
-      return (await makeSubmitReviewOutcomeTool(store, explodingProvider).handler(
+      return (await makeSubmitReviewOutcomeTool(store, explodingProvider, { catalog: noReviewLevels }).handler(
         { story_id: story.story_id, outcome: 'approved' , review: reviewOk() },
         ctxWith(['reviewer'], { userId: 'bob' }),
       )) as Res;
@@ -534,7 +536,7 @@ const terminalCases: TerminalCase[] = [
         assignee: 'alice',
         pr_url: 'https://github.com/acme/app/pull/1',
       });
-      return (await makeSubmitReviewCandidatesTool(store).handler(
+      return (await makeSubmitReviewCandidatesTool(store, noReviewLevels).handler(
         { story_id: story.story_id, axis: 'correctness', pass: 'logic', findings: [] },
         ctxWith(['reviewer'], { userId: 'bob' }),
       )) as Res;
@@ -743,5 +745,27 @@ describe('assertFlowNotAborted', () => {
     expect(err).toContain('submit_prd');
     expect(err).toContain('aborted');
     expect(err).toContain('start_flow');
+  });
+});
+
+describe('listLiveStoriesByExternalId y flows abortados (#523)', () => {
+  it('no devuelve historias de un flow abortado', async () => {
+    const store = new InMemoryFlowStore();
+    const live = await seedFlow(store);
+    const dead = await seedFlow(store);
+    const mk = (flowId: string) =>
+      store.createStory({
+        flow_id: flowId,
+        external_id: 'KAN-9',
+        external_url: 'http://x/9',
+        title: 'S',
+        acceptance_criteria: ['ac1'],
+        target_repo: 'https://github.com/acme/app',
+      });
+    const a = await mk(live.flow_id);
+    await mk(dead.flow_id);
+    await seedFlowStatus(store, dead.flow_id, { status: 'aborted' } as never);
+    const found = await store.listLiveStoriesByExternalId('t1', 'KAN-9');
+    expect(found.map((s) => s.story_id)).toEqual([a.story_id]);
   });
 });

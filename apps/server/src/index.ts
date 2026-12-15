@@ -4,10 +4,11 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
+import { assertReviewLevelsDeclared } from './review/plan.js';
 import { Catalog } from '@sdlc/catalog';
 import { loadConfig } from './config.js';
 import { buildHealth } from './http/health.js';
-import { approvalPolicyFrom } from './approvals/policy.js';
+import { approvalPolicyFromConfig } from './approvals/policy.js';
 import { registerApprovalRoutes } from './approvals/routes.js';
 import { createOAuthBearerAuth } from './auth/oauth-bearer.js';
 import {
@@ -56,6 +57,7 @@ async function main() {
     secretResolver,
   );
   const catalog = await Catalog.load(config.catalogRoot);
+  assertReviewLevelsDeclared(catalog);
   const adminStoreHandle = createAdminStore({ databaseUrl: config.databaseUrl });
   const directoryHandle = createDirectoryStore({ databaseUrl: config.databaseUrl });
   const oauthStoreHandle = createOAuthStore({ databaseUrl: config.databaseUrl });
@@ -163,10 +165,7 @@ async function main() {
       labels,
       capabilityLogger: app.log.child({ component: 'task-system' }),
       gate: { store: gateStoreHandle.store, enabled: config.gateApiEnabled },
-      approvals: approvalPolicyFrom(config.approvalsRequired, {
-        publicUrl: config.publicUrl,
-        backlogRequired: config.backlogApprovalRequired,
-      }),
+      approvals: approvalPolicyFromConfig(config),
     }),
     { enabled: telemetry.enabled },
   );

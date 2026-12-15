@@ -106,6 +106,11 @@ crean el server; **E** conecta un repo a un server que ya anda.
 
 Sin `DATABASE_URL` el server guarda todo en memoria y se pierde al reiniciar.
 
+Por stdio y sin `DATABASE_URL`, la aprobación del backlog (`BACKLOG_APPROVAL_REQUIRED`) y las
+aprobaciones de fase (`APPROVALS_REQUIRED`) quedan apagadas si no definís la variable: no hay quién
+sirva el link `/approve`. Con `DATABASE_URL` o con la variable definida rige como por HTTP. En un
+flow de origen ticket el borrador aprobado se exige siempre, así que el flag no lo apaga.
+
 ```bash
 pnpm install
 cp apps/server/.env.example apps/server/.env
@@ -134,7 +139,7 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
 
 - Con `https://` suma Caddy y saca el certificado solo (Let's Encrypt): el DNS del dominio
   tiene que apuntar al servidor y los puertos 80 y 443 estar abiertos al mundo.
-- Cada credencial se puede cargar después con `sdlc server credentials google|drive|github|jira`. Jira (sólo lectura) valida el token contra el sitio antes de guardar `SECRET_JIRA_{WORKSPACE}` y muestra el `secret_ref` a usar (por ejemplo `aws-sm://jira-prj`); sin preguntas: `--site`, `--project`, `--email`, `--workspace` y `--token-stdin`.
+- Cada credencial se puede cargar después con `sdlc server credentials google|drive|github|jira|notion`. Jira (sólo lectura) valida el token contra el sitio antes de guardar `SECRET_JIRA_{WORKSPACE}` y muestra el `secret_ref` a usar (por ejemplo `aws-sm://jira-prj`); sin preguntas: `--site`, `--project`, `--email`, `--workspace` y `--token-stdin`. Notion valida el token (y que la base esté compartida si pasás `--data-source`) antes de guardar `SECRET_NOTION_{WORKSPACE}`; sin preguntas: `--workspace`, `--data-source` y `--token-stdin`.
 - La configuración de integraciones de los workspaces se carga con
   `sdlc server integrations validate|apply|export|check` (CLI 0.1.0 o mayor), que corre dentro
   del contenedor del server y acepta el mismo archivo que `seed:integrations`
@@ -154,7 +159,7 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
   [docs/runbook-organizacion.md](docs/runbook-organizacion.md).
 
 Paso a paso, flags y operación: [docs/runbook-server-docker.md](docs/runbook-server-docker.md).
-Cómo sacar las credenciales de Google, Drive, GitHub y Jira: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
+Cómo sacar las credenciales de Google, Drive, GitHub, Jira y Notion: [docs/runbook-credenciales.md](docs/runbook-credenciales.md).
 
 ## C. Instancia propia desde el repo
 
@@ -341,7 +346,7 @@ base nueva. Para esos casos, un `pg_dump` antes de migrar.
 
 Si algún workspace usa `process.gate`: el server valida los globs al leer la config guardada, y un
 glob inválido descarta todo `process` del workspace (no sólo la puerta). Antes de actualizar, bajá
-las configs con `sdlc server integrations export` y pasalas por `sdlc server integrations validate`.
+las configs y pasalas por la validación. Desde el repo, con el compose: `dc exec -T server node dist/scripts/integrations.js export > integraciones.json` y después `dc exec -T server node dist/scripts/integrations.js validate - < integraciones.json`. Con una instancia creada por el CLI, el equivalente es `sdlc server integrations export --name N --out FILE` y `sdlc server integrations validate FILE --name N`.
 
 ## Configurar la organización: `sdlc.config.yaml`
 
@@ -394,19 +399,29 @@ Quién entra:
 
 1. **Al panel** (`/admin`): los emails de `ADMIN_EMAILS`.
 2. **Por MCP**: quien tenga **membresía en al menos un workspace**. La da un admin en el
-   panel, pestaña *Miembros*, con sus roles (`product-manager`, `tech-lead`, `pmo`,
+   panel, sección *Gente y roles*, con sus roles (`product-manager`, `tech-lead`, `pmo`,
    `developer`, `qa`, `reviewer`). Los roles valen por workspace.
 
-En el panel, cada workspace tiene además **"QA y review propios"**: prendido por defecto,
+En el panel (Configuración, sección *Proceso*), cada workspace tiene además **"QA y review propios"**: prendido por defecto,
 deja que quien implementó firme su propio QA y review (queda marcado en el issue y en el
 PR). Apagalo en los workspaces donde tiene que firmar otra persona.
 
 ## Integraciones por workspace
 
-En el panel, pestaña *Integración* de cada workspace (o en lote con
+En el panel, **Configuración** de cada workspace (o en lote con
 `pnpm --filter @sdlc/server seed:integrations <archivo.json>`, ver
 [infra/integrations.example.json](infra/integrations.example.json)). Sin integración, el
 workspace usa un backlog en memoria y no publica documentos ni toca PRs.
+
+La pantalla tiene una sección por tema y cada una se guarda sola (`PATCH`: las demás quedan
+como están): **Tareas**, **Documentos**, **Pull requests** (un formulario por herramienta, con
+ayuda en cada campo), **Proceso** (orígenes, quién crea las tareas, QA funcional y "QA y review
+propios"), **Review** (activar, nivel y comentarios en línea) y **Gate** (sólo lectura: rutas
+protegidas y release por repo; se cambian por CLI). Antes de guardar el panel muestra qué cambia
+y qué queda igual, y un guardado con avisos los muestra después. Las credenciales se cargan como
+referencia (`aws-sm://nombre`, `env://VAR`): el panel nunca pide ni muestra el valor. **Avanzado
+(JSON)** sigue disponible para editar la configuración completa: reemplaza todo, pide confirmación
+y usa `PUT`. Una herramienta sin formulario se carga en "Otra herramienta" como JSON.
 
 Con una instancia propia, el mismo archivo se carga de dos maneras que dejan la misma
 configuración (usan el mismo script): `pnpm --filter @sdlc/server seed:integrations` (camino C,
@@ -432,6 +447,7 @@ documentos (en Drive, dentro de `_sdlc-check`); sale con 1 si algo falla.
 | | `linear` | `teamId` (y opcional `projectId`) |
 | | `azure-devops` | `org`, `project` |
 | | `jira` | `site`, `project_key`, `component_map` (y opcionales `component_field`, `capabilities`, `children`, `spec`, `qa_comment`); [tabla de settings](docs/runbook-credenciales.md#settings-de-jira) |
+| | `notion` | `data_source_id` (y opcionales `properties`, `type_values`, `state_map`, `component_map`, `capabilities`, `children`, `spec`, `qa_comment`); [tabla de settings](docs/runbook-credenciales.md#settings-de-notion) |
 | Documentos | `google-drive` | `rootFolderId` (Mi unidad, cuenta personal) **o** `sharedDriveId` (unidad compartida, service account) |
 | | `github-repo` | `owner`, `repo` (y opcional `branch`): commitea los documentos en `docs/sdlc/…` |
 | | varios destinos | `doc_store` como lista: el primero es el principal y los demás son copias |
@@ -448,6 +464,7 @@ Los nombres que usa la guía:
 | Pull requests | `github` | `aws-sm://github-token` | `SECRET_GITHUB_TOKEN` |
 | Documentos | `google-drive` | `aws-sm://gdrive-user` | `SECRET_GDRIVE_USER` |
 | Backlog (Jira) | `jira` | `aws-sm://jira-prj` | `SECRET_JIRA_PRJ` |
+| Backlog (Notion) | `notion` | `aws-sm://notion-prj` | `SECRET_NOTION_PRJ` |
 
 Con `SECRETS_BACKEND=aws` (producción, camino D) se lee de AWS Secrets Manager con el rol
 de la instancia; `#clave` toma un campo del JSON.
@@ -462,6 +479,14 @@ ticket es opcional (`capabilities: ["read", "comment"]` y `qa_comment: true`; si
 `email:token` en `SECRET_JIRA_{WORKSPACE}` (`sdlc server credentials jira` lo carga y lo valida);
 el runbook de credenciales trae el paso a paso:
 [docs/runbook-credenciales.md](docs/runbook-credenciales.md#4-jira-sólo-lectura).
+
+**Notion (lectura y escritura).** Una integración interna con las capabilities *Read content*,
+*Update content* e *Insert content*, y *Read comments* e *Insert comments* (sin las de comentarios,
+leer o crear comentarios da `403 restricted_resource`). *User information* no hace falta. Se
+comparte con la integración sólo la base del backlog, que tiene que tener las propiedades que
+lista el runbook. El secreto es el token en `SECRET_NOTION_{WORKSPACE}` (`sdlc server credentials
+notion` lo valida y lo carga). Paso a paso:
+[docs/runbook-credenciales.md](docs/runbook-credenciales.md#5-notion-lectura-y-escritura).
 
 **GitHub:** un token fine-grained de la organización, sobre los repos del workspace, con
 **Issues** y **Pull requests** en *Read and write*, y **Contents** en *Read*. Las firmas
@@ -502,9 +527,11 @@ otra edición, incluida la línea Estado a mano, da `mismatch`. Un documento sel
 esta versión, o cuyo contenido ya difería de lo aprobado al sellar, da `mismatch` con
 `sealed_without_hash: true`: **no lo reenvíes** (reenviar invalida la aprobación). Verificalo a
 mano: bajá el `.md`, devolvé la línea Estado a su valor anterior (`draft`, `Borrador`...) y
-comprobá que `sha256sum` sea el `sha256` del `prd_ref` o `rfc_ref` en `get_flow_state`. El
+comprobá que su SHA-256 (`sha256sum archivo.md` en Linux, `shasum -a 256 archivo.md` en macOS) sea el `sha256` del `prd_ref` o `rfc_ref` en `get_flow_state`. El
 sello tolera sólo ese cambio: un documento sellado y además reguardado con BOM, CRLF o salto
 final distinto da `mismatch`, porque la tolerancia de esos tres no se combina con el sello.
+Si el documento no tiene línea Estado, no hay nada que devolver: el hash se calcula sobre el
+archivo tal cual y tiene que coincidir con el `sha256` del `prd_ref` o `rfc_ref`.
 
 **Aislamiento.** Cada workspace resuelve sus propios adapters con sus propios secretos.
 Si trabajás para varios clientes, usá un workspace por proyecto y nunca compartas token
@@ -515,10 +542,10 @@ para que un workspace mal configurado falle en vez de publicar en el de otro.
 
 Además de las integraciones, cada workspace puede elegir tres cosas, con el campo `process`
 y con `doc_store` como lista: **desde dónde arranca un flow** (el flujo estándar o un ticket
-de Jira), **dónde quedan los documentos** (Drive, el repo o los dos) y **quién crea las
+de Jira o una página de Notion), **dónde quedan los documentos** (Drive, el repo o los dos) y **quién crea las
 tareas** (sdlc-mcp u otra herramienta). Sin nada de esto el workspace se comporta como
-siempre. Se carga desde el panel (pestaña *Integración*, sección *Proceso*, con los destinos
-de documentos y la marca de cuál es el principal), con `seed:integrations`, con
+siempre. Se carga desde el panel (Configuración: sección *Proceso* y sección *Documentos*, con los
+destinos y la marca de cuál es el principal), con `seed:integrations`, con
 `sdlc server integrations apply` o con `PUT /admin/api/workspaces/<id>/integration`.
 
 Las tres combinaciones típicas están completas en
@@ -561,7 +588,99 @@ Ejemplo de la segunda (documentos en dos destinos):
 | `process.review.enabled`, `process.review.inline` | Activan el review nuevo y la publicación en línea del PR (`false`: todo va al resumen) | `false`, `true` |
 | `process.review.level`, `process.review.by_repo` | Profundidad del review: `quick`, `standard` o `deep`; `by_repo` pisa el nivel por repo (clave `owner/repo`, se guarda en minúsculas y no admite dos claves que difieran sólo en mayúsculas) | `standard`, `{}` |
 | `process.gate.lock_repro_tests` | Puerta del workspace (vale para todos sus repos): bloquea el test del repro de un flow fix una vez commiteado (ver abajo) | `false` |
+| `process.gate.git_hook` | Chequeo de refs del hook `reference-transaction` de git (`POST /gate/v1/check` con `op: "ref"`): `off` no consulta ni registra, `observe` registra lo que habría negado y permite, `enforce` niega | `off` |
+| `process.gate.audit` | Auditoría de commits sin `ref.allowed` al pedir el review (`request_code_review`): `off` no llama al provider, `warn` acepta y avisa, `enforce` rechaza con la lista. Ver [docs/runbook-review.md](docs/runbook-review.md#auditoría-de-commits-del-pr) | `off` |
+| `process.gate.agents` | Binarios que cuentan como agente al recorrer el árbol de procesos (minúsculas, números y guiones) | `["claude", "opencode", "codex", "cursor-agent"]` |
+| `process.gate.audit_ignore_committers` | Committers que la auditoría ignora (hasta 20), por ejemplo `web-flow` (botón "Update branch" de GitHub). En GitHub sólo vale si el commit tiene firma verificada | `[]` |
 | `process.gate.by_repo` | Puertas opcionales del gate por repo (clave `owner/repo` o `host/owner/repo`, en minúsculas; dos claves que son el mismo repo, por mayúsculas, URL o forma corta, se rechazan): `protected_paths` (hasta 100 `{ path, reason, exception? }`) y `release` (`tag_patterns`, `approver_roles` entre los roles del server, default `["tech-lead"]`, `self_signoff`) | `{}` (apagado) |
+
+Ejemplo completo de `process` con las claves del hook de git y la auditoría:
+
+```json
+{
+  "process": {
+    "flow_origins": ["standard"],
+    "review": { "enabled": true, "default_level": "standard" },
+    "gate": {
+      "lock_repro_tests": true,
+      "git_hook": "enforce",
+      "audit": "warn",
+      "agents": ["claude", "opencode"],
+      "audit_ignore_committers": ["web-flow"],
+      "by_repo": {
+        "nigavazquez/sdlc-mcp": {
+          "protected_paths": [{ "path": "apps/server/migrations/**", "reason": "migraciones revisadas aparte" }],
+          "release": { "tag_patterns": ["cli-v*"], "approver_roles": ["tech-lead"] }
+        }
+      }
+    }
+  }
+}
+```
+
+Con `git_hook` en `enforce`, el chequeo de refs niega (`deny`) con `default_branch`, `branch_mismatch`,
+`no_lease`, `expired`, `story_inactive`, `invalid_ref` (la ref no tiene la forma canónica `refs/heads/…` o `refs/tags/…` en ASCII) o `release_unapproved` y el próximo paso; en `observe` responde
+`allow` con lo que habría negado en `observed`. Cada decisión queda como `ref.allowed` o `ref.blocked`
+en `gate_events`. `sdlc server integrations validate|apply` rechazan valores inválidos indicando el campo
+(por ejemplo `process.gate.git_hook`). Borrar un tag (sha nuevo en ceros) no pasa por la puerta de release.
+
+Contrato para el hook de git: el hook saltea solo namespaces seguros escritos en ASCII exacto (`refs/remotes/`,
+`refs/stash`, `refs/notes/`, `refs/bisect/`, `refs/rewritten/`, `refs/worktree/`, `refs/prefetch/`, `HEAD`,
+`ORIG_HEAD`, `FETCH_HEAD`) y manda todo lo demás al server, que responde `invalid_ref` a cualquier ref que no sea
+exactamente `refs/heads/…` o `refs/tags/…` en ASCII. `default_branch` tiene que salir de la config del CLI, no de
+`refs/remotes/origin/HEAD`. Cada ref del pedido admite `commits` (hasta 200 shas, el `git rev-list old..new`):
+con `allow`, el server registra cada uno como `ref.allowed` (con `detail.new_sha` = el commit y `detail.tip` = el
+sha nuevo de la rama), así la auditoría los encuentra por sha aunque un rebase o cherry-pick no los haya movido a una rama uno por uno.
+
+Lado del CLI (`sdlc gate ref-check --stdin`, historia #546; el hook se instala en un repo con
+`sdlc init --git-hook`, ver la sección E): el hook es un sh que en `prepared` le pasa a `sdlc` las refs de la
+transacción y aborta si el CLI niega. El CLI decide así:
+
+- **Sesión.** Agente si `SDLC_AGENT` está definida o si un ancestro del proceso está en `process.gate.agents`
+  (tope de 32 niveles); si no, persona. La persona commitea sin esperar al server y el CLI registra
+  `ref.unattended` (sólo ref, shas, worktree y operación) en un proceso aparte; si no se puede mandar, queda
+  en `.git/sdlc/ref-check.log`.
+- **El árbol de trabajo no es de fiar.** Quien corre git elige el toplevel con `--work-tree`, `GIT_WORK_TREE` o
+  `core.worktree`. En sesión de agente el hook sólo acepta el checkout principal o un worktree registrado en
+  `<gitdir común>/worktrees/*` (rutas reales); cualquier otro se niega. El config (`git_hook`, `default_branch`,
+  `agents`) se lee siempre del checkout principal del repo que git está modificando, nunca del toplevel que llegó.
+- **El repo no se redirige por el entorno.** El hook no lee config, agentes ni caché de lo que digan
+  `GIT_DIR` o `GIT_COMMON_DIR`: deriva el repo del cwd del hook (`.git`, gitfile de un worktree enlazado o el
+  propio gitdir en un push local). En sesión de agente, si `GIT_DIR` o `GIT_COMMON_DIR` no son exactamente ese
+  repo, o hay `GIT_NAMESPACE` (cambia la ref que se escribe), niega con el próximo paso; con el repo
+  redirigido la detección de agente usa sólo la lista por defecto. La persona pasa. Si el entorno apunta a un repo
+  entero distinto y sin nuestro hook (`core.hooksPath` de ese repo), git no corre el hook: eso lo cubre el hook del harness, no éste.
+- **Rutas absolutas.** El sh antepone `/usr/bin:/bin` al PATH (así `ps`, `tr` y `mktemp` son los del sistema), y
+  `sdlc init` tiene que escribir `process.execPath` como `node` y la ruta absoluta del bundle: un `node` o `sdlc` en
+  el PATH lo puede reemplazar un agente por uno que salga 0.
+- **Qué manda al server.** Todo lo que no es de la lista exacta de arriba, con `workspace`, `worktree` (el
+  toplevel real, aunque el comando use `-C` o `cd`), `default_branch` de `.claude/sdlc/config.json` y `lease_id`.
+  Un tag anotado va con el commit pelado (`^{commit}`). Cada rama que se mueve lleva `commits`: el
+  `git rev-list old..new` (sin lo que ya alcanza otra rama, tag o remote), hasta 200, y el server los registra
+  como `ref.allowed` junto con el tip (con `detail.tip`). Así los intermedios de un rebase o cherry-pick, que
+  mueven HEAD desacoplado, no aparecen como "sin registrar" en la auditoría. Pasados los 200 se mandan los más nuevos.
+- **Reglas del CLI (no del server).** Un commit sobre la rama actual, o un commit nuevo con HEAD detached, se
+  niega si el worktree está fuera de `.claude/worktrees/` o es el checkout principal en la rama default,
+  protegida o detached (salvo con un rebase o merge en curso); un commit nuevo con HEAD detached exige además
+  un lease local vigente. Crear una rama (`git switch -c`), mirar un commit (`git switch --detach`), `fetch`,
+  `stash` y las actualizaciones que no cambian la ref no se consultan. Una ref simbólica de rama
+  (`git symbolic-ref refs/heads/x …`) se niega.
+- **El 400 del server** (ref inválida; llega en cualquier modo y no trae `mode`): con `enforce` niega con el
+  próximo paso; con `observe` el hook permite, avisa por stderr y deja un `ref.unattended` con
+  `reason: invalid_ref` y `detail.observed: true`. El modo sale de `git_hook` en `.claude/sdlc/config.json`
+  (lo copia `sdlc init`); sin la clave se asume `enforce`.
+- **Falla cerrado en sesión de agente.** Server caído o lento (1,5 s por request, 3,5 s en total), sin
+  login, sin config del gate, lease ilegible o un error inesperado: niega. Con `git_hook: observe` en la
+  config, un server caído permite y lo deja en `.git/sdlc/ref-check.log`. Si el CLI no está o se rompe, el sh
+  decide con su propia detección: agente niega, persona permite.
+- **Salida del CLI.** `0` permite y `3` niega (el sh lo traduce a `1` para git); cualquier otra salida es "el CLI se rompió".
+- **Hooks encadenados.** Con `previousHooksDir` el sh corre después el `reference-transaction` del
+  `core.hooksPath` anterior, con el mismo stdin y en todos los estados.
+- **Límite.** `ref.allowed` dice que la actualización de ref pasó por el hook con un agente autorizado, no
+  quién escribió el commit: un commit hecho como persona y traído a una rama con lease también queda registrado.
+- **Medición** (macOS, git 2.54, server falso en la misma máquina, 60 corridas): persona p95 56 ms; agente con
+  lease p95 117 ms. Para llegar a esos números el hook corre `gate-hook.mjs` (el bundle chico del paquete,
+  `node gate-hook.mjs --stdin`) en vez de `sdlc`, que arranca unos 25 ms después.
 
 ### Puertas del gate
 
@@ -573,7 +692,7 @@ Ejemplo de la segunda (documentos en dos destinos):
 no escribe las claves; un CLI anterior ignora los campos que no conoce). Después de cambiar
 `process.gate`, volvé a correr `sdlc init` en cada repo (ver [E](#e-habilitar-un-repo-con-el-cli)). `sdlc server integrations validate|apply` aceptan `process.gate` y
 avisan (sin frenar) una clave de `by_repo` que no coincide con ningún repo del `component_map`
-o del task_system de GitHub del workspace. El panel conserva `process.gate` al guardar la sección Proceso.
+o del task_system de GitHub del workspace. El panel conserva `process.gate` (y `process.review.by_repo`) al guardar cualquier sección, y los muestra en sólo lectura.
 
 Ejemplo con las dos puertas de repo y el lock del repro (se aplica con
 `sdlc server integrations apply`):
@@ -662,12 +781,17 @@ elige queda fijo en el flow aunque después cambie la configuración del workspa
 estándar con `creation: external` y el borrador aprobado, `export_backlog` entrega el backlog
 (JSON `sdlc.backlog-export/v1` o markdown) para crear los tickets en la otra herramienta.
 
-Al guardar se valida todo junto y cada error nombra el campo y el valor permitido: `ticket`
-exige `task_system.kind = "jira"` con `component_map` no vacío, `default_origin` tiene que
-estar en `flow_origins`, y con Jira `creation.default` tiene que ser `external`. Con `ticket`
-en `flow_origins`, `start_flow` acepta `external_ref` (la clave del ticket ancla, por ejemplo
-`PRJ-101`): rechaza el flow, sin crear nada, si un ticket de trabajo no tiene Component o
-tiene uno que no está en `component_map`, y también con `creation: "managed"`. Con `creation: "external"` (siempre en un flow ticket), `create_epic` y `create_stories` no crean
+Al guardar se valida todo junto y cada error nombra el campo y el valor permitido.
+`ticket` exige `task_system.kind` `"jira"` o `"notion"` con `component_map` no vacío, y
+`default_origin` tiene que estar en `flow_origins`. Con Jira, `creation.default` tiene que ser
+`external`; con Notion no hay esa regla. Sólo con Notion, `validate` rechaza las claves que el
+esquema no conoce (por ejemplo `properties.statuss`); en Jira y en los demás se ignoran sin
+avisar. `check` informa cada propiedad que falta o tiene otro tipo, cada opción de `state_map`
+que la base no tiene, si los comentarios no están permitidos y si la base está compartida con la
+integración. Con `ticket` en `flow_origins`, `start_flow` acepta `external_ref`: la clave del
+ticket ancla (por ejemplo `PRJ-101`) o, con Notion, el id o la URL de la página ancla. Cualquier
+otra cosa se rechaza sin hacer ningún request. `start_flow` rechaza el flow, sin crear nada, si un
+ticket de trabajo no tiene Component o tiene uno que no está en `component_map`, y también con `creation: "managed"`. Con `creation: "external"` (siempre en un flow ticket), `create_epic` y `create_stories` no crean
 nada en el sistema de tareas: reciben `external_ref` (o `from_draft` en un flow ticket), leen
 las claves en una sola llamada y rechazan todo si algún ticket no es del proyecto, no cuelga de
 la épica o el ancla, no tiene un único Component que resuelva al repo, cambió respecto de lo
@@ -696,6 +820,66 @@ npx @nigav/sdlc login --server https://sdlc.example.com
 npx @nigav/sdlc init        # pregunta workspace y exclusiones, muestra el diff y confirma
 npx @nigav/sdlc doctor      # diagnostica y prueba el gate
 ```
+
+Para ver qué evasiones conocidas permite hoy el gate instalado, `npx @nigav/sdlc gate repros`
+las prueba en repos temporales (no toca el tuyo) y termina con el total de allows. Es informativo:
+sale 0 salvo con `--strict`.
+
+**Hook de git (`--git-hook` y `--agent`).** El gate también puede controlar las refs desde git, con un hook
+`reference-transaction` que no se saltea con `--no-verify` y no depende del texto del comando (RFC
+`gate-valida-desde-git`). Se prende por repo, en dos pasos:
+
+```bash
+# 1. fase observe: el hook registra lo que habría negado y deja pasar todo
+npx @nigav/sdlc init --git-hook observe --agent claude --agent opencode
+npx @nigav/sdlc doctor      # git, hooks path, sha del hook, SDLC_AGENT y un dry-run en un repo temporal
+npx @nigav/sdlc gate status # modo, hooks path, hook encadenado y marca de agente de esta sesión
+
+# 2. con los eventos ref.blocked revisados en el panel (Métricas > Gate por repo): enforce
+npx @nigav/sdlc init --git-hook enforce
+```
+
+- `--git-hook off|observe|enforce` instala el hook en `.git/sdlc/hooks/reference-transaction` (fuera del
+  árbol versionado), lo activa con el `core.hooksPath` **local** del repo (`.git/config`) y copia el modo a
+  `git_hook` en `.claude/sdlc/config.json` junto con `default_branch`, que es de donde el hook lee la rama
+  default (nunca de `refs/remotes/origin/HEAD`). `off` saca el hook y restaura el `core.hooksPath` previo,
+  o lo deja sin definir si no había. Sin la flag no se toca el hook, salvo para refrescarlo si el modo ya es
+  `observe` o `enforce` (por ejemplo después de actualizar el CLI o mover `node`). Hace falta git ≥ 2.28:
+  con uno más viejo `init` deja el modo en `off` y avisa.
+- El sh del hook lleva rutas **absolutas**: `node` es el `process.execPath` de quien corrió `init`, y el
+  bundle es una **copia** de `dist/gate-hook.mjs` en `.git/sdlc/gate-hook.mjs` (así no depende de que el
+  paquete siga en la caché de npx o en el Cellar de Homebrew); un `node` o un `sdlc` por PATH los puede falsear un
+  agente. `sdlc doctor` compara el sha de la copia con el del CLI instalado. Si actualizás Node con nvm o
+  Homebrew (cambia la ruta de `node`) o actualizás el CLI, el hook queda desactualizado o roto (en sesión de
+  agente niega): corré `sdlc init --git-hook <modo>` de nuevo. La instalación es atómica: si falla, el hook anterior queda como estaba.
+- **husky v9** (y cualquier herramienta que reescriba `core.hooksPath`, como `husky install` en el script
+  `prepare`) pisa el hooks path en cada `npm install` y apaga el hook del gate sin avisar. `sdlc doctor` lo marca
+  (`hook de git: hooks path`); reinstalalo con `sdlc init --git-hook <modo>` (encadena de nuevo el directorio de
+  husky). Un `.husky` relativo se resuelve contra el árbol de trabajo donde corre git, así que cada worktree
+  encadena sus propios hooks.
+- `agents` en `config.json` sólo acepta minúsculas, números y guiones (`claude`, `cursor-agent`): con otro valor
+  `sdlc doctor` lo marca como error de la config y el hook ya instalado no se toca.
+- **Convivencia con husky, lefthook y otros hooks.** El `core.hooksPath` que había (por ejemplo `.husky`) se
+  guarda en `sdlc.previousHooksPath` de la config local, y cada hook ejecutable de ese directorio se enlaza
+  con un wrapper en `.git/sdlc/hooks` que delega en el original, así que `pre-commit`, `commit-msg` y el
+  resto siguen corriendo; el `reference-transaction` de ese directorio lo encadena el hook del gate. Si no había
+  `core.hooksPath` (lefthook y los hooks sueltos viven en `.git/hooks`), se encadena `.git/hooks`. Un hook nuevo
+  que husky o lefthook agreguen después no tiene wrapper: `sdlc doctor` lo avisa y `sdlc init --git-hook <modo>` lo enlaza.
+- `--agent claude|opencode` (repetible; sin la flag, `claude`) declara a qué agentes se les marca la sesión.
+  Para `claude` escribe `env.SDLC_AGENT: "claude-code"` en `.claude/settings.json` (el resto del `env` queda
+  como está) y la lista queda en `agent_marks` de `config.json`. Para `opencode` su config no tiene
+  dónde poner variables de entorno para sus comandos (spike de H8, abajo): `init` sólo deja `opencode` en
+  `agent_marks` y avisa que se lance con `sdlc agent run opencode`. `sdlc doctor` verifica la marca de cada agente declarado.
+- Las negaciones por **evasión** no se aflojan en `observe`: un entorno que redirige el repo (`GIT_DIR`,
+  `GIT_COMMON_DIR`, `GIT_NAMESPACE`), un árbol de trabajo que no es el checkout principal ni un worktree
+  registrado, o un repo sin árbol de trabajo se niegan en cualquier modo para una sesión de agente. Son
+  intentos de escribir en otro repo o de falsear lo que lee el hook, no reglas de proceso que se estén
+  midiendo. Lo demás (sin lease, rama default, server caído) sólo se registra en `observe`.
+- El hook deja pasar una actualización sólo si el server contesta `allow`: una respuesta con otra forma
+  (un server de otra versión, un proxy) se niega.
+- Rollback de un repo: `sdlc init --git-hook off`. A mano: `git config --local --unset core.hooksPath`, o
+  `git config --local core.hooksPath <lo que guardó sdlc.previousHooksPath>`. Para todo el workspace, poné
+  `process.gate.git_hook` en `off` (ver "Proceso del workspace").
 
 `init` escribe y protege `.claude/sdlc/config.json`, `.claude/hooks/sdlc-gate.mjs`, los
 hooks en `.claude/settings.json` y el server en `.mcp.json`, y suma un bloque en `CLAUDE.md`
@@ -743,6 +927,32 @@ Las instrucciones propias del repo (`CLAUDE.md`, `AGENTS.md`, las skills de `.cl
 Sin token, el server responde 401 y el cliente abre el login. En un repo habilitado con
 `init` esto ya quedó en `.mcp.json`. Guía por cliente: [docs/CONNECTING_CLIENTS.md](docs/CONNECTING_CLIENTS.md).
 
+**Marca de agente (hook de git).** Con el hook de git prendido, cada agente tiene que llevar `SDLC_AGENT` en su
+entorno. Claude Code la recibe del `env` de su `settings.json` de proyecto (`sdlc init --agent claude`).
+
+*opencode (spike de H8, 2026-12-15, opencode 1.19.6).* La pregunta era si su config (`opencode.json`, global o del
+proyecto) admite variables de entorno para los comandos que corre. Respuesta: **no**. El esquema oficial
+(`https://opencode.ai/config.json`) tiene `env` o `environment` sólo para providers, MCP locales, formatters y servidores LSP;
+la tool de shell no tiene. `{env:VAR}` en la config sólo lee variables hacia valores de la config, no las exporta, y la
+clave `shell` elige el intérprete. Por eso `init --agent opencode` no escribe nada en `opencode.json` y la marca se pone
+al lanzarlo:
+
+```sh
+npx @nigav/sdlc agent run opencode            # opencode con SDLC_AGENT=opencode exportada
+npx @nigav/sdlc agent run opencode -- run "…" # lo que va después de -- se le pasa a opencode
+```
+
+El lanzador busca el binario con ruta absoluta (en el `PATH`, sin entradas relativas, y después en `~/.opencode/bin`) y
+lo ejecuta con la marca en el entorno del proceso; los comandos que corre opencode la heredan. Sale con el código de
+opencode (127 si no lo encuentra). No lo verificamos con una sesión real del modelo: la prueba con git real usa un
+binario que se llama `opencode`, y la herencia del entorno la da el propio proceso hijo.
+
+Si opencode se lanza sin el lanzador, el hook lo detecta por el árbol de procesos mientras `opencode` esté en
+`process.gate.agents` (está en la lista por defecto); si tampoco está ahí, el commit pasa como de persona y queda
+`ref.unattended`, que la auditoría señala en el review. `sdlc doctor` avisa (`!`, sin fallar) si falta el binario o si
+`opencode` no está en `process.gate.agents`. Los plugins de opencode (hooks propios sobre sus tools, como el
+`PreToolUse` de Claude Code) son otra capa y no se instalan acá.
+
 ## Primer flow
 
 Con el cliente conectado, pedile al agente algo así:
@@ -785,7 +995,12 @@ evals ([docs/runbook-evals.md](docs/runbook-evals.md)). Es sólo lectura y se ap
 | `submit_prd` devuelve `published: false` | El doc store falló (credencial, carpeta). El flow avanza igual y el hash queda guardado; el motivo está en `publish_error`. |
 | `submit_qa_results` o `submit_review_outcome` rechazan "no-op" | El workspace no tiene `pr_provider`: sin un PR real no hay nada que firmar. Configurá la integración. |
 | El gate bloquea todo con el server caído | Es a propósito: falla cerrado. `sdlc bypass --reason "…"` mientras tanto. |
+| El hook de git niega en sesión de agente (`sdlc: git no deja actualizar …`) | El mensaje dice el motivo y el próximo paso. Con `no_lease` o `expired`: `claim_story` de la historia (`sdlc gate status` muestra el lease). Con `default_branch`: creá una rama o un worktree en `.claude/worktrees/`. Con "no se pudo consultar al server": esperá o pedile el bypass a una persona (`sdlc bypass`). Con "no se permite redirigir el repositorio": corré git sin `GIT_DIR`/`GIT_COMMON_DIR`/`GIT_NAMESPACE`. Para ver qué detecta el hook en tu sesión: `sdlc gate status` (modo, hooks path, hook encadenado y la marca de agente) y `sdlc doctor` (git ≥ 2.28, hooks path, sha del hook, rutas de `node` y del bundle, `SDLC_AGENT` y un dry-run en un repo temporal). En `observe` nada se niega salvo las evasiones: `sdlc gate status` y el panel muestran lo que se habría negado. |
+| `sdlc doctor` marca el hook de git (hook ausente, otro sha, hooks path o git < 2.28) | Cada línea trae el comando: `sdlc init --git-hook <modo>` reinstala el hook (refresca las rutas absolutas de `node` y del bundle, y los wrappers de husky o lefthook); con git < 2.28 actualizá git primero. Si una persona quiere sacar el hook de su repo: `sdlc init --git-hook off`, o `git -c core.hooksPath= commit` desde su terminal. |
+| Un commit de una persona no registra `ref.unattended` o el hook la trata como agente | La persona no tiene que tener `SDLC_AGENT` en su shell ni un agente entre los procesos ancestros (`sdlc gate status` muestra la marca detectada). Sin marca el hook permite y registra en segundo plano; si el server no contesta, la línea queda en `.git/sdlc/ref-check.log`. |
+| `request_code_review` rechaza con "Auditoría de commits" | Con `process.gate.audit: enforce`, el PR tiene commits sin `ref.allowed` de la historia (hooks desactivados, escritura directa en `.git`, sesión sin marca de agente), más de 250 commits, o el provider no pudo listarlos. El mensaje lista sha, autor y committer. Rehacé esos cambios desde una sesión con lease o pedile el bypass a una persona; mientras pasás el workspace a `warn`, que acepta y deja la lista en el PR. Detalle en [docs/runbook-review.md](docs/runbook-review.md#auditoría-de-commits-del-pr). |
 | Una integración falla con `Env var SECRET_… not set` | Falta la variable del secreto en el contenedor. Agregala a `infra/.env.local` y recreá el server (`up -d server`). |
+| Notion: `doctor` marca `notion base` en fallo | 404: la base no está compartida con la integración o `data_source_id` está mal (en la conexión de Notion: *Content access* → *Edit access*; y usá el id de la fuente de datos, *Copy data source ID*, no el de la URL). 403: faltan capabilities en la integración (*Read/Update/Insert content*). 401: el token no vale; corré `sdlc server credentials notion`. |
 | Jira responde 401 o 403 (`Jira no disponible (status 401)`) | 401: el email o el API token no valen; generá un token nuevo y corré `sdlc server credentials jira`. 403: el usuario no tiene *Browse projects* en el proyecto, o el `project_key` o el `site` están mal. `sdlc server integrations check {workspace}` lo reproduce. |
 | `start_flow` o `create_stories` rechaza un ticket por Component | El ticket no tiene Component, tiene más de uno o el que tiene no está en `component_map`. Si en tu Jira el Component vive en un campo custom y no en el estándar, configurá `component_field` (`customfield_10334`) en los settings de Jira; el mensaje nombra el campo cuando no es el estándar. Corregilo en Jira (un Component, el del repo donde se implementa) o sumá el Component a `component_map`, y volvé a llamar: no se registró nada. |
 | `claim_story` bloqueado por `PROPUESTO` o por `is blocked by` | El ticket ancla todavía tiene puntos marcados `PROPUESTO` (se resuelven en Jira), o la historia está bloqueada por un ticket que no está terminado. Resolvelo en Jira y reintentá. |

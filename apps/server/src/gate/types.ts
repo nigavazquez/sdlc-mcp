@@ -68,6 +68,11 @@ export interface GateAggregates {
     protected_blocked: number;
     release_allowed: number;
     release_blocked: number;
+    /** Hook de git (RFC gate-valida-desde-git): refs permitidas a un agente, frenadas (en observe, las que se habrían frenado), sin marca de agente, y commits de PR sin registrar. */
+    ref_allowed: number;
+    ref_blocked: number;
+    ref_unattended: number;
+    audit_unrecorded: number;
   }>;
   by_reason: Array<{ reason: string; n: number }>;
   bypasses: Array<{ user: string; reason: string; created_at: string }>;
@@ -81,8 +86,38 @@ export const GATE_EVENT_KINDS = [
   'protected.blocked',
   'release.allowed',
   'release.blocked',
+  'ref.allowed',
+  'ref.blocked',
+  'ref.unattended',
+  'audit.unrecorded',
 ] as const;
 export type GateEventKind = (typeof GATE_EVENT_KINDS)[number];
+
+/** Detalle de `ref.allowed`, `ref.blocked` y `ref.unattended` (RFC gate-valida-desde-git). */
+export interface RefEventDetail {
+  op: 'commit' | 'tag' | 'branch' | 'reset' | 'merge' | 'rebase' | 'receive' | 'other';
+  /** `refs/heads/feat/x`. */
+  ref: string;
+  /** 40 hex; ceros si la ref es nueva. */
+  old_sha: string;
+  new_sha: string;
+  /**
+   * Sólo en los `ref.allowed` de commits intermedios (`commits` del pedido): el sha que la rama tiene
+   * después de la actualización. El evento del tip lleva `new_sha` = tip y no trae `tip`.
+   */
+  tip?: string;
+  /** Toplevel real del worktree. */
+  worktree: string;
+  /** Valor de SDLC_AGENT o binario ancestro. */
+  agent?: string;
+  agent_source?: 'env' | 'ancestry';
+}
+
+/** Detalle de `audit.unrecorded`: commits de un PR sin `ref.allowed`. */
+export interface AuditDetail {
+  pr_url: string;
+  unrecorded: Array<{ sha: string; author: string; committer: string; unattended: boolean }>;
+}
 
 export interface GateEventRow {
   tenant_id: string;
@@ -116,6 +151,18 @@ export interface GateStore {
     binding: { repo: string; branch: string; expires_at: string },
   ): Promise<GateLease | undefined>;
   insertEvents(rows: GateEventRow[]): Promise<void>;
+  /**
+   * Para la auditoría de un PR: de `shas`, cuáles tienen un `ref.allowed` escrito por el check del
+   * server (`recorded`) y cuáles un `ref.unattended` (`unattended`, sólo informativo: lo puede mandar
+   * un cliente). Un `ref.allowed` vale si es de esta story o de un lease de bypass (lo emite una
+   * persona); el de otra story, workspace o tenant no cuenta. Los shas van en minúsculas.
+   */
+  findRefShas(
+    tenantId: string,
+    workspaceId: string,
+    storyId: string,
+    shas: string[],
+  ): Promise<{ recorded: Set<string>; unattended: Set<string> }>;
   /** Guarda el lease de bypass y su evento `bypass.created` en la misma operación. */
   issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease>;
   countEvents(tenantId: string, workspaceId: string, since: string): Promise<GateEventCounts>;

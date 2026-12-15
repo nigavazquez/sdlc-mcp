@@ -308,7 +308,6 @@ describe('submit_review_outcome — review propio', () => {
     expect(reviews[0]!.body?.event).toBe('COMMENT');
     expect(String(reviews[0]!.body?.body)).toMatch(/Review propio/);
     expect(String(reviews[0]!.body?.body)).toMatch(/Todo en orden/);
-    expect(String(reviews[0]!.body?.body)).toMatch(/standards/);
 
     // Etiqueta y comentario en el PR (por la API de issues de GitHub).
     const prLabels = calls().find(
@@ -330,6 +329,78 @@ describe('submit_review_outcome — review propio', () => {
       (e) => e.type === 'review.outcome.submitted',
     );
     expect(ev?.payload).toMatchObject({ outcome: 'approved', self_signed: true });
+  });
+
+  it('v1: un secreto en el comentario no sale ni en el PR ni en el evento (#470)', async () => {
+    const token = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { flow, story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+
+    const out = (await registry
+      .get('submit_review_outcome')!
+      .handler(
+        {
+          story_id: story.story_id,
+          outcome: 'approved',
+          comment: `mirar ${token}`,
+          review: reviewOk(),
+        },
+        alice(),
+      )) as Out;
+
+    expect(out.ok).toBe(true);
+    const body = String(reviewsPosted()[0]!.body?.body);
+    expect(body).toContain('[redactado]');
+    expect(JSON.stringify(calls())).not.toContain(token);
+    const ev = (await store.listEvents(flow.flow_id)).find(
+      (e) => e.type === 'review.outcome.submitted',
+    );
+    expect(JSON.stringify(ev?.payload)).not.toContain(token);
+  });
+
+  it('v1: un secreto en un hallazgo no sale en los annotate (issue y PR) ni en el review (#520)', async () => {
+    const token = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    const review = reviewConHallazgos();
+    review.standards.findings[0]!.why = `el token ${token} quedó hardcodeado`;
+
+    const out = (await registry
+      .get('submit_review_outcome')!
+      .handler(
+        { story_id: story.story_id, outcome: 'changes_requested', comment: 'ver', review },
+        alice(),
+      )) as Out;
+
+    expect(out.ok).toBe(true);
+    expect(JSON.stringify(calls())).not.toContain(token);
+    expect(JSON.stringify(taskSystem.annotationsOf(story.external_id))).not.toContain(token);
+    const prComment = calls().find(
+      (c) => c.method === 'POST' && c.url.endsWith('/issues/99/comments'),
+    );
+    expect(String(prComment?.body?.body)).toContain('[redactado]');
+  });
+
+  it('fuera del post-merge, el bloque de self-signoff sale una sola vez en el PR (#520)', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+
+    const out = (await registry
+      .get('submit_review_outcome')!
+      .handler(
+        { story_id: story.story_id, outcome: 'approved', comment: 'ok', review: reviewOk() },
+        alice(),
+      )) as Out;
+
+    expect(out.ok).toBe(true);
+    const enPr = [
+      ...reviewsPosted().map((r) => String(r.body?.body)),
+      ...calls()
+        .filter((c) => c.method === 'POST' && c.url.endsWith('/issues/99/comments'))
+        .map((c) => String(c.body?.body)),
+    ].join('\n');
+    expect(enPr.match(/Review propio — firmado por/g) ?? []).toHaveLength(1);
+    expect(String(reviewsPosted()[0]!.body?.body)).not.toContain('firmado por');
   });
 
   it('changes_requested por el autor: también COMMENT, con el comentario', async () => {
@@ -354,7 +425,11 @@ describe('submit_review_outcome — review propio', () => {
     expect(reviews).toHaveLength(1);
     expect(reviews[0]!.body?.event).toBe('COMMENT');
     expect(String(reviews[0]!.body?.body)).toMatch(/Renombrar el retry/);
-    expect(String(reviews[0]!.body?.body)).toMatch(/src\/checkout\/pay\.ts:42/);
+    // El detalle de los hallazgos va en el comentario propio del PR, no repetido en el review (#520).
+    const prComment = calls().find(
+      (c) => c.method === 'POST' && c.url.endsWith('/issues/99/comments'),
+    );
+    expect(String(prComment?.body?.body)).toMatch(/src\/checkout\/pay\.ts:42/);
   });
 
   it('firma ajena: camino de siempre (APPROVE), sin anotación y self_signed:false', async () => {

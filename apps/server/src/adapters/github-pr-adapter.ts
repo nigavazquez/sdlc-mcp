@@ -1,8 +1,11 @@
 import type {
   Annotation,
+  ListCommitsResult,
+  PrCommit,
   CommentableLines,
   PrDetails,
   PublishReviewInput,
+  PublishReviewResult,
   FindingComment,
   PullRequestAdapter,
   PullRequestRef,
@@ -18,6 +21,8 @@ import { annotateGitHubIssue } from './github-annotation.js';
 const GH_PR_RE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i;
 
 const MAX_PAGES = 50;
+/** Máximo de commits que GitHub lista por PR en `GET /pulls/{n}/commits`. */
+const GITHUB_COMMITS_CAP = 250;
 
 const THREADS_QUERY = `query($owner:String!,$repo:String!,$number:Int!,$after:String){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){
@@ -92,7 +97,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     if (res.status === 429) throw new PrRateLimitError('GitHub rate limit reached; retry later');
     if (res.status === 401 || res.status === 403)
       // Safe message — does NOT leak the auth token
-      throw new PrAuthError(`GitHub auth failed (HTTP ${res.status})`);
+      throw new PrAuthError(`GitHub auth failed (HTTP ${res.status})`, res.status);
     if (res.status === 404) {
       if (mode.raw) return null;
       throw new Error(`PR not found: ${url}`);
@@ -139,12 +144,13 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     path: string,
     gitRef: string,
     _ctx: TenantCtx,
+    opts?: { signal?: AbortSignal },
   ): Promise<string | null> {
     const { owner, repo } = ref._parsed;
     const encPath = path.split('/').map(encodeURIComponent).join('/');
     return (await this.request(
       `https://api.github.com/repos/${owner}/${repo}/contents/${encPath}?ref=${encodeURIComponent(gitRef)}`,
-      { method: 'GET' },
+      { method: 'GET', ...(opts?.signal ? { signal: opts.signal } : {}) },
       { raw: true },
     )) as string | null;
   }
@@ -202,6 +208,56 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     );
   }
 
+  /** `GET /pulls/{n}/commits`: sólo los commits del PR, sin los de la base. Pagina hasta `limit` (default 250, el máximo que lista GitHub). */
+  async listCommits(
+    ref: PullRequestRef,
+    _ctx: TenantCtx,
+    opts: { limit?: number } = {},
+  ): Promise<ListCommitsResult> {
+    const limit = opts.limit ?? 250;
+    type Item = {
+      sha: string;
+      author?: { login?: string } | null;
+      committer?: { login?: string } | null;
+      commit?: {
+        author?: { name?: string; email?: string } | null;
+        committer?: { name?: string; email?: string } | null;
+        verification?: { verified?: boolean } | null;
+      };
+    };
+    // GitHub no entrega más de 250 commits por este endpoint, así que "llegaron más que el tope" no
+    // alcanza para detectar un PR grande: el total sale de `commits` en GET /pulls/{n}.
+    const prInfo = (await this.request(this.base(ref), { method: 'GET' })) as { commits?: number };
+    const total = typeof prInfo.commits === 'number' ? prInfo.commits : undefined;
+    const raw: Item[] = [];
+    const pages = Math.ceil((limit + 1) / 100);
+    for (let page = 1; page <= pages; page++) {
+      const items = (await this.request(`${this.base(ref)}/commits?per_page=100&page=${page}`, {
+        method: 'GET',
+      })) as Item[];
+      raw.push(...items);
+      if (items.length < 100 || raw.length > limit) break;
+    }
+    const commits: PrCommit[] = raw.slice(0, limit).map((c) => {
+      const committer = c.committer?.login ?? c.commit?.committer?.name ?? '';
+      const aliases = [c.commit?.committer?.name, c.commit?.committer?.email]
+        .filter((x): x is string => !!x)
+        .map((x) => x.toLowerCase());
+      return {
+        sha: c.sha.toLowerCase(),
+        author: c.author?.login ?? c.commit?.author?.name ?? '',
+        committer,
+        committer_aliases: aliases,
+        // Los commits de la web de GitHub (web-flow) van firmados por GitHub.
+        committer_verified: c.commit?.verification?.verified === true,
+      };
+    });
+    // Sin el total, 250 exactos se tratan como truncado: es el techo de GitHub y no hay forma de saber si había más.
+    const truncated =
+      raw.length > limit || (total !== undefined ? total > commits.length : commits.length >= GITHUB_COMMITS_CAP);
+    return { commits, truncated };
+  }
+
   /** Pagina un GET de lista (100 por página, con tope) y junta los elementos. */
   private async listAll<T>(url: string): Promise<T[]> {
     const out: T[] = [];
@@ -219,13 +275,13 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
   async publishReview(
     input: PublishReviewInput,
     _ctx: TenantCtx,
-  ): Promise<{ published_inline: number }> {
+  ): Promise<PublishReviewResult> {
     const base = this.base(input.pr_ref);
     const marker = reviewMarker(input.review_key);
 
     // Reintento: si el review ya está publicado no se hace nada.
     const reviews = await this.listAll<{ body?: string | null }>(`${base}/reviews`);
-    if (reviews.some((r) => r.body?.includes(marker))) return { published_inline: 0 };
+    if (reviews.some((r) => r.body?.includes(marker))) return { published_inline: 0, already_open: input.comments.length };
 
     // Un hallazgo que sigue abierto ya tiene su hilo: no se vuelve a publicar. Si su hilo
     // está resuelto y el hallazgo reapareció en otra ronda, se publica de nuevo en línea
@@ -250,6 +306,8 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       if (!withThread.includes(c)) return true;
       return openMarkers !== undefined && !openMarkers.has(findingMarker(c.key));
     });
+
+    const already_open = input.comments.length - fresh.length;
 
     const post = async (inline: FindingComment[], moved: FindingComment[]) => {
       const event = input.as_author
@@ -290,7 +348,7 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     let first422: PrApiError;
     try {
       await post(fresh, []);
-      return { published_inline: fresh.length };
+      return { published_inline: fresh.length, already_open };
     } catch (err) {
       if (!(err instanceof PrApiError) || err.status !== 422 || fresh.length === 0) throw err;
       first422 = err;
@@ -305,12 +363,12 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
     const inline = fresh.filter((c) => !moved.includes(c));
     try {
       await post(inline, moved);
-      return { published_inline: inline.length };
+      return { published_inline: inline.length, already_open };
     } catch (err) {
       if (!(err instanceof PrApiError) || err.status !== 422 || inline.length === 0) throw err;
     }
     await post([], fresh);
-    return { published_inline: 0 };
+    return { published_inline: 0, already_open };
   }
 
   /** Marcadores (de `markers`) que tienen un hilo sin resolver en el PR. */

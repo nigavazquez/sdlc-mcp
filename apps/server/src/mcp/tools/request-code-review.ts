@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { TenantCtx } from '@sdlc/adapters-contracts';
+import { annotationMarker, type TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../state/index.js';
 import { resolveStoryForCtx } from './flow-access.js';
 import type { PullRequestProvider } from '../../adapters/pull-request-provider.js';
@@ -9,14 +9,25 @@ import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 // Los helpers viven en submit-review-outcome.ts, que es el gate principal que
 // protegen; acá se reusan para que las dos mitades del review exijan lo mismo.
-import { assertPrTargetsStoryRepo, declaredRepoForStory } from './submit-review-outcome.js';
+import { assertPrTargetsStoryRepo, declaredRepoForStory, recordedHeadSha } from './submit-review-outcome.js';
+import { qaBinding, qaHeadMismatch } from './qa-head.js';
 import { selfSignoffPolicy, type SelfSignoffDeps } from './self-signoff.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
+import {
+  AUDIT_MAX_COMMITS,
+  auditPrCommits,
+  formatUnrecorded,
+  recordAuditUnrecorded,
+  type AuditMode,
+  type UnrecordedCommit,
+} from '../../gate/audit.js';
+import type { GateStore } from '../../gate/types.js';
 import {
   readInstructionFiles,
   resolveReviewLevel,
   reviewConfigOf,
   sha256Hex,
+  type ReviewLogger,
 } from '../../review/plan.js';
 
 export const RequestCodeReviewInput = z.object({
@@ -56,6 +67,9 @@ export function makeRequestCodeReviewTool(
   pullRequestProvider: PullRequestProvider,
   signoff: SelfSignoffDeps = {},
   integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'>,
+  logger?: ReviewLogger,
+  /** Opcional: sin esto la auditoría de commits (`process.gate.audit`) no puede leer `gate_events`. */
+  gate?: { store: GateStore },
 ) {
   return {
     name: 'request_code_review',
@@ -212,34 +226,76 @@ export function makeRequestCodeReviewTool(
       );
       if (repoDenied) return { ok: false, error: repoDenied };
 
-      // Sha del código que QA acaba de aprobar: el envelope de QA no guarda ningún sha, así
-      // que éste es el punto más cercano. Un review posterior al merge (#242) lo compara
-      // contra el head del PR mergeado. Best-effort: sin sha no se firma después del merge.
+      // El PR se pide una sola vez: de acá salen el sha que QA aprobó y la base de las instrucciones.
+      // Sin sha no se firma después del merge (#242) y sin base no hay instrucciones: best-effort.
+      const previousEvents = await store.listEvents(flow.flow_id);
       let headSha: string | undefined;
+      let baseSha: string | undefined;
+      let baseRef: string | undefined;
+      let pr: Awaited<ReturnType<typeof prAdapter.getPullRequest>> | undefined;
       try {
-        headSha = (await prAdapter.getPullRequest(prRef, ctx)).head_sha;
-      } catch {
-        headSha = undefined;
+        pr = await prAdapter.getPullRequest(prRef, ctx);
+        headSha = pr.head_sha;
+        baseSha = pr.base_sha;
+        baseRef = pr.base_ref;
+      } catch (err) {
+        // se avisa abajo si hacía falta la base
+        logger?.warn?.(
+          { story_id: story.story_id, pr_url: story.pr_url, err: err instanceof Error ? err.message : String(err) },
+          'request_code_review: no se pudo leer el PR; se sigue sin head_sha ni base',
+        );
+      }
+
+      // Un PR mergeado con head_sha ya registrado no se vuelve a pedir: pisaría el sha que
+      // QA aprobó (#475). Sin head_sha registrado sigue aceptándose: es el camino de destrabe
+      // de las historias anteriores a #242 (docs/runbook-review.md).
+      const recorded = recordedHeadSha(previousEvents, story.story_id, story.pr_url);
+      // Si no se pudo leer el PR no se sabe si está mergeado: con un sha registrado no se emite
+      // un review.requested nuevo (perdería el sha que aprobó QA o pisaría el registrado).
+      if (!pr && recorded) {
+        return {
+          ok: false,
+          error:
+            `No se pudo leer el PR ${story.pr_url} y la historia ya tiene registrado el head_sha ${recorded}: ` +
+            'no se puede confirmar que el PR siga abierto, y un pedido nuevo podría pisar ese sha. ' +
+            'Reintentá request_code_review en unos minutos.',
+        };
+      }
+      if (pr?.merged === true && recorded) {
+        return {
+          ok: false,
+          error:
+            `El PR ${story.pr_url} ya está mergeado y la historia tiene registrado el head_sha ${recorded} ` +
+            'de un review.requested anterior: pedir el review de nuevo lo pisaría. No hace falta pedirlo otra vez: ' +
+            'llamá submit_review_outcome({outcome:"approved"}), que acepta el PR mergeado si su head es el registrado.',
+        };
+      }
+
+      // El QA quedó atado al head que probó (#518): si el PR cambió después, hace falta un QA nuevo.
+      // Un QA sin head_sha no ata nada: sigue como antes (camino de destrabe del runbook).
+      const qaSha = qaBinding(previousEvents, story.story_id);
+      if (qaSha) {
+        if (!pr) {
+          return {
+            ok: false,
+            error:
+              `No se pudo leer el PR ${story.pr_url} y el QA registró el head ${qaSha.head_sha}: no se puede confirmar ` +
+              'que el código siga siendo el que probó QA. Reintentá request_code_review en unos minutos.',
+          };
+        }
+        const mismatch = qaHeadMismatch(qaSha, headSha, story.pr_url, 'review');
+        if (mismatch) return { ok: false, error: mismatch };
       }
 
       // Nivel, ronda e instrucciones de la base: los resuelve el server, el agente no los elige.
       // Con review.enabled en false no se lee nada del repo y el review sigue como siempre.
-      const reviewConfig = reviewConfigOf(await integrations?.getProcessConfig(ctx.tenantId, flow.project));
+      const processConfig = await integrations?.getProcessConfig(ctx.tenantId, flow.project);
+      const reviewConfig = reviewConfigOf(processConfig);
       const level = resolveReviewLevel(reviewConfig, prAdapter.kind, prRef);
-      const previousEvents = await store.listEvents(flow.flow_id);
       const round =
         previousEvents.filter((e) => e.type === 'review.requested' && e.payload['story_id'] === story.story_id)
           .length + 1;
       const warnings: string[] = [];
-      let baseSha: string | undefined;
-      let baseRef: string | undefined;
-      try {
-        const pr = await prAdapter.getPullRequest(prRef, ctx);
-        baseSha = pr.base_sha;
-        baseRef = pr.base_ref;
-      } catch {
-        // sin base no hay instrucciones: se avisa abajo
-      }
       let instructionsRef: string | undefined;
       let instructions: { path: string; sha256: string }[] = [];
       if (reviewConfig.enabled) {
@@ -255,9 +311,111 @@ export function makeRequestCodeReviewTool(
           } else {
             instructionsRef = baseSha;
           }
-          const read = await readInstructionFiles(prAdapter, prRef, gitRef, ctx);
+          const read = await readInstructionFiles(prAdapter, prRef, gitRef, ctx, {
+            logger,
+            storyId: story.story_id,
+          });
           warnings.push(...read.warnings);
           instructions = read.files.map((f) => ({ path: f.path, sha256: sha256Hex(f.content) }));
+        }
+      }
+
+      // Auditoría de commits (RFC gate-valida-desde-git, capa 3): antes de tocar el PR, así un rechazo
+      // en enforce no deja reviewers pedidos. En `off` no se llama al provider.
+      const auditMode: 'off' | AuditMode = processConfig?.gate?.audit ?? 'off';
+      let audit:
+        | { mode: AuditMode; unrecorded: UnrecordedCommit[]; truncated: boolean; checked: number }
+        | undefined;
+      if (auditMode !== 'off') {
+        const failAudit = (why: string) => ({
+          ok: false as const,
+          error:
+            `Auditoría de commits (process.gate.audit=enforce): ${why} No se puede dar el review por bueno sin ` +
+            'auditar todos los commits del PR. Resolvelo y volvé a llamar request_code_review; si hace falta ' +
+            'seguir sin auditar, pedile a una persona que ponga process.gate.audit en warn u off para el workspace.',
+        });
+        let result: Awaited<ReturnType<typeof auditPrCommits>> | undefined;
+        if (!gate?.store) {
+          // Sin gate_events no hay contra qué comparar: en enforce no se da el ok a ciegas.
+          if (auditMode === 'enforce')
+            return failAudit('el server no tiene el gate habilitado (GATE_API_ENABLED), así que no hay commits registrados contra los cuales comparar.');
+          warnings.push('la auditoría de commits no corrió: el server no tiene el gate habilitado');
+        } else {
+          try {
+            result = await auditPrCommits(
+              { gateStore: gate.store, adapter: prAdapter },
+              ctx,
+              { workspace: flow.project, story_id: story.story_id },
+              prRef,
+              processConfig?.gate?.audit_ignore_committers ?? [],
+            );
+          } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            logger?.warn?.(
+              { evt: 'gate.audit', story_id: story.story_id, pr_url: story.pr_url, mode: auditMode, err: detail },
+              'gate.audit: no se pudo auditar',
+            );
+            // Falla cerrado en enforce: un error del provider no puede convertirse en un ok.
+            if (auditMode === 'enforce') return failAudit(`falló la lectura de los commits del PR (${detail}).`);
+            warnings.push(`la auditoría de commits no corrió: ${detail}`);
+          }
+        }
+        if (result) {
+          const unrecorded = result.unrecorded;
+          logger?.info(
+            {
+              evt: 'gate.audit',
+              story_id: story.story_id,
+              pr_url: story.pr_url,
+              unrecorded_count: unrecorded.length,
+              mode: auditMode,
+              truncated: result.truncated,
+            },
+            'gate.audit',
+          );
+          if (unrecorded.length > 0) {
+            try {
+              await recordAuditUnrecorded(gate!.store, ctx, {
+                workspace: flow.project,
+                repo: declaredRepoForStory(flow, story, resolved.component) ?? story.pr_url,
+                story_id: story.story_id,
+                pr_url: story.pr_url,
+                mode: auditMode,
+                unrecorded,
+              });
+            } catch (err) {
+              const detail = err instanceof Error ? err.message : String(err);
+              if (auditMode === 'enforce') return failAudit(`no se pudo registrar el resultado (${detail}).`);
+              warnings.push(`no se pudo registrar audit.unrecorded: ${detail}`);
+            }
+          }
+          if (auditMode === 'enforce' && unrecorded.length > 0) {
+            return {
+              ok: false,
+              error:
+                `Auditoría de commits (process.gate.audit=enforce): ${unrecorded.length} commit(s) del PR no pasaron ` +
+                `por el hook de git del gate (sin ref.allowed de la historia ${story.story_id}):\n` +
+                `${formatUnrecorded(unrecorded)}\n` +
+                'Próximo paso: rehacé esos cambios desde una sesión con lease (claim_story y el hook de git instalado en el worktree), ' +
+                'o pedile a una persona el bypass desde su terminal; después volvé a llamar request_code_review.',
+            };
+          }
+          if (result.truncated) {
+            if (auditMode === 'enforce') {
+              return failAudit(
+                `el PR tiene más de ${AUDIT_MAX_COMMITS} commits y la auditoría sólo cubriría los primeros ${AUDIT_MAX_COMMITS}.`,
+              );
+            }
+            warnings.push(
+              `el PR tiene más de ${AUDIT_MAX_COMMITS} commits: la auditoría sólo cubrió los primeros ${AUDIT_MAX_COMMITS}`,
+            );
+          }
+          if (unrecorded.length > 0 || result.truncated) {
+            audit = { mode: auditMode, unrecorded, truncated: result.truncated, checked: result.checked };
+          }
+        }
+        if (audit && audit.unrecorded.length > 0) {
+          warnings.push(`auditoría (warn): ${audit.unrecorded.length} commit(s) del PR sin ref.allowed`);
         }
       }
 
@@ -287,6 +445,30 @@ export function makeRequestCodeReviewTool(
         };
       }
 
+      // Auditoría en warn: la lista queda también en el PR (idempotente por marcador). Best-effort:
+      // el review ya se pidió y el evento lleva la misma lista.
+      if (audit && audit.unrecorded.length > 0) {
+        try {
+          await prAdapter.annotate(
+            prRef,
+            {
+              labels: [],
+              body:
+                `${annotationMarker(`audit:${story.story_id}`)}\n` +
+                `**Auditoría de commits (aviso)**: ${audit.unrecorded.length} commit(s) de este PR no pasaron por el ` +
+                `hook de git del gate (sin \`ref.allowed\` de la historia ${story.story_id}):\n\n` +
+                `${formatUnrecorded(audit.unrecorded)}\n\n` +
+                'El review sigue, pero conviene revisar esos commits con cuidado.',
+            },
+            ctx,
+          );
+        } catch (err) {
+          warnings.push(
+            `no se pudo dejar el comentario de la auditoría en el PR: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
       // Por el chokepoint: la guarda de arriba corrió antes de tocar el PR, pero
       // entre ella y esta línea se agregaron los reviewers, y el flow pudo haberse
       // abortado en esa ventana. Un status que no se pisa sin mirarlo es lo que
@@ -311,12 +493,13 @@ export function makeRequestCodeReviewTool(
           // El autor está entre los reviewers y la política lo permitió: no se le
           // pidió review en el provider y la firma va a ser propia.
           self_review: selfReview,
-          ...(headSha ? { head_sha: headSha } : {}),
+          ...((headSha ?? recorded) ? { head_sha: headSha ?? recorded } : {}),
           round,
           level,
           ...(baseSha ? { base_sha: baseSha } : {}),
           ...(instructionsRef ? { instructions_ref: instructionsRef } : {}),
           instructions,
+          ...(audit ? { audit } : {}),
         },
       });
 
@@ -327,6 +510,7 @@ export function makeRequestCodeReviewTool(
           flow: updatedFlow,
           round,
           level,
+          ...(audit ? { audit } : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
         },
         next_actions: ['submit_review_outcome'],

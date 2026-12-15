@@ -85,8 +85,9 @@ de `ADMIN_EMAILS`. Los groups no se crean desde el panel: si los necesitás, pas
    `frontend` y `app`.
 2. **Groups.** El panel no crea ni asigna groups. Como sólo agrupan, en el camino B podés
    prescindir de ellos; si los querés, pasá `--config` a `server init` o usá el camino C.
-3. **Integración de cada workspace.** Entrá al workspace, pestaña *Integración*, sección
-   *Upsert integración*: pegá el JSON y *Guardar*. Para `backend`:
+3. **Integración de cada workspace.** Entrá al workspace, *Configuración* → *Avanzado (JSON)*:
+   pegá el JSON, revisá los cambios y *Reemplazar configuración* (o cargá cada herramienta en
+   sus secciones *Tareas*, *Documentos* y *Pull requests*). Para `backend`:
 
    ```json
    {
@@ -97,8 +98,8 @@ de `ADMIN_EMAILS`. Los groups no se crean desde el panel: si los necesitás, pas
 
    En `frontend` y `app` cambia sólo `repo`. Los `kind` y `settings` válidos, y cómo se
    resuelve `secret_ref`, están en [INSTALL.md](../INSTALL.md#integraciones-por-workspace).
-4. **Miembros.** En cada workspace, pestaña *Miembros*, tarjeta *Alta / actualización de
-   miembro*: email, tildar los roles y *Guardar*. Con la tabla de personas de arriba, en
+4. **Miembros.** En cada workspace, *Gente y roles*, alta o cambio de
+   miembro: email, tildar los roles y *Guardar*. Con la tabla de personas de arriba, en
    `backend` van `ana` (`tech-lead` + `developer`), `beto` (`developer`), `eva` (`qa`) y
    `fede` (`reviewer`); en `frontend`, `carla`, `eva` y `fede`; en `app`, `dani`, `eva` y
    `fede`. Eva y Fede se dan de alta tres veces, una por workspace. El alta es lo que

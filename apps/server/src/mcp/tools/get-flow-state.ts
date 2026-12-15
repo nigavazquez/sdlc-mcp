@@ -64,14 +64,13 @@ export function makeGetFlowStateTool(
         ]),
       );
       const pending_approval = pendingApprovalOf(flow, vigentes, approvals);
+      const storyList = await store.listStoriesByFlow(flow.flow_id);
+      // El id completo de cada historia (el que piden claim_story y compañía), en compacto también.
+      const stories = storyList.map((s) => s.story_id);
       return {
         ok: true,
-        data: { flow, workspace, approvals: approvalsView, pending_approval, recent_events: events },
-        next_actions: nextActionsFor(
-          flow.current_phase,
-          flow.status,
-          (await store.listStoriesByFlow(flow.flow_id)).length > 0,
-        ),
+        data: { flow, workspace, approvals: approvalsView, pending_approval, stories, recent_events: events },
+        next_actions: nextActionsFor(flow.current_phase, flow.status, storyList.length > 0),
       };
     },
   };

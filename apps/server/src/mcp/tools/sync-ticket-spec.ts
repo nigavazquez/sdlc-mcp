@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowComponent, RoleId, StoryInput } from '@sdlc/core';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
-import { JiraSettings } from '../../adapters/task-system-provider.js';
+import { ticketSourceFor } from '../../adapters/task-system-provider.js';
 import type { DocStoreProvider } from '../../adapters/doc-store-provider.js';
 import type { AdminStore } from '../../admin/store.js';
 import type { Labels } from '../../config/labels.js';
@@ -66,14 +66,15 @@ export function makeSyncTicketSpecTool(store: FlowStore, deps: SyncTicketSpecDep
       }
 
       const cfg = await deps.integrations?.getTaskSystemConfig(ctx.tenantId, flow.project);
-      const settings = cfg?.kind === 'jira' ? JiraSettings.safeParse(cfg.settings) : undefined;
-      if (!settings?.success) {
-        return { ok: false, error: 'La config de Jira del workspace falta o es inválida; corregila con sdlc server integrations validate. No se cambió nada.' };
+      const source = ticketSourceFor(cfg);
+      if (!source.ok) {
+        const system = source.reason === 'invalid' ? source.label : 'Jira o Notion';
+        return { ok: false, error: `La config de ${system} del workspace falta o es inválida; corregila con sdlc server integrations validate. No se cambió nada.` };
       }
 
       const read = await readAnchorDraft({
         key: flow.spec_ref.external_id,
-        settings: settings.data,
+        source: source.source,
         flow,
         ctx,
         taskSystemProvider: deps.taskSystemProvider,
@@ -206,7 +207,7 @@ export function makeSyncTicketSpecTool(store: FlowStore, deps: SyncTicketSpecDep
             ? [`Hay tickets nuevos sin registrar (${newTickets.join(', ')}): con la aprobación vigente, registralos con create_stories({stories}) pasando sólo esas historias del borrador.`]
             : []),
           ...(draft.pending.length > 0
-            ? [`El ancla tiene ${draft.pending.length} punto(s) PROPUESTO sin resolver: hay que cerrarlos en Jira antes de tomar historias.`]
+            ? [`El ancla tiene ${draft.pending.length} punto(s) PROPUESTO sin resolver: hay que cerrarlos en ${source.source.label} antes de tomar historias.`]
             : []),
         ],
       };

@@ -16,7 +16,8 @@ import {
  */
 
 export interface TicketDraftSettings {
-  project_key: string;
+  /** Sólo Jira tiene proyecto: sin valor no se chequea. */
+  project_key?: string | undefined;
   component_map?: Record<string, { repo: string; base_branch: string; kind?: 'app' | 'infra' | undefined }> | undefined;
   component_field?: string | undefined;
   blocked_by_link: { type: string; label: string };
@@ -47,6 +48,10 @@ export interface TicketDraftInput {
   /** Los tickets enlazados al ancla (sólo se usan si no tiene subtareas). */
   linked: TaskItem[];
   settings: TicketDraftSettings;
+  /** ¿Los links del ancla sin subtareas son el trabajo (Jira) o sólo bloqueos (Notion)? Default: sí. */
+  linksAreWork?: boolean;
+  /** Nombre del task system para los mensajes ("Jira"). Default: Jira. */
+  label?: string;
 }
 
 const md = (t: TaskItem): string => t.description_markdown ?? t.description ?? '';
@@ -65,12 +70,13 @@ export function approvedShaOf(story: Pick<StoryInput, 'description'>): string | 
 
 export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
   const { anchor, settings } = input;
+  const label = input.label ?? 'Jira';
   const problems: TicketProblem[] = [];
   const fail = (external_id: string, problem: string): void => {
     problems.push({ external_id, problem });
   };
 
-  if (anchor.project_key !== settings.project_key) {
+  if (settings.project_key !== undefined && anchor.project_key !== settings.project_key) {
     fail(
       anchor.external_id,
       `es del proyecto ${anchor.project_key ?? '(desconocido)'} y el workspace usa ${settings.project_key}: elegí un ancla de ${settings.project_key}`,
@@ -90,10 +96,10 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
   } else {
     work.push(anchor);
     const byKey = new Map(input.linked.map((t) => [t.external_id, t]));
-    for (const link of anchor.links ?? []) {
+    for (const link of input.linksAreWork === false ? [] : (anchor.links ?? [])) {
       const t = byKey.get(link.target);
       if (!t) {
-        fail(link.target, `no se pudo leer el ticket enlazado a ${anchor.external_id}: revisá que exista y que el token de Jira lo vea`);
+        fail(link.target, `no se pudo leer el ticket enlazado a ${anchor.external_id}: revisá que exista y que el token de ${label} lo vea`);
         continue;
       }
       // Sólo lo ya terminado (categoría done) es contexto; lo que bloquea al ancla y sigue abierto es trabajo.
@@ -112,7 +118,7 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
   const stories: StoryInput[] = [];
   for (const item of work) {
     const id = item.external_id;
-    if (item.project_key !== undefined && item.project_key !== settings.project_key) {
+    if (settings.project_key !== undefined && item.project_key !== undefined && item.project_key !== settings.project_key) {
       fail(id, `es del proyecto ${item.project_key} y el workspace usa ${settings.project_key}: sacalo del ancla o movelo de proyecto`);
       continue;
     }
@@ -120,7 +126,7 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
     let target: { repo: string; base_branch: string; kind?: 'app' | 'infra' | undefined } | undefined;
     const name = comps[0];
     if (comps.length === 0) {
-      fail(id, noComponentMessage(settings.component_field));
+      fail(id, noComponentMessage(settings.component_field, label));
     } else if (comps.length > 1) {
       fail(id, `tiene ${comps.length} Components (${comps.join(', ')}): dejá uno solo, una historia es un repo y un PR`);
     } else {
@@ -129,7 +135,7 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
         const known = Object.keys(settings.component_map ?? {});
         fail(
           id,
-          `el Component "${name}" no está en component_map (conocidos: ${known.join(', ') || 'ninguno'}): cambiá el Component en Jira o pedile a un admin que lo agregue a la config`,
+          `el Component "${name}" no está en component_map (conocidos: ${known.join(', ') || 'ninguno'}): cambiá el Component en ${label} o pedile a un admin que lo agregue a la config`,
         );
       }
     }
@@ -179,7 +185,7 @@ export function buildTicketDraft(input: TicketDraftInput): TicketDraftResult {
   };
 }
 
-function noComponentMessage(field: string | undefined): string {
+function noComponentMessage(field: string | undefined, label: string): string {
   const campo = field !== undefined && field !== 'components' ? ` (campo ${field})` : '';
-  return `no tiene Component${campo}: asignale en Jira el Component del repo donde se implementa`;
+  return `no tiene Component${campo}: asignale en ${label} el Component del repo donde se implementa`;
 }

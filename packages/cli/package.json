@@ -10,6 +10,7 @@
   "files": [
     "dist/cli.mjs",
     "dist/gate.mjs",
+    "dist/gate-hook.mjs",
     "README.md"
   ],
   "engines": {

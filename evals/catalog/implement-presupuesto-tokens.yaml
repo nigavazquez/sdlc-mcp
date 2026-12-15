@@ -1,0 +1,16 @@
+schema: sdlc.eval/v1
+id: implement-presupuesto-tokens
+version: 2
+role: developer
+phase: implement
+covers:
+  - packages/catalog/roles/developer/**
+  - packages/catalog/agents/**
+# Arreglo #247. El prompt no lo menciona para no adelantar la respuesta.
+prompt: |
+  Pedí con get_role_prompt (role developer, phase implement) las instrucciones de la fase y leelas completas.
+  En el apartado de orquestación con subagentes hay una cuenta de tokens por historia (dev + QA + review). Escribí en respuesta.txt sólo ese número de tokens, en dígitos y sin nada más.
+checks:
+  - tool_called: get_role_prompt
+  - file_exists: respuesta.txt
+  - file_contains: { path: respuesta.txt, matches: '^\s*1630\s*$' }

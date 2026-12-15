@@ -4,7 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { SDLC_VERSION, originOf } from './version.js';
 import { createInterface } from 'node:readline/promises';
 import { runBypass } from './bypass/bypass.js';
+import { runAgent } from './agent/run.js';
 import { runDoctor } from './doctor/doctor.js';
+import { runGateStatus } from './gate/status.js';
+import { runReprosCommand } from './repros/run.js';
 import { runUninstall } from './uninstall/uninstall.js';
 import { runEvalCommand } from './eval/command.js';
 import { runCatalogCommand } from './catalog/command.js';
@@ -15,11 +18,12 @@ import { login } from './login.js';
 import { runEvalNew } from './eval/new.js';
 import { homedir } from 'node:os';
 import { runServerInit, waitHealthy } from './server/init.js';
-import { runServerCredentials, type JiraFlags } from './server/credentials.js';
+import { runServerCredentials, type JiraFlags, type NotionFlags } from './server/credentials.js';
 import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { runServerDoctor } from './server/doctor.js';
 import { runServerEvalToken } from './server/eval-token.js';
 import { parseIntegrationsArgs, runServerIntegrations } from './server/integrations.js';
+import { pickCredentialsPrompter } from './server/credentials-prompter.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
 
 const USAGE = `Uso: sdlc <comando>
@@ -30,7 +34,16 @@ Comandos:
   init [--no-agents] [--only agents] [--force]
                          Habilita el SDLC obligatorio en este repo (interactivo) e instala los subagentes
          [--server URL] [--workspace W] [--exclude a,b] [--mcp-name NOMBRE] [--yes]
+         [--git-hook off|observe|enforce] [--agent claude|opencode ...]
+                         Hook de git (reference-transaction) y marca SDLC_AGENT de cada agente
   doctor                 Diagnostica el repo habilitado y prueba el gate
+  agent run opencode [-- ARGS...]
+                         Lanza opencode con SDLC_AGENT=opencode exportada (su config no admite env para sus comandos)
+  gate status            Muestra el lease vigente de esta sesión (historia, rama, vencimiento) y el próximo paso
+  gate ref-check --stdin Entry del hook de refs de git (lo llama git, no se corre a mano)
+  gate repros [--gate RUTA] [--strict]
+                         Corre la suite de evasiones y falsos positivos conocidos contra el gate instalado, en repos temporales,
+                         y lista cada caso con allow o deny y el total de allows (--strict: sale 1 si hay allows o falsos positivos)
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
   uninstall [--yes] [--only catalog|agents]
@@ -48,9 +61,10 @@ Comandos:
          [--name N] [--public-url http://localhost:PUERTO | https://DOMINIO]
          [--admin a@x.com,...] [--version X.Y.Z] [--tls-email E] [--port P] [--insecure]
          [--root DIR] [--config sdlc.config.yaml] [--diagrams] [--yes]
-  server credentials google|drive|github|jira --name N [--root DIR]
+  server credentials google|drive|github|jira|notion --name N [--root DIR]
                          Re-ejecuta el paso guiado de esa credencial y reinicia el server
          jira sin preguntas: [--site S] [--project KEY] [--email E] [--workspace W] [--token-stdin] [--yes]
+         notion: --workspace W [--data-source ID] [--token-stdin] [--yes]
   server integrations validate FILE | apply FILE [--yes] | export [WORKSPACE] [--out FILE] | check WORKSPACE
          [--name N] [--root DIR] [--tenant T]
                          Configuración de integraciones de los workspaces (corre dentro del contenedor del server)
@@ -82,6 +96,15 @@ function flag(args: string[], name: string): string | undefined {
   return i === -1 ? undefined : args[i + 1];
 }
 
+/** Todos los valores de una flag repetible (`--agent claude --agent opencode`). */
+function flagAll(args: string[], name: string): string[] {
+  const out: string[] = [];
+  args.forEach((a, i) => {
+    if (a === name && args[i + 1] !== undefined) out.push(args[i + 1]!);
+  });
+  return out;
+}
+
 async function readStdin(): Promise<string> {
   let data = '';
   for await (const chunk of process.stdin) data += String(chunk);
@@ -100,6 +123,18 @@ async function ask(question: string): Promise<string> {
 }
 
 /** El gate viaja al lado del CLI (`dist/gate.mjs`) tanto en el monorepo como en npm. */
+let gateHookText: string | undefined | null = null;
+function bundledGateHook(): string | undefined {
+  if (gateHookText === null) {
+    try {
+      gateHookText = readFileSync(new URL('./gate-hook.mjs', import.meta.url), 'utf8');
+    } catch {
+      gateHookText = undefined;
+    }
+  }
+  return gateHookText;
+}
+
 function bundledGate(): string {
   return readFileSync(new URL('./gate.mjs', import.meta.url), 'utf8');
 }
@@ -158,17 +193,53 @@ export async function main(argv: string[]): Promise<number> {
   if (command === 'catalog') {
     return runCatalogCommand({ cwd: process.cwd(), args, log });
   }
+  if (command === 'gate') {
+    if (args[0] === 'ref-check') {
+      // Lo llama el hook reference-transaction de git: se carga recién acá para no pagar el resto del CLI.
+      const { runRefCheckCommand } = await import('./gate/git-hook/main.js');
+      return runRefCheckCommand(args.slice(1));
+    }
+    if (args[0] === 'repros') {
+      return runReprosCommand({
+        cwd: process.cwd(),
+        bundledGatePath: fileURLToPath(new URL('./gate.mjs', import.meta.url)),
+        args: args.slice(1),
+        log,
+      });
+    }
+    if (args[0] !== 'status') {
+      process.stderr.write('Uso: sdlc gate status | sdlc gate repros [--gate RUTA] [--strict] | sdlc gate ref-check --stdin\n');
+      return 2;
+    }
+    return runGateStatus({ cwd: process.cwd(), log });
+  }
+  if (command === 'agent') {
+    return runAgent(args, { env: process.env, err: (line) => process.stderr.write(`${line}\n`) });
+  }
   if (command === 'doctor') {
     const { exitCode } = await runDoctor({
       cwd: process.cwd(),
       log,
       bundledGate: bundledGate(),
+      ...(bundledGateHook() !== undefined ? { bundledGateHook: bundledGateHook()! } : {}),
       listWorkspaces,
     });
     return exitCode;
   }
   if (command === 'init') {
     const exclude = flag(args, '--exclude');
+    const gitHookArg = flag(args, '--git-hook');
+    if (args.includes('--git-hook') && gitHookArg !== 'off' && gitHookArg !== 'observe' && gitHookArg !== 'enforce') {
+      process.stderr.write('--git-hook acepta off, observe o enforce\n');
+      return 2;
+    }
+    const gitHook = gitHookArg as 'off' | 'observe' | 'enforce' | undefined;
+    const agentFlags = flagAll(args, '--agent');
+    const badAgent = agentFlags.find((a) => a !== 'claude' && a !== 'opencode');
+    if (badAgent !== undefined) {
+      process.stderr.write(`--agent acepta claude u opencode (dio ${JSON.stringify(badAgent)})\n`);
+      return 2;
+    }
     const flags = {
       ...(flag(args, '--server') ? { server: flag(args, '--server')! } : {}),
       ...(flag(args, '--workspace') ? { workspace: flag(args, '--workspace')! } : {}),
@@ -184,6 +255,8 @@ export async function main(argv: string[]): Promise<number> {
       ...(args.includes('--yes') ? { yes: true } : {}),
       ...(args.includes('--no-agents') ? { noAgents: true } : {}),
       ...(args.includes('--force') ? { force: true } : {}),
+      ...(gitHook ? { gitHook } : {}),
+      ...(agentFlags.length > 0 ? { agents: agentFlags as Array<'claude' | 'opencode'> } : {}),
       ...(flag(args, '--only') === 'agents' ? { only: 'agents' as const } : {}),
     };
     if (args.includes('--only') && flags.only !== 'agents') {
@@ -196,6 +269,9 @@ export async function main(argv: string[]): Promise<number> {
       prompter: unattended ? noPrompts : terminalPrompter(),
       log,
       gateSource: bundledGate(),
+      ...(bundledGateHook() !== undefined
+        ? { gitHookRuntime: { node: process.execPath, entry: fileURLToPath(new URL('./gate-hook.mjs', import.meta.url)) } }
+        : {}),
       login: (serverUrl) => login({ serverUrl, openBrowser, log }),
       listWorkspaces,
       flags,
@@ -208,6 +284,7 @@ export async function main(argv: string[]): Promise<number> {
       cwd: process.cwd(),
       log,
       bundledGate: bundledGate(),
+      ...(bundledGateHook() !== undefined ? { bundledGateHook: bundledGateHook()! } : {}),
       listWorkspaces,
       ...(flags.only === 'agents' ? { only: 'agents' as const } : {}),
     });
@@ -295,16 +372,30 @@ export async function main(argv: string[]): Promise<number> {
       ...(flag(rest, '--workspace') ? { workspace: flag(rest, '--workspace')! } : {}),
       ...(kind === 'jira' && rest.includes('--token-stdin') ? { token: await readStdin() } : {}),
     };
+    const notion: NotionFlags = {
+      ...(flag(rest, '--workspace') ? { workspace: flag(rest, '--workspace')! } : {}),
+      ...(flag(rest, '--data-source') ? { dataSource: flag(rest, '--data-source')! } : {}),
+      ...(kind === 'notion' && rest.includes('--token-stdin') ? { token: await readStdin() } : {}),
+    };
     // Con todo por flag no hay nada que preguntar: tampoco la confirmación final.
-    const unattended = kind === 'jira' && !!(jira.site && jira.project && jira.email && jira.workspace && jira.token);
+    const unattended =
+      (kind === 'jira' && !!(jira.site && jira.project && jira.email && jira.workspace && jira.token)) ||
+      (kind === 'notion' && !!(notion.workspace && notion.token));
     return runServerCredentials({
       home: homedir(),
       kind,
       name,
       ...(kind === 'jira' ? { jira } : {}),
+      ...(kind === 'notion' ? { notion } : {}),
       ...(rest.includes('--yes') || unattended ? { yes: true } : {}),
       ...(flag(rest, '--root') ? { root: flag(rest, '--root')! } : {}),
-      prompter: serverTerminalPrompter(),
+      // Con todo por flag el token viene por stdin (no hay TTY) y no se pregunta nada.
+      prompter: pickCredentialsPrompter({
+        unattended,
+        tokenStdin: rest.includes('--token-stdin'),
+        isTTY: Boolean(process.stdin.isTTY),
+        terminal: serverTerminalPrompter,
+      }),
       docker: systemDocker,
       fetch,
       log,

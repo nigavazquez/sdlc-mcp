@@ -135,6 +135,15 @@ export class InMemoryFlowStore implements FlowStore {
     );
   }
 
+  async countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    for (const f of this.flows.values()) {
+      if (f.tenant_id !== tenantId || f.status === 'merged' || f.status === 'aborted') continue;
+      counts.set(f.project, (counts.get(f.project) ?? 0) + 1);
+    }
+    return counts;
+  }
+
   async appendEvent(input: AppendEventInput): Promise<FlowEvent> {
     if (!this.flows.has(input.flow_id)) {
       throw new Error(`Cannot append event to unknown flow: ${input.flow_id}`);
@@ -223,6 +232,18 @@ export class InMemoryFlowStore implements FlowStore {
     return [...this.stories.values()]
       .filter((s) => s.flow_id === flowId)
       .map((s) => ({ ...s }));
+  }
+
+  async listLiveStoriesByExternalId(tenantId: string, externalId: string, projects?: string[]): Promise<Story[]> {
+    const out: Story[] = [];
+    for (const st of this.stories.values()) {
+      if (st.external_id !== externalId || st.status === 'merged' || st.status === 'discarded') continue;
+      const flow = this.flows.get(st.flow_id);
+      if (!flow || flow.tenant_id !== tenantId || flow.status === 'aborted') continue;
+      if (projects && !projects.includes(flow.project)) continue;
+      out.push({ ...st });
+    }
+    return out;
   }
 
   async updateStory(storyId: string, patch: UpdateStoryInput): Promise<Story> {

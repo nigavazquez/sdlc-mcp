@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, lt, isNull, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
@@ -170,6 +170,15 @@ export class PostgresFlowStore implements FlowStore {
     return rows.map(rowToFlow);
   }
 
+  async countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>> {
+    const rows = await this.db
+      .select({ project: flows.project, n: sql<number>`count(*)::int` })
+      .from(flows)
+      .where(and(eq(flows.tenant_id, tenantId), notInArray(flows.status, ['merged', 'aborted'])))
+      .groupBy(flows.project);
+    return new Map(rows.map((r) => [r.project, r.n]));
+  }
+
   async appendEvent(input: AppendEventInput): Promise<FlowEvent> {
     return await this.db.transaction(async (tx) => {
       const exists = await tx
@@ -316,6 +325,24 @@ export class PostgresFlowStore implements FlowStore {
       .where(eq(stories.flow_id, flowId))
       .orderBy(asc(stories.created_at));
     return rows.map(rowToStory);
+  }
+
+  async listLiveStoriesByExternalId(tenantId: string, externalId: string, projects?: string[]): Promise<Story[]> {
+    if (projects && projects.length === 0) return [];
+    const rows = await this.db
+      .select({ s: stories })
+      .from(stories)
+      .innerJoin(flows, eq(flows.flow_id, stories.flow_id))
+      .where(
+        and(
+          eq(flows.tenant_id, tenantId),
+          ne(flows.status, 'aborted'),
+          eq(stories.external_id, externalId),
+          notInArray(stories.status, ['merged', 'discarded']),
+          ...(projects ? [inArray(flows.project, projects)] : []),
+        ),
+      );
+    return rows.map((r) => rowToStory(r.s));
   }
 
   async updateStory(storyId: string, patch: UpdateStoryInput): Promise<Story> {
