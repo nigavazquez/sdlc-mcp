@@ -35,6 +35,7 @@ Comandos:
          [--server URL] [--workspace W] [--exclude a,b] [--mcp-name NOMBRE] [--yes]
   doctor                 Diagnostica el repo habilitado y prueba el gate
   gate status            Muestra el lease vigente de esta sesión (historia, rama, vencimiento) y el próximo paso
+  gate ref-check --stdin Entry del hook de refs de git (lo llama git, no se corre a mano)
   gate repros [--gate RUTA] [--strict]
                          Corre la suite de evasiones y falsos positivos conocidos contra el gate instalado, en repos temporales,
                          y lista cada caso con allow o deny y el total de allows (--strict: sale 1 si hay allows o falsos positivos)
@@ -167,6 +168,11 @@ export async function main(argv: string[]): Promise<number> {
     return runCatalogCommand({ cwd: process.cwd(), args, log });
   }
   if (command === 'gate') {
+    if (args[0] === 'ref-check') {
+      // Lo llama el hook reference-transaction de git: se carga recién acá para no pagar el resto del CLI.
+      const { runRefCheckCommand } = await import('./gate/git-hook/main.js');
+      return runRefCheckCommand(args.slice(1));
+    }
     if (args[0] === 'repros') {
       return runReprosCommand({
         cwd: process.cwd(),
@@ -176,7 +182,7 @@ export async function main(argv: string[]): Promise<number> {
       });
     }
     if (args[0] !== 'status') {
-      process.stderr.write('Uso: sdlc gate status | sdlc gate repros [--gate RUTA] [--strict]\n');
+      process.stderr.write('Uso: sdlc gate status | sdlc gate repros [--gate RUTA] [--strict] | sdlc gate ref-check --stdin\n');
       return 2;
     }
     return runGateStatus({ cwd: process.cwd(), log });

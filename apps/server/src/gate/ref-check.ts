@@ -25,6 +25,7 @@ const sha = z.string().trim().toLowerCase().regex(COMMIT_SHA_RE);
 const shortText = z.string().trim().min(1).max(300);
 
 export const MAX_REFS_PER_CHECK = 100;
+export const MAX_COMMITS_PER_REF = 200;
 export const REF_OPS = [
   'commit',
   'tag',
@@ -57,6 +58,12 @@ export const RefCheckRequest = z
             old_sha: sha,
             new_sha: sha,
             op: z.enum(REF_OPS),
+            /**
+             * Commits que esta actualización de rama hace alcanzables (`git rev-list old..new`, el más nuevo
+             * primero). Si la decisión es allow, cada uno se registra como `ref.allowed` junto con el tip: en
+             * un rebase o cherry-pick los intermedios no mueven la rama y la auditoría los buscaría por sha.
+             */
+            commits: z.array(sha).max(MAX_COMMITS_PER_REF).optional(),
           })
           .strict(),
       )
@@ -259,6 +266,16 @@ export async function checkRef(
       detail: { ...detail },
       created_at: now.toISOString(),
     });
+    // Los commits de `old..new` quedan como `ref.allowed` en la misma decisión (sólo ramas permitidas).
+    if (v.ok && headsBranch(r.ref) !== undefined) {
+      for (const c of new Set(r.commits ?? [])) {
+        if (c === r.new_sha) continue;
+        rows.push({
+          ...rows[rows.length - 1]!,
+          detail: { ...detail, new_sha: c, tip: r.new_sha },
+        });
+      }
+    }
   });
   await deps.gateStore.insertEvents(rows);
 

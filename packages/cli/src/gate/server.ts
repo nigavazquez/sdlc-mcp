@@ -14,7 +14,8 @@ export interface GateEvent {
     | 'edit.blocked'
     | 'protected.blocked'
     | 'release.allowed'
-    | 'release.blocked';
+    | 'release.blocked'
+    | 'ref.unattended';
   branch?: string;
   lease_id?: string;
   reason?: string;
@@ -25,6 +26,33 @@ export interface GateEvent {
 export type ReleaseCheckResponse =
   | { valid: true; approved_by?: string; self_signed?: boolean; reason?: string }
   | { valid: false; reason: string; next_step: string };
+
+/** `POST /gate/v1/check` con `op: "ref"` (hook `reference-transaction`, historia #546). */
+export interface RefCheckRequestBody {
+  op: 'ref';
+  workspace: string;
+  lease_id?: string;
+  repo: string;
+  worktree_branch: string;
+  worktree: string;
+  default_branch: string;
+  refs: Array<{
+    ref: string;
+    old_sha: string;
+    new_sha: string;
+    op: 'commit' | 'tag' | 'branch' | 'reset' | 'merge' | 'rebase' | 'receive' | 'other';
+    /** Commits que la actualización hace alcanzables (`git rev-list old..new`, hasta 200): el server los registra como `ref.allowed`. */
+    commits?: string[];
+  }>;
+  agent?: string;
+  agent_source?: 'env' | 'ancestry';
+}
+
+export type RefCheckMode = 'off' | 'observe' | 'enforce';
+
+export type RefCheckResponse =
+  | { decision: 'allow'; mode: RefCheckMode; observed?: { reason: string; next_step: string } }
+  | { decision: 'deny'; mode: 'enforce'; reason: string; next_step: string };
 
 /** Lo que el gate necesita del server; los tests lo reemplazan o apuntan a un server falso. */
 export interface GateServer {
@@ -41,6 +69,7 @@ export interface GateServer {
     tag: string;
     commit_sha: string;
   }): Promise<ReleaseCheckResponse>;
+  refCheck(req: RefCheckRequestBody): Promise<RefCheckResponse>;
   events(req: { workspace: string; repo: string; events: GateEvent[] }): Promise<void>;
 }
 
@@ -49,6 +78,17 @@ export class ServerUnavailableError extends Error {
   constructor(detail: string) {
     super(detail);
     this.name = 'ServerUnavailableError';
+  }
+}
+
+/**
+ * El server respondió 400: el pedido es inválido (en el chequeo de refs, una ref que no tiene la
+ * forma canónica). Llega en cualquier modo del hook, antes de que el server lea `git_hook`.
+ */
+export class ServerRejectedError extends ServerUnavailableError {
+  constructor(detail: string) {
+    super(detail);
+    this.name = 'ServerRejectedError';
   }
 }
 
@@ -76,6 +116,9 @@ export function httpGateServer(serverUrl: string, timeoutMs = GATE_TIMEOUT_MS): 
     const json = (await res.json().catch(() => undefined)) as
       | { ok?: boolean; data?: T; error?: string }
       | undefined;
+    if (res.status === 400) {
+      throw new ServerRejectedError(`el server rechazó el pedido (400): ${json?.error ?? 'sin detalle'}`);
+    }
     if (!res.ok || !json?.ok) {
       throw new ServerUnavailableError(
         `el server respondió ${res.status}: ${json?.error ?? 'sin detalle'}`,
@@ -86,6 +129,7 @@ export function httpGateServer(serverUrl: string, timeoutMs = GATE_TIMEOUT_MS): 
 
   return {
     check: (req) => post<CheckResponse>('/gate/v1/check', req),
+    refCheck: (req) => post<RefCheckResponse>('/gate/v1/check', req),
     releaseCheck: (req) => post<ReleaseCheckResponse>('/gate/v1/release-check', req),
     events: async (req) => {
       await post<unknown>('/gate/v1/events', req);
