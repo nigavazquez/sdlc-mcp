@@ -123,8 +123,8 @@ describe('request_code_review audita los commits del PR (process.gate.audit)', (
     const out = await call(t);
     expect(out.ok).toBe(false);
     expect(out.error).toContain(hex(2).slice(0, 12));
-    expect(out.error).toContain('autor: ana');
-    expect(out.error).toContain('committer: beto');
+    expect(out.error).toContain('autor: `ana`');
+    expect(out.error).toContain('committer: `beto`');
     expect(out.error).toContain('ref.unattended');
     expect(out.error).toMatch(/Próximo paso/);
     // No avanzó nada: sin reviewers pedidos ni evento.
@@ -192,6 +192,34 @@ describe('request_code_review audita los commits del PR (process.gate.audit)', (
     const t2 = await setup({ adapter: limpio, gate: { audit: 'warn' }, recorded: [1] });
     expect((await call(t2)).ok).toBe(true);
     expect(limpio.annotations).toHaveLength(0);
+  });
+
+  it('ronda truncada tras un aviso: el comentario dice que la auditoría fue parcial, no "resuelto"', async () => {
+    const first = new FakeAdapter([commit(1), commit(2)]);
+    const t = await setup({ adapter: first, gate: { audit: 'warn' }, recorded: [1] });
+    expect((await call(t)).ok).toBe(true);
+    // Ronda 2: más de 250 commits, y los auditados están todos registrados.
+    const second = new FakeAdapter([commit(1)], { truncated: true });
+    const t2 = await setup({ adapter: second, gate: { audit: 'warn' }, recorded: [1] });
+    await t2.store.appendEvent({
+      flow_id: t2.flow.flow_id, type: 'review.requested', actor: 'x',
+      payload: { story_id: t2.story.story_id, pr_url: PR_URL, audit: { unrecorded: [{ sha: hex(2) }] } },
+    } as never);
+    expect((await call(t2)).ok).toBe(true);
+    expect(second.annotations).toHaveLength(1);
+    expect(second.annotations[0]).toMatch(/parcial/);
+    expect(second.annotations[0]).not.toContain("(resuelto)");
+  });
+
+  it('el aviso previo cuenta sólo si es del mismo PR (pr_url)', async () => {
+    const adapter = new FakeAdapter([commit(1)]);
+    const t = await setup({ adapter, gate: { audit: 'warn' }, recorded: [1] });
+    await t.store.appendEvent({
+      flow_id: t.flow.flow_id, type: 'review.requested', actor: 'x',
+      payload: { story_id: t.story.story_id, pr_url: 'https://github.com/Owner/Repo/pull/99', audit: { unrecorded: [{ sha: hex(2) }] } },
+    } as never);
+    expect((await call(t)).ok).toBe(true);
+    expect(adapter.annotations).toHaveLength(0);
   });
 
   it('un ref.allowed de otra historia no habilita el commit', async () => {

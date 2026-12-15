@@ -153,7 +153,8 @@ export function escapeIdentity(name: string): string {
     .replace(/\S+@\S+\.\S+/g, '[email]')
     .replace(/@/g, '@\u200b')
     .trim();
-  return clean || 'desconocido';
+  // En un code span no se renderizan imágenes, links ni referencias (`owner/repo#N`); sin backticks adentro no se escapa.
+  return `\`${clean || 'desconocido'}\``;
 }
 
 /** Texto de la lista de commits sin registrar, para el rechazo, el PR y el plan. */

@@ -93,7 +93,7 @@ describe('GitHubPullRequestAdapter.listCommits', () => {
       const out = await run([upd(1), upd(2)], (u) => ({ status: u.includes(hex(901)) ? 'behind' : 'identical' }));
       expect(out.commits.map((c) => c.merges_base)).toEqual([true, true]);
       expect(mockFetch.mock.calls.map((c) => String(c[0]))).toContain(
-        `https://api.github.com/repos/o/r/compare/main...${hex(901)}`,
+        `https://api.github.com/repos/o/r/compare/heads/main...${hex(901)}`,
       );
     });
 
@@ -107,7 +107,26 @@ describe('GitHubPullRequestAdapter.listCommits', () => {
       expect(out.commits[0]!.merges_base).toBe(false);
     });
 
-    it('un solo padre u otra base: no; sin firma verificada no hay login (el audit no lo ignora)', async () => {
+    it('compare sólo para web-flow verificado con exactamente 2 padres; la base va como heads/<base> con barras', async () => {
+      mockFetch.mockImplementation(async (url: string) =>
+        url.includes('/compare/')
+          ? resp({ status: 'behind' })
+          : url.includes('/commits')
+            ? resp([
+                upd(1, { message: "Merge branch 'release/x' into feat/x" }),
+                upd(2, { parents: 3, message: "Merge branch 'release/x' into feat/x" }),
+                upd(3, { committer: 'mallory', message: "Merge branch 'release/x' into feat/x" }),
+                upd(4, { verified: false, message: "Merge branch 'release/x' into feat/x" }),
+              ])
+            : resp({ number: 7, commits: 4, base: { ref: 'release/x' } }),
+      );
+      const out = await gh.listCommits(ref, ctx);
+      expect(out.commits.map((c) => c.merges_base)).toEqual([true, false, false, false]);
+      const compares = mockFetch.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/compare/'));
+      expect(compares).toEqual([`https://api.github.com/repos/o/r/compare/heads/release/x...${hex(901)}`]);
+    });
+
+    it('un solo padre u otra base: no; sin firma verificada no hay login ni merges_base', async () => {
       const out = await run(
         [
           upd(1, { parents: 1 }),
@@ -116,7 +135,7 @@ describe('GitHubPullRequestAdapter.listCommits', () => {
         ],
         () => ({ status: 'behind' }),
       );
-      expect(out.commits.map((c) => c.merges_base)).toEqual([false, false, true]);
+      expect(out.commits.map((c) => c.merges_base)).toEqual([false, false, false]);
       expect(out.commits[2]!.committer_login).toBe('');
     });
   });
@@ -279,12 +298,18 @@ describe('auditPrCommits', () => {
     expect(r.unrecorded).toHaveLength(1);
   });
 
-  it('escapeIdentity: un @ no menciona y no sale un email', () => {
-    expect(escapeIdentity('@octocat')).toBe('@\u200boctocat');
-    expect(escapeIdentity('ana@x.com')).toBe('[email]');
-    expect(escapeIdentity('Ana <ana@x.com>')).toBe('Ana');
-    expect(escapeIdentity('a`\nb')).toBe('a b');
-    expect(escapeIdentity('')).toBe('desconocido');
+  it('escapeIdentity: code span, un @ no menciona, sin emails, imágenes, links ni referencias', () => {
+    expect(escapeIdentity('@octocat')).toBe('`@\u200boctocat`');
+    expect(escapeIdentity('ana@x.com')).toBe('`[email]`');
+    expect(escapeIdentity('Ana <ana@x.com>')).toBe('`Ana`');
+    expect(escapeIdentity('a`\nb')).toBe('`a b`');
+    expect(escapeIdentity('')).toBe('`desconocido`');
+    // Todo queda dentro de un code span sin backticks internos: no se renderiza como imagen, link ni referencia.
+    for (const evil of ['![x](http://e.com/p.png)', '[click](http://e.com)', 'owner/repo#12', 'x`](http://e.com) `y']) {
+      const out = escapeIdentity(evil);
+      expect(out.startsWith('`') && out.endsWith('`')).toBe(true);
+      expect(out.slice(1, -1)).not.toContain('`');
+    }
     const txt = formatUnrecorded([{ sha: hex(1), author: '@octocat', committer: 'beto@x.com', unattended: false }]);
     expect(txt).not.toMatch(/@(?!\u200b)/);
     expect(txt).not.toContain('beto@x.com');

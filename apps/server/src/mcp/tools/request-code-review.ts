@@ -336,6 +336,7 @@ export function makeRequestCodeReviewTool(
         | undefined;
       // Ronda ok tras una ronda con avisos: el comentario viejo del PR se actualiza.
       let auditOkIgnored: IgnoredCommit[] | undefined;
+      let auditPartial = false;
       if (auditMode !== 'off') {
         const failAudit = (why: string) => ({
           ok: false as const,
@@ -433,9 +434,14 @@ export function makeRequestCodeReviewTool(
             (e) =>
               e.type === 'review.requested' &&
               e.payload['story_id'] === story.story_id &&
+              e.payload['pr_url'] === story.pr_url &&
               ((e.payload['audit'] as { unrecorded?: unknown[] } | undefined)?.unrecorded?.length ?? 0) > 0,
           );
-          if (unrecorded.length === 0 && hadNotice) auditOkIgnored = result.ignored;
+          if (unrecorded.length === 0 && hadNotice) {
+            // Con más commits que el tope sólo se auditaron los primeros: no se puede decir que ya no hay sin registrar.
+            if (result.truncated) auditPartial = true;
+            else auditOkIgnored = result.ignored;
+          }
         }
         if (audit && audit.unrecorded.length > 0) {
           warnings.push(`auditoría (warn): ${audit.unrecorded.length} commit(s) del PR sin ref.allowed`);
@@ -481,6 +487,12 @@ export function makeRequestCodeReviewTool(
             `${formatUnrecorded(audit.unrecorded)}\n\n` +
             'El review sigue, pero conviene revisar esos commits con cuidado.',
           audit.ignored,
+        );
+      } else if (auditPartial) {
+        noticeText = noticeBody(
+          `**Auditoría de commits (parcial)**: el PR tiene más de ${AUDIT_MAX_COMMITS} commits y esta ronda sólo ` +
+            'auditó los primeros; no se puede dar por resuelto el aviso anterior.',
+          [],
         );
       } else if (auditOkIgnored) {
         noticeText = noticeBody(

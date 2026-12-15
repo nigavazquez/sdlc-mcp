@@ -257,7 +257,10 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
         committer_login: verified ? login.toLowerCase() : '',
         merges_base:
           !!baseRef &&
-          (c.parents?.length ?? 0) >= 2 &&
+          // Una sola llamada a compare por commit de web-flow con firma verificada: el resto no puede ser Update branch.
+          verified &&
+          login.toLowerCase() === 'web-flow' &&
+          c.parents?.length === 2 &&
           firstLine.startsWith(`Merge branch '${baseRef}' into `) &&
           (await this.isAncestorOfBase(ref, baseRef, c.parents?.[1]?.sha)),
       };
@@ -275,9 +278,11 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
   private async isAncestorOfBase(ref: PullRequestRef, baseRef: string, sha: string | undefined): Promise<boolean> {
     if (!sha) return false;
     const { owner, repo } = ref._parsed;
+    // `heads/<base>` evita que un tag con el mismo nombre gane; las barras de `release/x` quedan, cada tramo se codifica.
+    const headsRef = `heads/${baseRef.split('/').map(encodeURIComponent).join('/')}`;
     try {
       const cmp = (await this.request(
-        `https://api.github.com/repos/${owner}/${repo}/compare/${encodeURIComponent(baseRef)}...${encodeURIComponent(sha)}`,
+        `https://api.github.com/repos/${owner}/${repo}/compare/${headsRef}...${encodeURIComponent(sha)}`,
         { method: 'GET' },
       )) as { status?: string };
       return cmp.status === 'behind' || cmp.status === 'identical';
