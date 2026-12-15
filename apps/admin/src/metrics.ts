@@ -114,6 +114,11 @@ export function initiativeOptions(m: WorkspaceMetrics | null, selected: string):
   return [...set].sort();
 }
 
+/** Con ?initiative= las opciones salen de una consulta sin filtro, y sólo la primera vez. */
+export function needsOptionsQuery(initiative: string, alreadyRequested: boolean): boolean {
+  return initiative !== '' && !alreadyRequested;
+}
+
 /** Mensaje para el error de la API; 404 es el flag ADMIN_METRICS_ENABLED=false. */
 export function metricsErrorCopy(status: number | undefined, message: string): { disabled: boolean; text: string } {
   if (status === 404) return { disabled: true, text: 'Métricas deshabilitadas en este servidor.' };
