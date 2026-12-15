@@ -669,6 +669,10 @@ npx @nigav/sdlc init        # pregunta workspace y exclusiones, muestra el diff 
 npx @nigav/sdlc doctor      # diagnostica y prueba el gate
 ```
 
+Para ver qué evasiones conocidas permite hoy el gate instalado, `npx @nigav/sdlc gate repros`
+las prueba en repos temporales (no toca el tuyo) y termina con el total de allows. Es informativo:
+sale 0 salvo con `--strict`.
+
 `init` escribe y protege `.claude/sdlc/config.json`, `.claude/hooks/sdlc-gate.mjs`, los
 hooks en `.claude/settings.json` y el server en `.mcp.json`, y suma un bloque en `CLAUDE.md`
 y entradas en `.gitignore`. Commiteá esos archivos: el gate corre para todo el que abra el
