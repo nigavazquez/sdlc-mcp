@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
 import { decidePre, type PreDecision } from '../src/gate/decide.js';
 import { resolveRelease } from '../src/gate/release.js';
-import { releaseSha, scanRelease, tagMatches } from '../src/gate/release-cmd.js';
+import { lsRemoteEnv, releaseSha, scanRelease, tagMatches } from '../src/gate/release-cmd.js';
 import {
   ServerUnavailableError,
   type GateEvent,
@@ -669,5 +669,41 @@ describe('#597 review: remoto de push, -o con valor, ls-remote y último -R', ()
     const ops = scanRelease('gh release create cli-v3.0.0 -R uno/a -Rdos/b', wt, release.tag_patterns).ops;
     expect(ops).toEqual([{ tag: 'cli-v3.0.0', via: 'gh', repo: 'dos/b' }]);
   });
-});
 
+  it('ls-remote: ssh en BatchMode sin pisar core.sshCommand, GIT_SSH_COMMAND ni GIT_SSH', () => {
+    const clean = { PATH: process.env.PATH };
+    expect(lsRemoteEnv(wt, clean).GIT_SSH_COMMAND).toBe('ssh -o BatchMode=yes');
+    expect(lsRemoteEnv(wt, { ...clean, GIT_SSH: '/x/ssh' }).GIT_SSH_COMMAND).toBeUndefined();
+    expect(lsRemoteEnv(wt, { ...clean, GIT_SSH_COMMAND: 'ssh -i k' }).GIT_SSH_COMMAND).toBe('ssh -i k -o BatchMode=yes');
+    expect(lsRemoteEnv(wt, clean).GIT_TERMINAL_PROMPT).toBe('0');
+    git(wt, 'config', 'core.sshCommand', 'ssh -i /k/id');
+    try {
+      expect(lsRemoteEnv(wt, clean).GIT_SSH_COMMAND).toBe('ssh -i /k/id -o BatchMode=yes');
+      // GIT_SSH_COMMAND del entorno gana sobre core.sshCommand, como en git.
+      expect(lsRemoteEnv(wt, { ...clean, GIT_SSH_COMMAND: 'ssh -F c' }).GIT_SSH_COMMAND).toBe('ssh -F c -o BatchMode=yes');
+      // Con GIT_SSH y core.sshCommand, se usa el de la config (git le da precedencia).
+      expect(lsRemoteEnv(wt, { ...clean, GIT_SSH: '/x/ssh' }).GIT_SSH_COMMAND).toBe('ssh -i /k/id -o BatchMode=yes');
+    } finally {
+      git(wt, 'config', '--unset', 'core.sshCommand');
+    }
+  });
+
+  it('url.*.pushInsteadOf cambia la URL del push: falla cerrado, el tag viejo cuenta', () => {
+    withOldTag(() => {
+      git(wt, 'config', 'remote.pushDefault', 'otro');
+      try {
+        expect(tagsOf2('git push --follow-tags')).not.toContain('cli-v0.8.0');
+        git(wt, 'config', 'url.ssh://x/.pushInsteadOf', 'https://y/');
+        expect(tagsOf2('git push --follow-tags')).toContain('cli-v0.8.0');
+      } finally {
+        git(wt, 'config', '--unset', 'url.ssh://x/.pushInsteadOf');
+        git(wt, 'config', '--unset', 'remote.pushDefault');
+      }
+    });
+  });
+
+  it('gh: el valor de otra opción no se toma por -R', () => {
+    const ops = scanRelease('gh release create cli-v3.0.0 --notes "-Rx/y"', wt, release.tag_patterns).ops;
+    expect(ops).toEqual([{ tag: 'cli-v3.0.0', via: 'gh' }]);
+  });
+});

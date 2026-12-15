@@ -85,7 +85,7 @@ function localMatchingTags(cwd: string, patterns: string[]): string[] | undefine
  * certeza (`-c` de push, `pushurl`): el llamador falla cerrado.
  */
 function pushRemote(cwd: string, cmd: GitCmd, remoteName?: string): string | undefined {
-  if (cmd.config.some(([k]) => /pushdefault|pushremote|pushurl|\.url$/.test(k))) return undefined;
+  if (cmd.config.some(([k]) => /pushdefault|pushremote|pushurl|pushinsteadof|\.url$/.test(k))) return undefined;
   if (remoteName) return remoteName;
   const repo = optValue(cmd.args, '--repo');
   if (repo) return repo;
@@ -97,6 +97,8 @@ function pushRemote(cwd: string, cmd: GitCmd, remoteName?: string): string | und
     (branch && cfg(`branch.${branch}.remote`)) ||
     'origin';
   if (git(cwd, ['config', '--get', `remote.${remote}.pushurl`])) return undefined;
+  // `url.<base>.pushInsteadOf` cambia la URL del push pero no la del ls-remote.
+  if (git(cwd, ['config', '--get-regexp', '^url\\..*\\.pushinsteadof$'])) return undefined;
   return remote;
 }
 
@@ -120,15 +122,22 @@ function annotatedMerged(cwd: string, patterns: string[], notIn?: string): strin
   return tags;
 }
 
+/**
+ * Entorno del `ls-remote`: sin prompts, y ssh en BatchMode sin pisar la config del usuario: parte de
+ * `GIT_SSH_COMMAND` o `core.sshCommand`; con sólo `GIT_SSH` no toca nada (alcanza el timeout).
+ */
+export function lsRemoteEnv(cwd: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+  const ssh = base.GIT_SSH_COMMAND || git(cwd, ['config', '--get', 'core.sshCommand']);
+  if (ssh) env.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes`;
+  else if (!base.GIT_SSH) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  return env;
+}
+
 /** Los tags de `names` que el remoto no tiene; ante cualquier duda (sin remoto, falla), todos. */
 function missingInRemote(cwd: string, remote: string | undefined, names: string[]): string[] {
   if (!remote) return names;
-  const env = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    GCM_INTERACTIVE: 'never',
-    GIT_SSH_COMMAND: `${process.env.GIT_SSH_COMMAND || 'ssh'} -o BatchMode=yes`,
-  };
+  const env = lsRemoteEnv(cwd);
   const listed = git(cwd, ['ls-remote', '--tags', remote, ...names.map((t) => `refs/tags/${t}`)], 8000, env);
   if (listed === undefined) return names;
   const there = new Set(
@@ -195,6 +204,7 @@ function ghRepo(args: string[]): string | undefined {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '-R' || a === '--repo') repo = args[++i];
+    else if (GH_VALUE_OPTS.has(a)) i += 1; // el valor de otra opción (`--notes "-Rx/y"`)
     else if (a.startsWith('--repo=')) repo = a.slice('--repo='.length);
     else if (a.startsWith('-R') && !a.startsWith('--')) repo = a.slice(2);
   }
