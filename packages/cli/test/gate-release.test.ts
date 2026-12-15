@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
 import { decidePre, type PreDecision } from '../src/gate/decide.js';
 import { resolveRelease } from '../src/gate/release.js';
-import { releaseSha, scanRelease, tagMatches } from '../src/gate/release-cmd.js';
+import { lsRemoteEnv, releaseSha, scanRelease, tagMatches } from '../src/gate/release-cmd.js';
 import {
   ServerUnavailableError,
   type GateEvent,
@@ -564,13 +564,146 @@ describe('ronda 3: formas no resueltas, mirror, gh y follow-tags', () => {
     // Un tag anotado en un commit viejo (A) que el upstream no conoce por no estar mergeado... se agrega en B.
     git(wt, 'tag', '-a', 'cli-v0.9.0', '-m', 'x', shaA);
     try {
-      // A está en origin/main: no se incluye; los de B sí.
+      // A está en origin/main pero el remoto no tiene el tag: se incluye (junto con los de B).
       const tags = scanRelease('git push --follow-tags', wt, release.tag_patterns).ops.map((o) => o.tag);
       expect(tags).toContain('server-v0.5.0');
-      expect(tags).not.toContain('cli-v0.9.0');
+      expect(tags).toContain('cli-v0.9.0');
+      // Con el tag ya en el remoto, deja de contar.
+      git(wt, 'push', '-q', 'origin', 'refs/tags/cli-v0.9.0');
+      const after = scanRelease('git push --follow-tags', wt, release.tag_patterns).ops.map((o) => o.tag);
+      expect(after).not.toContain('cli-v0.9.0');
+      expect(after).toContain('server-v0.5.0');
     } finally {
+      git(wt, 'push', '-q', '--delete', 'origin', 'cli-v0.9.0');
       git(wt, 'branch', '--unset-upstream');
       git(wt, 'tag', '-d', 'cli-v0.9.0');
     }
+  });
+});
+
+describe('#597: push --delete, -R pegado y GH_REPO', () => {
+  it.each([
+    ['git push --delete origin cli-v1.0.0'],
+    ['git push -d origin cli-v1.0.0'],
+    ['git push origin --delete refs/tags/cli-v1.0.0'],
+    ['git push origin :refs/tags/cli-v1.0.0'],
+  ])('%s no es publicación de tag', (cmd) => {
+    expect(scanRelease(cmd, wt, release.tag_patterns).ops).toEqual([]);
+    expect(bash(cmd).decision).not.toBe('needs_release');
+  });
+
+  it('push --delete de una branch sigue pidiendo lease', () => {
+    expect(bash('git push --delete origin feat/a').decision).toBe('needs_lease');
+  });
+
+  it.each([
+    ['gh release create cli-v3.0.0 -Rotro/repo', 'otro/repo'],
+    ['gh release create cli-v3.0.0 --repo=otro/repo', 'otro/repo'],
+    ['GH_REPO=otro/repo gh release create cli-v3.0.0', 'otro/repo'],
+    ['env GH_REPO=otro/repo gh release create cli-v3.0.0', 'otro/repo'],
+    ['GH_REPO=uno/x gh release create cli-v3.0.0 -R otro/repo', 'otro/repo'],
+  ])('%s usa %s como destino', (cmd, repoName) => {
+    expect(scanRelease(cmd, wt, release.tag_patterns).ops).toEqual([
+      { tag: 'cli-v3.0.0', via: 'gh', repo: repoName },
+    ]);
+  });
+});
+
+describe('#597 review: remoto de push, -o con valor, ls-remote y último -R', () => {
+  const tagsOf2 = (cmd: string) => scanRelease(cmd, wt, release.tag_patterns).ops.map((o) => o.tag);
+  let other: string;
+
+  const withOldTag = (fn: () => void) => {
+    git(wt, 'branch', '--set-upstream-to=origin/main');
+    git(wt, 'tag', '-a', 'cli-v0.8.0', '-m', 'x', shaA); // viejo: su commit ya está en origin/main
+    try {
+      fn();
+    } finally {
+      git(wt, 'branch', '--unset-upstream');
+      git(wt, 'tag', '-d', 'cli-v0.8.0');
+    }
+  };
+
+  beforeAll(() => {
+    other = join(dirname(repo), 'otro-remoto.git');
+    git(dirname(repo), 'init', '-q', '--bare', other);
+    git(repo, 'remote', 'add', 'otro', other);
+    git(repo, 'remote', 'add', 'muerto', join(dirname(repo), 'no-existe.git'));
+    git(repo, 'tag', '-a', 'cli-v0.8.0', '-m', 'x', shaA);
+    git(repo, 'push', '-q', 'otro', 'refs/tags/cli-v0.8.0');
+    git(repo, 'tag', '-d', 'cli-v0.8.0');
+  });
+
+  it('branch.<b>.pushRemote y remote.pushDefault: el tag viejo se busca en el remoto al que empuja git', () => {
+    withOldTag(() => {
+      expect(tagsOf2('git push --follow-tags')).toContain('cli-v0.8.0'); // origin no lo tiene
+      git(wt, 'config', 'remote.pushDefault', 'otro');
+      try {
+        expect(tagsOf2('git push --follow-tags')).not.toContain('cli-v0.8.0');
+        git(wt, 'config', 'branch.feat/a.pushRemote', 'origin');
+        expect(tagsOf2('git push --follow-tags')).toContain('cli-v0.8.0'); // pushRemote gana
+        git(wt, 'config', '--unset', 'branch.feat/a.pushRemote');
+        expect(tagsOf2('git push --follow-tags origin')).toContain('cli-v0.8.0'); // el de la línea gana
+      } finally {
+        git(wt, 'config', '--unset', 'remote.pushDefault');
+      }
+      expect(tagsOf2('git push --follow-tags --repo otro')).not.toContain('cli-v0.8.0');
+    });
+  });
+
+  it('un remoto indeterminable (-c remote.pushDefault) o que falla cuenta el tag viejo como faltante', () => {
+    withOldTag(() => {
+      expect(tagsOf2('git -c remote.pushDefault=otro push --follow-tags')).toContain('cli-v0.8.0');
+      expect(tagsOf2('git push --follow-tags muerto')).toContain('cli-v0.8.0'); // ls-remote falla
+    });
+  });
+
+  it('el valor de -o no se toma por -d', () => {
+    expect(tagsOf2('git push -o -d origin cli-v2.0.0')).toEqual(['cli-v2.0.0']);
+    expect(tagsOf2('git push --push-option -d origin cli-v2.0.0')).toEqual(['cli-v2.0.0']);
+    expect(tagsOf2('git push -od origin cli-v2.0.0')).toEqual(['cli-v2.0.0']);
+    expect(tagsOf2('git push -fd origin cli-v2.0.0')).toEqual([]);
+  });
+
+  it('gh: con -R repetido gana el último', () => {
+    const ops = scanRelease('gh release create cli-v3.0.0 -R uno/a -Rdos/b', wt, release.tag_patterns).ops;
+    expect(ops).toEqual([{ tag: 'cli-v3.0.0', via: 'gh', repo: 'dos/b' }]);
+  });
+
+  it('ls-remote: ssh en BatchMode sin pisar core.sshCommand, GIT_SSH_COMMAND ni GIT_SSH', () => {
+    const clean = { PATH: process.env.PATH };
+    expect(lsRemoteEnv(wt, clean).GIT_SSH_COMMAND).toBe('ssh -o BatchMode=yes');
+    expect(lsRemoteEnv(wt, { ...clean, GIT_SSH: '/x/ssh' }).GIT_SSH_COMMAND).toBeUndefined();
+    expect(lsRemoteEnv(wt, { ...clean, GIT_SSH_COMMAND: 'ssh -i k' }).GIT_SSH_COMMAND).toBe('ssh -i k -o BatchMode=yes');
+    expect(lsRemoteEnv(wt, clean).GIT_TERMINAL_PROMPT).toBe('0');
+    git(wt, 'config', 'core.sshCommand', 'ssh -i /k/id');
+    try {
+      expect(lsRemoteEnv(wt, clean).GIT_SSH_COMMAND).toBe('ssh -i /k/id -o BatchMode=yes');
+      // GIT_SSH_COMMAND del entorno gana sobre core.sshCommand, como en git.
+      expect(lsRemoteEnv(wt, { ...clean, GIT_SSH_COMMAND: 'ssh -F c' }).GIT_SSH_COMMAND).toBe('ssh -F c -o BatchMode=yes');
+      // Con GIT_SSH y core.sshCommand, se usa el de la config (git le da precedencia).
+      expect(lsRemoteEnv(wt, { ...clean, GIT_SSH: '/x/ssh' }).GIT_SSH_COMMAND).toBe('ssh -i /k/id -o BatchMode=yes');
+    } finally {
+      git(wt, 'config', '--unset', 'core.sshCommand');
+    }
+  });
+
+  it('url.*.pushInsteadOf cambia la URL del push: falla cerrado, el tag viejo cuenta', () => {
+    withOldTag(() => {
+      git(wt, 'config', 'remote.pushDefault', 'otro');
+      try {
+        expect(tagsOf2('git push --follow-tags')).not.toContain('cli-v0.8.0');
+        git(wt, 'config', 'url.ssh://x/.pushInsteadOf', 'https://y/');
+        expect(tagsOf2('git push --follow-tags')).toContain('cli-v0.8.0');
+      } finally {
+        git(wt, 'config', '--unset', 'url.ssh://x/.pushInsteadOf');
+        git(wt, 'config', '--unset', 'remote.pushDefault');
+      }
+    });
+  });
+
+  it('gh: el valor de otra opción no se toma por -R', () => {
+    const ops = scanRelease('gh release create cli-v3.0.0 --notes "-Rx/y"', wt, release.tag_patterns).ops;
+    expect(ops).toEqual([{ tag: 'cli-v3.0.0', via: 'gh' }]);
   });
 });

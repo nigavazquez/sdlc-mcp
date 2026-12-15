@@ -59,13 +59,14 @@ export function tagMatches(pattern: string, tag: string): boolean {
 const matchesAnyTag = (patterns: string[], tag: string): boolean =>
   patterns.some((p) => tagMatches(p, tag));
 
-function git(cwd: string, args: string[], timeout?: number): string | undefined {
+function git(cwd: string, args: string[], timeout?: number, env?: NodeJS.ProcessEnv): string | undefined {
   try {
     return execFileSync('git', args, {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       ...(timeout ? { timeout } : {}),
+      ...(env ? { env } : {}),
     }).trim();
   } catch {
     return undefined;
@@ -79,10 +80,78 @@ function localMatchingTags(cwd: string, patterns: string[]): string[] | undefine
 }
 
 /**
+ * El remoto al que `git push` empuja, como git: el de la línea, `--repo`, `branch.<b>.pushRemote`,
+ * `remote.pushDefault`, `branch.<b>.remote` u `origin`. `undefined` si no se puede determinar con
+ * certeza (`-c` de push, `pushurl`): el llamador falla cerrado.
+ */
+function pushRemote(cwd: string, cmd: GitCmd, remoteName?: string): string | undefined {
+  if (cmd.config.some(([k]) => /pushdefault|pushremote|pushurl|pushinsteadof|\.url$/.test(k))) return undefined;
+  if (remoteName) return remoteName;
+  const repo = optValue(cmd.args, '--repo');
+  if (repo) return repo;
+  const branch = git(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  const cfg = (k: string) => git(cwd, ['config', '--get', k]) || undefined;
+  const remote =
+    (branch && cfg(`branch.${branch}.pushRemote`)) ||
+    cfg('remote.pushDefault') ||
+    (branch && cfg(`branch.${branch}.remote`)) ||
+    'origin';
+  if (git(cwd, ['config', '--get', `remote.${remote}.pushurl`])) return undefined;
+  // `url.<base>.pushInsteadOf` cambia la URL del push pero no la del ls-remote.
+  if (git(cwd, ['config', '--get-regexp', '^url\\..*\\.pushinsteadof$'])) return undefined;
+  return remote;
+}
+
+/** Tags anotados que coinciden con los patrones y son alcanzables desde HEAD (y no desde `notIn`). */
+function annotatedMerged(cwd: string, patterns: string[], notIn?: string): string[] | undefined {
+  const out = git(cwd, [
+    'for-each-ref',
+    '--merged',
+    'HEAD',
+    ...(notIn ? ['--no-merged', notIn] : []),
+    '--format=%(objecttype) %(refname)',
+    'refs/tags',
+  ]);
+  if (out === undefined) return undefined;
+  const tags: string[] = [];
+  for (const line of out.split('\n')) {
+    const [type, ref] = line.split(' ');
+    const t = ref?.replace(/^refs\/tags\//, '');
+    if (type === 'tag' && t && matchesAnyTag(patterns, t)) tags.push(t);
+  }
+  return tags;
+}
+
+/**
+ * Entorno del `ls-remote`: sin prompts, y ssh en BatchMode sin pisar la config del usuario: parte de
+ * `GIT_SSH_COMMAND` o `core.sshCommand`; con sólo `GIT_SSH` no toca nada (alcanza el timeout).
+ */
+export function lsRemoteEnv(cwd: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+  const ssh = base.GIT_SSH_COMMAND || git(cwd, ['config', '--get', 'core.sshCommand']);
+  if (ssh) env.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes`;
+  else if (!base.GIT_SSH) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  return env;
+}
+
+/** Los tags de `names` que el remoto no tiene; ante cualquier duda (sin remoto, falla), todos. */
+function missingInRemote(cwd: string, remote: string | undefined, names: string[]): string[] {
+  if (!remote) return names;
+  const env = lsRemoteEnv(cwd);
+  const listed = git(cwd, ['ls-remote', '--tags', remote, ...names.map((t) => `refs/tags/${t}`)], 8000, env);
+  if (listed === undefined) return names;
+  const there = new Set(
+    listed.split('\n').map((l) => l.split('\t')[1]?.replace(/^refs\/tags\//, '').replace(/\^\{\}$/, '')),
+  );
+  return names.filter((t) => !there.has(t));
+}
+
+/**
  * Tags que coinciden y que `git push --follow-tags` llevaría. Con upstream: los que apuntan a
  * commits de `@{u}..HEAD`. Sin upstream no hay rango: todos los tags anotados alcanzables desde HEAD.
+ * `remote`: adonde empuja; `undefined` = no se sabe (los tags viejos cuentan como faltantes).
  */
-function followTags(cwd: string, patterns: string[]): string[] | undefined {
+function followTags(cwd: string, patterns: string[], remote: string | undefined): string[] | undefined {
   const found = new Set<string>();
   if (git(cwd, ['rev-parse', '--verify', '-q', '@{u}']) !== undefined) {
     const range = git(cwd, ['rev-list', '--max-count=200', '@{u}..HEAD']);
@@ -94,21 +163,17 @@ function followTags(cwd: string, patterns: string[]): string[] | undefined {
     }
     // Además, todo tag anotado alcanzable desde HEAD que el upstream no tiene (git los lleva aunque
     // apunten a un commit fuera del rango por el que se mira).
-    const extra = git(cwd, ['tag', '--merged', 'HEAD', '--no-merged', '@{u}']);
-    if (extra === undefined) return undefined;
-    for (const t of extra.split('\n')) {
-      if (t && matchesAnyTag(patterns, t) && git(cwd, ['cat-file', '-t', `refs/tags/${t}`]) === 'tag')
-        found.add(t);
-    }
+    const extra = annotatedMerged(cwd, patterns, '@{u}');
+    const all = annotatedMerged(cwd, patterns);
+    if (!extra || !all) return undefined;
+    for (const t of extra) found.add(t);
+    // Un tag anotado viejo, en un commit que el upstream ya tiene, pero que el remoto no tiene como
+    // tag: `--follow-tags` también lo publica. Un solo `ls-remote`, sólo en este camino.
+    const old = all.filter((t) => !found.has(t));
+    if (old.length) for (const t of missingInRemote(cwd, remote, old)) found.add(t);
     return [...found];
   }
-  const merged = git(cwd, ['tag', '--merged', 'HEAD']);
-  if (merged === undefined) return undefined;
-  for (const t of merged.split('\n')) {
-    if (t && matchesAnyTag(patterns, t) && git(cwd, ['cat-file', '-t', `refs/tags/${t}`]) === 'tag')
-      found.add(t);
-  }
-  return [...found];
+  return annotatedMerged(cwd, patterns);
 }
 
 const TAG_VALUE_OPTS = new Set(['-m', '-F', '-u', '--message', '--file', '--local-user', '--cleanup', '--sort', '--format']);
@@ -131,6 +196,19 @@ function positionals(args: string[], valueOpts: Set<string>, shortValue = ''): s
     else if (!a.startsWith('-')) out.push(a);
   }
   return out;
+}
+
+/** `-R repo`, `-Rrepo`, `--repo repo` o `--repo=repo`; si se repite, gana el último (como gh). */
+function ghRepo(args: string[]): string | undefined {
+  let repo: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '-R' || a === '--repo') repo = args[++i];
+    else if (GH_VALUE_OPTS.has(a)) i += 1; // el valor de otra opción (`--notes "-Rx/y"`)
+    else if (a.startsWith('--repo=')) repo = a.slice('--repo='.length);
+    else if (a.startsWith('-R') && !a.startsWith('--')) repo = a.slice(2);
+  }
+  return repo;
 }
 
 function optValue(args: string[], name: string): string | undefined {
@@ -210,7 +288,7 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
         const rest = c.args.slice(2);
         const [name] = positionals(rest, GH_VALUE_OPTS);
         const target = optValue(rest, '--target');
-        const repo = optValue(rest, '-R') ?? optValue(rest, '--repo');
+        const repo = ghRepo(rest) ?? c.env.GH_REPO;
         if (name && matchesAnyTag(patterns, name))
           out.ops.push({ tag: name, via: 'gh', ...(target ? { target } : {}), ...(repo ? { repo } : {}) });
       }
@@ -249,17 +327,17 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
 }
 
 /** El comando real del segmento, sin variables de entorno ni wrappers (`command`, `env`, `sudo`…). */
-function commandOf(seg: string[]): { name: string; args: string[] } | undefined {
+function commandOf(seg: string[]): { name: string; args: string[]; env: Record<string, string> } | undefined {
   let i = 0;
-  while (
-    i < seg.length &&
-    (/^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i]!) ||
-      WRAPPERS.has(seg[i]!) ||
-      seg[i]!.startsWith('-') ||
-      /^\d+$/.test(seg[i]!))
-  )
+  const env: Record<string, string> = {};
+  while (i < seg.length) {
+    const a = seg[i]!;
+    const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(a);
+    if (assign) env[assign[1]!] = assign[2]!;
+    else if (!(WRAPPERS.has(a) || a.startsWith('-') || /^\d+$/.test(a))) break;
     i++;
-  return i < seg.length ? { name: seg[i]!, args: seg.slice(i + 1) } : undefined;
+  }
+  return i < seg.length ? { name: seg[i]!, args: seg.slice(i + 1), env } : undefined;
 }
 
 function dedupe(ops: ReleaseOp[]): ReleaseOp[] {
@@ -319,6 +397,29 @@ function pushConfig(
   return { followTags, remotePush, mirrorRemotes };
 }
 
+/** `remote.<r>.mirror=true` para el remoto de la línea; sin remoto, cualquiera con mirror cuenta. */
+function isMirror(mirrorRemotes: Map<string, boolean>, remoteName?: string): boolean {
+  return remoteName
+    ? mirrorRemotes.get(remoteName.toLowerCase()) === true
+    : [...mirrorRemotes.values()].some(Boolean);
+}
+
+/** `--delete` o `-d` (también en un grupo `-fd`), sin confundirlo con el valor de `-o` & co. */
+function hasDelete(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--delete') return true;
+    if (PUSH_VALUE_OPTS.has(a)) i += 1;
+    else if (/^-[A-Za-z]+$/.test(a)) {
+      for (const c of a.slice(1)) {
+        if (c === 'd') return true;
+        if (c === 'o') break; // el resto del grupo es el valor de `-o`
+      }
+    }
+  }
+  return false;
+}
+
 function scanPush(
   cmd: GitCmd,
   cwd: string,
@@ -332,11 +433,7 @@ function scanPush(
   const [remoteName, ...explicit] = positionals(args, PUSH_VALUE_OPTS);
   // `remote.<r>.mirror=true` (config o `-c`) equivale a `--mirror`; sin remoto en la línea no se sabe
   // cuál usa git, así que cualquiera con mirror cuenta.
-  const cfgMirror = remoteName
-    ? cfg.mirrorRemotes.get(remoteName.toLowerCase()) === true ||
-      [...cfg.mirrorRemotes].some(([n, v]) => v && n === remoteName.toLowerCase())
-    : [...cfg.mirrorRemotes.values()].some(Boolean);
-  const mirror = args.includes('--mirror') || cfgMirror;
+  const mirror = args.includes('--mirror') || isMirror(cfg.mirrorRemotes, remoteName);
   const follow = args.includes('--follow-tags') || (cfg.followTags && !args.includes('--no-follow-tags'));
   // Sin refspec en la línea de comandos, git usa `remote.<n>.push`.
   const refspecs = explicit.length === 0 && !tagsFlag && !mirror ? cfg.remotePush : explicit;
@@ -353,13 +450,20 @@ function scanPush(
   if (tagsFlag || mirror) for (const t of local()) add(t);
   if (mirror) branchPush = true; // `--mirror` empuja todas las refs
   if (follow) {
-    const t = followTags(cwd, patterns);
+    const t = followTags(cwd, patterns, pushRemote(cwd, cmd, remoteName));
     if (t === undefined) unresolved ??= 'git no pudo calcular los tags de --follow-tags';
     for (const x of t ?? []) add(x);
     branchPush = true; // `--follow-tags` empuja además la branch
   }
+  // `--delete` / `-d`: cada refspec borra una ref remota; no publica ningún tag.
+  const deleting = hasDelete(args);
   for (let i = 0; i < refspecs.length; i++) {
     const spec = refspecs[i]!.replace(/^\+/, '');
+    if (deleting) {
+      const name = spec.replace(/^refs\/(?:tags|heads)\//, '');
+      if (!spec.startsWith('refs/tags/') && !matchesAnyTag(patterns, name)) branchPush = true;
+      continue;
+    }
     if (spec === 'tag' && refspecs[i + 1]) {
       add(refspecs[++i]!);
       continue;
