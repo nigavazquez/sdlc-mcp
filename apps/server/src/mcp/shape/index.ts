@@ -54,8 +54,8 @@ type Data = Record<string, unknown>;
 interface ToolProjection {
   /** Los campos de `data` que quedan en la respuesta compacta. */
   project: (data: Data, input: Data) => Data;
-  /** Dónde está el resto de la información. */
-  detail: string;
+  /** Dónde está el resto de la información; con función, `undefined` omite el `detail`. */
+  detail: string | ((input: Data) => string | undefined);
 }
 
 const COMPACT_EVENTS = 5;
@@ -131,6 +131,66 @@ function refsOf(v: unknown): Data[] {
   return Array.isArray(v) ? v.map((x) => refOf(x) ?? {}) : [];
 }
 
+/**
+ * Un caso del plan de QA en compacto. Un caso de criterio lleva `ac_ref`: su descripción es
+ * el texto del criterio, que el agente ya tiene en get_implementation_context, y no viaja.
+ * `ac_ref` sólo viaja si no es el mismo `case_id` (hoy `AC-n` en los dos). Los demás (EDGE-*)
+ * no repiten nada y conservan la descripción. Lo usan generate_qa_plan y get_implementation_context.
+ */
+function compactQaCase(c: unknown): Data {
+  const qaCase = asRecord(c) ?? {};
+  if (qaCase.ac_ref === undefined) return pick({ case_id: qaCase.case_id, description: qaCase.description });
+  return pick({ case_id: qaCase.case_id, ac_ref: qaCase.ac_ref === qaCase.case_id ? undefined : qaCase.ac_ref });
+}
+
+/**
+ * `get_implementation_context` compacto (historia #577). Con `for` sale tal cual (el bloque
+ * `review` lo arma el handler y ya tiene su tope propio). Sin `for`: la story sin los datos
+ * de destino que están en la raíz ni lo que el envelope de QA ya resume, `qa_summary` en
+ * lugar de `qa_results` (que sólo vuelve con la historia en `qa_passed`), `review_envelope`
+ * sólo donde se lo necesita (`in_progress` y `qa_passed`) y `rfc_ref` como `{url, repo_path}`.
+ */
+function compactImplementationContext(data: Data, input: Data): Data {
+  if (input.for !== undefined) return data;
+  const s = asRecord(data.story);
+  if (!s) return data;
+  const {
+    target_repo: _t, component: _c, component_kind: _k, pr_url: _p,
+    created_at: _ca, updated_at: _ua, qa_envelope: env, qa_results: results, review_envelope: reviewEnv,
+    qa_plan: plan, ...rest
+  } = s;
+  const status = s.status;
+  const results_ = Array.isArray(results) ? results : undefined;
+  const envelope = asRecord(env);
+  const hasQa = results_ !== undefined || envelope !== undefined;
+  const planRec = asRecord(plan);
+  const rfc = asRecord(data.rfc_ref);
+  // Un null no dice nada: sin PR todavía o sin extracto de RFC el campo no viaja.
+  const root = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== null));
+  return {
+    ...root,
+    story: {
+      ...rest,
+      ...(planRec ? { qa_plan: { ...planRec, cases: Array.isArray(planRec.cases) ? planRec.cases.map(compactQaCase) : planRec.cases } } : {}),
+      ...(hasQa
+        ? {
+            qa_summary: pick({
+              verdict: s.qa_verdict,
+              acceptance_criteria: envelope?.acceptance_criteria,
+              failed: (results_ ?? [])
+                .map((r) => asRecord(r))
+                .filter((r) => r?.status === 'failed')
+                .map((r) => r!.case_id),
+            }),
+          }
+        : {}),
+      ...(status === 'qa_passed' && results_ ? { qa_results: results_ } : {}),
+      ...((status === 'in_progress' || status === 'qa_passed') && reviewEnv !== undefined ? { review_envelope: reviewEnv } : {}),
+    },
+    ...(rfc ? { rfc_ref: pick({ url: rfc.url, repo_path: rfc.repo_path }) } : {}),
+  };
+}
+
 /** Tabla "Respuesta compacta por tool" del RFC. */
 const COMPACT: Record<string, ToolProjection> = {
   claim_story: {
@@ -168,19 +228,16 @@ const COMPACT: Record<string, ToolProjection> = {
       return pick({
         story_id: story(data).story_id,
         qa_plan: {
-          cases: cases.map((c) => {
-            const qaCase = asRecord(c) ?? {};
-            // Un caso de criterio lleva `ac_ref`: su descripción es el texto del criterio,
-            // que el agente ya tiene en get_implementation_context, y no viaja. `ac_ref`
-            // sólo viaja si no es el mismo `case_id` (hoy `AC-n` en los dos). Los demás
-            // (EDGE-*) no repiten nada y conservan la descripción.
-            if (qaCase.ac_ref === undefined) return pick({ case_id: qaCase.case_id, description: qaCase.description });
-            return pick({ case_id: qaCase.case_id, ac_ref: qaCase.ac_ref === qaCase.case_id ? undefined : qaCase.ac_ref });
-          }),
+          cases: cases.map(compactQaCase),
         },
       });
     },
     detail: 'get_implementation_context',
+  },
+  get_implementation_context: {
+    project: compactImplementationContext,
+    // Con `for` la respuesta ya es la completa: `verbose:true` no agrega nada y no se sugiere.
+    detail: (input) => (input.for === undefined ? 'get_implementation_context({verbose:true})' : undefined),
   },
   submit_qa_results: {
     project: (data) => ({ ...storyIdAndStatus(data), ...pick({ verdict: data.verdict }) }),
@@ -359,13 +416,15 @@ export function shapeResponse(
   }
 
   const { ok: _ok, data: _data, next_actions, ...rest } = r;
+  const input = asRecord(opts.input) ?? {};
+  const detail = typeof projection.detail === 'function' ? projection.detail(input) : projection.detail;
   return {
     response: {
       ...rest,
       ok: true,
-      data: projection.project(data, asRecord(opts.input) ?? {}),
+      data: projection.project(data, input),
       next_actions: Array.isArray(next_actions) ? next_actions : [],
-      detail: projection.detail,
+      ...(detail === undefined ? {} : { detail }),
     },
     mode,
   };
