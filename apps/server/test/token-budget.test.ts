@@ -230,9 +230,9 @@ interface Row {
 
 interface Report {
   catalog_version: string;
-  /** La misma historia con el catálogo declarado por claim de sesión (historia #131). */
   /** La misma historia con verbose:true en cada llamada (el shape completo, medido en la misma corrida). */
   verbose_rows: Row[];
+  /** La misma historia con el catálogo declarado por claim de sesión (historia #131). */
   claim: { story: Row[]; story_bytes: number; story_tokens: number; logs: Array<Record<string, unknown>> };
   story: Row[];
   story_bytes: number;
@@ -562,6 +562,7 @@ describe('presupuesto de tokens de la historia de referencia (#112)', () => {
     for (const key of CONTEXT_EXTRA_KEYS) {
       const compact = report.story.find((r) => r.key === key)!.bytes;
       const full = report.verbose_rows.find((r) => r.key === key)!.bytes;
+      console.log(`[token-budget] ${key}: ${compact} B compacto vs ${full} B verbose (${((compact / full) * 100).toFixed(1)} %, tope 75 %)`);
       expect(compact, `${key}: ${compact} B compacto vs ${full} B verbose`).toBeLessThanOrEqual(full * 0.75);
     }
   });

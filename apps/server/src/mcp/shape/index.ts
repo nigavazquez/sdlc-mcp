@@ -54,8 +54,8 @@ type Data = Record<string, unknown>;
 interface ToolProjection {
   /** Los campos de `data` que quedan en la respuesta compacta. */
   project: (data: Data, input: Data) => Data;
-  /** Dónde está el resto de la información. */
-  detail: string;
+  /** Dónde está el resto de la información; con función, `undefined` omite el `detail`. */
+  detail: string | ((input: Data) => string | undefined);
 }
 
 const COMPACT_EVENTS = 5;
@@ -130,7 +130,6 @@ function refOf(v: unknown): Data | undefined {
 function refsOf(v: unknown): Data[] {
   return Array.isArray(v) ? v.map((x) => refOf(x) ?? {}) : [];
 }
-
 
 /**
  * Un caso del plan de QA en compacto. Un caso de criterio lleva `ac_ref`: su descripción es
@@ -235,7 +234,11 @@ const COMPACT: Record<string, ToolProjection> = {
     },
     detail: 'get_implementation_context',
   },
-  get_implementation_context: { project: compactImplementationContext, detail: 'get_implementation_context({verbose:true})' },
+  get_implementation_context: {
+    project: compactImplementationContext,
+    // Con `for` la respuesta ya es la completa: `verbose:true` no agrega nada y no se sugiere.
+    detail: (input) => (input.for === undefined ? 'get_implementation_context({verbose:true})' : undefined),
+  },
   submit_qa_results: {
     project: (data) => ({ ...storyIdAndStatus(data), ...pick({ verdict: data.verdict }) }),
     detail: 'get_implementation_context',
@@ -413,13 +416,15 @@ export function shapeResponse(
   }
 
   const { ok: _ok, data: _data, next_actions, ...rest } = r;
+  const input = asRecord(opts.input) ?? {};
+  const detail = typeof projection.detail === 'function' ? projection.detail(input) : projection.detail;
   return {
     response: {
       ...rest,
       ok: true,
-      data: projection.project(data, asRecord(opts.input) ?? {}),
+      data: projection.project(data, input),
       next_actions: Array.isArray(next_actions) ? next_actions : [],
-      detail: projection.detail,
+      ...(detail === undefined ? {} : { detail }),
     },
     mode,
   };

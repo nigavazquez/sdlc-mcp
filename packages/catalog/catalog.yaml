@@ -6,7 +6,7 @@ catalog_version: 0.28.0
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
   sealed_version: 0.28.0
-  digest: sha256:3c52404d87968ca9450ef7a2ea7a312e9e6fa5fba387bd644d346c12ba9c1104
+  digest: sha256:5f37a1071ae240e6758cc3851ecb5cd3fc97b218efa1386a41be433ae441283b
 
 roles:
   product-manager:
@@ -104,7 +104,7 @@ roles:
     phases:
       qa:
         path: roles/qa/phases/qa.md
-        version: 0.8.1
+        version: 0.8.2
         skills:
           - skill-qa-plan
           - skill-catalogo-local
@@ -117,7 +117,7 @@ roles:
     phases:
       review:
         path: roles/reviewer/phases/review.md
-        version: 0.8.1
+        version: 0.8.2
         skills:
           - skill-review-axes
           - skill-review-verification

@@ -1,6 +1,6 @@
 ---
 id: roles.qa.phases.qa
-version: 0.8.1
+version: 0.8.2
 role: qa
 phase: qa
 delegate:
@@ -36,7 +36,7 @@ Si el repo tiene el subagente `sdlc-story-qa` (`.claude/agents/sdlc-story-qa.md`
 
 ## Procedimiento
 
-1. Llamá `get_implementation_context({story_id, rfc_markdown?})`. Si tenés el RFC en el repo, pasá el markdown — el server te devuelve un excerpt con las secciones `Design` y `Risks`. Sin `rfc_markdown` el excerpt es `null`. El bundle siempre incluye: `story` (con AC), `pr_url`, `rfc_ref` (`{url, repo_path}`), `architecture_mode`, `codebase_status`, y `skills` (esta skill + extras según scenario, ej: `skill-reuse-regression-checks`).
+1. Llamá `get_implementation_context({story_id, rfc_markdown?})`. Si tenés el RFC en el repo, pasá el markdown — el server te devuelve un excerpt con las secciones `Design` y `Risks`. Sin `rfc_markdown` no viene `rfc_excerpt`: el compacto no trae los campos null (con `verbose:true` sale `null`). El bundle incluye `story` (con AC), `architecture_mode`, `codebase_status`, `rfc_ref` (`{url, repo_path}`) y `pr_url` cuando el flow y la historia los tienen, y `skills` (esta skill + extras según scenario, ej: `skill-reuse-regression-checks`).
 2. Llamá `generate_qa_plan({story_id})`. El server genera (o regenera) un plan determinista basado en los AC, con dos casos extra de edge (`EDGE-1`, `EDGE-2`). El plan se persiste en la historia. La respuesta compacta trae `qa_plan.cases` con el `case_id` de cada caso: en los de criterio (`AC-n`) el número es el del criterio de aceptación, cuyo texto tenés en `get_implementation_context`; los de edge traen además su `description`. Es todo lo que necesitás para ejecutar el plan y reportar un result por `case_id`. El plan está también en la historia que devuelve `get_implementation_context({story_id})`, con el mismo recorte: `AC-n` es `story.acceptance_criteria[n-1]`, sin repetir el texto. Si ya corriste QA, esa historia trae `qa_summary` (`verdict`, `acceptance_criteria` cubiertos/total y `failed`) y no los `qa_results` completos; con `verbose:true` volvés a tener el shape completo (descripciones de los casos, `qa_envelope`, `qa_results`).
 3. Revisá el plan. Si un caso EDGE no aplica, registralo como `passed` con `notes:"N/A"`; si necesitás casos adicionales, no podés agregarlos al plan persistido en este slice — documentalos en `notes` de uno de los EDGE existentes o como issue separado.
 4. Ejecutá el plan en el entorno target (staging o preview env del PR).

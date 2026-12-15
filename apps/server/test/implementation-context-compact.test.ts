@@ -177,6 +177,21 @@ describe('get_implementation_context compacto (#577)', () => {
     expect(data.story.qa_summary).toBeDefined();
   });
 
+  it('una historia sin qa_plan no trae la clave', async () => {
+    const { call, store, story } = await setup();
+    await store.updateStory(story.story_id, { status: 'claimed' });
+    const { data } = await call();
+    expect(data.story).not.toHaveProperty('qa_plan');
+  });
+
+  it('con qa_envelope y sin qa_verdict, qa_summary trae acceptance_criteria y failed y omite verdict', async () => {
+    const { call, store, story } = await setup();
+    await store.updateStory(story.story_id, { status: 'in_review', qa_envelope: ENVELOPE });
+    const { data } = await call();
+    expect(data.story.qa_summary).toEqual({ acceptance_criteria: { covered: 2, total: 3 }, failed: [] });
+    expect(data.story).not.toHaveProperty('qa_envelope');
+  });
+
   it('AC4: rfc_ref sale como {url, repo_path}', async () => {
     const { call, seed } = await setup();
     await seed('in_review');
@@ -204,6 +219,8 @@ describe('get_implementation_context compacto (#577)', () => {
     for (const input of [{ for: 'review' }, { for: 'review_plan' }]) {
       const out = shapeResponse('get_implementation_context', { ok: true, data, next_actions: ['generate_qa_plan'] }, { input }).response as any;
       expect(out.data).toEqual(data);
+      // verbose:true no agrega nada con `for`: no se sugiere.
+      expect(out).not.toHaveProperty('detail');
     }
     const planOnly = { review: { envelope: 'v1', round: 1, level: 'standard', plan: [] } };
     const out = shapeResponse('get_implementation_context', { ok: true, data: planOnly }, { input: { for: 'review_plan' } }).response as any;

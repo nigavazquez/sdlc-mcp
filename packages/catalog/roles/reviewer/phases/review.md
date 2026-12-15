@@ -1,6 +1,6 @@
 ---
 id: roles.reviewer.phases.review
-version: 0.8.1
+version: 0.8.2
 role: reviewer
 phase: review
 delegate:
@@ -63,7 +63,7 @@ verifica que sean coherentes: un `approved` sobre un eje que bloquea se rechaza.
 1. El review ya fue pedido: QA (o el tech lead) llamó a `request_code_review` al pasar QA y
    te sumó como reviewer del PR. No lo llamás vos — tu rol no puede.
 2. Llamá `get_implementation_context({story_id, for:"review"})` (agregá `rfc_markdown` si lo tenés). Devuelve la historia con sus
-   AC (`AC-n` de los resultados es `acceptance_criteria[n-1]`; trae `qa_summary` y, con la historia en `qa_passed`, los `qa_results` completos; lo que el compacto saca, como `qa_envelope`, se pide con `verbose:true`), el `pr_url`, el `rfc_ref`, el excerpt del RFC si le pasás el markdown y el bloque `review`
+   AC (con `for` la respuesta es la misma que con `verbose:true`: la story viene completa, con `qa_results` y `qa_envelope` enteros y sin `qa_summary`; `AC-n` de los resultados es `acceptance_criteria[n-1]`), el `pr_url`, el `rfc_ref`, el excerpt del RFC si le pasás el markdown y el bloque `review`
    (`envelope`, `plan`, `instructions` de la base del PR, `previous` y `candidates`). Las skills que
    trae son las de QA: las del review te las da
    `get_role_prompt({role:"reviewer", phase:"review", flow_id})`, que con el `flow_id` suma las
