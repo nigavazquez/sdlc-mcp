@@ -67,9 +67,12 @@ export function makeGetFlowStateTool(
       const storyList = await store.listStoriesByFlow(flow.flow_id);
       // El id completo de cada historia (el que piden claim_story y compañía), en compacto también.
       const stories = storyList.map((s) => s.story_id);
+      // Estado de cada historia, para no pedir verbose ni un get_implementation_context por historia.
+      // Clave: external_id (el #n del issue); sin él, el story_id.
+      const story_status = Object.fromEntries(storyList.map((s) => [s.external_id || s.story_id, s.status]));
       return {
         ok: true,
-        data: { flow, workspace, approvals: approvalsView, pending_approval, stories, recent_events: events },
+        data: { flow, workspace, approvals: approvalsView, pending_approval, stories, story_status, recent_events: events },
         next_actions: nextActionsFor(flow.current_phase, flow.status, storyList.length > 0),
       };
     },

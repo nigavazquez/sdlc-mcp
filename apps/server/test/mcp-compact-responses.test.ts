@@ -309,6 +309,16 @@ describe('get_flow_state y rechazos (AC4)', () => {
     expect(body.data.recent_events.at(-1)).toEqual({ type: 'story.claimed', ts: expect.any(String), actor: 'solo' });
   });
 
+  it.each([false, true])('story_status: una entrada por historia, clave external_id (verbose=%s)', async (verbose) => {
+    const { flow, story, newStory, store, call } = await setup();
+    const other = await newStory('T');
+    await store.updateStory(other.story_id, { status: 'in_review' });
+    const { body } = await call('get_flow_state', { flow_id: flow.flow_id, ...(verbose ? { verbose } : {}) });
+    expect(body.data.story_status).toEqual({ [story.external_id]: 'created', [other.external_id]: 'in_review' });
+    // `stories` conserva su forma: la lista de story_id.
+    expect(body.data.stories).toEqual([story.story_id, other.story_id]);
+  });
+
   it('verbose: los últimos 10 eventos completos', async () => {
     const { flow, call } = await withEvents();
     const { body } = await call('get_flow_state', { flow_id: flow.flow_id, verbose: true });
