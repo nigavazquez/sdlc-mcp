@@ -118,9 +118,9 @@ const ZERO_SHA = '0'.repeat(40);
  */
 function isValidRefName(ref: string): boolean {
   if (/[\u0000-\u0020\u007f~^:?*[\\]/.test(ref)) return false;
-  if (ref.startsWith('/') || ref.endsWith('/') || ref.endsWith('.') || ref.includes('..')) return false;
+  if (ref.startsWith('/') || ref.endsWith('/') || ref.includes('..')) return false;
   if (ref.includes('@{') || ref === '@') return false;
-  return ref.split('/').every((c) => c !== '' && !c.startsWith('.') && !c.endsWith('.lock'));
+  return ref.split('/').every((c) => c !== '' && !c.startsWith('.') && !c.endsWith('.') && !c.endsWith('.lock'));
 }
 
 /**

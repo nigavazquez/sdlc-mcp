@@ -9,6 +9,7 @@ import { InMemoryGateStore, hashLeaseId, issueStoryLease, registerGateRoutes } f
 import { GATE_EVENT_KINDS } from '../src/gate/types.js';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
 import { ProcessConfig } from '../src/integrations/types.js';
+import { foldRef } from '../src/approvals/release.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
 
@@ -295,7 +296,7 @@ describe('POST /gate/v1/check op:ref', () => {
     });
   });
 
-  it.each(['refs/heads//main', 'refs/heads/./main', 'refs/heads/a/../main', 'refs/heads/main.lock', 'refs/heads/ma in', 'refs/heads/main/'])(
+  it.each(['refs/heads//main', 'refs/heads/./main', 'refs/heads/a/../main', 'refs/heads/main.lock', 'refs/heads/ma in', 'refs/heads/main/', 'refs/heads/main./x'])(
     'una ref con formato invalido se rechaza (%s)',
     async (ref) => {
       const { leaseId } = await seedLease();
@@ -395,5 +396,56 @@ describe('kinds y migracion', () => {
     }
     const sql = readFileSync(join(__dirname, '../migrations/0023_gate_ref_kinds.sql'), 'utf8');
     for (const k of GATE_EVENT_KINDS) expect(sql).toContain(`'${k}'`);
+  });
+});
+
+describe('foldRef', () => {
+  it('es idempotente en todo el rango Unicode y pliega ẞ, ß y las ligaduras como el FS', () => {
+    for (let cp = 0; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const f = foldRef(`a${String.fromCodePoint(cp)}b`);
+      if (foldRef(f) !== f) throw new Error(`no idempotente en U+${cp.toString(16)}`);
+    }
+    expect(foldRef('maẞ')).toBe('mass');
+    expect(foldRef('maß')).toBe('mass');
+    expect(foldRef('ﬀﬁﬂﬅﬆ')).toBe('fffiflstst');
+  });
+});
+
+describe('plegado de ẞ y ligaduras en el chequeo', () => {
+  beforeEach(() =>
+    boot({ git_hook: 'enforce', by_repo: { [REPO]: { release: { tag_patterns: ['class-v*'] } } } }),
+  );
+  it.each(['release/maẞ', 'release/maß'])('protegida release/mass vs %s', async (name) => {
+    const { leaseId } = await seedLease();
+    const res = await refCheck({
+      lease_id: leaseId,
+      default_branch: 'release/mass',
+      refs: [{ ref: `refs/heads/${name}`, old_sha: A, new_sha: B, op: 'commit' }],
+    });
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'default_branch' });
+  });
+  it.each([
+    ['ff', 'ﬀ'],
+    ['fi', 'ﬁ'],
+    ['fl', 'ﬂ'],
+    ['st', 'ﬅ'],
+    ['st', 'ﬆ'],
+  ])('protegida %s vs ligadura', async (plain, lig) => {
+    const { leaseId } = await seedLease();
+    const res = await refCheck({
+      lease_id: leaseId,
+      default_branch: `x${plain}`,
+      refs: [{ ref: `refs/heads/x${lig}`, old_sha: A, new_sha: B, op: 'commit' }],
+    });
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'default_branch' });
+  });
+  it('tag_pattern class-v* vs claẞ-v1 exige aprobacion', async () => {
+    const { leaseId } = await seedLease();
+    const res = await refCheck({
+      lease_id: leaseId,
+      refs: [{ ref: 'refs/tags/claẞ-v1', old_sha: ZERO, new_sha: B, op: 'tag' }],
+    });
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'release_unapproved' });
   });
 });

@@ -16,7 +16,7 @@ export const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
  * NFKC (`ſ`→`s`, ancho completo, Kelvin) y mayúsculas/minúsculas (`ß`→`ss`). Es el único plegado del gate.
  */
 export function foldRef(s: string): string {
-  return s.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC');
+  return s.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().normalize('NFKC');
 }
 
 /** Glob de tags (sin distinguir mayúsculas ni formas Unicode): `*` es cualquier tramo (incluso con `/`) y `?` un carácter; el resto es literal. */

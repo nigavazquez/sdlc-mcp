@@ -608,6 +608,12 @@ Con `git_hook` en `enforce`, el chequeo de refs niega (`deny`) con `default_bran
 en `gate_events`. `sdlc server integrations validate|apply` rechazan valores inválidos indicando el campo
 (por ejemplo `process.gate.git_hook`). Borrar un tag (sha nuevo en ceros) no pasa por la puerta de release.
 
+Contrato para el hook de git: el hook saltea solo namespaces seguros escritos en ASCII exacto (`refs/remotes/`,
+`refs/stash`, `refs/notes/`, `refs/bisect/`, `refs/rewritten/`, `refs/worktree/`, `refs/prefetch/`, `HEAD`,
+`ORIG_HEAD`, `FETCH_HEAD`) y manda todo lo demás al server, que responde `invalid_ref` a cualquier ref que no sea
+exactamente `refs/heads/…` o `refs/tags/…` en ASCII. `default_branch` tiene que salir de la config del CLI, no de
+`refs/remotes/origin/HEAD`.
+
 **Puertas del gate.** `process.gate` es opcional: sin él nada cambia. El gate aplica
 `protected_paths` (edits y commits; ver el README del CLI), `lock_repro_tests` (más abajo) y
 `release` (tags; ver abajo). `GET
