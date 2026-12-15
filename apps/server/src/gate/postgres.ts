@@ -178,6 +178,10 @@ export class PostgresGateStore implements GateStore {
           protected_blocked: n('protected.blocked'),
           release_allowed: n('release.allowed'),
           release_blocked: n('release.blocked'),
+          ref_allowed: n('ref.allowed'),
+          ref_blocked: n('ref.blocked'),
+          ref_unattended: n('ref.unattended'),
+          audit_unrecorded: n('audit.unrecorded'),
         })
         .from(gate_events)
         .where(inRange)

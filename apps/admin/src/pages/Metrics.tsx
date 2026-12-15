@@ -366,9 +366,11 @@ export function MetricsTables({
           gateEvent('edit.blocked').label,
           gateEvent('protected.blocked').label,
           `${gateEvent('release.allowed').label} / ${gateEvent('release.blocked').label}`,
+          `${gateEvent('ref.allowed').label} / ${gateEvent('ref.blocked').label} / ${gateEvent('ref.unattended').label}`,
+          gateEvent('audit.unrecorded').label,
           '',
         ]}
-        cols={7}
+        cols={9}
         empty="Sin actividad del gate en el período."
       >
         {m.gate.by_repo.map((r) => (
@@ -381,6 +383,10 @@ export function MetricsTables({
             <Td label="Releases">
               {r.release_allowed} / {r.release_blocked}
             </Td>
+            <Td label="Refs de git">
+              {r.ref_allowed} / {r.ref_blocked} / {r.ref_unattended}
+            </Td>
+            <Td label={gateEvent('audit.unrecorded').label}>{r.audit_unrecorded}</Td>
             <Td className="bar-cell">
               <Bar
                 value={r.commit_blocked + r.edit_blocked + r.protected_blocked}

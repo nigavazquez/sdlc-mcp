@@ -68,6 +68,11 @@ export interface GateAggregates {
     protected_blocked: number;
     release_allowed: number;
     release_blocked: number;
+    /** Hook de git (RFC gate-valida-desde-git): refs permitidas a un agente, frenadas (en observe, las que se habrían frenado), sin marca de agente, y commits de PR sin registrar. */
+    ref_allowed: number;
+    ref_blocked: number;
+    ref_unattended: number;
+    audit_unrecorded: number;
   }>;
   by_reason: Array<{ reason: string; n: number }>;
   bypasses: Array<{ user: string; reason: string; created_at: string }>;

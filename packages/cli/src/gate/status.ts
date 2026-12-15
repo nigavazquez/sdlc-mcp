@@ -1,10 +1,50 @@
 import { gitTree } from './git.js';
+import { readConfig } from './config.js';
+import { DEFAULT_AGENTS, detectAgent, lookupProc } from './git-hook/agent.js';
+import { readGitHookState } from '../init/git-hook.js';
 import { readLease } from './session-files.js';
 
 export interface GateStatusDeps {
   cwd: string;
   log: (line: string) => void;
   now?: () => Date;
+  /** Para los tests: el entorno de la sesión (default `process.env`) y el pid desde el que se recorre el árbol de procesos. */
+  env?: Record<string, string | undefined>;
+  pid?: number;
+}
+
+/** Estado del hook de git y marca de agente de esta sesión (historia #547). */
+function hookStatus(deps: GateStatusDeps, root: string): void {
+  let mode: string = 'sin configurar';
+  let agents: readonly string[] = DEFAULT_AGENTS;
+  try {
+    const config = readConfig(root);
+    mode = config.git_hook ?? 'off';
+    agents = config.agents ?? DEFAULT_AGENTS;
+  } catch {
+    // Sin config: el hook de git tampoco está.
+  }
+  deps.log(`Hook de git: ${mode}`);
+  try {
+    const st = readGitHookState(root);
+    deps.log(
+      `  hooks path local: ${st.hooksPath ?? '(sin definir)'}${st.active ? ' (el del gate)' : mode !== 'off' && mode !== 'sin configurar' ? ' (NO es el del gate: corré `sdlc init --git-hook ' + mode + '`)' : ''}`,
+    );
+    if (st.previous !== undefined) deps.log(`  hook encadenado (sdlc.previousHooksPath): ${st.previous}`);
+  } catch {
+    deps.log('  hooks path: no se pudo leer');
+  }
+  const session = detectAgent({
+    env: deps.env ?? process.env,
+    pid: deps.pid ?? process.pid,
+    agents,
+    lookup: lookupProc,
+  });
+  deps.log(
+    session
+      ? `Marca de agente en esta sesión: ${session.agent} (${session.source === 'env' ? 'SDLC_AGENT' : 'proceso ancestro'})`
+      : 'Marca de agente en esta sesión: ninguna (el hook la trata como sesión de persona)',
+  );
 }
 
 /**
@@ -19,6 +59,8 @@ export function runGateStatus(deps: GateStatusDeps): number {
     deps.log('No es un repo git: no hay lease para mostrar.');
     return 1;
   }
+
+  hookStatus(deps, tree.mainRoot);
 
   let lease;
   try {

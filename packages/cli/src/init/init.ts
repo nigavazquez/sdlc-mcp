@@ -16,7 +16,23 @@ import { getAccessToken, LoginRequiredError } from '../token.js';
 import { homedir } from 'node:os';
 import { agentPath, planAgents, readCatalogAgents } from './agents.js';
 import { lineDiff } from './diff.js';
-import { MANAGED_PATHS, PATHS, planInstall, type FileChange, type InstallInput } from './plan.js';
+import {
+  AGENT_MARKS,
+  MANAGED_PATHS,
+  PATHS,
+  planInstall,
+  type AgentMark,
+  type FileChange,
+  type InstallInput,
+} from './plan.js';
+import {
+  gitTooOld,
+  gitVersion,
+  installGitHook,
+  MIN_GIT_VERSION,
+  readGitHookState,
+  uninstallGitHook,
+} from './git-hook.js';
 
 export const DEFAULT_SERVER = 'http://localhost:3100';
 
@@ -42,6 +58,14 @@ export interface InitFlags {
    * o el que dejó un `init` anterior).
    */
   mcpName?: string;
+  /**
+   * `--git-hook <off|observe|enforce>`: instala (observe, enforce) o saca (off) el hook `reference-transaction`
+   * de git en `.git/sdlc/hooks` y lo activa con el hooks path local. Sin la flag no se toca el hook, salvo
+   * para refrescarlo si el modo que ya está en la config es observe o enforce.
+   */
+  gitHook?: 'off' | 'observe' | 'enforce';
+  /** `--agent <claude|opencode>` (repetible): agentes a los que se les escribe `SDLC_AGENT`. Sin flag: los de antes o `claude`. */
+  agents?: AgentMark[];
 }
 
 export interface InitDeps {
@@ -58,6 +82,8 @@ export interface InitDeps {
   installedWith?: { version: string; origin: 'npm' | 'monorepo' };
   /** HOME del catálogo local (para los tests). */
   home?: string;
+  /** Rutas absolutas que se escriben en el sh del hook de git: `node` (default `process.execPath`) y el bundle `gate-hook.mjs`. */
+  gitHookRuntime?: { node: string; entry: string };
   /** `GET /gate/repo-config` (para los tests); por defecto le pregunta al server. */
   repoConfig?: (q: {
     server: string;
@@ -150,6 +176,17 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     flags.exclude ??
     (await askExclude(deps, previous && previous.workspace === workspace ? previous.exclude : []));
 
+  const gitHook = resolveGitHookMode(deps, flags, previous);
+  const agentMarks = flags.agents ?? previous?.agent_marks ?? (['claude'] as AgentMark[]);
+  for (const a of agentMarks) {
+    if (!AGENT_MARKS.includes(a)) throw new Error(`--agent "${a}" no es un agente conocido (${AGENT_MARKS.join(', ')})`);
+  }
+  if (agentMarks.includes('opencode')) {
+    deps.log(
+      'opencode: su config todavía no admite variables de entorno por proyecto (pendiente H8, `sdlc agent run opencode`): ' +
+        'lanzalo con SDLC_AGENT=opencode exportada. Mientras tanto el hook lo detecta por el árbol de procesos.',
+    );
+  }
   const { agents, current: agentFiles } = agentInputs();
   for (const w of planAgents(agents, agentFiles, flags.force).warnings) deps.log(`Atención: ${w}`);
   const defaultBranch = detectDefaultBranch(root, tree.branch);
@@ -173,6 +210,9 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     mcpName,
     previousMcpName,
     ...(deps.installedWith ? { installedWith: deps.installedWith } : {}),
+    ...(gitHook ? { gitHook } : {}),
+    agentMarks,
+    ...(previous?.agents ? { ancestryAgents: previous.agents } : {}),
     current: {
       ...Object.fromEntries(MANAGED_PATHS.map((p) => [p, readIfExists(join(root, p))])),
       ...agentFiles,
@@ -183,6 +223,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
 
   if (changes.length === 0) {
     deps.log('Nada que cambiar: el repo ya tiene sdlc instalado con esta configuración.');
+    applyGitHook(deps, root, gitHook, flags, previous);
     warnIgnored(deps, root);
     return { root, written: [], applied: true };
   }
@@ -194,6 +235,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   }
 
   const backups = changes.filter((ch) => write(root, ch)).map((ch) => `${ch.path}.bak`);
+  applyGitHook(deps, root, gitHook, flags, previous);
   warnIgnored(deps, root);
   deps.log('');
   deps.log(`Listo. Se escribieron ${changes.length} archivos.`);
@@ -202,6 +244,66 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     'Siguiente: reiniciá la sesión de Claude Code (los hooks se leen al arrancar). Ahora corre `sdlc doctor`.',
   );
   return { root, written: changes.map((c) => c.path), applied: true };
+}
+
+/** Modo del hook de git: la flag, o el que ya tenía la config. Con git viejo queda en `off` y avisa. */
+function resolveGitHookMode(
+  deps: InitDeps,
+  flags: InitFlags,
+  previous: GateConfig | undefined,
+): 'off' | 'observe' | 'enforce' | undefined {
+  const mode = flags.gitHook ?? previous?.git_hook;
+  if (mode === undefined || mode === 'off') return mode;
+  if (gitTooOld(gitVersion())) {
+    deps.log(
+      `Atención: git ${gitVersion() ?? 'desconocido'} no tiene el hook reference-transaction (hace falta ≥ ${MIN_GIT_VERSION}): ` +
+        'el hook de git queda en off. Actualizá git y corré `sdlc init --git-hook observe`.',
+    );
+    return 'off';
+  }
+  return mode;
+}
+
+/** Instala, refresca o saca el hook de git según el modo (`.git/config`, no es un archivo del repo). */
+function applyGitHook(
+  deps: InitDeps,
+  root: string,
+  mode: 'off' | 'observe' | 'enforce' | undefined,
+  flags: InitFlags,
+  previous: GateConfig | undefined,
+): void {
+  if (mode === 'off') {
+    if (flags.gitHook === undefined && previous?.git_hook === 'off') return;
+    const r = uninstallGitHook(root);
+    if (r.removed || flags.gitHook === 'off') {
+      deps.log(
+        r.restored === undefined
+          ? 'Hook de git: sacado; el hooks path local quedó sin definir.'
+          : `Hook de git: sacado; el hooks path local volvió a ${r.restored}.`,
+      );
+    }
+    return;
+  }
+  if (mode !== 'observe' && mode !== 'enforce') return;
+  const runtime = deps.gitHookRuntime;
+  if (!runtime) {
+    deps.log('Atención: este CLI no trae el bundle gate-hook.mjs: no se instaló el hook de git.');
+    return;
+  }
+  const r = installGitHook({
+    root,
+    node: runtime.node,
+    entry: runtime.entry,
+    ...(previous?.agents ? { agents: previous.agents } : {}),
+  });
+  deps.log(`Hook de git (${mode}): instalado en ${r.hooksDir}.`);
+  if (r.previous !== undefined) {
+    deps.log(
+      `  Encadena el hooks path anterior (${r.previous}): ${r.wrappers.length} hooks enlazados (${r.wrappers.join(', ') || 'ninguno'}). ` +
+        'Se guarda en sdlc.previousHooksPath; `sdlc init --git-hook off` lo restaura.',
+    );
+  }
+  if (readGitHookState(root).hooksDir !== r.hooksDir) deps.log('Atención: el hook no quedó activo.');
 }
 
 interface ResolvedRepoConfig {

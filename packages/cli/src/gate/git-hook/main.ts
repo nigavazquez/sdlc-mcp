@@ -138,9 +138,35 @@ function redirectFree(cwd: string): DerivedRepo | undefined {
   return repo && !redirectedRepo(cwd, process.env, repo) ? repo : undefined;
 }
 
+/**
+ * Variables que mueven el repo, el árbol o la config que lee git. El job en segundo plano (`--record`) no las
+ * hereda: resuelve el repo desde el cwd del hook con `deriveRepo`, así que un `GIT_DIR` o `GIT_COMMON_DIR`
+ * falsos del entorno de quien corrió git no le hacen leer la config ni el árbol de otro repo.
+ */
+export function scrubGitEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (/^GIT_(DIR|COMMON_DIR|WORK_TREE|NAMESPACE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|CONFIG.*)$/.test(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/** Config del job en segundo plano: del repo derivado del cwd del hook, nunca del entorno. */
+function loadConfigDerived(tree: HookTree | undefined, cwd: string) {
+  const repo = deriveRepo(cwd);
+  const root = repo ? dirname(repo.commonDir) : (tree?.mainRoot ?? cwd);
+  try {
+    return { config: readConfig(root) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : `no se pudo leer ${CONFIG_PATH}` };
+  }
+}
+
 function spawnSelf(args: string[], payload: unknown): Promise<void> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [process.argv[1]!, ...args], {
+      env: scrubGitEnv(process.env) as NodeJS.ProcessEnv,
       detached: true,
       stdio: ['pipe', 'ignore', 'ignore'],
     });
@@ -169,7 +195,7 @@ function recordDeps(): RecordDeps {
     now: () => new Date(),
     env: process.env,
     tree: hookTree,
-    loadConfig,
+    loadConfig: loadConfigDerived,
     repoId: (t) => fastRepoId(t.commonDir, t.mainRoot),
     makeServer: (url) => httpGateServer(url),
     logDir,
@@ -216,6 +242,9 @@ function readStdin(): string {
 /** Devuelve el exit code; escribe stderr. */
 export async function runRefCheckCommand(args: string[]): Promise<number> {
   if (args.includes('--record')) {
+    // Defensa en profundidad: aunque lo haya lanzado otro, el job no usa el entorno de git de quien corrió el comando.
+    const kept = scrubGitEnv(process.env);
+    for (const k of Object.keys(process.env)) if (!(k in kept)) delete process.env[k];
     try {
       const job = JSON.parse(readStdin()) as BackgroundJob;
       await runBackgroundJob(job, recordDeps(), process.cwd());
