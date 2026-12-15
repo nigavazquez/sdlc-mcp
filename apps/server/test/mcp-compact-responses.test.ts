@@ -319,6 +319,31 @@ describe('get_flow_state y rechazos (AC4)', () => {
     expect(body.data.stories).toEqual([story.story_id, other.story_id]);
   });
 
+  it.each([false, true])('story_status: una historia reabierta no pisa a la original (verbose=%s)', async (verbose) => {
+    const { flow, story, store, call } = await setup();
+    const reopened = await store.createStory({
+      flow_id: flow.flow_id,
+      external_id: story.external_id,
+      external_url: story.external_url,
+      title: 'S (reabierta)',
+      acceptance_criteria: ['a'],
+      target_repo: 'https://github.com/owner/repo',
+      rework: 2,
+    });
+    expect(reopened.story_id).toBe(`${story.story_id}~2`);
+    // Cambia el status con tools reales: la original se reclama y la reabierta pasa a in_progress.
+    const claimed = await call('claim_story', { story_id: story.story_id, developer_id: 'alice' });
+    expect(claimed.body.ok).toBe(true);
+    const reclaimed = await call('claim_story', { story_id: reopened.story_id, developer_id: 'alice' });
+    expect(reclaimed.body.ok).toBe(true);
+    const progress = await call('report_progress', { story_id: reopened.story_id, status: 'in_progress' });
+    expect(progress.body.ok).toBe(true);
+
+    const { body } = await call('get_flow_state', { flow_id: flow.flow_id, ...(verbose ? { verbose } : {}) });
+    expect(body.data.story_status).toEqual({ [story.external_id]: 'claimed', [`${story.external_id}~2`]: 'in_progress' });
+    expect(body.data.stories).toEqual([story.story_id, reopened.story_id]);
+  });
+
   it('verbose: los últimos 10 eventos completos', async () => {
     const { flow, call } = await withEvents();
     const { body } = await call('get_flow_state', { flow_id: flow.flow_id, verbose: true });

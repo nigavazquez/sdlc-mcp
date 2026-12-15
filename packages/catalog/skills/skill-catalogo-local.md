@@ -1,6 +1,6 @@
 ---
 id: skill-catalogo-local
-version: 0.4.2
+version: 0.4.3
 description: "En toda fase, cuando get_role_prompt devuelve un índice o una respuesta trae refs al catálogo o un detail: cómo leer los archivos locales por path, qué hacer si falta uno, qué releer después de compactar el contexto y dónde está lo que una respuesta compacta no trae."
 ---
 
@@ -86,9 +86,10 @@ pide ahí, no se deduce:
   sacó (evidencia de un caso fallido, `qa_envelope`, fechas, descripción de los casos),
   repetí la llamada con `verbose:true`.
 - El flow, sus aprobaciones y los últimos eventos sin payload: `get_flow_state({flow_id})`.
-  El estado de cada historia está en `story_status` (`{external_id: status}`, o el `story_id`
-  si no tiene `external_id`): no hace falta `verbose:true` para eso. `stories` sigue siendo
-  la lista de `story_id`.
+  El estado de cada historia está en `story_status`, `{clave: status}` con la clave igual al
+  sufijo del `story_id` después del último `::`: el `external_id` (`578`) o, en una historia
+  reabierta, `578~2`. No hace falta `verbose:true` para eso. `stories` sigue siendo la lista
+  de `story_id`.
   Los eventos con payload: `get_flow_state({flow_id, verbose:true})`.
 - `verbose:true` en cualquiera de esas tools devuelve el shape completo de esa llamada.
   Usalo cuando el `detail` no trae lo que buscás. Algunos workspaces reciben siempre el
