@@ -125,8 +125,8 @@ configurá el proveedor en opencode siguiendo su documentación y poné el model
 ```
 
 ```bash
-npx @nigav/sdlc eval --target local
-npx @nigav/sdlc eval --target local --model ollama/<otro-modelo>   # sólo esta corrida
+npx @nigav/sdlc eval --target local --server-cmd "<comando que levanta tu server>"
+npx @nigav/sdlc eval --target local --server-cmd "<...>" --model ollama/<otro-modelo>   # sólo esta corrida
 ```
 
 No hace falta ningún secret. Como el modelo corre en tu hardware, el costo en dólares es cero y
