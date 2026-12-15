@@ -285,8 +285,36 @@ Decisiones:
 - **Rebase, cherry-pick y squash locales**: los commits se crean con HEAD desacoplado y el hook sólo registra la ref de
   la rama, así que los intermedios pueden salir como sin registrar. Corré `warn` un tiempo antes de `enforce`, y para
   rehacerlos usá un commit nuevo desde una sesión con lease.
+- **Commits registrados sólo bajo bypass**: cuentan como registrados (no cambian la decisión de `enforce`), pero el aviso
+  del PR, el evento `review.requested` (`audit.bypassed`) y el plan del review (`review.audit.bypassed`) los listan aparte,
+  para que el reviewer los mire: el server emite el bypass sin comprobar que lo pidió una persona (el TTY lo mira sólo el CLI).
+  Un commit que la historia también registró no figura ahí.
 - Cada resultado con commits sin registrar queda como evento `audit.unrecorded` en `gate_events` (detalle: `pr_url`,
   `mode`, lista).
+
+### Límite: registro tardío
+
+Un commit hecho sin el hook puede quedar registrado después, y la auditoría lo da por bueno. Dos caminos:
+
+- **Mover la rama con el hook activo** hasta ese commit (un reset, un checkout de la rama sobre él, un fast-forward): el
+  hook registra un `ref.allowed` con `new_sha` igual al sha del commit viejo, y desde ahí el sha cuenta como registrado
+  aunque el commit no pasó por el check.
+- **Llamar directo a `/gate/v1/check`** con el sha de ese commit como `new_sha` (hace falta un lease válido de la historia).
+
+Es un límite de diseño: la auditoría compara shas, no cuándo ni cómo se hizo cada commit. Se relaciona con el rango que el
+hook registra por transacción: los intermedios de un push se registran con `tip`, no uno por uno.
+
+Cómo se detecta: el `ref.allowed` de ese sha es posterior al commit (`created_at` mayor que la fecha del commit), tiene
+`old_sha` distinto del primer padre del commit o un `detail.op` que no es `commit` (reset, merge, other). Consulta de apoyo:
+
+```sql
+select created_at, user_id, branch, detail->>'op' as op, detail->>'old_sha' as old_sha
+from gate_events
+where kind = 'ref.allowed' and workspace_id = :ws and lower(detail->>'new_sha') = :sha
+order by created_at;
+```
+
+Mitigación: revisar el diff de esos commits en el review y no tomar como probado un commit sólo porque figura registrado.
 
 Observabilidad: métrica `gate_audit_unrecorded_total{mode}` (cuenta commits) y log `gate.audit` con
 `story_id`, `pr_url`, `unrecorded_count`, `mode` y `truncated`. Alerta sugerida: `mode="enforce"` mayor a 0 por día.
