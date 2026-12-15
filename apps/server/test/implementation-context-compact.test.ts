@@ -209,19 +209,86 @@ describe('get_implementation_context compacto (#577)', () => {
     expect(verbose.data.rfc_excerpt).toBeNull();
   });
 
-  it('AC4: for:"review" y for:"review_plan" salen tal cual el handler', () => {
-    const data = {
-      story: { story_id: 's', status: 'qa_passed', pr_url: PR, created_at: 'x', qa_results: RESULTS, qa_envelope: ENVELOPE },
-      rfc_ref: { sha256: 'abc' },
-      pr_url: PR,
-      review: { envelope: 'v2', round: 1, level: 'standard', plan: [] },
+  describe('for:"review" (#616)', () => {
+    const PLAN = {
+      generated_at: '2026-12-15T00:00:00.000Z',
+      cases: [
+        { case_id: 'AC-1', ac_ref: 'AC-1', description: 'criterio uno', type: 'ac' },
+        { case_id: 'EDGE-1', description: 'Boundary', type: 'edge' },
+      ],
     };
-    for (const input of [{ for: 'review' }, { for: 'review_plan' }]) {
-      const out = shapeResponse('get_implementation_context', { ok: true, data, next_actions: ['generate_qa_plan'] }, { input }).response as any;
-      expect(out.data).toEqual(data);
-      // verbose:true no agrega nada con `for`: no se sugiere.
-      expect(out).not.toHaveProperty('detail');
-    }
+    const REVIEW_BLOCK = {
+      envelope: 'v2',
+      round: 2,
+      level: 'standard',
+      plan: [{ axis: 'correctness', pass: 'logic' }],
+      candidates: [{ axis: 'correctness', pass: 'logic', findings: [{ file: 'a.ts', line: 1, severity: 'important', why: 'x' }] }],
+      instructions: [{ path: 'CLAUDE.md', sha256: 'h', content: 'reglas', truncated: false }],
+      instructions_changed_in_pr: ['CLAUDE.md'],
+      warnings: ['aviso'],
+      reviewed_sha: 'a'.repeat(40),
+      base_sha: 'b'.repeat(40),
+      audit: { unregistered: [] },
+    };
+    const raw = () => ({
+      story: {
+        story_id: 's', status: 'qa_passed', title: 'S', acceptance_criteria: ACS, target_repo: 'r', component: 'web',
+        component_kind: 'app', pr_url: PR, created_at: 'x', updated_at: 'y', qa_verdict: 'passed', qa_plan: PLAN,
+        qa_results: RESULTS, qa_envelope: ENVELOPE, review_envelope: REVIEW_ENV,
+      },
+      rfc_ref: { url: 'u', repo_path: 'p', sha256: 'abc' },
+      pr_url: PR,
+      target_repo: 'r',
+      rfc_excerpt: null,
+      review: REVIEW_BLOCK,
+      skills: [{ id: 'skill-qa', version: '1', summary: 'qa' }],
+      base_path: '~/x/',
+    });
+    const shape = (input: Record<string, unknown>) =>
+      shapeResponse('get_implementation_context', { ok: true, data: raw(), next_actions: ['generate_qa_plan'] }, { input }).response as any;
+
+    it('AC1: la story tiene la misma proyección que el compacto sin for', () => {
+      const withFor = shape({ for: 'review' });
+      expect(withFor.data.story).toEqual(shape({}).data.story);
+      for (const k of ['target_repo', 'component', 'component_kind', 'pr_url', 'created_at', 'updated_at', 'qa_envelope']) {
+        expect(withFor.data.story, k).not.toHaveProperty(k);
+      }
+      expect(withFor.data.story.qa_plan.cases).toEqual([{ case_id: 'AC-1' }, { case_id: 'EDGE-1', description: 'Boundary' }]);
+      expect(withFor.data.story.qa_summary).toEqual({ verdict: 'passed', acceptance_criteria: { covered: 2, total: 3 }, failed: ['AC-2'] });
+      expect(Object.values(withFor.data)).not.toContain(null);
+    });
+
+    it('AC2: con la historia en qa_passed conserva qa_results, review_envelope y el bloque review sin cambios', () => {
+      const out = shape({ for: 'review' });
+      expect(out.data.story.qa_results).toEqual(RESULTS);
+      expect(out.data.story.review_envelope).toEqual(REVIEW_ENV);
+      expect(out.data.review).toEqual(REVIEW_BLOCK);
+    });
+
+    it('AC3: no trae skills ni base_path y su next_actions es submit_review_outcome', () => {
+      const out = shape({ for: 'review' });
+      expect(out.data).not.toHaveProperty('skills');
+      expect(out.data).not.toHaveProperty('base_path');
+      expect(out.next_actions).toEqual(['submit_review_outcome']);
+      expect(out.detail).toBe('get_implementation_context({for:"review",verbose:true})');
+    });
+
+    it('AC3: for:"review_plan" y verbose:true salen como hoy', () => {
+      const plan = shape({ for: 'review_plan' });
+      expect(plan.data).toEqual(raw());
+      expect(plan.next_actions).toEqual(['generate_qa_plan']);
+      expect(plan).not.toHaveProperty('detail');
+      const verbose = shapeResponse('get_implementation_context', { ok: true, data: raw(), next_actions: ['generate_qa_plan'] }, { verbose: true, input: { for: 'review' } }).response as any;
+      expect(verbose.data).toEqual(raw());
+      expect(verbose.next_actions).toEqual(['generate_qa_plan']);
+    });
+
+    it('sin for, next_actions no se pisa', () => {
+      expect(shape({}).next_actions).toEqual(['generate_qa_plan']);
+    });
+  });
+
+  it('for:"review_plan" con sólo el bloque review sale tal cual', () => {
     const planOnly = { review: { envelope: 'v1', round: 1, level: 'standard', plan: [] } };
     const out = shapeResponse('get_implementation_context', { ok: true, data: planOnly }, { input: { for: 'review_plan' } }).response as any;
     expect(out.data).toEqual(planOnly);
