@@ -5,6 +5,8 @@ name: Evals
 # Secrets del repo (los carga una persona):
 #   ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY  uno por destino de evals/config.yaml.
 #       Un destino sin su secret se saltea con aviso; el job no falla.
+#   CLAUDE_CODE_OAUTH_TOKEN  alternativa a ANTHROPIC_API_KEY para el destino claude: sale de
+#       `claude setup-token`, usa la cuota de tu plan de suscripción y no se factura aparte.
 #   SDLC_EVAL_TOKEN   token de reporte (`sdlc server eval-token create --workspace <id>`).
 # Variables del repo:
 #   SDLC_SERVER_URL        el server SDLC de tu empresa.
@@ -35,22 +37,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: claude, secret: ANTHROPIC_API_KEY }
-          - { target: openai, secret: OPENAI_API_KEY }
-          - { target: gemini, secret: GEMINI_API_KEY }
-          - { target: opencode-free, secret: '' }
+          - { target: claude, secret: ANTHROPIC_API_KEY, alt_secret: CLAUDE_CODE_OAUTH_TOKEN }
+          - { target: openai, secret: OPENAI_API_KEY, alt_secret: '' }
+          - { target: gemini, secret: GEMINI_API_KEY, alt_secret: '' }
+          - { target: opencode-free, secret: '', alt_secret: '' }
     steps:
       - name: Destino sin secret
         id: gate
         env:
           TARGET: ${{ matrix.target }}
           SECRET_NAME: ${{ matrix.secret }}
-          HAS_SECRET: ${{ matrix.secret == '' || secrets[matrix.secret] != '' }}
+          ALT_SECRET_NAME: ${{ matrix.alt_secret }}
+          HAS_SECRET: ${{ matrix.secret == '' || secrets[matrix.secret] != '' || (matrix.alt_secret != '' && secrets[matrix.alt_secret] != '') }}
         run: |
           if [ "$HAS_SECRET" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning title=Destino $TARGET salteado::falta el secret $SECRET_NAME en el repo."
+            echo "::warning title=Destino $TARGET salteado::falta el secret $SECRET_NAME${ALT_SECRET_NAME:+ o $ALT_SECRET_NAME} en el repo."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.gate.outputs.run == 'true'
@@ -73,6 +76,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           # Cada destino recibe sólo su secret.
           ANTHROPIC_API_KEY: ${{ matrix.secret == 'ANTHROPIC_API_KEY' && secrets.ANTHROPIC_API_KEY || '' }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.alt_secret == 'CLAUDE_CODE_OAUTH_TOKEN' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           OPENAI_API_KEY: ${{ matrix.secret == 'OPENAI_API_KEY' && secrets.OPENAI_API_KEY || '' }}
           GEMINI_API_KEY: ${{ matrix.secret == 'GEMINI_API_KEY' && secrets.GEMINI_API_KEY || '' }}
           SDLC_EVAL_TOKEN: ${{ secrets.SDLC_EVAL_TOKEN }}
