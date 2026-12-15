@@ -144,4 +144,24 @@ maybe('PostgresGateStore', () => {
       0,
     );
   });
+  it('findRefShas: sólo ref.allowed de la story (o de un bypass) cuenta como registrado; ref.unattended se informa aparte', async () => {
+    const sha = (n: number) => n.toString(16).padStart(40, '0');
+    const row = (kind: string, n: number, o: Record<string, unknown> = {}) => ({
+      tenant_id: 'it-tenant', workspace_id: 'it-ws', user_id: 'alice', repo: 'r', branch: 'f',
+      kind: kind as never, lease_kind: 'story' as const, story_id: 'it-story', reason: null,
+      detail: { op: 'commit', ref: 'refs/heads/f', old_sha: sha(0), new_sha: sha(n) },
+      created_at: new Date().toISOString(), ...o,
+    });
+    await store.insertEvents([
+      row('ref.allowed', 1),
+      row('ref.allowed', 2, { story_id: 'otra' }),
+      row('ref.allowed', 3, { workspace_id: 'otro-ws' }),
+      row('ref.allowed', 4, { lease_kind: 'bypass', story_id: null }),
+      row('ref.unattended', 5, { lease_kind: null, story_id: null }),
+    ]);
+    const found = await store.findRefShas('it-tenant', 'it-ws', 'it-story', [1, 2, 3, 4, 5, 6].map(sha));
+    expect([...found.recorded].sort()).toEqual([sha(1), sha(4)]);
+    expect([...found.unattended]).toEqual([sha(5)]);
+    expect((await store.findRefShas('it-tenant', 'it-ws', 'it-story', [])).recorded.size).toBe(0);
+  });
 });

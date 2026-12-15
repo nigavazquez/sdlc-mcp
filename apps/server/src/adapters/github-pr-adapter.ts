@@ -1,5 +1,7 @@
 import type {
   Annotation,
+  ListCommitsResult,
+  PrCommit,
   CommentableLines,
   PrDetails,
   PublishReviewInput,
@@ -19,6 +21,8 @@ import { annotateGitHubIssue } from './github-annotation.js';
 const GH_PR_RE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i;
 
 const MAX_PAGES = 50;
+/** Máximo de commits que GitHub lista por PR en `GET /pulls/{n}/commits`. */
+const GITHUB_COMMITS_CAP = 250;
 
 const THREADS_QUERY = `query($owner:String!,$repo:String!,$number:Int!,$after:String){
   repository(owner:$owner,name:$repo){pullRequest(number:$number){
@@ -202,6 +206,56 @@ export class GitHubPullRequestAdapter implements PullRequestAdapter {
       parseInt(number ?? '', 10),
       annotation,
     );
+  }
+
+  /** `GET /pulls/{n}/commits`: sólo los commits del PR, sin los de la base. Pagina hasta `limit` (default 250, el máximo que lista GitHub). */
+  async listCommits(
+    ref: PullRequestRef,
+    _ctx: TenantCtx,
+    opts: { limit?: number } = {},
+  ): Promise<ListCommitsResult> {
+    const limit = opts.limit ?? 250;
+    type Item = {
+      sha: string;
+      author?: { login?: string } | null;
+      committer?: { login?: string } | null;
+      commit?: {
+        author?: { name?: string; email?: string } | null;
+        committer?: { name?: string; email?: string } | null;
+        verification?: { verified?: boolean } | null;
+      };
+    };
+    // GitHub no entrega más de 250 commits por este endpoint, así que "llegaron más que el tope" no
+    // alcanza para detectar un PR grande: el total sale de `commits` en GET /pulls/{n}.
+    const prInfo = (await this.request(this.base(ref), { method: 'GET' })) as { commits?: number };
+    const total = typeof prInfo.commits === 'number' ? prInfo.commits : undefined;
+    const raw: Item[] = [];
+    const pages = Math.ceil((limit + 1) / 100);
+    for (let page = 1; page <= pages; page++) {
+      const items = (await this.request(`${this.base(ref)}/commits?per_page=100&page=${page}`, {
+        method: 'GET',
+      })) as Item[];
+      raw.push(...items);
+      if (items.length < 100 || raw.length > limit) break;
+    }
+    const commits: PrCommit[] = raw.slice(0, limit).map((c) => {
+      const committer = c.committer?.login ?? c.commit?.committer?.name ?? '';
+      const aliases = [c.commit?.committer?.name, c.commit?.committer?.email]
+        .filter((x): x is string => !!x)
+        .map((x) => x.toLowerCase());
+      return {
+        sha: c.sha.toLowerCase(),
+        author: c.author?.login ?? c.commit?.author?.name ?? '',
+        committer,
+        committer_aliases: aliases,
+        // Los commits de la web de GitHub (web-flow) van firmados por GitHub.
+        committer_verified: c.commit?.verification?.verified === true,
+      };
+    });
+    // Sin el total, 250 exactos se tratan como truncado: es el techo de GitHub y no hay forma de saber si había más.
+    const truncated =
+      raw.length > limit || (total !== undefined ? total > commits.length : commits.length >= GITHUB_COMMITS_CAP);
+    return { commits, truncated };
   }
 
   /** Pagina un GET de lista (100 por página, con tope) y junta los elementos. */

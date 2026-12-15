@@ -247,6 +247,49 @@ El paso 2 pisa el `head_sha` original sólo en historias que no lo tenían, así
 es el único control de que lo mergeado es lo que probó QA. Cambiar el `pr_url` de una
 historia en `qa_passed` no es una vía: `report_progress` no admite `qa_passed` a `in_review`.
 
+## Auditoría de commits del PR
+
+`request_code_review` compara los commits del PR con los `ref.allowed` que el hook de git del gate dejó en
+`gate_events` (RFC gate-valida-desde-git, capa 3). Se activa por workspace con `process.gate.audit`:
+
+| Modo | Qué hace |
+|---|---|
+| `off` (default) | No llama al provider ni lee `gate_events`. El review sigue como siempre. |
+| `warn` | Acepta y deja la lista de commits sin registrar en el evento `review.requested` (campo `audit`), en el plan del review (`get_implementation_context({for:"review_plan"})`, bloque `review.audit`) y en un comentario del PR (idempotente por marcador). |
+| `enforce` | Rechaza antes de pedir reviewers, con sha, autor, committer y si el commit quedó como `ref.unattended`, más el próximo paso. No avanza el flow. |
+
+Qué cuenta como registrado: un `ref.allowed` cuyo `new_sha` es el commit, en el mismo tenant y workspace, escrito por
+el check del server para el lease de **esa historia** (o para un lease de bypass, que emite una persona). El
+`ref.allowed` de otra historia o workspace no sirve. `ref.unattended` nunca cuenta: lo puede mandar cualquier
+cliente; sólo se muestra para saber que el commit salió de una sesión sin marca de agente.
+
+Los commits se piden al provider (`GET /pulls/{n}/commits` en GitHub, `.../pullRequests/{id}/commits` en Azure DevOps):
+son los del PR que no están en la base, así que los de la rama base que entraron por un merge no cuentan. El merge
+commit propio del PR sí.
+
+Decisiones:
+
+- **Tope de 250 commits** (lo máximo que lista GitHub). Con más, en `enforce` se rechaza (no se puede dar el ok sin mirar
+  todos: dividí el PR o pasá el workspace a `warn`) y en `warn` se avisa en `warnings` y en `audit.truncated`.
+- **Error del provider o gate sin habilitar en el server** (`GATE_API_ENABLED`): `enforce` falla cerrado con el motivo y
+  `warn` avisa en `warnings` y sigue. Reintentá `request_code_review` si fue un error pasajero.
+- **`audit_ignore_committers`** (ej. `web-flow`, el botón "Update branch" de GitHub): el commit se ignora si el committer
+  (login, nombre o email, sin distinguir mayúsculas) está en la lista. En GitHub sólo si el commit tiene firma verificada,
+  porque el nombre del committer es texto libre en git y cualquiera lo puede escribir; los commits de la web de GitHub
+  van firmados. En Azure DevOps no hay firma que respalde la identidad: tratá la lista como una decisión de confianza.
+- **Rebase, cherry-pick y squash locales**: los commits se crean con HEAD desacoplado y el hook sólo registra la ref de
+  la rama, así que los intermedios pueden salir como sin registrar. Corré `warn` un tiempo antes de `enforce`, y para
+  rehacerlos usá un commit nuevo desde una sesión con lease.
+- Cada resultado con commits sin registrar queda como evento `audit.unrecorded` en `gate_events` (detalle: `pr_url`,
+  `mode`, lista).
+
+Observabilidad: métrica `gate_audit_unrecorded_total{mode}` (cuenta commits) y log `gate.audit` con
+`story_id`, `pr_url`, `unrecorded_count`, `mode` y `truncated`. Alerta sugerida: `mode="enforce"` mayor a 0 por día.
+
+Rollout: `warn` en el workspace, mirar `audit.unrecorded` unos días (los falsos positivos más comunes son commits de la
+web de GitHub y rebases), cargar `audit_ignore_committers` y recién ahí pasar a `enforce`. Rollback: `process.gate.audit: off`
+con `sdlc server integrations apply`; rige desde el siguiente `request_code_review`.
+
 ## Rollback
 
 Del más barato al más caro; cada paso se puede hacer solo.

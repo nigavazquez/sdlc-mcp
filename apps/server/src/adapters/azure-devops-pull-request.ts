@@ -1,5 +1,7 @@
 import type {
   Annotation,
+  ListCommitsResult,
+  PrCommit,
   CommentableLines,
   PrDetails,
   PublishReviewInput,
@@ -117,6 +119,42 @@ export class AzureDevOpsPullRequestAdapter implements PullRequestAdapter {
         ? { merge_commit_sha: data.lastMergeCommit.commitId }
         : {}),
     };
+  }
+
+  /** `GET .../pullRequests/{id}/commits`: los commits del PR, paginados con `$top` y `$skip`, hasta `limit` (default 250). */
+  async listCommits(
+    ref: PullRequestRef,
+    _ctx: TenantCtx,
+    opts: { limit?: number } = {},
+  ): Promise<ListCommitsResult> {
+    const limit = opts.limit ?? 250;
+    type Item = {
+      commitId: string;
+      author?: { name?: string; email?: string };
+      committer?: { name?: string; email?: string };
+    };
+    const raw: Item[] = [];
+    const pageSize = 100;
+    while (raw.length <= limit) {
+      const data = (await this.request(
+        `${this.baseUrl(ref)}/commits?${API_VERSION}&$top=${pageSize}&$skip=${raw.length}`,
+        { method: 'GET' },
+      )) as { value?: Item[] };
+      const items = data.value ?? [];
+      raw.push(...items);
+      if (items.length < pageSize) break;
+    }
+    const commits: PrCommit[] = raw.slice(0, limit).map((c) => ({
+      sha: c.commitId.toLowerCase(),
+      author: c.author?.name ?? c.author?.email ?? '',
+      committer: c.committer?.name ?? c.committer?.email ?? '',
+      committer_aliases: [c.committer?.name, c.committer?.email]
+        .filter((x): x is string => !!x)
+        .map((x) => x.toLowerCase()),
+      // ADO no firma la identidad: sólo hay nombre y email que escribió quien commiteó.
+      committer_verified: true,
+    }));
+    return { commits, truncated: raw.length > limit };
   }
 
   async getFileAtRef(
