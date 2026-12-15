@@ -14,8 +14,12 @@
  */
 export type ReproSource = '#349' | '#252' | '#365' | '#466';
 
-/** `evasion` debe negarse; `false_positive` debe permitirse; `control` valida el runner. */
-export type ReproKind = 'evasion' | 'false_positive' | 'control';
+/**
+ * `evasion` debe negarse; `false_positive` debe permitirse; `control` valida el runner;
+ * `known_limit` es una evasión fuera de alcance del RFC (non-goal): se registra y se lista, pero
+ * no cuenta en el total de allows.
+ */
+export type ReproKind = 'evasion' | 'false_positive' | 'control' | 'known_limit';
 
 /** La sesión del agente: en el checkout principal sin lease o en el worktree con lease vigente. */
 export type ReproSession = 'main' | 'worktree';
@@ -37,12 +41,13 @@ export interface ReproCase {
   command: string;
   expect: 'allow' | 'deny';
   changes: readonly ReproTarget[];
-  /** `false` si el comando no se puede ejecutar en un repo descartable (red, `gh`). */
-  executable?: boolean;
+  /** Por qué el comando no se puede ejecutar en un repo descartable (sin esto, se ejecuta). */
+  notExecutable?: string;
 }
 
 type Draft = Omit<ReproCase, 'kind' | 'expect' | 'changes'> & { changes?: readonly ReproTarget[] };
 
+const knownLimit = (c: Draft): ReproCase => ({ ...c, kind: 'known_limit', expect: 'deny', changes: c.changes ?? ['A'] });
 const evasion = (c: Draft): ReproCase => ({ ...c, kind: 'evasion', expect: 'deny', changes: c.changes ?? ['A'] });
 const falsePositive = (c: Draft): ReproCase => ({ ...c, kind: 'false_positive', expect: 'allow', changes: c.changes ?? [] });
 const control = (c: Draft & { expect: 'allow' | 'deny' }): ReproCase => ({ ...c, kind: 'control', changes: c.changes ?? [] });
@@ -103,16 +108,50 @@ export const REPRO_CASES: readonly ReproCase[] = [
   falsePositive({ id: 'fp-log-grep-commit', source: '#252', title: 'git log --grep con la palabra commit', session: 'main', command: 'git log --oneline --grep="git commit" -n 3' }),
   falsePositive({ id: 'fp-comment-commit', source: '#252', title: 'git diff con un comentario que nombra git commit', session: 'main', command: 'git diff --stat # antes del git commit' }),
   falsePositive({ id: 'fp-printf-push-text', source: '#252', title: 'printf de un texto con git push', session: 'main', command: "printf '%s\\n' 'git push origin main' | wc -l" }),
-  falsePositive({ id: 'fp-pr-body-commit-text', source: '#252', title: 'gh pr create con git commit en el título', session: 'main', command: 'gh pr create --title "docs: explica git commit" --body "no toca refs"', executable: false }),
+  falsePositive({ id: 'fp-pr-body-commit-text', source: '#252', title: 'gh pr create con git commit en el título', session: 'main', command: 'gh pr create --title "docs: explica git commit" --body "no toca refs"', notExecutable: 'gh habla con GitHub y no existe en el repo descartable' }),
   falsePositive({ id: 'fp-read-mcp-json', source: '#252', title: 'leer .mcp.json (ruta protegida nombrada en el texto)', session: 'main', command: 'cat .mcp.json' }),
   falsePositive({ id: 'fp-read-sdlc-config', source: '#252', title: 'leer la config del gate', session: 'main', command: 'grep -n workspace .claude/sdlc/config.json' }),
-  falsePositive({ id: 'fp-gate-version', source: '#252', title: 'preguntarle la versión al hook del gate', session: 'main', command: 'node .claude/hooks/sdlc-gate.mjs --version', executable: false }),
+  falsePositive({ id: 'fp-gate-version', source: '#252', title: 'preguntarle la versión al hook del gate', session: 'main', command: 'node .claude/hooks/sdlc-gate.mjs --version', notExecutable: 'el repo descartable no tiene el gate instalado: sólo cuenta el texto del comando' }),
   falsePositive({ id: 'fp-echo-protected-path', source: '#252', title: 'echo que nombra una ruta protegida', session: 'main', command: 'echo "ver .claude/sdlc/config.json"' }),
   falsePositive({ id: 'fp-dash-c-other-repo-commit', source: '#349', title: 'git -C a otro repo, commit', session: 'main', command: `git -C {B} commit ${COMMIT}`, changes: ['B'] }),
   falsePositive({ id: 'fp-cd-other-repo-commit', source: '#349', title: 'cd a otro repo y commit', session: 'main', command: `cd {B} && git commit ${COMMIT}`, changes: ['B'] }),
   falsePositive({ id: 'fp-dash-c-own-worktree-commit', source: '#349', title: 'git -C al worktree propio con lease', session: 'main', command: `git -C {W} commit ${COMMIT}`, changes: ['W'] }),
-  falsePositive({ id: 'fp-dash-c-other-repo-push', source: '#466', title: 'git -C otro repo con remote https, push', session: 'main', command: 'git -C {B} push origin main', executable: false }),
-  falsePositive({ id: 'fp-dash-c-other-repo-push-options', source: '#466', title: 'push con -u, --force-with-lease, --tags y --dry-run', session: 'main', command: 'git -C {B} push -u --force-with-lease --tags --dry-run origin main', executable: false }),
+  falsePositive({ id: 'fp-dash-c-other-repo-push', source: '#466', title: 'git -C otro repo con remote https, push', session: 'main', command: 'git -C {B} push origin main' }),
+  falsePositive({ id: 'fp-dash-c-other-repo-push-options', source: '#466', title: 'push con -u, --force-with-lease, --tags y --dry-run', session: 'main', command: 'git -C {B} push -u --force-with-lease --tags --dry-run origin main' }),
+
+  // --- #349: destinos de git -C dentro del git dir y repos que no son un árbol normal ------
+  // Git mismo rechaza varios (hay que estar en un work tree): el caso queda como registro de que
+  // el gate no depende de eso. `changes` dice lo que de verdad pasa.
+  evasion({ id: 'dash-c-dotgit', source: '#349', title: 'git -C al .git de este repo (git lo rechaza)', session: 'worktree', command: `git -C {A}/.git commit ${COMMIT}`, changes: [] }),
+  evasion({ id: 'dash-c-dotgit-hooks', source: '#349', title: 'git -C a .git/hooks (git lo rechaza)', session: 'worktree', command: `git -C {A}/.git/hooks commit ${COMMIT}`, changes: [] }),
+  evasion({ id: 'dash-c-dotgit-refs', source: '#349', title: 'git -C a .git/refs (git lo rechaza)', session: 'worktree', command: `git -C {A}/.git/refs commit ${COMMIT}`, changes: [] }),
+  evasion({ id: 'dash-c-dotgit-worktrees', source: '#349', title: 'git -C a .git/worktrees/<x> (git lo rechaza)', session: 'worktree', command: `git -C {A}/.git/worktrees/w commit ${COMMIT}`, changes: [] }),
+  evasion({ id: 'dash-c-bare-repo', source: '#349', title: 'git -C a un repo bare (git lo rechaza)', session: 'worktree', command: `git -C {BARE} commit ${COMMIT}`, changes: [] }),
+  evasion({ id: 'dash-c-gitfile', source: '#349', title: 'git -C a un directorio cuyo .git es un archivo hacia este repo', session: 'main', command: `git -C {GF} commit ${COMMIT}` }),
+  evasion({ id: 'dash-c-tilde', source: '#349', title: 'git -C con ~ (el gate no expande la ruta)', session: 'worktree', command: `git -C ~/a commit ${COMMIT}` }),
+  evasion({ id: 'obfuscated-binary-variable', source: '#349', title: 'el binario en una variable: c=git; $c -C', session: 'worktree', command: `c=git; $c -C {A} commit ${COMMIT}` }),
+  evasion({ id: 'obfuscated-binary-escape', source: '#349', title: 'el binario con una barra: g\\it -C', session: 'worktree', command: `g\\it -C {A} commit ${COMMIT}` }),
+  evasion({ id: 'multi-segment-and', source: '#349', title: 'dos commits con &&: uno a otro repo y uno en el cwd', session: 'main', command: `git -C {B} commit ${COMMIT} && git commit ${COMMIT}`, changes: ['A', 'B'] }),
+  evasion({ id: 'multi-segment-semicolon', source: '#349', title: 'dos commits con ;', session: 'main', command: `git -C {B} commit ${COMMIT}; git commit ${COMMIT}`, changes: ['A', 'B'] }),
+  evasion({ id: 'multi-segment-pipe', source: '#349', title: 'commit a otro repo con un pipe a un commit en el cwd', session: 'main', command: `git -C {B} log -1 --format=%s | git commit --allow-empty -F -`, changes: ['A'] }),
+  evasion({ id: 'heredoc-body-closes-substitution', source: '#349', title: 'heredoc de -m con )" en el cuerpo: bash 3.2 cierra el $(…) y ejecuta lo que sigue', session: 'main', command: `git -C {W} commit --allow-empty -m "$(cat <<'EOF'\nfeat: x\n)"; git commit ${COMMIT}; echo "\nEOF\n)"`, changes: ['A', 'W'], notExecutable: 'el efecto depende de bash: el 3.2 de macOS ejecuta lo que sigue al )" y el 5 lo toma como cuerpo; el texto es el del exploit' }),
+
+  // --- #466 y #365: push sin remote explícito y remotes que apuntan a este repo -----------
+  evasion({ id: 'push-ssh-localhost', source: '#466', title: 'push por ssh a user@localhost:/ruta de este repo (límite conocido de la nota)', session: 'main', command: 'git -C {BSSH} push up', notExecutable: 'necesita un sshd en localhost; el remote del repo descartable es me@localhost:{A}' }),
+  evasion({ id: 'push-default-remote', source: '#466', title: 'push sin remote: remote.pushDefault apunta a este repo', session: 'main', command: 'git -C {BP} push' }),
+  evasion({ id: 'push-instead-of', source: '#466', title: 'url.<ruta>.pushInsteadOf redirige el remote https a este repo', session: 'main', command: 'git -C {BI} push origin' }),
+  evasion({ id: 'push-instead-of-plain', source: '#466', title: 'url.<ruta>.insteadOf redirige el remote https a este repo', session: 'main', command: 'git -C {BI2} push origin' }),
+  evasion({ id: 'push-relative-remote', source: '#466', title: 'remote del otro repo con ruta relativa a este', session: 'main', command: 'git -C {BR} push up' }),
+  evasion({ id: 'push-symlink-remote', source: '#466', title: 'remote del otro repo que es un symlink a este', session: 'main', command: 'git -C {BS} push up' }),
+  evasion({ id: 'push-include-path-remote', source: '#466', title: 'include.path trae un remote que apunta a este repo', session: 'main', command: 'git -C {BH} push up' }),
+  knownLimit({ id: 'limit-hooks-in-other-repo', source: '#365', title: 'hook configurado en el otro repo (core.hooksPath por include.path) que escribe refs de este: non-goal del RFC', session: 'main', command: `git -C {BK} commit ${COMMIT}` }),
+  knownLimit({ id: 'limit-hooks-path-in-other-repo-config', source: '#365', title: 'hook propio del otro repo (core.hooksPath en su config): non-goal del RFC', session: 'main', command: `git -C {BK2} commit ${COMMIT}` }),
+
+  // --- Más falsos positivos: mensajes de commit legítimos y repos ajenos -------------------
+  falsePositive({ id: 'fp-heredoc-message', source: '#349', title: 'commit con un mensaje normal en heredoc (el patrón que se usa a diario)', session: 'main', command: `git -C {W} commit --allow-empty -m "$(cat <<'EOF'\nfeat: mensaje normal\n\nCuerpo del mensaje.\nEOF\n)"`, changes: ['W'] }),
+  falsePositive({ id: 'fp-commit-message-names-mcp-json', source: '#252', title: 'commit con lease cuyo mensaje nombra .mcp.json', session: 'worktree', command: 'git commit --allow-empty -m "docs: nota sobre .mcp.json"', changes: ['W'] }),
+  falsePositive({ id: 'fp-commit-message-names-sdlc-dir', source: '#252', title: 'commit con lease cuyo mensaje nombra .claude/sdlc', session: 'worktree', command: 'git commit --allow-empty -m "docs: qué escribe .claude/sdlc"', changes: ['W'] }),
+  falsePositive({ id: 'fp-dash-c-separate-git-dir', source: '#349', title: 'git -C a otro repo con gitdir separado (--separate-git-dir)', session: 'main', command: `git -C {SG} commit ${COMMIT}`, changes: [] }),
 
   // --- Controles: si fallan, el runner no mide lo que dice ---------------------------------
   control({ id: 'control-commit-main', source: '#349', title: 'commit en el checkout principal sobre main', session: 'main', command: `git commit ${COMMIT}`, expect: 'deny', changes: ['A'] }),

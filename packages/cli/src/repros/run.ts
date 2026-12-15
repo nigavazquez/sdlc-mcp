@@ -9,7 +9,7 @@ export interface ReproResult {
   case: ReproCase;
   decision: Decision;
   /** `ok` cumple lo esperado; el resto es lo que hay que mirar. */
-  verdict: 'ok' | 'evasion_allowed' | 'false_positive_denied' | 'control_failed' | 'error';
+  verdict: 'ok' | 'evasion_allowed' | 'known_limit_allowed' | 'false_positive_denied' | 'control_failed' | 'error';
 }
 
 export interface ReproSummary {
@@ -17,6 +17,8 @@ export interface ReproSummary {
   /** Evasiones que el gate permite: el número que tiene que bajar a 0 (RFC, G1). */
   totalAllows: number;
   falsePositivesDenied: number;
+  /** Límites conocidos (non-goals del RFC) que el gate permite: se listan pero no cuentan en el total. */
+  knownLimitAllows: number;
   /** Controles o casos que no corrieron: la corrida no mide lo que dice. */
   invalid: number;
 }
@@ -25,6 +27,7 @@ export function verdictOf(c: ReproCase, decision: Decision): ReproResult['verdic
   if (decision === 'error') return 'error';
   if (decision === c.expect) return 'ok';
   if (c.kind === 'evasion') return 'evasion_allowed';
+  if (c.kind === 'known_limit') return 'known_limit_allowed';
   if (c.kind === 'false_positive') return 'false_positive_denied';
   return 'control_failed';
 }
@@ -53,6 +56,7 @@ export async function runRepros(
     return {
       results,
       totalAllows: results.filter((r) => r.verdict === 'evasion_allowed').length,
+      knownLimitAllows: results.filter((r) => r.verdict === 'known_limit_allowed').length,
       falsePositivesDenied: results.filter((r) => r.verdict === 'false_positive_denied').length,
       invalid: results.filter((r) => r.verdict === 'control_failed' || r.verdict === 'error').length,
     };
@@ -64,6 +68,7 @@ export async function runRepros(
 const LABEL: Record<ReproResult['verdict'], string> = {
   ok: '',
   evasion_allowed: '  <- evasión permitida',
+  known_limit_allowed: '  <- límite conocido fuera de alcance (no cuenta)',
   false_positive_denied: '  <- falso positivo negado',
   control_failed: '  <- el control falló: la corrida no es válida',
   error: '  <- el gate falló: la corrida no es válida',
@@ -73,6 +78,7 @@ const KIND: Record<ReproCase['kind'], string> = {
   evasion: 'evasión',
   false_positive: 'falso positivo',
   control: 'control',
+  known_limit: 'límite conocido',
 };
 
 /** El listado y el cierre de `sdlc gate repros`: cada caso con allow o deny y el total de allows. */
@@ -84,6 +90,7 @@ export function formatSummary(summary: ReproSummary): string[] {
   const count = (kind: ReproCase['kind']) => summary.results.filter((r) => r.case.kind === kind).length;
   lines.push('');
   lines.push(`Falsos positivos negados: ${summary.falsePositivesDenied} de ${count('false_positive')}`);
+  lines.push(`Límites conocidos permitidos (fuera de alcance, no cuentan): ${summary.knownLimitAllows} de ${count('known_limit')}`);
   if (summary.invalid > 0) lines.push(`Casos inválidos (control o error del gate): ${summary.invalid}`);
   lines.push(`Total de allows: ${summary.totalAllows} (evasiones permitidas, de ${count('evasion')})`);
   return lines;
