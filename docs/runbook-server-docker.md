@@ -171,7 +171,8 @@ npx @nigav/sdlc server upgrade 0.0.3 --name nigav     # sin versión: la última
 
 Antes de actualizar, con `process.gate` en algún workspace: el server valida los globs al leer la config
 guardada, y un glob inválido descarta todo `process` del workspace. Bajá las configs con
-`sdlc server integrations export --name {n}` y pasalas por `integrations validate`.
+`sdlc server integrations export --name {n} --out integraciones.json` y validalas con
+`sdlc server integrations validate integraciones.json --name {n}`.
 
 `upgrade` y `rollback` nunca regeneran `compose.yml`: sólo cambian las imágenes del `.env`. Por eso el montaje del `sdlc.config.yaml` y el YAML de la instancia se conservan.
 

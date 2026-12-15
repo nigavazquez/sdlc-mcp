@@ -6,7 +6,7 @@ import type { AgentAdapter } from './events.js';
 import { EvalConfigError, loadEvalConfig, type EvalConfig } from './config.js';
 import { EVAL_TRIGGERS, reportRuns, type EvalTrigger } from './report.js';
 import { runEval, type EvalReport } from './runner.js';
-import { changedFiles, selectCases } from './select.js';
+import { changedFiles, gitToplevel, selectCases } from './select.js';
 import { startMemoryServer } from './server.js';
 
 // `sdlc eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
@@ -144,7 +144,10 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
   }
   if (f['--changed-since'] !== undefined) {
     try {
-      selected = selectCases(selected, changedFiles(f['--changed-since'], deps.cwd), { root: deps.cwd, configFile });
+      selected = selectCases(selected, changedFiles(f['--changed-since'], deps.cwd), {
+        root: gitToplevel(deps.cwd),
+        configFile,
+      });
     } catch (e) {
       return fail(`no se pudo leer el diff contra ${f['--changed-since']}: ${(e as Error).message.split('\n')[0]}`);
     }
