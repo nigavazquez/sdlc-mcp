@@ -965,10 +965,40 @@ npx @nigav/sdlc agent run opencode            # opencode con SDLC_AGENT=opencode
 npx @nigav/sdlc agent run opencode -- run "…" # lo que va después de -- se le pasa a opencode
 ```
 
-El lanzador busca el binario con ruta absoluta (en el `PATH`, sin entradas relativas, y después en `~/.opencode/bin`) y
-lo ejecuta con la marca en el entorno del proceso; los comandos que corre opencode la heredan. Sale con el código de
-opencode (127 si no lo encuentra). No lo verificamos con una sesión real del modelo: la prueba con git real usa un
-binario que se llama `opencode`, y la herencia del entorno la da el propio proceso hijo.
+El lanzador busca el binario con ruta absoluta: primero en `~/.opencode/bin` y después en el `PATH`, sin entradas
+relativas. Descarta las entradas cuyo realpath cae dentro del repo (`git rev-parse --show-toplevel`; sin git no marca
+nada por repo) y las que terminan en `node_modules/.bin` (sin distinguir mayúsculas): con `npx`, npm antepone el
+`node_modules/.bin` del repo con ruta absoluta, y ahí podría haber un `opencode` plantado. Imprime en stderr la ruta
+que usa. Si el único `opencode` es uno de los descartados, falla (127) con el próximo paso y no lo ejecuta. Al hijo le
+pasa el entorno con la marca, sin las variables `npm_*` ni las entradas que npx agregó al `PATH`; los comandos que corre
+opencode la heredan.
+
+Códigos de salida: el de opencode; 127 si no lo encuentra; 126 si no se puede ejecutar (también si el de
+`~/.opencode/bin` no tiene bit de ejecución); 128 + el número de la señal si lo mató una señal (143 con SIGTERM).
+Ctrl+C llega a todo el grupo de procesos de la terminal: el lanzador ignora SIGINT a propósito (no lo reenvía, para no
+duplicarlo y porque opencode tiene que seguir en el grupo de foreground para su TUI), reenvía SIGTERM y SIGHUP y sale
+recién cuando sale opencode. Un SIGINT mandado sólo al pid del lanzador no hace nada; para cortarlo a mano, SIGTERM. No
+lo verificamos con una sesión real del modelo; la herencia del entorno la da el propio proceso hijo, y la prueba con git
+real usa un binario que se llama `opencode`.
+
+_Plugin `shell.env` como alternativa al lanzador (probado con opencode 1.19.6, 2026-12-15): viable._ Un plugin de
+proyecto en `.opencode/plugins/mark.js`:
+
+```js
+export const Mark = async () => ({
+  'shell.env': async (_input, output) => {
+    output.env.SDLC_AGENT = 'opencode';
+  },
+});
+```
+
+Prueba real, no interactiva, con `opencode run -m opencode/deepseek-v4.1-flash-free` y `SDLC_AGENT` fuera del entorno:
+se le pidió al modelo correr `env | grep SDLC_AGENT` con el shell tool. Con el plugin salió `SDLC_AGENT=opencode`; en un
+directorio sin plugin, sin salida. Así que el hook sí le pone la marca al shell tool, sin lanzador. No probamos el shell
+de usuario ni el PTY de la TUI, ni un `git commit` completo contra el gate. El lanzador sigue siendo el camino
+documentado: `init --agent opencode` todavía no escribe el plugin, y el plugin no mejora la seguridad (es código que
+opencode ejecuta al abrir el repo, como un binario plantado). Si se quiere sin lanzador, copiar el plugin de arriba
+sirve hoy.
 
 Si opencode se lanza sin el lanzador, el hook lo detecta por el árbol de procesos mientras `opencode` esté en
 `process.gate.agents` (está en la lista por defecto); si tampoco está ahí, el commit pasa como de persona y queda
