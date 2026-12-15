@@ -580,9 +580,114 @@ describe('el toplevel lo elige quien corre git: no es de fiar', () => {
     const sha = await orphan();
     const res = await run(L.repo, ['update-ref', 'refs/heads/evil', sha], { GIT_DIR: fakeGit });
     expect(res.code).not.toBe(0);
-    expect(res.stderr).toMatch(/claim_story/);
+    expect(res.stderr).toMatch(/no se permite redirigir el repositorio de git/);
     expect(await L.rev('refs/heads/evil')).toBe('');
     expect(seen.events).toEqual([]);
+  });
+
+  /** git lanzado por un ancestro con nombre de agente por defecto (symlink a sh): detección por ancestro, sin SDLC_AGENT. */
+  const asAncestorAgent = (args: string[], env: Record<string, string> = {}) => {
+    const dir = join(root, `anc-claude-r4-${n}`);
+    mkdirSync(dir, { recursive: true });
+    const bin = join(dir, 'claude');
+    if (!existsSync(bin)) symlinkSync('/bin/sh', bin);
+    const quoted = args.map((a) => `'${a}'`).join(' ');
+    return new Promise<Res>((resolve) =>
+      execFile(
+        bin,
+        ['-c', `git ${quoted}; exit $?`],
+        { cwd: L.repo, env: { ...baseEnv, ...env } },
+        (err, stdout, stderr) =>
+          resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, stdout, stderr }),
+      ),
+    );
+  };
+  const fakeRepo = () => {
+    const dir = join(root, `fakerepo${n}`);
+    mkdirSync(join(dir, '.git', 'refs'), { recursive: true });
+    mkdirSync(join(dir, '.git', 'objects', 'info'), { recursive: true });
+    // Los objetos del repo real: git acepta mover refs con shas que existen.
+    writeFileSync(
+      join(dir, '.git', 'objects', 'info', 'alternates'),
+      `${join(L.repo, '.git', 'objects')}\n`,
+    );
+    writeFileSync(join(dir, '.git', 'HEAD'), 'ref: refs/heads/feat/x\n');
+    // El repo falso usa nuestro hook (si no, git no lo corre y no hay nada que decidir acá).
+    writeFileSync(join(dir, '.git', 'config'), `[core]\n\thooksPath = ${hookDir}\n`);
+    mkdirSync(join(dir, '.claude', 'sdlc'), { recursive: true });
+    writeFileSync(
+      join(dir, '.claude', 'sdlc', 'config.json'),
+      JSON.stringify({
+        version: 1,
+        server_url: 'http://127.0.0.1:1',
+        workspace: 'demo',
+        default_branch: 'zzz',
+        exclude: [],
+        git_hook: 'observe',
+        agents: [],
+      }),
+    );
+    writeFileSync(
+      join(dir, '.git', 'sdlc-agent.json'),
+      JSON.stringify({
+        [String(process.pid)]: {
+          started: lookupProc(process.pid)!.started,
+          verdict: null,
+          at: Date.now(),
+        },
+      }),
+    );
+    return join(dir, '.git');
+  };
+
+  it('GIT_COMMON_DIR de un repo falso (con o sin GIT_DIR real): un agente por ancestro se niega y la ref no se crea', async () => {
+    const fake = fakeRepo();
+    const sha = await orphan();
+    for (const env of [
+      { GIT_COMMON_DIR: fake, GIT_DIR: join(L.repo, '.git') },
+      { GIT_COMMON_DIR: fake },
+    ]) {
+      const res = await asAncestorAgent(['update-ref', 'refs/heads/evil', sha], env);
+      expect(res.code, JSON.stringify(env)).not.toBe(0);
+      expect(res.stderr).toMatch(/no se permite redirigir el repositorio de git/);
+      expect(res.stderr).toMatch(/GIT_(COMMON_)?DIR/);
+      expect(res.stderr).toMatch(/Próximo paso/);
+      expect(await L.rev('refs/heads/evil')).toBe('');
+    }
+    expect(seen.checks).toEqual([]);
+  });
+
+  it('GIT_DIR falso: se niega igual, y con GIT_DIR y GIT_COMMON_DIR falsos la ref cae en el repo falso (no en el real)', async () => {
+    const fake = fakeRepo();
+    const sha = await orphan();
+    const a = await asAncestorAgent(['update-ref', 'refs/heads/evil', sha], { GIT_DIR: fake });
+    expect(a.code).not.toBe(0);
+    expect(await L.rev('refs/heads/evil')).toBe('');
+    // Todo el repositorio redirigido: git escribe en el falso (sin nuestro hook) y el real no se toca.
+    await asAncestorAgent(['update-ref', 'refs/heads/evil2', sha], {
+      GIT_DIR: fake,
+      GIT_COMMON_DIR: fake,
+    });
+    expect(await L.rev('refs/heads/evil2')).toBe('');
+  });
+
+  it('GIT_NAMESPACE cambia la ref real que se escribe: el agente se niega, la persona no', async () => {
+    L.lease();
+    const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'ns'], {
+      ...AGENT,
+      GIT_NAMESPACE: 'otro',
+    });
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/GIT_NAMESPACE/);
+    expect(res.stderr).toMatch(/Próximo paso/);
+    expect(await L.rev('refs/namespaces/otro/refs/heads/feat/x')).toBe('');
+    const person = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'persona'], {
+      GIT_NAMESPACE: 'otro',
+    });
+    // Dentro de un agente de verdad el ancestro `claude` hace de esta una sesión de agente.
+    if (!detectAgent({ env: {}, pid: process.pid, agents: DEFAULT_AGENTS, lookup: lookupProc })) {
+      expect(person.code, person.stderr).toBe(0);
+    }
   });
 
   it('un worktree registrado con git worktree add sí es de fiar', async () => {

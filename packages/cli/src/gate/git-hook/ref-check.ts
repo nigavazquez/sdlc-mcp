@@ -62,6 +62,8 @@ export interface RefCheckDeps {
     tree: HookTree | undefined,
     cwd: string,
   ) => { config: GateConfig } | { error: string };
+  /** Variable del entorno que redirige el repo de git (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`), si la hay. */
+  redirect: () => string | undefined;
   /** Lista `agents` para detectar la sesión sin resolver el worktree (la persona no paga ese costo). */
   agentsHint: (cwd: string) => readonly string[];
   detect: (agents: readonly string[]) => AgentSession | undefined;
@@ -126,6 +128,13 @@ interface Flow {
 
 async function agentFlow(f: Flow): Promise<HookOutcome> {
   const { deps, session } = f;
+  const redirected = deps.redirect();
+  if (redirected) {
+    return deny([
+      `sdlc: no se permite redirigir el repositorio de git en una sesión de agente (${redirected}).`,
+      `Próximo paso: corré git sin ${redirected} (con git -C o desde el worktree) o pedile a una persona que lo haga desde su terminal.`,
+    ]);
+  }
   const tree = deps.tree(deps.cwd);
   const loaded = deps.loadConfig(tree, deps.cwd);
   if ('error' in loaded) {

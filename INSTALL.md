@@ -628,6 +628,12 @@ transacción y aborta si el CLI niega. El CLI decide así:
   `core.worktree`. En sesión de agente el hook sólo acepta el checkout principal o un worktree registrado en
   `<gitdir común>/worktrees/*` (rutas reales); cualquier otro se niega. El config (`git_hook`, `default_branch`,
   `agents`) se lee siempre del checkout principal del repo que git está modificando, nunca del toplevel que llegó.
+- **El repo no se redirige por el entorno.** El hook no lee config, agentes ni caché de lo que digan
+  `GIT_DIR` o `GIT_COMMON_DIR`: deriva el repo del cwd del hook (`.git`, gitfile de un worktree enlazado o el
+  propio gitdir en un push local). En sesión de agente, si `GIT_DIR` o `GIT_COMMON_DIR` no son exactamente ese
+  repo, o hay `GIT_NAMESPACE` (cambia la ref que se escribe), niega con el próximo paso; con el repo
+  redirigido la detección de agente usa sólo la lista por defecto. La persona pasa. Si el entorno apunta a un repo
+  entero distinto y sin nuestro hook (`core.hooksPath` de ese repo), git no corre el hook: eso lo cubre el hook del harness, no éste.
 - **Rutas absolutas.** El sh antepone `/usr/bin:/bin` al PATH (así `ps`, `tr` y `mktemp` son los del sistema), y
   `sdlc init` tiene que escribir `process.execPath` como `node` y la ruta absoluta del bundle: un `node` o `sdlc` en
   el PATH lo puede reemplazar un agente por uno que salga 0.

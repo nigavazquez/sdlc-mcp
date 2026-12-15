@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { CONFIG_PATH, readConfig } from '../config.js';
 import { readLease } from '../session-files.js';
@@ -35,12 +35,76 @@ import {
 export const HARD_TIMEOUT_MS = 3500;
 
 /**
+ * Repo que git está modificando, derivado del cwd del hook y no del entorno: `GIT_DIR` y `GIT_COMMON_DIR`
+ * los elige quien corre git (un repo falso con su config y su caché), y git puede escribir en el real.
+ * `<cwd>/.git` (carpeta, o archivo `gitdir:` de un worktree enlazado) o el propio cwd si es un gitdir (push
+ * local, del lado que recibe), con `commondir` y realpath. `undefined` si el cwd no es un repo.
+ */
+export interface DerivedRepo {
+  gitDir: string;
+  commonDir: string;
+}
+
+export function deriveRepo(cwd: string): DerivedRepo | undefined {
+  try {
+    const dotGit = join(cwd, '.git');
+    const st = statSync(dotGit, { throwIfNoEntry: false });
+    let gitDir: string;
+    if (st?.isDirectory()) gitDir = dotGit;
+    else if (st?.isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'));
+      if (!m) return undefined;
+      gitDir = resolve(cwd, m[1]!.trim());
+    } else if (existsSync(join(cwd, 'HEAD')) && existsSync(join(cwd, 'refs'))) gitDir = cwd;
+    else return undefined;
+    gitDir = realpathSync(gitDir);
+    let commonDir = gitDir;
+    try {
+      commonDir = realpathSync(
+        resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()),
+      );
+    } catch {
+      // Sin `commondir` es el checkout principal (o un gitdir suelto).
+    }
+    return { gitDir, commonDir };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Variables que cambian dónde escribe git. Default-deny para el agente: si `GIT_DIR` o `GIT_COMMON_DIR`
+ * no son exactamente el repo que se derivó del cwd, o hay `GIT_NAMESPACE` (cambia la ref real que se
+ * escribe), el hook no confía en nada de lo que lea. `GIT_OBJECT_DIRECTORY` y `GIT_INDEX_FILE` no mueven refs.
+ */
+export function redirectedRepo(
+  cwd: string,
+  env: Record<string, string | undefined>,
+  repo: DerivedRepo | undefined = deriveRepo(cwd),
+): string | undefined {
+  const real = (v: string): string | undefined => {
+    try {
+      return realpathSync(resolve(cwd, v));
+    } catch {
+      return undefined;
+    }
+  };
+  if (env.GIT_NAMESPACE) return 'GIT_NAMESPACE';
+  if (env.GIT_DIR && (!repo || real(env.GIT_DIR) !== repo.gitDir)) return 'GIT_DIR';
+  if (env.GIT_COMMON_DIR && (!repo || real(env.GIT_COMMON_DIR) !== repo.commonDir)) {
+    return 'GIT_COMMON_DIR';
+  }
+  return undefined;
+}
+
+/**
  * El config que decide el modo, la rama default y los agentes sale del checkout principal del repo que
- * git está modificando (`commonDir`), nunca del toplevel que llegó: quien corre git lo elige con
- * `--work-tree`, `GIT_WORK_TREE` o `core.worktree`. Sin árbol (repo sin worktree), de la raíz de confianza.
+ * git está modificando, nunca del toplevel que llegó (`--work-tree`, `GIT_WORK_TREE`, `core.worktree`) ni
+ * de un directorio que diga el entorno. Sin árbol (repo sin worktree), del repo derivado del cwd.
  */
 function loadConfig(tree: HookTree | undefined, cwd: string) {
-  const root = tree?.mainRoot ?? trustedRoot(cwd, process.env);
+  const repo = deriveRepo(cwd);
+  const root = tree?.mainRoot ?? (repo ? dirname(repo.commonDir) : cwd);
   try {
     return { config: readConfig(root) };
   } catch (err) {
@@ -49,42 +113,16 @@ function loadConfig(tree: HookTree | undefined, cwd: string) {
 }
 
 /**
- * Directorio común (`.git`) del repo que git está modificando, sin lanzar git y con un solo resolver
- * para todo lo que se lee de ahí (config, agentes, caché): `GIT_COMMON_DIR` del entorno, si no el
- * `commondir` de `GIT_DIR` (git lo exporta en worktrees enlazados y con `--work-tree`), si no el
- * `<cwd>/.git` que git descubrió. Siempre con realpath: un gitdir falso fuera del repo con un
- * `commondir` que apunta al repo real da el directorio real, y la caché no se lee del falso.
+ * Binarios que cuentan como agente: los del config del repo derivado del cwd o los de siempre. Con el
+ * repo redirigido por el entorno no se lee ningún config (podría ser el de un repo falso): rige la lista de siempre.
  */
-function trustedCommonDir(
-  cwd: string,
-  env: Record<string, string | undefined>,
-): string | undefined {
-  try {
-    if (env.GIT_COMMON_DIR) return realpathSync(resolve(cwd, env.GIT_COMMON_DIR));
-    if (!env.GIT_DIR) return realpathSync(join(cwd, '.git'));
-    const gitDir = realpathSync(resolve(cwd, env.GIT_DIR));
-    try {
-      return realpathSync(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()));
-    } catch {
-      return gitDir;
-    }
-  } catch {
-    return undefined;
-  }
-}
-
-/** Raíz del repo (el checkout principal) desde el mismo directorio común. */
-function trustedRoot(cwd: string, env: Record<string, string | undefined>): string {
-  const common = trustedCommonDir(cwd, env);
-  return common ? dirname(common) : cwd;
-}
-
-/** Binarios que cuentan como agente: los del config del repo (de la raíz de confianza) o los de siempre. */
 function agentsHint(cwd: string): readonly string[] {
+  const repo = deriveRepo(cwd);
+  if (!repo || redirectedRepo(cwd, process.env, repo)) return DEFAULT_AGENTS;
   try {
-    const raw = JSON.parse(
-      readFileSync(join(trustedRoot(cwd, process.env), CONFIG_PATH), 'utf8'),
-    ) as { agents?: unknown };
+    const raw = JSON.parse(readFileSync(join(dirname(repo.commonDir), CONFIG_PATH), 'utf8')) as {
+      agents?: unknown;
+    };
     if (Array.isArray(raw.agents) && raw.agents.every((a) => typeof a === 'string')) {
       return raw.agents as string[];
     }
@@ -92,6 +130,12 @@ function agentsHint(cwd: string): readonly string[] {
     // Sin config legible rige la lista de siempre.
   }
   return DEFAULT_AGENTS;
+}
+
+/** El repo derivado del cwd, sólo si el entorno no lo redirige (la caché no se lee de otro lado). */
+function redirectFree(cwd: string): DerivedRepo | undefined {
+  const repo = deriveRepo(cwd);
+  return repo && !redirectedRepo(cwd, process.env, repo) ? repo : undefined;
 }
 
 function spawnSelf(args: string[], payload: unknown): Promise<void> {
@@ -139,6 +183,7 @@ function realDeps(): RefCheckDeps {
     env: process.env,
     now: () => new Date(),
     loadConfig,
+    redirect: () => redirectedRepo(process.cwd(), process.env),
     agentsHint,
     detect: (agents) =>
       detectAgent({
@@ -146,7 +191,7 @@ function realDeps(): RefCheckDeps {
         pid: process.ppid,
         agents,
         lookup: lookupProc,
-        cache: fileVerdictCache(trustedCommonDir(process.cwd(), process.env), agents),
+        cache: fileVerdictCache(redirectFree(process.cwd())?.commonDir, agents),
       }),
     tree: hookTree,
     sequencer: sequencerState,
