@@ -1001,14 +1001,24 @@ SIGTERM y SIGHUP y sale recién cuando sale opencode, así que no queda ningún 
 sesión real del modelo: la prueba con git real usa un binario que se llama `opencode`, y la herencia del entorno la da el
 propio proceso hijo.
 
-_Plugin `shell.env` como alternativa al lanzador (evaluado con opencode 1.19.6): no verificado._ El binario 1.19.6 trae
-un hook de plugin `shell.env` (el texto está en el ejecutable) que, según el código de opencode, mezcla variables en el
-entorno del shell tool, del shell de usuario y del PTY. Un plugin de proyecto (`.opencode/plugins/*.js`) con
-`"shell.env": async (_i, out) => { out.env.SDLC_AGENT = "opencode" }` sería la alternativa sin lanzador. No lo probamos
-en real: confirmarlo exige una sesión con un modelo (el único credencial de la máquina de pruebas es una API paga) y no
-queremos publicar un resultado que no vimos. Por eso el lanzador sigue siendo el camino documentado. Pendiente: probar el
-plugin en una sesión real y, si anda, sumar `init --agent opencode` que lo escriba; ojo que un plugin de proyecto es
-código que opencode ejecuta al abrir el repo, igual que un binario plantado.
+_Plugin `shell.env` como alternativa al lanzador (probado con opencode 1.19.6, 2026-12-15): viable._ Un plugin de
+proyecto en `.opencode/plugins/mark.js`:
+
+```js
+export const Mark = async () => ({
+  'shell.env': async (_input, output) => {
+    output.env.SDLC_AGENT = 'opencode';
+  },
+});
+```
+
+Prueba real, no interactiva, con `opencode run -m opencode/deepseek-v4.1-flash-free` y `SDLC_AGENT` fuera del entorno:
+se le pidió al modelo correr `env | grep SDLC_AGENT` con el shell tool. Con el plugin salió `SDLC_AGENT=opencode`; en un
+directorio sin plugin, sin salida. Así que el hook sí le pone la marca al shell tool, sin lanzador. No probamos el shell
+de usuario ni el PTY de la TUI, ni un `git commit` completo contra el gate. El lanzador sigue siendo el camino
+documentado: `init --agent opencode` todavía no escribe el plugin, y el plugin no es mejor en seguridad (es código que
+opencode ejecuta al abrir el repo, como un binario plantado). Si se quiere sin lanzador, copiar el plugin de arriba
+sirve hoy.
 
 Si opencode se lanza sin el lanzador, el hook lo detecta por el árbol de procesos mientras `opencode` esté en
 `process.gate.agents` (está en la lista por defecto); si tampoco está ahí, el commit pasa como de persona y queda
