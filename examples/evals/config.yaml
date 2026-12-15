@@ -1,0 +1,33 @@
+schema: sdlc.eval-config/v1
+threshold: 0.9
+limits:
+  timeout_s: 600
+  max_tokens: 400000
+  max_budget_usd: 0.5 # por intento
+targets:
+  # Decide el código de salida. Claude Code con la API de Anthropic.
+  - id: claude
+    agent: claude-code
+    required: true
+    models: { opus: opus, sonnet: sonnet, haiku: haiku }
+  # Informativos: opencode con otros proveedores. Los nombres de modelo son de ejemplo,
+  # poné los que use tu equipo. Cada destino necesita el secret de su proveedor.
+  - id: openai
+    agent: opencode
+    required: false
+    models: { opus: openai/gpt-5, sonnet: openai/gpt-5-mini, haiku: openai/gpt-5-nano }
+  - id: gemini
+    agent: opencode
+    required: false
+    models: { opus: google/gemini-2.5-pro, sonnet: google/gemini-2.5-flash, haiku: google/gemini-2.5-flash-lite }
+  # Gratuito, sin secret.
+  - id: opencode-free
+    agent: opencode
+    required: false
+    models:
+      opus: opencode/big-pickle
+      sonnet: opencode/big-pickle
+      haiku: opencode/big-pickle
+# Precios en USD por millón de tokens, para los modelos cuyo agente no informa costo.
+pricing:
+  openai/gpt-5-mini: { input: 0.25, output: 2 }

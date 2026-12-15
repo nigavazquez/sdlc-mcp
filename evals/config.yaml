@@ -1,0 +1,24 @@
+schema: sdlc.eval-config/v1
+# Umbral de la tasa de aprobación de los destinos required.
+threshold: 0.9
+limits:
+  timeout_s: 600
+  max_tokens: 400000
+  max_budget_usd: 0.5 # por intento
+targets:
+  # Destino que decide el resultado. Los modelos van por nivel de model_hint de la fase.
+  - id: claude
+    agent: claude-code
+    required: true
+    models:
+      opus: opus
+      sonnet: sonnet
+      haiku: haiku
+  # Informativo: modelo gratuito de opencode. No cambia el código de salida.
+  - id: opencode
+    agent: opencode
+    required: false
+    models:
+      opus: opencode/big-pickle
+      sonnet: opencode/big-pickle
+      haiku: opencode/big-pickle
