@@ -39,6 +39,8 @@ export interface TargetReport {
   target: string;
   agent: string;
   required: boolean;
+  // Umbral efectivo de este destino: flag > el del destino > global.
+  threshold: number;
   pass_rate: number;
   passed: number;
   total: number;
@@ -182,7 +184,10 @@ export interface RunOptions {
   server: Pick<MemoryServer, 'url' | 'token'>;
   adapters: (target: EvalTarget) => AgentAdapter | undefined;
   targets: EvalTarget[];
+  // Umbral global (o el del flag, si hay).
   threshold: number;
+  // `--threshold`: manda sobre el umbral de cada destino.
+  thresholdOverride?: number;
   limits: RunLimits;
   retries: number;
   budgetOverride?: number;
@@ -325,6 +330,7 @@ export async function runEval(opts: RunOptions): Promise<EvalReport> {
         target: target.id,
         agent: target.agent,
         required: target.required,
+        threshold: opts.thresholdOverride ?? target.threshold ?? opts.threshold,
         pass_rate: cases.length === 0 ? 1 : passed / cases.length,
         passed,
         total: cases.length,
@@ -340,6 +346,6 @@ export async function runEval(opts: RunOptions): Promise<EvalReport> {
   const deciding = reports.filter((r) => r.required);
   let exit: 0 | 1 | 2 = 0;
   if (deciding.some((r) => r.infra_errors > 0)) exit = 2;
-  else if (deciding.some((r) => r.pass_rate < opts.threshold)) exit = 1;
+  else if (deciding.some((r) => r.pass_rate < r.threshold)) exit = 1;
   return { threshold: opts.threshold, targets: reports, exit_code: exit };
 }

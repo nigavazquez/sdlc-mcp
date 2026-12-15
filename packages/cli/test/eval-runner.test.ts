@@ -253,6 +253,44 @@ describe('runner', () => {
     expect(lax.exit_code).toBe(0);
   });
 
+  it('#619: el umbral del destino manda sobre el global; otro destino sin umbral sigue con el global', async () => {
+    const two = parseEvalConfig(
+      CONFIG.replace('required: false', 'required: true\n    threshold: 0.4'),
+    );
+    expect(two.targets.map((t) => t.threshold)).toEqual([undefined, 0.4]);
+    // el caso a pasa y el b falla: tasa 0.5 en cada destino
+    const run = (targets: typeof two.targets) =>
+      runEval({
+        ...base(fake(() => of(pass)), [sel('a'), sel('b')], { retries: 0 }),
+        targets,
+        adapters: () => fake(async function* (n) { yield* of(n === 1 ? pass : failEv); }),
+      } as never);
+    const both = await run(two.targets);
+    expect(both.targets.map((t) => [t.target, t.pass_rate, t.threshold])).toEqual([['claude', 0.5, 0.9], ['gpt', 0.5, 0.4]]);
+    expect(both.exit_code).toBe(1);
+    const onlyGpt = await run([two.targets[1]!]);
+    expect(onlyGpt.exit_code).toBe(0);
+  });
+
+  it('#619: thresholdOverride (el flag) manda sobre el umbral del destino', async () => {
+    const two = parseEvalConfig(CONFIG.replace('required: false', 'required: true\n    threshold: 0.4'));
+    const r = await runEval({
+      ...base(fake(async function* (n) { yield* of(n === 1 ? pass : failEv); }), [sel('a'), sel('b')], { retries: 0 }),
+      targets: [two.targets[1]!],
+      thresholdOverride: 0.9,
+    } as never);
+    expect(r.targets[0]!.threshold).toBe(0.9);
+    expect(r.exit_code).toBe(1);
+  });
+
+  it('#619: un threshold de destino fuera de 0..1 o no numérico es error con la ruta del campo', () => {
+    for (const bad of ['1.5', '-0.1', '"alto"']) {
+      expect(() => parseEvalConfig(CONFIG.replace('required: false', `required: false\n    threshold: ${bad}`))).toThrow(
+        /targets\[1\]\.threshold: debe ser un número entre 0 y 1/,
+      );
+    }
+  });
+
   it('sólo los destinos required deciden el exit code', async () => {
     const adapters = (t: { id: string }) => fake(() => of(t.id === 'claude' ? pass : failEv));
     const r = await runEval({
@@ -396,6 +434,33 @@ describe('--json y tabla', () => {
     const infra = await run(['--target', 'claude', '--json'], fake(async function* () { throw new Error('boom'); yield undefined as never; }), dir);
     expect(infra.code).toBe(2);
     expect(JSON.parse(infra.out).exit_code).toBe(2);
+  });
+
+  it('#619: la tabla y --json muestran el umbral de cada destino; --threshold manda sobre ambos', async () => {
+    const dir = mk();
+    writeFileSync(join(dir, 'config.yaml'), CONFIG.replace('required: false', 'required: true\n    threshold: 0.4'));
+    for (const c of ['a', 'b']) writeFileSync(join(dir, `${c}.yaml`), caseYaml(c));
+    const exec = async (args: string[]) => {
+      const out: string[] = [];
+      const code = await runEvalCommand({
+        cwd: dir,
+        args: ['--dir', dir, '--server-cmd', 'x', '--retries', '0', ...args],
+        log: (l) => out.push(l),
+        err: () => {},
+        adapters: () => fake(async function* (n) { yield* of(n === 1 ? pass : failEv); }),
+        startServer: async () => ({ ...server, stop: async () => {} }),
+      });
+      return { code, out: out.join('\n') };
+    };
+    const own = await exec(['--target', 'gpt']);
+    expect(own.code).toBe(0);
+    expect(own.out).toMatch(/50% \(umbral 40%\)/);
+    const flag = await exec(['--target', 'gpt', '--threshold', '0.9', '--json']);
+    expect(flag.code).toBe(1);
+    expect(JSON.parse(flag.out).targets[0].threshold).toBe(0.9);
+    const global = await exec(['--target', 'claude']);
+    expect(global.code).toBe(1);
+    expect(global.out).toMatch(/umbral 90%/);
   });
 
   it('avisa por stderr cuando ningún destino es required', async () => {

@@ -26,13 +26,13 @@ const report: EvalReport = {
   exit_code: 1,
   targets: [
     {
-      target: 'claude', agent: 'claude-code', required: true, pass_rate: 0.5, passed: 1, total: 2, infra_errors: 0,
+      target: 'claude', agent: 'claude-code', required: true, threshold: 0.9, pass_rate: 0.5, passed: 1, total: 2, infra_errors: 0,
       cases: [
         { id: 'a', version: 1, target: 'claude', agent: 'claude-code', model: 'm1', outcome: 'passed', attempts: 1, duration_ms: 1500.4, input_tokens: 10, output_tokens: 5, cost_usd: 0.01, results: [] },
         { id: 'b', version: 1, target: 'claude', agent: 'claude-code', model: 'm2', outcome: 'failed', attempts: 2, duration_ms: 20, input_tokens: 1, output_tokens: 1, cost_usd: null, results: [{ check: 'x', passed: false, reason: 'texto libre que no viaja' }] as never, detail: 'detalle' },
       ],
     },
-    { target: 'gpt', agent: 'opencode', required: false, pass_rate: 1, passed: 0, total: 0, infra_errors: 0, cases: [] },
+    { target: 'gpt', agent: 'opencode', required: false, threshold: 0.9, pass_rate: 1, passed: 0, total: 0, infra_errors: 0, cases: [] },
   ],
 };
 

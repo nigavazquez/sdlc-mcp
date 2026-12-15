@@ -69,7 +69,7 @@ export function formatTable(report: EvalReport): string {
   for (const t of report.targets) {
     out.push(
       `Destino ${t.target} (${t.agent}${t.required ? ', required' : ', informativo'}): ` +
-        `${t.passed}/${t.total} = ${(t.pass_rate * 100).toFixed(0)}% (umbral ${(report.threshold * 100).toFixed(0)}%)`,
+        `${t.passed}/${t.total} = ${(t.pass_rate * 100).toFixed(0)}% (umbral ${(t.threshold * 100).toFixed(0)}%)`,
     );
     const rows = [['caso', 'veredicto', 'intentos', 'duración', 'tokens', 'costo']];
     for (const c of t.cases) {
@@ -172,7 +172,7 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
     return finish({
       threshold: th,
       targets: targets.map((t) => ({
-        target: t.id, agent: t.agent, required: t.required, pass_rate: 1, passed: 0, total: 0,
+        target: t.id, agent: t.agent, required: t.required, threshold: (threshold as number | undefined) ?? t.threshold ?? config.threshold, pass_rate: 1, passed: 0, total: 0,
         infra_errors: 0, cases: [],
       })),
       exit_code: 0,
@@ -241,6 +241,7 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
       server,
       targets,
       threshold: th,
+      ...(threshold !== undefined ? { thresholdOverride: th } : {}),
       limits: {
         timeout_s: (timeout as number | undefined) ?? config.limits.timeout_s,
         max_tokens: (maxTokens as number | undefined) ?? config.limits.max_tokens,

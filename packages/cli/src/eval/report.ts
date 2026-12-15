@@ -58,7 +58,7 @@ export function buildRunBodies(
         catalog_digest: meta.catalog.digest,
         git_sha: meta.gitSha,
         trigger: meta.trigger,
-        threshold: round3(report.threshold),
+        threshold: round3(t.threshold),
         pass_rate: round3(t.pass_rate),
         target: t.target,
         agent: t.agent,

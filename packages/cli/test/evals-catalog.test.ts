@@ -43,11 +43,13 @@ describe('set inicial de evals del catálogo (evals/)', () => {
     }
   });
 
-  it('config: claude es required, hay un destino opencode informativo, tope 0,5 USD y umbral 0,9', () => {
+  it('config: claude es required, opencode es required con umbral propio 0,8, tope 0,5 USD y umbral global 0,9', () => {
     const claude = config.targets.find((t) => t.agent === 'claude-code');
     const oc = config.targets.find((t) => t.agent === 'opencode');
     expect(claude?.required).toBe(true);
-    expect(oc?.required).toBe(false);
+    expect(oc?.required).toBe(true);
+    expect(oc?.threshold).toBe(0.8);
+    expect(claude?.threshold).toBeUndefined();
     expect(Object.values(oc!.models)).toContain('opencode/big-pickle');
     expect(config.limits.max_budget_usd).toBe(0.5);
     expect(config.threshold).toBe(0.9);
@@ -63,7 +65,7 @@ describe('set inicial de evals del catálogo (evals/)', () => {
 
 describe('workflow de evals', () => {
   const wf = parse(readFileSync(join(ROOT, '.github/workflows/evals.yml'), 'utf8')) as {
-    on: { pull_request: { paths: string[] }; schedule: Array<{ cron: string }> };
+    on: { pull_request: { paths: string[] }; workflow_dispatch?: unknown; schedule: Array<{ cron: string }> };
     jobs: { evals: { if: string; strategy: { matrix: { include: Array<{ target: string; secret: string }> } } } };
   };
   const text = readFileSync(join(ROOT, '.github/workflows/evals.yml'), 'utf8');
@@ -79,12 +81,15 @@ describe('workflow de evals', () => {
     ]);
   });
 
-  it('PR: --changed-since origin/<base>, umbral 0,9 y tope 0,5; semanal: set completo con schedule', () => {
+  it('PR: --changed-since origin/<base> y tope 0,5, sin --threshold fijo; semanal y manual: set completo', () => {
     expect(text).toContain('--changed-since "origin/$BASE_REF"');
     expect(text).toContain('trigger=pr');
     expect(text).toContain('trigger=schedule');
     expect(text).toContain('--report --trigger "$trigger"');
-    expect(text).toContain('--threshold 0.9 --max-budget-usd 0.5');
+    expect(text).toContain('--max-budget-usd 0.5');
+    expect(text).not.toContain('--threshold');
+    expect(text).toContain('trigger=manual');
+    expect(wf.on).toHaveProperty('workflow_dispatch');
     expect(wf.on.schedule[0]!.cron).toBe('0 6 * * 1');
   });
 

@@ -83,7 +83,7 @@ jobs:
           # Server en memoria desde la imagen, con las confirmaciones apagadas.
           server="docker run --rm --init --network host -e PORT -e HOST -e PUBLIC_URL -e OAUTH_SIGNING_SECRET -e TENANT_ID -e LOG_LEVEL"
           server="$server -e BACKLOG_APPROVAL_REQUIRED=false -e APPROVALS_REQUIRED=false ghcr.io/nigavazquez/sdlc-mcp:$SERVER_VERSION"
-          args=(--dir evals --target "$TARGET" --threshold 0.9 --max-budget-usd 0.5 --server-cmd "$server")
+          args=(--dir evals --target "$TARGET" --max-budget-usd 0.5 --server-cmd "$server")
           if [ "$EVENT" = "pull_request" ]; then
             args+=(--changed-since "origin/$BASE_REF")
             trigger=pr
