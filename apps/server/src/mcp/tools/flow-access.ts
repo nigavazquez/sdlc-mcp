@@ -96,24 +96,35 @@ export interface ResolveOpts {
 }
 
 /**
- * Membresía con alias: si el workspace del id se unió a otro (`merged_into`), la
- * membresía se evalúa contra el destino. El alias es un dato del workspace y no del flow,
- * así que la respuesta a quien no es miembro es idéntica exista o no el flow. Si no hay
- * acceso, el mensaje es el de siempre con el nombre que vino en el id. No se encadenan
- * alias (la unión lo impide). Sólo consulta el store cuando el acceso directo falla.
+ * Membresía con alias: si el workspace del id se unió a otro (`merged_into`), la membresía
+ * se evalúa contra el destino, **siempre** que haya alias, aunque el token todavía liste el
+ * workspace viejo (un access token vive hasta una hora). El alias es un dato del workspace
+ * y no del flow, así que la respuesta a quien no es miembro es idéntica exista o no el flow.
+ * Si no hay acceso, el mensaje es el de siempre con el nombre que vino en el id. No se
+ * encadenan alias (la unión lo impide).
  */
 async function assertWorkspaceAccessWithAlias(
   store: FlowStore,
   ctx: TenantCtx,
   workspaceId: string,
 ): Promise<string | null> {
-  const denied = assertWorkspaceAccess(ctx, workspaceId);
-  if (!denied) return null;
-  // Sin claim `workspaces` el alias no ayuda: el mensaje es el de falta de claim.
-  if (!ctx.workspaces) return denied;
+  const direct = assertWorkspaceAccess(ctx, workspaceId);
+  // Sin claim `workspaces` el alias no ayuda: el mensaje es el de falta de claim (o pasa en dev).
+  if (!ctx.workspaces) return direct;
   const into = await store.getWorkspaceMergedInto(workspaceId);
-  if (!into) return denied;
-  return assertWorkspaceAccess(ctx, into) ? denied : null;
+  if (!into) return direct;
+  if (assertWorkspaceAccess(ctx, into) === null) return null;
+  // El token puede traer el workspace viejo: se arma el denegado sin él, con el mismo texto de siempre.
+  const { [workspaceId]: _viejo, ...resto } = ctx.workspaces;
+  return direct ?? assertWorkspaceAccess({ ...ctx, workspaces: resto }, workspaceId);
+}
+
+/** Texto de un rechazo por flow archivado: lo usa el log de escrituras rechazadas para reconocerlo. */
+const ARCHIVED_ERROR_RE = /^El flow "([^"]+)" es historial de "/;
+
+/** Si `error` es el rechazo de una escritura sobre un flow archivado, devuelve el flow_id. */
+export function archivedFlowIdOf(error: unknown): string | undefined {
+  return typeof error === 'string' ? ARCHIVED_ERROR_RE.exec(error)?.[1] : undefined;
 }
 
 function archivedFlowError(flow: Flow): string {

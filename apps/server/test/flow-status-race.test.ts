@@ -119,6 +119,10 @@ class LatentFlowStore implements FlowStore {
     await this.latencia('createFlow');
     return this.inner.createFlow(input);
   }
+  async getWorkspaceMergedInto(workspaceId: string): Promise<string | undefined> {
+    await this.latencia('getWorkspaceMergedInto');
+    return this.inner.getWorkspaceMergedInto(workspaceId);
+  }
   async getFlow(flowId: string): Promise<Flow | undefined> {
     await this.latencia('getFlow');
     return this.inner.getFlow(flowId);

@@ -146,6 +146,7 @@ describe('resolveFlowForCtx', () => {
     const flow = await seedFlow(store, 'platform');
     const mentiroso = {
       getFlow: async () => ({ ...flow, project: 'ajeno' }),
+      getWorkspaceMergedInto: async () => undefined,
     } as unknown as FlowStore;
 
     const res = await resolveFlowForCtx(mentiroso, ctx, 't1:platform:checkout');
@@ -212,6 +213,7 @@ describe('resolveStoryForCtx', () => {
     const huerfana = {
       getStory: async () => ({ ...story, flow_id: 't1:platform:borrado' }),
       getFlow: async () => undefined,
+      getWorkspaceMergedInto: async () => undefined,
     } as unknown as FlowStore;
 
     const res = await resolveStoryForCtx(huerfana, ctx, story.story_id);
@@ -255,6 +257,7 @@ describe('resolveStoryForCtx', () => {
         flow_id: 't1:platform:otro',
       }),
       getFlow: async () => ({ ...flow, project: 'ajeno' }),
+      getWorkspaceMergedInto: async () => undefined,
     } as unknown as FlowStore;
 
     const res = await resolveStoryForCtx(mentiroso, ctx, story.story_id);

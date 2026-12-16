@@ -6,6 +6,10 @@ import { InMemoryTaskSystemAdapter } from '../src/adapters/in-memory-task-system
 import type { TaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { buildToolRegistry } from '../src/mcp/tools/index.js';
 import { testCtx } from './helpers/tenant-ctx.js';
+import { trace } from '@opentelemetry/api';
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { instrumentRegistry } from '../src/telemetry/tracing.js';
+import { shapeResponse } from '../src/mcp/shape/index.js';
 
 /**
  * Historia #630 (RFC unificar-workspaces): un flow movido a otro workspace conserva su id,
@@ -48,7 +52,7 @@ const WRITE_INPUTS: Record<string, Record<string, unknown>> = {
   sync_ticket_spec: { flow_id: OLD_FLOW },
 };
 
-async function setup() {
+async function setup(archivedLogger?: { warn(obj: Record<string, unknown>, msg?: string): void }) {
   const store = new InMemoryFlowStore();
   await store.createFlow({ tenant_id: 'default', project: 'viejo', slug: 'historial', title: 'Historial' });
   await store.createStory({
@@ -70,7 +74,7 @@ async function setup() {
     },
   };
   const catalog = await Catalog.load();
-  const registry = buildToolRegistry({ catalog, store, taskSystemProvider });
+  const registry = buildToolRegistry({ catalog, store, taskSystemProvider, ...(archivedLogger ? { archivedLogger } : {}) });
   return { store, registry, calls };
 }
 
@@ -162,5 +166,80 @@ describe('flow archivado: sólo lectura', () => {
     const { store } = await setup();
     const flow = (await store.getFlow(OLD_FLOW))!;
     await expect(provider.resolve(miembro as TenantCtx, flow)).rejects.toThrow(/historial de "viejo"/);
+  });
+});
+
+describe('token que todavía lista el workspace viejo', () => {
+  const viejoSolo = testCtx({ workspaces: ['viejo'] });
+
+  it('sin ser miembro del destino: misma respuesta exista o no el flow (flows)', async () => {
+    const { registry } = await setup();
+    const get = registry.get('get_flow_state')!;
+    const existente = await get.handler({ flow_id: OLD_FLOW } as never, viejoSolo);
+    const inexistente = await get.handler({ flow_id: 'default:viejo:no-existe' } as never, viejoSolo);
+    expect(existente).toEqual(inexistente);
+    expect((existente as { ok: boolean; error: string }).ok).toBe(false);
+    expect((existente as { error: string }).error).toContain('No tenés acceso al workspace "viejo"');
+  });
+
+  it('sin ser miembro del destino: misma respuesta exista o no la historia (historias)', async () => {
+    const { registry } = await setup();
+    const get = registry.get('get_implementation_context')!;
+    const existente = await get.handler({ story_id: OLD_STORY } as never, viejoSolo);
+    const inexistente = await get.handler({ story_id: 'default:viejo:no-existe::1' } as never, viejoSolo);
+    expect(existente).toEqual(inexistente);
+    expect((existente as { ok: boolean }).ok).toBe(false);
+  });
+
+  it('miembro de los dos: pasa', async () => {
+    const { registry } = await setup();
+    const res = (await registry.get('get_flow_state')!.handler({ flow_id: OLD_FLOW } as never, testCtx({ workspaces: ['viejo', 'nuevo'] }))) as { ok: boolean };
+    expect(res.ok).toBe(true);
+  });
+});
+
+describe('respuesta compacta', () => {
+  it('get_flow_state de un flow archivado conserva archived (con links) y merged_from', async () => {
+    const { registry } = await setup();
+    const result = await registry.get('get_flow_state')!.handler({ flow_id: OLD_FLOW } as never, miembro);
+    const { response, mode } = shapeResponse('get_flow_state', result, { input: { flow_id: OLD_FLOW } });
+    expect(mode).toBe('compact');
+    const data = (response as { data: { flow: { merged_from: string }; archived: { merged_into: string; stories: { external_url: string }[] } } }).data;
+    expect(data.flow.merged_from).toBe('viejo');
+    expect(data.archived.merged_into).toBe('nuevo');
+    expect(data.archived.stories[0]!.external_url).toBe('https://github.com/org/repo/issues/34');
+  });
+});
+
+describe('log flow.archived_write_rejected', () => {
+  it('registra tool y flow, sin más datos, al rechazar una escritura', async () => {
+    const logs: Record<string, unknown>[] = [];
+    const { registry } = await setup({ warn: (o) => logs.push(o) });
+    await registry.get('submit_prd')!.handler(WRITE_INPUTS.submit_prd as never, miembro);
+    await registry.get('report_progress')!.handler(WRITE_INPUTS.report_progress as never, miembro);
+    await registry.get('get_flow_state')!.handler({ flow_id: OLD_FLOW } as never, miembro); // lectura: no loguea
+    expect(logs).toEqual([
+      { evt: 'flow.archived_write_rejected', tool: 'submit_prd', flow_id: OLD_FLOW },
+      { evt: 'flow.archived_write_rejected', tool: 'report_progress', flow_id: OLD_FLOW },
+    ]);
+  });
+});
+
+describe('trazas', () => {
+  it('sdlc.workspace_id toma el workspace del flow resuelto, no el del id', async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    trace.setGlobalTracerProvider(provider);
+    try {
+      const { registry } = await setup();
+      const inst = instrumentRegistry(registry, { enabled: true });
+      await inst.get('get_flow_state')!.handler({ flow_id: OLD_FLOW } as never, miembro);
+      const span = exporter.getFinishedSpans()[0]!;
+      expect(span.attributes['sdlc.workspace_id']).toBe('nuevo');
+      expect(span.attributes['sdlc.flow_id']).toBe(OLD_FLOW);
+    } finally {
+      await provider.shutdown();
+      trace.disable();
+    }
   });
 });
