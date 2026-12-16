@@ -172,8 +172,7 @@ cycle('NotionTaskSystemAdapter - componente y estados del server real (#635)', (
   });
 
   it('la historia se lee con su componente y recorre Active, Resolved, Closed y Removed', async () => {
-    // Opciones de la base de pruebas: Por hacer, En curso, En revisión, Hecho. "Removed" necesita
-    // una opción "Descartada" en el status; si la base no la tiene, el error debe nombrarla.
+    // La base de pruebas necesita las opciones En curso, En revisión, Hecho y Descartada.
     const settings = NotionSettings.parse({
       data_source_id: dataSource,
       component_map: { 'sdlc-mcp': { repo: 'https://github.com/nigavazquez/sdlc-mcp', base_branch: 'main' } },
@@ -209,13 +208,9 @@ cycle('NotionTaskSystemAdapter - componente y estados del server real (#635)', (
       expect((await adapter.getItem(story.external_id, ctx)).status).toBe(option);
     }
 
-    const options = (await adapter.schema()).statusOptions;
-    if (options.includes('Descartada')) {
-      await adapter.transition(story.external_id, 'Removed', ctx);
-      expect((await adapter.getItem(story.external_id, ctx)).status).toBe('Descartada');
-    } else {
-      await expect(adapter.transition(story.external_id, 'Removed', ctx)).rejects.toThrow(/Descartada/);
-    }
+    // Exige la opción "Descartada" en la base: si falta, esta transición falla y el test también.
+    await adapter.transition(story.external_id, 'Removed', ctx);
+    expect((await adapter.getItem(story.external_id, ctx)).status).toBe('Descartada');
   }, 60_000);
 });
 
