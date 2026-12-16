@@ -150,8 +150,8 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
   deben ir juntos (`sdlc server upgrade`): `apply` decide por el código de salida del script
   del server.
 - Para juntar varios workspaces en uno, `sdlc server workspaces merge --from A,B --into C --name N`
-  (CLI y server 0.3.0 o mayor; `--dry-run` sólo muestra el plan). Hace un backup verificado,
-  frena el server durante la unión y lo vuelve a levantar siempre. Ver
+  (CLI y server 0.3.0 o mayor; `--dry-run` sólo muestra el plan). Pide confirmación, hace un
+  backup verificado, frena el server durante la unión y lo vuelve a levantar siempre. Ver
   [Unir workspaces](docs/runbook-organizacion.md#unir-workspaces).
 - La operación se hace con `sdlc server upgrade`, `sdlc server rollback` y
   `sdlc server doctor`.

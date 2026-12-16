@@ -15,8 +15,9 @@ import {
 /**
  * `sdlc server workspaces merge` (RFC unificar-workspaces, "CLI"). El trabajo lo hace
  * `dist/scripts/workspaces.js` dentro de la imagen del server (`docker compose run --rm --no-deps`),
- * igual que `integrations`. Orden: plan, backup (verificado), confirmación, frenar el server, unir y
- * volver a levantarlo. Pase lo que pase después de frenarlo, el server se vuelve a levantar; si no
+ * igual que `integrations`. Orden: plan, confirmación, backup (verificado), frenar el server, unir y
+ * volver a levantarlo (el RFC pone el backup antes de la confirmación; acá va después, para que no envejezca
+ * esperando y para no dejar un backup sin uso si se cancela). Pase lo que pase después de frenarlo, el server se vuelve a levantar; si no
  * llega a estar sano, el mensaje dice con qué comando levantarlo.
  */
 
@@ -205,7 +206,23 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
     return 0;
   }
 
-  // 2. Backup, verificado antes de frenar nada.
+  // 2. Confirmación: se escribe el nombre del destino (o --yes). Va antes del backup: así el backup no
+  // envejece con el server vivo mientras la persona decide, y cancelar no deja un backup sin uso.
+  if (!deps.yes) {
+    let typed: string;
+    try {
+      typed = (await deps.prompter.ask(`Para confirmar la unión, escribí el nombre del destino (${deps.into})`)).trim();
+    } catch {
+      log('✗ Hace falta una terminal para confirmar: corré el comando en una terminal o pasá --yes. No se cambió nada.');
+      return 1;
+    }
+    if (typed !== deps.into) {
+      log('Cancelado: el nombre no coincide. No se cambió nada.');
+      return 1;
+    }
+  }
+
+  // 3. Backup, verificado antes de frenar nada y justo antes de frenar: la vuelta atrás pierde lo menos posible.
   log('… Backup de la base');
   let file: string | undefined;
   try {
@@ -232,32 +249,16 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
     log(`Backup: ${backupPath}`);
     log('Para volver atrás (se pierde lo registrado después de la unión):');
     log(`  1. ${composeBase} stop server`);
+    // `gunzip -t` primero: un .gz cortado haría que psql confirme (dentro de la transacción) un volcado a medias.
     log(
-      `  2. (echo 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ${q(backupPath)}) | ` +
-        `${composeBase} exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q`,
+      `  2. gunzip -t ${q(backupPath)} && (echo 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ${q(backupPath)}) | ` +
+        `${composeBase} exec -T postgres psql -U sdlc -d sdlc --single-transaction -v ON_ERROR_STOP=1 -q`,
     );
     log(`  3. ${composeBase} up -d server`);
     log(
       `  (\`sdlc server rollback --name ${deps.name} --restore-db ${file}\` también lo restaura, pero exige una versión anterior registrada y además cambia la imagen a esa versión.)`,
     );
   };
-
-  // 3. Confirmación: se escribe el nombre del destino (o --yes).
-  if (!deps.yes) {
-    let typed: string;
-    try {
-      typed = (await deps.prompter.ask(`Para confirmar la unión, escribí el nombre del destino (${deps.into})`)).trim();
-    } catch {
-      log('✗ Hace falta una terminal para confirmar: corré el comando en una terminal o pasá --yes. No se cambió nada.');
-      backupNote();
-      return 1;
-    }
-    if (typed !== deps.into) {
-      log('Cancelado: el nombre no coincide. No se cambió nada.');
-      backupNote();
-      return 1;
-    }
-  }
 
   // 4. Frenar, unir, volver a levantar. Desde acá, el server se levanta pase lo que pase.
   let interrupted = false;

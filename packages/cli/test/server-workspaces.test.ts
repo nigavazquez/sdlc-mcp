@@ -166,7 +166,7 @@ describe('criterio 1: --dry-run', () => {
   });
 });
 
-describe('criterio 2: confirmación y backup antes de unir', () => {
+describe('criterio 2: confirmación, después backup antes de unir', () => {
   it('confirmando con el nombre del destino: plan, backup, stop, merge y up, en ese orden', async () => {
     const docker = new FakeDocker();
     const p = prompter('nigav');
@@ -182,8 +182,24 @@ describe('criterio 2: confirmación y backup antes de unir', () => {
     expect(existsSync(join(dir(), 'backups', b.file))).toBe(true);
     expect(out()).toContain(join(dir(), 'backups', b.file));
     expect(out()).toContain('Para volver atrás');
+    expect(out()).toContain('gunzip -t');
     expect(out()).toContain('gunzip -c');
+    expect(out()).toContain('--single-transaction -v ON_ERROR_STOP=1');
     expect(out()).toContain('sdlc init --workspace nigav');
+  });
+
+  it('el backup se hace después de confirmar, no mientras se espera la respuesta', async () => {
+    const docker = new FakeDocker();
+    const p = prompter('nigav');
+    const ask = p.ask;
+    let callsAtAsk: string[] = [];
+    p.ask = async (q) => {
+      callsAtAsk = [...docker.calls];
+      return ask(q);
+    };
+    expect(await runServerWorkspacesMerge(deps(docker, { prompter: p }))).toBe(0);
+    expect(callsAtAsk).toEqual(['plan']);
+    expect(docker.calls.slice(0, 3)).toEqual(['plan', 'pg_dump', 'stop server']);
   });
 
   it('--yes no pregunta', async () => {
@@ -198,16 +214,18 @@ describe('criterio 2: confirmación y backup antes de unir', () => {
     const docker = new FakeDocker();
     const code = await runServerWorkspacesMerge(deps(docker, { prompter: prompter('nigav-web') }));
     expect(code).toBe(1);
-    expect(docker.calls).toEqual(['plan', 'pg_dump']);
+    // Cancelar no deja un backup sin uso: el backup viene después de confirmar.
+    expect(docker.calls).toEqual(['plan']);
     expect(out()).toContain('Cancelado');
-    expect(out()).toContain('Backup:');
+    expect(state().backups).toEqual([]);
+    expect(existsSync(join(dir(), 'backups'))).toBe(false);
   });
 
   it('sin terminal y sin --yes pide una terminal, sin frenar nada', async () => {
     const docker = new FakeDocker();
     const code = await runServerWorkspacesMerge(deps(docker, { prompter: prompter(new Error('hace falta una terminal')) }));
     expect(code).toBe(1);
-    expect(docker.calls).toEqual(['plan', 'pg_dump']);
+    expect(docker.calls).toEqual(['plan']);
     expect(out()).toMatch(/terminal.*--yes/);
   });
 });

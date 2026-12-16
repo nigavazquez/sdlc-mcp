@@ -73,7 +73,7 @@ Comandos:
   server eval-token create|revoke --workspace W [--id TOKEN_ID | --all [--yes]] [--tenant T] [--name N] [--root DIR]
                          Token de reporte de evals de un workspace (se muestra una vez; la base guarda el hash)
   server workspaces merge --from A,B --into C [--copy-members] [--tenant T] [--dry-run] [--yes] [--name N] [--root DIR]
-                         Une workspaces en uno (historial archivado, sólo lectura): plan, backup verificado, confirmación,
+                         Une workspaces en uno (historial archivado, sólo lectura): plan, confirmación, backup verificado,
                          server frenado durante la unión y vuelto a levantar siempre. --dry-run sólo muestra el plan
   server upgrade [X.Y.Z] --name N [--yes]
                          Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)

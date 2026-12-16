@@ -151,35 +151,38 @@ unidos. Hay que tener el server en 0.3.0 o mayor y que el destino ya tenga integ
 Con una instancia del CLI (camino B):
 
 ```bash
-sdlc server workspaces merge --name N --from sdlc-mcp,nigav-web --into nigav --copy-members --dry-run
-sdlc server workspaces merge --name N --from sdlc-mcp,nigav-web --into nigav --copy-members
+sdlc server workspaces merge --name mi-org --from equipo-a,equipo-b --into equipo --copy-members --dry-run
+sdlc server workspaces merge --name mi-org --from equipo-a,equipo-b --into equipo --copy-members
 ```
 
 1. `--dry-run` sólo muestra el plan: no frena el server, no hace backup, no cambia datos. Si hay
    problemas (flows abiertos, ya unidos, sin integración en el destino, conflictos de release o
    de ticket ancla, filas de otro tenant), sale con 1 y no se cambió nada.
-2. Sin `--dry-run`: plan, backup en `backups/` (se verifica antes de seguir), confirmación
-   escribiendo el nombre del destino (o `--yes`), server frenado, unión y server levantado otra vez.
+2. Sin `--dry-run`: plan, confirmación escribiendo el nombre del destino (o `--yes`), backup en
+   `backups/` (se verifica antes de seguir), server frenado, unión y server levantado otra vez. El
+   backup va después de confirmar para que no envejezca esperando la respuesta (la vuelta atrás
+   pierde lo escrito entre el backup y la unión) y para no dejar uno sin uso si se cancela.
 3. Si algo falla en el medio, el server se vuelve a levantar igual y la base queda como estaba.
    Si no llega a estar sano, el mensaje trae el comando para levantarlo y sale con 3.
 4. Después: dejá sólo el destino en `sdlc.config.yaml`, pedí volver a iniciar sesión y corré
-   `sdlc init --workspace {destino}` en cada repo (`sdlc doctor` avisa de los que apuntan a un
-   workspace unido).
+   `sdlc init --workspace equipo` en cada repo. `sdlc doctor` e `sdlc init` avisan de los repos que
+   apuntan a un workspace unido y nombran el destino; `sdlc server doctor` no chequea los unidos.
 
 **Volver atrás**: la unión no se deshace con un comando, se vuelve al backup que el comando
 muestra al final (se pierde lo registrado después). Con la instancia del CLI:
 
 ```bash
-D=~/.sdlc/servers/N; BK=$D/backups/{archivo}.sql.gz
+D=~/.sdlc/servers/mi-org; BK=$D/backups/{archivo}.sql.gz
 dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
 dc stop server
-(echo 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK") | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
+gunzip -t "$BK" && (echo 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK") | dc exec -T postgres psql -U sdlc -d sdlc --single-transaction -v ON_ERROR_STOP=1 -q
 dc up -d server
 ```
 
-`sdlc server rollback --restore-db` hace lo mismo, pero sólo si la instancia tiene una versión
-anterior registrada y además cambia la imagen a esa versión: para deshacer sólo la unión usá los
-pasos de arriba.
+`--single-transaction` hace que un corte a mitad deje la base como estaba, y `gunzip -t` frena antes
+de tocar nada si el archivo está cortado (sin eso, psql confirmaría un volcado a medias).
+`sdlc server rollback --restore-db` sólo sirve si la instancia tiene una versión anterior
+registrada y además cambia la imagen a esa versión: para deshacer sólo la unión usá los pasos de arriba.
 
 ## Cuándo apagar "QA y review propios"
 

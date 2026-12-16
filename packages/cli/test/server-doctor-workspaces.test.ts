@@ -313,3 +313,40 @@ describe('sdlc server doctor: salud del review (#472, cierra #399 y #414)', () =
     expect(out()).toContain('workspace prj: review: standard');
   });
 });
+
+describe('sdlc server doctor: workspaces unidos (#633)', () => {
+  /** Docker que registra el SQL y falla las consultas que miran merged_into (base anterior a la 0024) si se pide. */
+  function spyDeps(rows: WorkspaceRow[], oldSchema = false): { d: DoctorDeps; sqls: string[] } {
+    const sqls: string[] = [];
+    const base = deps(rows);
+    const inner = base.docker;
+    const docker = Object.create(inner) as DockerOps;
+    docker.compose = async (dir: string, args: string[]) => {
+      if (args[0] === 'exec') {
+        const sql = args[args.length - 1]!;
+        sqls.push(sql);
+        if (oldSchema && sql.includes('merged_into')) return { code: 1, output: 'column "merged_into" does not exist' };
+      }
+      return inner.compose(dir, args);
+    };
+    return { d: { ...base, docker }, sqls };
+  }
+
+  it('las consultas dejan afuera los workspaces unidos: uno unido, sin integración, no sale como falla', async () => {
+    instance('SECRET_JIRA_PRJ=a:b\n');
+    const { d, sqls } = spyDeps([jiraWs()]);
+    const r = await runServerDoctor(d);
+    expect(r.exitCode, out()).toBe(0);
+    expect(sqls.length).toBeGreaterThanOrEqual(2);
+    for (const sql of sqls) expect(sql).toContain('w.merged_into is not null');
+  });
+
+  it('con una base anterior a la 0024 lee igual, sin el filtro', async () => {
+    instance('SECRET_JIRA_PRJ=a:b\n');
+    const { d, sqls } = spyDeps([jiraWs()], true);
+    const r = await runServerDoctor(d);
+    expect(r.exitCode, out()).toBe(0);
+    expect(out()).toContain('workspace prj: jira');
+    expect(sqls.some((s) => !s.includes('merged_into'))).toBe(true);
+  });
+});

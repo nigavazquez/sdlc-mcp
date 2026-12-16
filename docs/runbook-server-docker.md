@@ -159,8 +159,8 @@ npx @nigav/sdlc server integrations check prj --name nigav                    # 
 
 ## Unir workspaces
 
-`sdlc server workspaces merge --name nigav --from A,B --into C [--copy-members] [--dry-run] [--yes]` (CLI y
-server 0.3.0 o mayor). Hace el backup, lo verifica, pide escribir el nombre del destino, frena el server,
+`sdlc server workspaces merge --name mi-org --from equipo-a,equipo-b --into equipo [--copy-members] [--dry-run] [--yes]` (CLI y
+server 0.3.0 o mayor). Muestra el plan, pide escribir el nombre del destino, hace el backup y lo verifica, frena el server,
 une y lo vuelve a levantar. Procedimiento y vuelta atrás en
 [Unir workspaces](runbook-organizacion.md#unir-workspaces).
 
