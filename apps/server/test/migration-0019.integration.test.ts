@@ -24,6 +24,11 @@ describeIfDb('migración 0019 y stores Postgres (integration)', () => {
     }
   }
 
+  async function applyAfter(min: string): Promise<void> {
+    const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith('.sql')).sort();
+    for (const f of files) if (f > min) await sql.unsafe(await readFile(join(MIGRATIONS_DIR, f), 'utf8'));
+  }
+
   beforeAll(async () => {
     sql = postgres(url!, { max: 1 });
     // Base con los datos de 0018 antes de que exista 0019. Si la base ya está migrada (otro test de
@@ -54,6 +59,9 @@ describeIfDb('migración 0019 y stores Postgres (integration)', () => {
     const ddl = await readFile(join(MIGRATIONS_DIR, '0019_jira_configurable.sql'), 'utf8');
     await sql.unsafe(ddl);
     await sql.unsafe(ddl);
+    // El store de hoy lee columnas de migraciones posteriores (0024: flows.merged_from). Sobre una base
+    // vacía sólo hay hasta la 0018 + 0019; las posteriores son aditivas e idempotentes y se suman acá.
+    await applyAfter('0019_jira_configurable.sql');
     // Los datos viejos siguen y los defaults son los de hoy.
     const old = await flows.getFlow('m19:p:viejo');
     expect(old?.origin).toBeUndefined();

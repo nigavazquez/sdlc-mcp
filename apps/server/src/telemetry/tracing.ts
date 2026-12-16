@@ -284,11 +284,16 @@ export function instrumentRegistry(registry: ToolRegistry, opts: { enabled: bool
             try {
               // El workspace del flow resuelto manda sobre el del id (un flow movido conserva su id):
               // lo anota la resolución, sólo si pasó las guardas de acceso.
-              const { result, ws } = await withCallScope(async (scope) => {
-                const r = await tool.handler(input, ctx);
-                return { result: r, ws: scope.workspaceId };
+              // Se lee también si el handler lanza: el workspace resuelto se conserva en la traza del error.
+              let ws: string | undefined;
+              const result = await withCallScope(async (scope) => {
+                try {
+                  return await tool.handler(input, ctx);
+                } finally {
+                  ws = scope.workspaceId;
+                  if (ws) span.setAttribute('sdlc.workspace_id', ws);
+                }
               });
-              if (ws) span.setAttribute('sdlc.workspace_id', ws);
               // Las tools rechazan por negocio devolviendo `{ ok: false, error }`. El
               // hecho se marca; el mensaje no, porque suele citar el artefacto.
               const ok = !(

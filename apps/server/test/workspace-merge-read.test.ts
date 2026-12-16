@@ -10,6 +10,8 @@ import { trace } from '@opentelemetry/api';
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { instrumentRegistry } from '../src/telemetry/tracing.js';
 import { shapeResponse } from '../src/mcp/shape/index.js';
+import { z } from 'zod';
+import { noteCallScope } from '../src/mcp/call-scope.js';
 
 /**
  * Historia #630 (RFC unificar-workspaces): un flow movido a otro workspace conserva su id,
@@ -266,6 +268,32 @@ describe('trazas', () => {
       const ws = exporter.getFinishedSpans().map((sp) => sp.attributes['sdlc.workspace_id']);
       expect(ws).toEqual(['nuevo', 'nuevo', 'nuevo']);
     });
+  });
+
+  it('si el handler lanza después de resolver el flow, la traza conserva el workspace resuelto', async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    trace.setGlobalTracerProvider(provider);
+    try {
+      const tool = {
+        name: 'tool_que_falla',
+        description: 'x',
+        inputSchema: z.object({}),
+        handler: async () => {
+          noteCallScope({ workspaceId: 'nuevo' });
+          throw new Error('falla');
+        },
+      };
+      const registry = { list: () => [tool], get: (n: string) => (n === tool.name ? tool : undefined) };
+      const inst = instrumentRegistry(registry as never, { enabled: true });
+      await expect(inst.get('tool_que_falla')!.handler({} as never, miembro)).rejects.toThrow('falla');
+      const span = exporter.getFinishedSpans()[0]!;
+      expect(span.attributes['sdlc.workspace_id']).toBe('nuevo');
+      expect(span.attributes['error.type']).toBe('Error');
+    } finally {
+      await provider.shutdown();
+      trace.disable();
+    }
   });
 
   it('un acceso denegado no suma el destino a la traza', async () => {
