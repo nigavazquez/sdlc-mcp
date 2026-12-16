@@ -236,6 +236,16 @@ describe('updateDocStatus', () => {
     expect(drive.publishes).toEqual([]);
   });
 
+  it('un flow archivado (merged_from) no publica nada sobre su documento ni deja eventos', async () => {
+    const ref = await publicar('prd', PRD);
+    const approval = await aprobar('prd');
+    store.archiveFlow(flow.flow_id, 'p1', 'nuevo');
+    expect(await updateDocStatus({ store, docs, ctx, sleep }, flow.flow_id, approval)).toBeUndefined();
+    expect(drive.publishes).toEqual([]);
+    expect((await drive.fetch(ref.id)).markdown).not.toContain('Aprobado por');
+    expect((await store.listEvents(flow.flow_id)).some((e) => e.type === 'doc.status.updated')).toBe(false);
+  });
+
   it('sin doc store configurado o para criterios de aceptación no hace nada', async () => {
     await publicar('prd', PRD);
     const noop: DocStoreProvider = { resolve: async () => singleDocStore(new NoOpDocStoreAdapter()) };

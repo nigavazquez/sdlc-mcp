@@ -2,6 +2,12 @@
 
 Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye el panel admin y el catálogo de prompts.
 
+## Sin publicar
+
+### Nuevo
+
+- **Unión de workspaces**: script `dist/scripts/workspaces.js` (`plan` y `merge`, con `--from`, `--into`, `--copy-members`, `--json`). Une workspaces en una sola transacción, con las tablas bloqueadas para escritura y huellas (filas y md5 por tabla) antes y después: si algo difiere, rollback completo. Los flows conservan su id y quedan con `merged_from`; se revocan los leases, los tokens de evals y las sesiones OAuth de los orígenes (de miembros y de ex miembros que aún los listan). No se encadenan uniones, y filas de un origen con otro tenant frenan el plan (#632).
+
 ## 0.2.0 — 2026-12-15
 
 ### Al actualizar
