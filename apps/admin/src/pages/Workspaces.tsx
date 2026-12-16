@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { api, ApiError, cap, type WorkspaceSummary, type Labels } from '../api';
+import { api, ApiError, cap, type MergedWorkspace, type WorkspaceSummary, type Labels } from '../api';
 import { Page } from '../shell/Page';
 import {
   Button,
@@ -50,6 +50,39 @@ export function WorkspacesTable({
           <Td label="Configuración">
             <ConfigTag missing={ws.missing_config} />
           </Td>
+        </tr>
+      ))}
+    </Table>
+  );
+}
+
+const mergedDate = (ts: string | null): string => {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? ts : d.toLocaleDateString();
+};
+
+/** Workspaces unidos a otro: historial, con su destino y la fecha de la unión. */
+export function MergedWorkspacesTable({
+  workspaces,
+  names,
+}: {
+  workspaces: MergedWorkspace[];
+  names: Record<string, string>;
+}) {
+  if (workspaces.length === 0) return <p className="muted">Todavía no se unió ninguno.</p>;
+  return (
+    <Table head={['Nombre', 'Unido a', 'Fecha de la unión']}>
+      {workspaces.map((ws) => (
+        <tr key={ws.workspace_id}>
+          <Td label="Nombre">
+            {ws.name || ws.workspace_id}
+            <span className="ws-id">{ws.workspace_id}</span>
+          </Td>
+          <Td label="Unido a">
+            <Link to={`/workspaces/${ws.merged_into}`}>{names[ws.merged_into] ?? ws.merged_into}</Link>
+          </Td>
+          <Td label="Fecha de la unión">{mergedDate(ws.merged_at)}</Td>
         </tr>
       ))}
     </Table>
@@ -171,6 +204,25 @@ export function Workspaces({ labels }: { labels: Labels }) {
   const [fieldErrors, setFieldErrors] = useState<{ id?: string; name?: string }>({});
   const [busy, setBusy] = useState(false);
   const { toast, show } = useToast();
+  const [showMerged, setShowMerged] = useState(false);
+  const [merged, setMerged] = useState<
+    { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; workspaces: MergedWorkspace[] }
+  >({ kind: 'loading' });
+
+  const loadMerged = () => {
+    setMerged({ kind: 'loading' });
+    api
+      .mergedWorkspaces()
+      .then((r) => setMerged({ kind: 'ready', workspaces: r.workspaces }))
+      .catch((err) =>
+        setMerged({ kind: 'error', message: err instanceof ApiError ? err.message : 'Error de red' }),
+      );
+  };
+  const toggleMerged = () => {
+    const next = !showMerged || merged.kind === 'error';
+    setShowMerged(next);
+    if (next) loadMerged();
+  };
 
   const wsPlural = cap(labels.workspace.plural);
 
@@ -247,6 +299,23 @@ export function Workspaces({ labels }: { labels: Labels }) {
         />
       )}
       <WorkspacesView state={state} labels={labels} onRetry={reload} onNew={() => setOpen(true)} />
+      <div className="ws-merged-toggle">
+        <Button aria-pressed={showMerged} onClick={toggleMerged}>
+          {showMerged ? 'Ocultar unidos' : 'Ver unidos'}
+        </Button>
+      </div>
+      {showMerged && (
+        <Card title="Unidos">
+          {merged.kind === 'loading' && <Loading>Cargando…</Loading>}
+          {merged.kind === 'error' && <ErrorState onRetry={toggleMerged}>{merged.message}</ErrorState>}
+          {merged.kind === 'ready' && (
+            <MergedWorkspacesTable
+              workspaces={merged.workspaces}
+              names={state.kind === 'ready' ? Object.fromEntries(state.workspaces.map((w) => [w.workspace_id, w.name])) : {}}
+            />
+          )}
+        </Card>
+      )}
     </Page>
   );
 }

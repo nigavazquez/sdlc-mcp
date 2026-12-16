@@ -27,6 +27,15 @@ export interface WorkspaceSummary {
   missing_config: Array<'task_system' | 'doc_store' | 'pr_provider'>;
 }
 
+/** Workspace unido a otro: queda sólo como historial. */
+export interface MergedWorkspace {
+  workspace_id: string;
+  name: string;
+  created_at: string;
+  merged_into: string;
+  merged_at: string | null;
+}
+
 export interface MemberRecord {
   email: string;
   workspace_id: string;
@@ -57,6 +66,8 @@ export interface IntegrationRow {
 export interface FlowSummary {
   flow_id: string;
   project: string;
+  /** Workspace de origen si el flow es historial de una unión. */
+  merged_from?: string | null;
   title: string;
   initiative_type: string | null;
   status: string;
@@ -73,6 +84,8 @@ export interface FlowDetail {
       status: string;
       component: string | null;
       pr_url: string | null;
+      /** Link al issue original (GitHub, Notion...). */
+      external_url?: string | null;
     }
   >;
   events: Array<{ type: string; actor: string; ts: string; payload: Record<string, unknown> }>;
@@ -122,6 +135,8 @@ export const api = {
   me: () => request<{ email: string | null }>('/admin/api/me'),
   logout: () => request<{ ok: true }>('/admin/api/logout', { method: 'POST' }),
   workspaces: () => request<{ workspaces: WorkspaceSummary[] }>('/admin/api/workspaces'),
+  mergedWorkspaces: () =>
+    request<{ workspaces: MergedWorkspace[] }>('/admin/api/workspaces?merged=only'),
   putSettings: (s: string, settings: { self_signoff: boolean }) =>
     request<{ workspace_id: string; self_signoff: boolean }>(`/admin/api/workspaces/${s}/settings`, {
       method: 'PUT',

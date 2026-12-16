@@ -82,4 +82,23 @@ describe('FlowDetailView', () => {
     expect(html).not.toContain('data:text');
     expect(html).not.toContain('flow-links');
   });
+
+  it('flow archivado: usa flow.project, avisa de dónde viene y linkea el issue original', () => {
+    const d = base({ flow_id: 'default:viejo:demo', project: 'nuevo', merged_from: 'viejo' });
+    d.stories[0]!.external_url = 'https://github.com/o/r/issues/34';
+    d.stories[1]!.external_url = 'javascript:alert(1)';
+    const html = render(d);
+    expect(html).toContain('Historial de viejo');
+    expect(html).toContain('href="/workspaces/nuevo/flows"');
+    expect(html).not.toContain('/workspaces/viejo/flows');
+    expect(html).toContain('Issue original');
+    expect(html).toContain('href="https://github.com/o/r/issues/34"');
+    expect(html).not.toContain('javascript:alert');
+  });
+
+  it('flow no archivado: sin aviso ni columna de issue original', () => {
+    const html = render(base({}));
+    expect(html).not.toContain('Historial de');
+    expect(html).not.toContain('Issue original');
+  });
 });

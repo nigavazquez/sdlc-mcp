@@ -44,6 +44,7 @@ export function FlowDetailView({
         ? flow.workspace_id
         : (String(flow.flow_id).split(':')[1] ?? '');
   const aborted = flow.status === 'aborted';
+  const mergedFrom = typeof flow.merged_from === 'string' && flow.merged_from ? flow.merged_from : null;
   const steps = flowSteps(flow.current_phase, flow.status);
   const st = flowStatus(flow.status);
   const init = flow.initiative_type != null ? initiative(String(flow.initiative_type)) : null;
@@ -65,6 +66,12 @@ export function FlowDetailView({
         </>
       }
     >
+      {mergedFrom && (
+        <Notice title={`Historial de ${mergedFrom}`}>
+          Este {labels.flow.singular} viene de {mergedFrom}, que se unió a {workspaceName || wsId || 'otro workspace'}. Se puede
+          ver, no se modifica.
+        </Notice>
+      )}
       {aborted && (
         <Notice tone="bad" title="Flow cancelado">
           Este flow se abandonó y no sigue.
@@ -107,9 +114,10 @@ export function FlowDetailView({
         {stories.length === 0 ? (
           <p className="muted">Todavía no hay {labels.story.plural}.</p>
         ) : (
-          <Table head={['Historia', 'Estado', ...(showComponent ? ['Componente'] : []), 'PR']}>
+          <Table head={['Historia', 'Estado', ...(showComponent ? ['Componente'] : []), 'PR', ...(mergedFrom ? ['Issue original'] : [])]}>
             {stories.map((s) => {
               const pr = safeHttpUrl(s.pr_url);
+              const issue = safeHttpUrl(s.external_url);
               return (
                 <tr key={s.story_id}>
                   <Td label="Historia">{s.title}</Td>
@@ -128,6 +136,17 @@ export function FlowDetailView({
                       <span className="muted">—</span>
                     )}
                   </Td>
+                  {mergedFrom && (
+                    <Td label="Issue original">
+                      {issue ? (
+                        <a href={issue} target="_blank" rel="noreferrer">
+                          Ver issue
+                        </a>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </Td>
+                  )}
                 </tr>
               );
             })}

@@ -6,6 +6,13 @@ export class InMemoryAdminStore implements AdminStore {
   private readonly groups = new Map<string, GroupRecord>();
   private readonly audit: WorkspaceSettingAudit[] = [];
 
+  /** Helper de tests: marca el workspace como unido a `into`. */
+  markMerged(workspaceId: string, into: string, mergedAt = new Date().toISOString()): void {
+    const ws = this.workspaces.get(workspaceId);
+    if (!ws) throw new Error(`Unknown workspace: ${workspaceId}`);
+    this.workspaces.set(workspaceId, { ...ws, merged_into: into, merged_at: mergedAt });
+  }
+
   async listWorkspaces(): Promise<WorkspaceRecord[]> {
     return [...this.workspaces.values()];
   }

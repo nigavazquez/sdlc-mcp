@@ -7,6 +7,9 @@ export interface WorkspaceRecord {
   /** Workspace al que se unió (RFC unificar-workspaces): ya no recibe miembros, integración ni flows. */
   merged_into?: string;
   created_at: string;
+  /** Workspace al que se unió (historial archivado); ausente si sigue vivo. */
+  merged_into?: string;
+  merged_at?: string;
 }
 
 /** Un cambio de configuración de un workspace, como queda en la auditoría. */

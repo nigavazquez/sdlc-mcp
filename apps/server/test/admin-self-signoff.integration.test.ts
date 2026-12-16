@@ -51,3 +51,30 @@ maybe('PostgresAdminStore — self_signoff (migración 0015)', () => {
     expect(await store.listSettingsAudit('it-ss-nada')).toHaveLength(0);
   });
 });
+
+maybe('PostgresAdminStore — workspaces unidos (migración 0024)', () => {
+  const client = postgres(url!, { max: 2 });
+  const store = new PostgresAdminStore({ databaseUrl: url!, client });
+
+  const cleanup = async () => {
+    await client`DELETE FROM workspaces WHERE workspace_id LIKE 'it-mg-%'`;
+  };
+  beforeAll(cleanup);
+  afterAll(async () => {
+    await cleanup();
+    await store.close();
+  });
+
+  it('listWorkspaces devuelve merged_into y merged_at de un workspace unido', async () => {
+    await store.createWorkspace({ workspace_id: 'it-mg-viejo', name: 'Viejo' });
+    await store.createWorkspace({ workspace_id: 'it-mg-nuevo', name: 'Nuevo' });
+    await client`UPDATE workspaces SET merged_into = 'it-mg-nuevo', merged_at = '2026-12-16T10:00:00Z' WHERE workspace_id = 'it-mg-viejo'`;
+
+    const all = await store.listWorkspaces();
+    const viejo = all.find((w) => w.workspace_id === 'it-mg-viejo');
+    const nuevo = all.find((w) => w.workspace_id === 'it-mg-nuevo');
+    expect(viejo?.merged_into).toBe('it-mg-nuevo');
+    expect(viejo?.merged_at).toBe('2026-12-16T10:00:00.000Z');
+    expect(nuevo?.merged_into).toBeUndefined();
+  });
+});

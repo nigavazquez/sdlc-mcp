@@ -25,3 +25,9 @@
   background: var(--accent);
   color: var(--accent-fg);
 }
+.ws-merged-toggle {
+  margin: 16px 0 12px;
+}
+.ws-archived {
+  margin-left: 8px;
+}
