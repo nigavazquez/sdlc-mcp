@@ -1,6 +1,8 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGunzip } from 'node:zlib';
 import { waitHealthy } from './init.js';
 import {
   EXIT_UPGRADE_UNHEALTHY,
@@ -16,9 +18,12 @@ import {
  * `sdlc server workspaces merge` (RFC unificar-workspaces, "CLI"). El trabajo lo hace
  * `dist/scripts/workspaces.js` dentro de la imagen del server (`docker compose run --rm --no-deps`),
  * igual que `integrations`. Orden: plan, confirmación, backup (verificado), frenar el server, unir y
- * volver a levantarlo (el RFC pone el backup antes de la confirmación; acá va después, para que no envejezca
- * esperando y para no dejar un backup sin uso si se cancela). Pase lo que pase después de frenarlo, el server se vuelve a levantar; si no
- * llega a estar sano, el mensaje dice con qué comando levantarlo.
+ * volver a levantarlo. El RFC pone el backup antes de la confirmación; acá va después, para que no envejezca
+ * esperando y para no dejar un backup sin uso si se cancela.
+ *
+ * Pase lo que pase después de frenarlo, el server se vuelve a levantar; si no llega a estar sano, el mensaje
+ * dice con qué comando levantarlo. Los errores al escribir en la terminal (cerrada, EPIPE, EIO) no cortan el
+ * comando mientras el server está frenado.
  */
 
 export const MIN_SERVER_VERSION = '0.3.0';
@@ -55,6 +60,9 @@ type ScriptOutcome =
 const MISSING_SCRIPT = /Cannot find module|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND/;
 
 const tail = (text: string, n = 5) => text.trim().split('\n').slice(-n).join('\n');
+/** Las líneas de progreso de `docker compose` (`Container x Creating`) no son el error. */
+const DOCKER_PROGRESS = /^\s*(Container|Network|Volume)\s+\S+\s+(Creat|Start|Runn|Stopp|Stop|Remov|Heal|Wait|Recreat|Built|Pull)/i;
+const errorTail = (text: string, n = 5) => tail(text.split('\n').filter((l) => !DOCKER_PROGRESS.test(l)).join('\n'), n);
 
 /** Mira `error` primero, tolera stdout vacío o que no sea JSON y reconoce la imagen sin el script. */
 export function interpretScript(r: { code: number; stdout: Buffer; stderr: string }): ScriptOutcome {
@@ -72,7 +80,7 @@ export function interpretScript(r: { code: number; stdout: Buffer; stderr: strin
     }
   }
   if (MISSING_SCRIPT.test(r.stderr)) return { kind: 'missing' };
-  const detail = tail(r.stderr);
+  const detail = errorTail(r.stderr);
   return {
     kind: 'failed',
     detail: detail !== '' ? detail : r.code === 0 ? 'el script no devolvió un resultado legible' : `salió con código ${r.code}`,
@@ -119,23 +127,56 @@ function renderProblems(d: ScriptJson): string[] {
   return out;
 }
 
-/** El volcado tiene que haber quedado completo antes de tocar nada. */
-export function verifyBackupFile(path: string): string | undefined {
+/**
+ * El volcado tiene que haber quedado completo antes de tocar nada. En streaming: un volcado sano de varios GB no
+ * entra en un string ni se carga entero en memoria.
+ */
+export async function verifyBackupFile(path: string): Promise<string | undefined> {
+  let bytes = 0;
+  let tables = false;
+  let tail = '';
+  let carry = '';
   try {
-    const sql = gunzipSync(readFileSync(path)).toString('utf8');
-    if (sql.length === 0) return 'el archivo está vacío';
-    if (!/CREATE TABLE/.test(sql)) return 'el volcado no tiene tablas';
-    if (!/PostgreSQL database dump complete/.test(sql.slice(-400))) return 'el volcado está cortado (falta el cierre de pg_dump)';
-    return undefined;
+    await pipeline(
+      createReadStream(path),
+      createGunzip(),
+      new Writable({
+        write(chunk: Buffer, _enc, cb) {
+          bytes += chunk.length;
+          const text = chunk.toString('latin1');
+          if (!tables && /CREATE TABLE/.test(carry + text)) tables = true;
+          carry = text.slice(-16);
+          tail = (tail + text).slice(-400);
+          cb();
+        },
+      }),
+    );
   } catch (e) {
     return `no se pudo leer: ${(e as Error).message}`;
   }
+  if (bytes === 0) return 'el archivo está vacío';
+  if (!tables) return 'el volcado no tiene tablas';
+  if (!/PostgreSQL database dump complete/.test(tail)) return 'el volcado está cortado (falta el cierre de pg_dump)';
+  return undefined;
+}
+
+/** Errores de escritura en la terminal (cerrada, EPIPE, EIO) no cortan el comando con el server frenado. */
+function safe(write: (line: string) => void): (line: string) => void {
+  return (line) => {
+    try {
+      write(line);
+    } catch {
+      // Sin terminal: se sigue igual, lo importante es volver a levantar el server.
+    }
+  };
 }
 
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promise<number> {
-  const { log, docker } = deps;
+  const { docker } = deps;
+  const log = safe(deps.log);
+  deps = { ...deps, log };
   if (deps.from.length === 0 || !deps.into) {
     log('✗ Faltan --from y --into.');
     log(WORKSPACES_USAGE);
@@ -226,7 +267,7 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
   log('… Backup de la base');
   let file: string | undefined;
   try {
-    file = await backupDatabase(deps, inst);
+    file = await backupDatabase(deps, inst, verifyBackupFile);
   } catch (e) {
     log(`✗ El backup falló: ${(e as Error).message}`);
   }
@@ -235,13 +276,6 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
     return 1;
   }
   const backupPath = join(inst.dir, 'backups', file);
-  const bad = verifyBackupFile(backupPath);
-  if (bad) {
-    inst.state.backups = inst.state.backups.filter((b) => b.file !== file);
-    rmSync(backupPath, { force: true });
-    log(`✗ El backup no pasó la verificación (${bad}). No se frenó el server ni se cambió nada.`);
-    return 1;
-  }
   saveState(inst.dir, inst.state);
   log(`✓ Backup verificado: ${backupPath}`);
 
@@ -249,12 +283,14 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
     log(`Backup: ${backupPath}`);
     log('Para volver atrás (se pierde lo registrado después de la unión):');
     log(`  1. ${composeBase} stop server`);
-    // `gunzip -t` primero: un .gz cortado haría que psql confirme (dentro de la transacción) un volcado a medias.
+    // Sin --single-transaction: si el corte llega a mitad (Ctrl+C), psql vería el fin de la entrada y confirmaría
+    // lo recibido. Con BEGIN al principio y COMMIT sólo si gunzip terminó bien, sin el volcado completo no hay COMMIT.
+    // `gunzip -t` primero hace que un .gz cortado falle con código de salida distinto de 0 y sin tocar la base.
     log(
-      `  2. gunzip -t ${q(backupPath)} && (echo 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ${q(backupPath)}) | ` +
-        `${composeBase} exec -T postgres psql -U sdlc -d sdlc --single-transaction -v ON_ERROR_STOP=1 -q`,
+      `  2. gunzip -t ${q(backupPath)} && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ${q(backupPath)} && echo 'COMMIT;') | ` +
+        `${composeBase} exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q`,
     );
-    log(`  3. ${composeBase} up -d server`);
+    log(`  3. (sólo si el 2 terminó bien) ${composeBase} up -d server`);
     log(
       `  (\`sdlc server rollback --name ${deps.name} --restore-db ${file}\` también lo restaura, pero exige una versión anterior registrada y además cambia la imagen a esa versión.)`,
     );
@@ -283,22 +319,25 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
         log(updateMsg());
       } else if (out.kind === 'failed') {
         log(`✗ La unión falló: ${out.detail}`);
-        log(
-          interrupted
-            ? 'La unión se interrumpió: si la transacción no se confirmó, la base quedó como estaba. Verificalo con --dry-run.'
-            : 'Si la transacción no se confirmó, la base quedó como estaba.',
-        );
-      } else if (out.data.merged === true && out.data.ok === true && out.code === 0) {
+        log(`No se sabe si la transacción se confirmó: si no, la base quedó como estaba. Verificalo con --dry-run${interrupted ? ' (la unión se interrumpió)' : ''}.`);
+      } else if (out.data.merged === true) {
+        // `merged` manda sobre el código de salida: el script ya confirmó la transacción.
         merged = true;
         code = 0;
         log(`✓ Unión confirmada${typeof out.data.duration_ms === 'number' ? ` en ${out.data.duration_ms} ms` : ''}.`);
-      } else {
+        if (out.code !== 0 || out.data.ok !== true) {
+          log(`! El script salió con código ${out.code} después de confirmar: la unión está hecha igual.`);
+        }
+      } else if (out.data.merged === false && ((out.data.problems?.length ?? 0) > 0 || (out.data.verification_failures?.length ?? 0) > 0)) {
+        // El script revierte todo (rollback) cuando rechaza la unión o falla la verificación de huellas.
         log('✗ El server rechazó la unión; la base quedó como estaba.');
         for (const l of renderProblems(out.data)) log(l);
+      } else {
+        log('✗ La unión no devolvió un resultado claro: no se sabe si se confirmó. Verificalo con --dry-run.');
       }
     }
   } catch (e) {
-    log(`✗ Error inesperado: ${(e as Error).message}. Si la transacción no se confirmó, la base quedó como estaba.`);
+    log(`✗ Error inesperado: ${(e as Error).message}. No se sabe si la transacción se confirmó: verificalo con --dry-run.`);
   } finally {
     const healthy = await restartServer(deps, inst);
     off?.();

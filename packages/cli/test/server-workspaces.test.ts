@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createGzip } from 'node:zlib';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { DockerOps, ServerPrompter } from '../src/server/types.js';
 import type { ServerState } from '../src/server/files.js';
@@ -8,6 +9,7 @@ import {
   interpretScript,
   parseWorkspacesArgs,
   runServerWorkspacesMerge,
+  verifyBackupFile,
   type WorkspacesMergeDeps,
 } from '../src/server/workspaces.js';
 
@@ -182,9 +184,12 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
     expect(existsSync(join(dir(), 'backups', b.file))).toBe(true);
     expect(out()).toContain(join(dir(), 'backups', b.file));
     expect(out()).toContain('Para volver atrás');
+    // Sin --single-transaction: sin el volcado completo no hay COMMIT (un corte a mitad no confirma nada).
     expect(out()).toContain('gunzip -t');
-    expect(out()).toContain('gunzip -c');
-    expect(out()).toContain('--single-transaction -v ON_ERROR_STOP=1');
+    expect(out()).toContain("(echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ");
+    expect(out()).toContain("&& echo 'COMMIT;')");
+    expect(out()).not.toContain('--single-transaction');
+    expect(out()).toContain('-v ON_ERROR_STOP=1');
     expect(out()).toContain('sdlc init --workspace equipo');
   });
 
@@ -210,7 +215,7 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
     expect(docker.calls).toContain('merge');
   });
 
-  it('un nombre equivocado cancela sin frenar el server y muestra el backup', async () => {
+  it('un nombre equivocado cancela sin frenar el server ni hacer backup', async () => {
     const docker = new FakeDocker();
     const code = await runServerWorkspacesMerge(deps(docker, { prompter: prompter('equipo-b') }));
     expect(code).toBe(1);
@@ -422,4 +427,119 @@ describe('flags', () => {
       expect(typeof parseWorkspacesArgs(argv)).toBe('string');
     });
   }
+});
+
+describe('revisión: mensajes ciertos, terminal cerrada y backups', () => {
+  it('merged:true con código de salida distinto de 0: la unión está hecha, se informa así y sale 0', async () => {
+    const docker = new FakeDocker();
+    docker.merge = { code: 130, stdout: MERGE_OK };
+    const code = await runServerWorkspacesMerge(deps(docker));
+    expect(code, out()).toBe(0);
+    expect(out()).toContain('Unión confirmada');
+    expect(out()).toContain('código 130');
+    expect(out()).not.toContain('rechazó');
+    expect(out()).not.toContain('como estaba');
+    expect(out()).toContain('sdlc init --workspace equipo');
+  });
+
+  it('un resultado sin merged ni problemas no afirma que la base quedó intacta', async () => {
+    const docker = new FakeDocker();
+    docker.merge = { code: 1, stdout: { command: 'merge', ok: false, problems: [] } };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(out()).toContain('no se sabe si se confirmó');
+    expect(out()).not.toContain('como estaba');
+  });
+
+  it('una falla del script no dice que la base quedó como estaba: dice que se verifique', async () => {
+    const docker = new FakeDocker();
+    docker.merge = { code: 1, stderr: 'boom' };
+    await runServerWorkspacesMerge(deps(docker));
+    expect(out()).toContain('No se sabe si la transacción se confirmó');
+    expect(out()).toContain('--dry-run');
+  });
+
+  it('la terminal se cierra durante la unión (log tira EPIPE): igual se levanta el server', async () => {
+    const docker = new FakeDocker();
+    let closed = false;
+    docker.duringMerge = () => {
+      closed = true;
+    };
+    const d = deps(docker, {
+      log: (l) => {
+        if (closed) throw Object.assign(new Error('write EIO'), { code: 'EIO' });
+        lines.push(l);
+      },
+    });
+    const code = await runServerWorkspacesMerge(d);
+    expect(code).toBe(0);
+    expect(docker.calls.at(-1)).toBe('up -d server');
+    expect(docker.calls).toContain('merge');
+  });
+
+  it('terminal cerrada y Ctrl+C a la vez: el manejador no tira y el server se levanta', async () => {
+    const docker = new FakeDocker();
+    let closed = false;
+    let fire: () => void = () => {};
+    docker.duringMerge = () => {
+      closed = true;
+      fire();
+    };
+    docker.merge = { code: 1, stderr: 'terminated' };
+    const code = await runServerWorkspacesMerge(
+      deps(docker, {
+        log: (l) => {
+          if (closed) throw new Error('write EPIPE');
+          lines.push(l);
+        },
+        onInterrupt: (h) => {
+          fire = h;
+          return () => {};
+        },
+      }),
+    );
+    expect(code).toBe(1);
+    expect(docker.calls.at(-1)).toBe('up -d server');
+  });
+
+  it('un backup cortado no cuesta uno bueno: no rota y state.json queda igual que la carpeta', async () => {
+    const files = ['a', 'b', 'c', 'd', 'e'].map((x) => `2026-12-0${x === 'a' ? 1 : x === 'b' ? 2 : x === 'c' ? 3 : x === 'd' ? 4 : 5}-viejo.sql.gz`);
+    mkdirSync(join(dir(), 'backups'), { recursive: true });
+    for (const f of files) writeFileSync(join(dir(), 'backups', f), 'x');
+    const st = state();
+    st.backups = files.map((f) => ({ file: f, version: '0.3.0', at: '2026-12-01T00:00:00.000Z' }));
+    writeFileSync(join(dir(), 'state.json'), JSON.stringify(st));
+    const docker = new FakeDocker();
+    docker.dump = { code: 0, stdout: Buffer.from('-- PostgreSQL database dump\nCREATE TABLE flows ();\n'), stderr: '' };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(state().backups.map((b) => b.file)).toEqual(files);
+    for (const f of files) expect(existsSync(join(dir(), 'backups', f))).toBe(true);
+    expect(docker.calls).toEqual(['plan', 'pg_dump']);
+  });
+
+  it('el detalle de una falla no muestra las líneas de progreso de docker', async () => {
+    const docker = new FakeDocker();
+    docker.merge = {
+      code: 130,
+      stderr: ' Container sdlc-prueba-postgres-1  Running\n Container sdlc-prueba-server-1  Creating\nError response from daemon: interrumpido',
+    };
+    await runServerWorkspacesMerge(deps(docker));
+    expect(out()).toContain('interrumpido');
+    expect(out()).not.toContain('Creating');
+    expect(out()).not.toContain('Running');
+  });
+
+  it('verifica en streaming: un volcado sano de más de 512 MB descomprimido pasa', async () => {
+    const path = join(home, 'grande.sql.gz');
+    const gz = createGzip();
+    const ws = createWriteStream(path);
+    gz.pipe(ws);
+    const line = Buffer.from('INSERT INTO t VALUES (1, \'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\');\n'.repeat(1000));
+    gz.write('CREATE TABLE t (a int);\n');
+    for (let i = 0; i < 8000; i++) if (!gz.write(line)) await new Promise((r) => gz.once('drain', r));
+    gz.end('-- PostgreSQL database dump complete\n');
+    await new Promise((r) => ws.on('close', r));
+    expect(await verifyBackupFile(path)).toBeUndefined();
+    writeFileSync(join(home, 'cortado.sql.gz'), readFileSync(path).subarray(0, 4000));
+    expect(await verifyBackupFile(join(home, 'cortado.sql.gz'))).toMatch(/no se pudo leer/);
+  }, 120_000);
 });

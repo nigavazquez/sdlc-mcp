@@ -175,12 +175,17 @@ muestra al final (se pierde lo registrado después). Con la instancia del CLI:
 D=~/.sdlc/servers/mi-org; BK=$D/backups/{archivo}.sql.gz
 dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
 dc stop server
-gunzip -t "$BK" && (echo 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK") | dc exec -T postgres psql -U sdlc -d sdlc --single-transaction -v ON_ERROR_STOP=1 -q
+gunzip -t "$BK" && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
+# sólo si el paso anterior terminó bien:
 dc up -d server
 ```
 
-`--single-transaction` hace que un corte a mitad deje la base como estaba, y `gunzip -t` frena antes
-de tocar nada si el archivo está cortado (sin eso, psql confirmaría un volcado a medias).
+El `COMMIT` sólo se manda si `gunzip` leyó el volcado completo. Si el corte llega a mitad (Ctrl+C,
+un `.gz` cortado, un error de SQL), psql termina con la transacción abierta y la base queda como
+estaba. No uses `--single-transaction`: ante un corte, psql ve el fin de la entrada y confirma lo que
+recibió, que es una restauración a medias. `gunzip -t` frena antes de tocar nada si el archivo está
+cortado y deja un código de salida distinto de 0; el paso `dc up -d server` va sólo si el anterior
+terminó bien.
 `sdlc server rollback --restore-db` sólo sirve si la instancia tiene una versión anterior
 registrada y además cambia la imagen a esa versión: para deshacer sólo la unión usá los pasos de arriba.
 

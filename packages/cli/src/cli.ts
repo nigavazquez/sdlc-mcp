@@ -446,6 +446,10 @@ export async function main(argv: string[]): Promise<number> {
       return 1;
     }
     const { sub: _sub, name, root, ...mergeArgs } = parsed;
+    // Con la terminal cerrada (SIGHUP) stdout/stderr dan EPIPE/EIO por evento (o síncronos, que atrapa el
+    // comando): no deben cortar el proceso mientras el server está frenado. Quedan hasta que el proceso termina.
+    process.stdout.on('error', () => {});
+    process.stderr.on('error', () => {});
     return runServerWorkspacesMerge({
       home: homedir(),
       name,
