@@ -2,6 +2,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow, Story } from '@sdlc/core';
 import type { FlowStore } from '../../state/index.js';
 import { assertFlowAccess, assertWorkspaceAccess } from './workspace-access.js';
+import { noteCallScope } from '../call-scope.js';
 
 /**
  * Resultado de leer el workspace de un id de recurso.
@@ -81,9 +82,13 @@ export async function resolveFlowForCtx(
   const denied = assertFlowAccess(ctx, flow);
   if (denied) return { ok: false, error: denied };
 
+  // Pasó las guardas de acceso: recién ahora se anota el workspace del flow para trazas y logs.
+  noteCallScope({ workspaceId: flow.project });
+
   // Historial de un workspace unido: sólo lo leen las tools que lo piden en forma explícita.
   if (flow.merged_from && opts.archived !== 'read') {
-    return { ok: false, error: archivedFlowError(flow) };
+    noteCallScope({ archivedWriteRejected: flow.flow_id });
+    return { ok: false, error: archivedFlowError(flow, opts.taskUrl) };
   }
 
   return { ok: true, flow };
@@ -93,6 +98,8 @@ export async function resolveFlowForCtx(
 export interface ResolveOpts {
   /** `'read'`: la tool sólo lee, así que puede ver el historial. Cualquier otra, incluida una futura, falla cerrada. */
   archived?: 'read';
+  /** Link a la tarea original, para el mensaje de rechazo (lo pone `resolveStoryForCtx`). */
+  taskUrl?: string;
 }
 
 /**
@@ -119,18 +126,11 @@ async function assertWorkspaceAccessWithAlias(
   return direct ?? assertWorkspaceAccess({ ...ctx, workspaces: resto }, workspaceId);
 }
 
-/** Texto de un rechazo por flow archivado: lo usa el log de escrituras rechazadas para reconocerlo. */
-const ARCHIVED_ERROR_RE = /^El flow "([^"]+)" es historial de "/;
-
-/** Si `error` es el rechazo de una escritura sobre un flow archivado, devuelve el flow_id. */
-export function archivedFlowIdOf(error: unknown): string | undefined {
-  return typeof error === 'string' ? ARCHIVED_ERROR_RE.exec(error)?.[1] : undefined;
-}
-
-function archivedFlowError(flow: Flow): string {
+function archivedFlowError(flow: Flow, taskUrl?: string): string {
   return (
     `El flow "${flow.flow_id}" es historial de "${flow.merged_from}", que se unió a "${flow.project}": ` +
-    `se puede leer, no modificar. Para retomar el trabajo, abrí un flow nuevo en "${flow.project}".`
+    `se puede leer, no modificar.${taskUrl ? ` Su tarea está en ${taskUrl}.` : ''} ` +
+    `Para retomar el trabajo, abrí un flow nuevo en "${flow.project}".`
   );
 }
 
@@ -205,7 +205,7 @@ export async function resolveStoryForCtx(
 
   // El flow se resuelve por el camino completo: vuelve a pasar por el gate y por el
   // backstop, que es lo que cubre una story cuyo flow_id apunta a otro workspace.
-  const resolvedFlow = await resolveFlowForCtx(store, ctx, story.flow_id, opts);
+  const resolvedFlow = await resolveFlowForCtx(store, ctx, story.flow_id, { ...opts, taskUrl: story.external_url });
   if (!resolvedFlow.ok) return { ok: false, error: resolvedFlow.error };
 
   return { ok: true, story, flow: resolvedFlow.flow };

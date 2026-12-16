@@ -5,6 +5,7 @@ import type { PushMetricExporter } from '@opentelemetry/sdk-metrics';
 import type { Attributes, Span } from '@opentelemetry/api';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { ToolDef, ToolRegistry } from '../mcp/tools/index.js';
+import { withCallScope } from '../mcp/call-scope.js';
 
 /**
  * Traces de las llamadas MCP: una span por tool call.
@@ -233,13 +234,6 @@ function scopeAttributes(name: string, input: unknown, ctx: TenantCtx): Attribut
   return attrs;
 }
 
-/** Workspace del flow que devolvió el handler (`flow.project` o `workspace.workspace_id`), si lo trae. */
-function workspaceOfResult(result: unknown): string | undefined {
-  const data = (result as { data?: { flow?: { project?: unknown }; workspace?: { workspace_id?: unknown } } } | null)?.data;
-  const ws = data?.flow?.project ?? data?.workspace?.workspace_id;
-  return typeof ws === 'string' && ws ? ws : undefined;
-}
-
 /**
  * La llamada MCP en curso, para que el borde MCP (mcp/server.ts) anote en la span de la
  * tool lo que sólo él sabe: cuántos bytes salieron, en qué modo y cuántas piezas de
@@ -288,9 +282,12 @@ export function instrumentRegistry(registry: ToolRegistry, opts: { enabled: bool
             const deferred = slot !== undefined && slot.span === undefined;
             if (deferred) slot.span = span;
             try {
-              const result = await tool.handler(input, ctx);
-              // El workspace del flow resuelto manda sobre el del id: un flow movido conserva su id.
-              const ws = workspaceOfResult(result);
+              // El workspace del flow resuelto manda sobre el del id (un flow movido conserva su id):
+              // lo anota la resolución, sólo si pasó las guardas de acceso.
+              const { result, ws } = await withCallScope(async (scope) => {
+                const r = await tool.handler(input, ctx);
+                return { result: r, ws: scope.workspaceId };
+              });
               if (ws) span.setAttribute('sdlc.workspace_id', ws);
               // Las tools rechazan por negocio devolviendo `{ ok: false, error }`. El
               // hecho se marca; el mensaje no, porque suele citar el artefacto.

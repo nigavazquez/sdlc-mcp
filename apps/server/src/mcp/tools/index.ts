@@ -49,7 +49,7 @@ import type { AdminStore } from '../../admin/store.js';
 import type { SignoffLogger } from './self-signoff.js';
 import type { CapabilityLogger } from './task-system-capabilities.js';
 import { splitCommonInput, withCommonInput } from '../shape/common-input.js';
-import { archivedFlowIdOf } from './flow-access.js';
+import { withCallScope } from '../call-scope.js';
 
 export interface ToolDef<
   Shape extends z.ZodRawShape = z.ZodRawShape,
@@ -204,8 +204,10 @@ function withArchivedLog(tool: ToolDef, logger: BuildRegistryDeps['archivedLogge
   return {
     ...tool,
     handler: async (input, ctx) => {
-      const result = await tool.handler(input, ctx);
-      const flowId = archivedFlowIdOf((result as { error?: unknown } | null)?.error);
+      const { result, flowId } = await withCallScope(async (scope) => {
+        const r = await tool.handler(input, ctx);
+        return { result: r, flowId: scope.archivedWriteRejected };
+      });
       if (flowId) logger.warn({ evt: 'flow.archived_write_rejected', tool: tool.name, flow_id: flowId }, 'flow.archived_write_rejected');
       return result;
     },
