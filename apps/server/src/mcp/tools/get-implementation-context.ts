@@ -321,7 +321,7 @@ export function makeGetImplementationContextTool(
       // si corriera después, el error "not been claimed yet" confirmaría que la story
       // existe para alguien sin acceso al workspace, el mismo oráculo que este cambio
       // cierra, entrando por otra puerta.
-      const resolved = await resolveStoryForCtx(store, ctx, input.story_id);
+      const resolved = await resolveStoryForCtx(store, ctx, input.story_id, { archived: 'read' });
       if (!resolved.ok) return { ok: false, error: resolved.error };
       const { story, flow } = resolved;
 
@@ -344,7 +344,7 @@ export function makeGetImplementationContextTool(
       // Flow ticket: la descripción del ancla y del ticket reemplaza al extracto del RFC (que no hay).
       // A mejor esfuerzo: si Jira no responde no se corta (QA y review no dependen de él).
       const ticketSpec =
-        flow.origin === 'ticket' && ticket
+        flow.origin === 'ticket' && ticket && !flow.merged_from
           ? await readTicketSpecBundle({ store, taskSystemProvider: ticket.taskSystemProvider, integrations: ticket.integrations }, flow, story, ctx)
           : undefined;
       const rfc_excerpt = ticketSpec ? null : input.rfc_markdown ? buildExcerpt(input.rfc_markdown) : null;

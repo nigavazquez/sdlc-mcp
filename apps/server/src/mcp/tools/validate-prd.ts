@@ -17,7 +17,7 @@ export function makeValidatePrdTool(store: FlowStore) {
       'Runs the PRD structural validator. If "prd_markdown" is supplied, validates that body directly (use this for dry-runs before submit_prd). Otherwise the caller must have already submitted the PRD via submit_prd.',
     inputSchema: ValidatePrdInput,
     handler: async (input: ValidatePrdInput, ctx: TenantCtx) => {
-      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
+      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read' });
       if (!resolved.ok) return { ok: false, error: resolved.error };
       // La guarda completa (tenant + workspace) vive en resolveFlowForCtx y corre apenas
       // se resuelve el flow, para los dos modos por igual. El dry-run (con

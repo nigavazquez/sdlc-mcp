@@ -38,6 +38,8 @@ export const flows = pgTable('flows', {
   spec_ref: jsonb('spec_ref'),
   spec_context: jsonb('spec_context'),
   functional_qa: jsonb('functional_qa'),
+  /** Workspace del que vino el flow al unirse (0024). Con valor, el flow es historial de sólo lectura. */
+  merged_from: text('merged_from'),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -263,6 +265,9 @@ export const workspaces = pgTable('workspaces', {
   group_id: text('group_id'),
   /** Firma propia de QA y review (migración 0015). Default true: cada persona es un equipo. */
   self_signoff: boolean('self_signoff').notNull().default(true),
+  /** Workspace al que se unió este (0024). La fila queda como marca. */
+  merged_into: text('merged_into'),
+  merged_at: timestamp('merged_at', { withTimezone: true }),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 

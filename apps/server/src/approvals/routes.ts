@@ -163,6 +163,20 @@ export function registerApprovalRoutes(app: FastifyInstance, deps: ApprovalRoute
       send(reply, 410, 'Link no disponible', '<p>Este link ya no sirve: lo que aprobaba no existe o fue abandonado. Pedí uno nuevo.</p>');
       return null;
     }
+    if (flow.merged_from) {
+      // Historial de un workspace unido: no se aprueba. El destino sólo se nombra a quien es
+      // miembro del workspace nuevo; al resto, el mismo texto genérico del link que ya no sirve.
+      const miembro = (await deps.directory.listMemberships(email)).some((m) => m.workspace_id === flow.project);
+      send(
+        reply,
+        410,
+        'Link no disponible',
+        miembro
+          ? `<p>Este ${esc(flowName)} es historial de <b>${esc(flow.merged_from)}</b>, que se unió a <b>${esc(flow.project)}</b>: no se aprueba. Para retomar el trabajo, abrí un ${esc(flowName)} nuevo en <b>${esc(flow.project)}</b>.</p>`
+          : '<p>Este link ya no sirve: lo que aprobaba no existe o fue abandonado. Pedí uno nuevo.</p>',
+      );
+      return null;
+    }
     const current = approvalRefsOf(flow)[ar.artifact];
     if (current !== ar.sha256) {
       send(

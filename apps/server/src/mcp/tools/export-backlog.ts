@@ -31,7 +31,7 @@ export function makeExportBacklogTool(store: FlowStore) {
     handler: async (input: ExportBacklogInput, ctx: TenantCtx) => {
       const { flow_id } = input;
       const format = input.format ?? 'json';
-      const resolved = await resolveFlowForCtx(store, ctx, flow_id);
+      const resolved = await resolveFlowForCtx(store, ctx, flow_id, { archived: 'read' });
       if (!resolved.ok) return { ok: false, error: resolved.error };
       const flow = resolved.flow;
 

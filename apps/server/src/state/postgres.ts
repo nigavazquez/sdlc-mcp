@@ -53,6 +53,7 @@ import {
   release_approval_requests,
   release_approvals,
   stories,
+  workspaces,
 } from './schema.js';
 
 export interface PostgresFlowStoreOptions {
@@ -114,6 +115,15 @@ export class PostgresFlowStore implements FlowStore {
     const row = rows[0];
     if (!row) throw new Error(`Insert returned no rows for ${flow_id}`);
     return rowToFlow(row);
+  }
+
+  async getWorkspaceMergedInto(workspaceId: string): Promise<string | undefined> {
+    const rows = await this.db
+      .select({ merged_into: workspaces.merged_into })
+      .from(workspaces)
+      .where(eq(workspaces.workspace_id, workspaceId))
+      .limit(1);
+    return rows[0]?.merged_into ?? undefined;
   }
 
   async getFlow(flowId: string): Promise<Flow | undefined> {
@@ -705,6 +715,7 @@ function rowToFlow(row: typeof flows.$inferSelect): Flow {
     spec_ref: (row.spec_ref as Flow['spec_ref'] | null) ?? undefined,
     spec_context: (row.spec_context as Flow['spec_context'] | null) ?? undefined,
     functional_qa: (row.functional_qa as Flow['functional_qa'] | null) ?? undefined,
+    merged_from: row.merged_from ?? undefined,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };

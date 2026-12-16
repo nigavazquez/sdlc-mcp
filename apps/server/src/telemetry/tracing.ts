@@ -5,6 +5,7 @@ import type { PushMetricExporter } from '@opentelemetry/sdk-metrics';
 import type { Attributes, Span } from '@opentelemetry/api';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { ToolDef, ToolRegistry } from '../mcp/tools/index.js';
+import { withCallScope } from '../mcp/call-scope.js';
 
 /**
  * Traces de las llamadas MCP: una span por tool call.
@@ -281,7 +282,13 @@ export function instrumentRegistry(registry: ToolRegistry, opts: { enabled: bool
             const deferred = slot !== undefined && slot.span === undefined;
             if (deferred) slot.span = span;
             try {
-              const result = await tool.handler(input, ctx);
+              // El workspace del flow resuelto manda sobre el del id (un flow movido conserva su id):
+              // lo anota la resolución, sólo si pasó las guardas de acceso.
+              const { result, ws } = await withCallScope(async (scope) => {
+                const r = await tool.handler(input, ctx);
+                return { result: r, ws: scope.workspaceId };
+              });
+              if (ws) span.setAttribute('sdlc.workspace_id', ws);
               // Las tools rechazan por negocio devolviendo `{ ok: false, error }`. El
               // hecho se marca; el mensaje no, porque suele citar el artefacto.
               const ok = !(

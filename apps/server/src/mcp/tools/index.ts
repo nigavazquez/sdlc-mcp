@@ -49,6 +49,7 @@ import type { AdminStore } from '../../admin/store.js';
 import type { SignoffLogger } from './self-signoff.js';
 import type { CapabilityLogger } from './task-system-capabilities.js';
 import { splitCommonInput, withCommonInput } from '../shape/common-input.js';
+import { withCallScope } from '../call-scope.js';
 
 export interface ToolDef<
   Shape extends z.ZodRawShape = z.ZodRawShape,
@@ -82,6 +83,8 @@ export interface BuildRegistryDeps {
   signoffLogger?: SignoffLogger;
   /** Logger de `task_system.capability_skipped` (transiciones salteadas). El server pasa un child de `app.log`. */
   capabilityLogger?: CapabilityLogger;
+  /** Log de `flow.archived_write_rejected`. El server pasa `app.log`. */
+  archivedLogger?: { warn(obj: Record<string, unknown>, msg?: string): void };
   /** Opcional: sin esto `claim_story` no emite `gate_lease` (ver ClaimStoryGate). */
   gate?: ClaimStoryGate;
   /** Qué workspaces exigen aprobación de fases. Default: ninguno (comportamiento de antes). */
@@ -172,7 +175,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
       integrations: deps.integrationConfig,
     }) as unknown as ToolDef,
   ];
-  const all = tools.map(withCommonTool);
+  const all = tools.map(withCommonTool).map((t) => withArchivedLog(t, deps.archivedLogger));
   const byName = new Map(all.map((t) => [t.name, t]));
   return {
     list: () => all,
@@ -189,5 +192,24 @@ function withCommonTool(tool: ToolDef): ToolDef {
     ...tool,
     inputSchema: withCommonInput(tool.inputSchema) as unknown as ToolDef['inputSchema'],
     handler: (input, ctx) => tool.handler(splitCommonInput(input).rest as typeof input, ctx),
+  };
+}
+
+/**
+ * Registra `flow.archived_write_rejected` (tool y flow, nada más) cuando una tool rechaza
+ * porque el flow es historial de un workspace unido. No cambia la respuesta.
+ */
+function withArchivedLog(tool: ToolDef, logger: BuildRegistryDeps['archivedLogger']): ToolDef {
+  if (!logger) return tool;
+  return {
+    ...tool,
+    handler: async (input, ctx) => {
+      const { result, flowId } = await withCallScope(async (scope) => {
+        const r = await tool.handler(input, ctx);
+        return { result: r, flowId: scope.archivedWriteRejected };
+      });
+      if (flowId) logger.warn({ evt: 'flow.archived_write_rejected', tool: tool.name, flow_id: flowId }, 'flow.archived_write_rejected');
+      return result;
+    },
   };
 }

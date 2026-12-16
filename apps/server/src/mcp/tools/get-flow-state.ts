@@ -30,7 +30,7 @@ export function makeGetFlowStateTool(
       'Returns the current phase, status, and artifact references for a flow, plus the most recent events. Use this at the start of any session to know where you are.',
     inputSchema: GetFlowStateInput,
     handler: async (input: GetFlowStateInput, ctx: TenantCtx) => {
-      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
+      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read' });
       if (!resolved.ok) return { ok: false, error: resolved.error };
       // La guarda completa (tenant + workspace) vive en resolveFlowForCtx, la misma que
       // usan las tools de escritura. Antes acá sólo se comparaba el tenant, y como el
@@ -71,9 +71,18 @@ export function makeGetFlowStateTool(
       // Clave: lo que sigue al último `::` del story_id: el external_id, o `578~2` en una reabierta
       // (comparte external_id con la original, así que external_id solo pisaría una entrada).
       const story_status = Object.fromEntries(storyList.map((s) => [s.story_id.slice(s.story_id.lastIndexOf('::') + 2), s.status]));
+      // Historial de un workspace unido: cada historia con el link a su issue original,
+      // que sigue donde estaba. Sólo viaja en flows archivados.
+      const archived = flow.merged_from
+        ? {
+            merged_from: flow.merged_from,
+            merged_into: flow.project,
+            stories: storyList.map((s) => ({ story_id: s.story_id, title: s.title, status: s.status, external_id: s.external_id, external_url: s.external_url })),
+          }
+        : undefined;
       return {
         ok: true,
-        data: { flow, workspace, approvals: approvalsView, pending_approval, stories, story_status, recent_events: events },
+        data: { flow, workspace, approvals: approvalsView, pending_approval, stories, story_status, recent_events: events, ...(archived ? { archived } : {}) },
         next_actions: nextActionsFor(flow.current_phase, flow.status, storyList.length > 0),
       };
     },

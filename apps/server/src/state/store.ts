@@ -210,6 +210,11 @@ export interface FlowStore {
     transition: FlowStatusTransition,
     blockedFrom: readonly FlowStatus[],
   ): Promise<FlowStatusWriteResult>;
+  /**
+   * Workspace al que se unió `workspaceId` (`workspaces.merged_into`), o `undefined` si no
+   * se unió o no existe. Es un dato del workspace, no del flow: alimenta el alias de acceso.
+   */
+  getWorkspaceMergedInto(workspaceId: string): Promise<string | undefined>;
   listFlows(tenantId: string, project?: string): Promise<Flow[]>;
   /**
    * Flows activos (status distinto de `merged` y `aborted`) por workspace, en una sola

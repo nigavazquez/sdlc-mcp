@@ -2,6 +2,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { Flow, Story } from '@sdlc/core';
 import type { FlowStore } from '../../state/index.js';
 import { assertFlowAccess, assertWorkspaceAccess } from './workspace-access.js';
+import { noteCallScope } from '../call-scope.js';
 
 /**
  * Resultado de leer el workspace de un id de recurso.
@@ -60,6 +61,7 @@ export async function resolveFlowForCtx(
   store: FlowStore,
   ctx: TenantCtx,
   flowId: string,
+  opts: ResolveOpts = {},
 ): Promise<FlowResolution> {
   const parsed = workspaceFromResourceId(ctx, flowId);
   if (parsed.kind === 'other-tenant') {
@@ -69,7 +71,7 @@ export async function resolveFlowForCtx(
     return { ok: false, error: `Unknown flow: ${flowId}` };
   }
 
-  const deniedByClaim = assertWorkspaceAccess(ctx, parsed.workspaceId);
+  const deniedByClaim = await assertWorkspaceAccessWithAlias(store, ctx, parsed.workspaceId);
   if (deniedByClaim) return { ok: false, error: deniedByClaim };
 
   const flow = await store.getFlow(flowId);
@@ -80,7 +82,56 @@ export async function resolveFlowForCtx(
   const denied = assertFlowAccess(ctx, flow);
   if (denied) return { ok: false, error: denied };
 
+  // Pasó las guardas de acceso: recién ahora se anota el workspace del flow para trazas y logs.
+  noteCallScope({ workspaceId: flow.project });
+
+  // Historial de un workspace unido: sólo lo leen las tools que lo piden en forma explícita.
+  if (flow.merged_from && opts.archived !== 'read') {
+    noteCallScope({ archivedWriteRejected: flow.flow_id });
+    return { ok: false, error: archivedFlowError(flow, opts.taskUrl) };
+  }
+
   return { ok: true, flow };
+}
+
+/** Qué hace una tool con un flow archivado (de un workspace unido): por defecto se rechaza. */
+export interface ResolveOpts {
+  /** `'read'`: la tool sólo lee, así que puede ver el historial. Cualquier otra, incluida una futura, falla cerrada. */
+  archived?: 'read';
+  /** Link a la tarea original, para el mensaje de rechazo (lo pone `resolveStoryForCtx`). */
+  taskUrl?: string;
+}
+
+/**
+ * Membresía con alias: si el workspace del id se unió a otro (`merged_into`), la membresía
+ * se evalúa contra el destino, **siempre** que haya alias, aunque el token todavía liste el
+ * workspace viejo (un access token vive hasta una hora). El alias es un dato del workspace
+ * y no del flow, así que la respuesta a quien no es miembro es idéntica exista o no el flow.
+ * Si no hay acceso, el mensaje es el de siempre con el nombre que vino en el id. No se
+ * encadenan alias (la unión lo impide).
+ */
+async function assertWorkspaceAccessWithAlias(
+  store: FlowStore,
+  ctx: TenantCtx,
+  workspaceId: string,
+): Promise<string | null> {
+  const direct = assertWorkspaceAccess(ctx, workspaceId);
+  // Sin claim `workspaces` el alias no ayuda: el mensaje es el de falta de claim (o pasa en dev).
+  if (!ctx.workspaces) return direct;
+  const into = await store.getWorkspaceMergedInto(workspaceId);
+  if (!into) return direct;
+  if (assertWorkspaceAccess(ctx, into) === null) return null;
+  // El token puede traer el workspace viejo: se arma el denegado sin él, con el mismo texto de siempre.
+  const { [workspaceId]: _viejo, ...resto } = ctx.workspaces;
+  return direct ?? assertWorkspaceAccess({ ...ctx, workspaces: resto }, workspaceId);
+}
+
+function archivedFlowError(flow: Flow, taskUrl?: string): string {
+  return (
+    `El flow "${flow.flow_id}" es historial de "${flow.merged_from}", que se unió a "${flow.project}": ` +
+    `se puede leer, no modificar.${taskUrl ? ` Su tarea está en ${taskUrl}.` : ''} ` +
+    `Para retomar el trabajo, abrí un flow nuevo en "${flow.project}".`
+  );
 }
 
 /** Formato del id de historia, para que un `Unknown story` diga cómo se escribe (#380). */
@@ -134,6 +185,7 @@ export async function resolveStoryForCtx(
   store: FlowStore,
   ctx: TenantCtx,
   storyId: string,
+  opts: ResolveOpts = {},
 ): Promise<StoryResolution> {
   const parsed = workspaceFromResourceId(ctx, storyId);
   if (parsed.kind === 'other-tenant') {
@@ -145,7 +197,7 @@ export async function resolveStoryForCtx(
     return { ok: false, error: unknownStory(storyId) };
   }
 
-  const deniedByClaim = assertWorkspaceAccess(ctx, parsed.workspaceId);
+  const deniedByClaim = await assertWorkspaceAccessWithAlias(store, ctx, parsed.workspaceId);
   if (deniedByClaim) return { ok: false, error: deniedByClaim };
 
   const story = await store.getStory(storyId);
@@ -153,7 +205,7 @@ export async function resolveStoryForCtx(
 
   // El flow se resuelve por el camino completo: vuelve a pasar por el gate y por el
   // backstop, que es lo que cubre una story cuyo flow_id apunta a otro workspace.
-  const resolvedFlow = await resolveFlowForCtx(store, ctx, story.flow_id);
+  const resolvedFlow = await resolveFlowForCtx(store, ctx, story.flow_id, { ...opts, taskUrl: story.external_url });
   if (!resolvedFlow.ok) return { ok: false, error: resolvedFlow.error };
 
   return { ok: true, story, flow: resolvedFlow.flow };

@@ -92,7 +92,8 @@ export async function updateDocStatus(
   for (let attempt = 1; attempt <= DOC_STATUS_ATTEMPTS; attempt++) {
     try {
       const flow = await deps.store.getFlow(flowId);
-      if (!flow) return undefined;
+      // Historial de un workspace unido: no se publica nada sobre su documento.
+      if (!flow || flow.merged_from) return undefined;
       // El documento de los criterios es el "Backlog" del borrador.
       const ref =
         artifact === 'prd'
