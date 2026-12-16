@@ -280,6 +280,24 @@ async function buildPlan(sql: Sql, opts: MergeOptions): Promise<PlanResult & { a
   }
 
   const sources = from.filter((ws) => ws !== into);
+  // No se encadenan uniones: un origen que ya recibió workspaces dejaría el alias de éstos apuntando
+  // a un workspace unido y pisaría el `merged_from` real de sus flows. Un destino que ya recibió sí puede recibir más.
+  if (sources.length) {
+    const received = await sql<{ received_by: string; sources: string[] }[]>`
+      SELECT received_by, array_agg(DISTINCT src ORDER BY src) AS sources FROM (
+        SELECT merged_into AS received_by, workspace_id AS src FROM workspaces WHERE merged_into IN ${sql(sources)}
+        UNION
+        SELECT project, merged_from FROM flows
+        WHERE tenant_id = ${tenantId} AND project IN ${sql(sources)} AND merged_from IS NOT NULL
+      ) r GROUP BY received_by ORDER BY received_by`;
+    for (const r of received) {
+      problems.push({
+        code: 'already_merged',
+        workspace: r.received_by,
+        message: `El workspace "${r.received_by}" ya recibió a ${r.sources.map((x) => `"${x}"`).join(', ')}: no se encadenan uniones. Unilos al mismo destino en lugar de pasar por "${r.received_by}".`,
+      });
+    }
+  }
   const scope = [...sources, into];
 
   // Flows abiertos en los orígenes: ni merged ni aborted.
@@ -499,6 +517,8 @@ export async function runMerge(sql: Sql, opts: MergeOptions, hooks: MergeHooks =
       const [{ max } = { max: 0 }] = await tx<{ max: number }[]>`SELECT coalesce(max(id), 0)::int AS max FROM workspace_settings_audit`;
       const fpOpts = { ...opts, from, affectedEmails, auditMaxId: max };
       const before = await fingerprintAll(tx, tables, fpOpts);
+      const archivedBefore = await tx<{ flow_id: string; merged_from: string }[]>`
+        SELECT flow_id, merged_from FROM flows WHERE merged_from IS NOT NULL ORDER BY flow_id`;
       const flowsBefore = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM flows WHERE tenant_id = ${tenantId} AND project IN ${tx(from)}`;
       const flowsIntoBefore = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM flows WHERE tenant_id = ${tenantId} AND project = ${into}`;
       const counted = async (table: string): Promise<number> =>
@@ -558,6 +578,12 @@ export async function runMerge(sql: Sql, opts: MergeOptions, hooks: MergeHooks =
       const failures = diffFingerprints(before, after);
       const one = async (q: Promise<{ n: number }[]>): Promise<number> => (await q)[0]?.n ?? 0;
 
+      // Defensa: un flow que ya era historial conserva su origen real.
+      const archivedAfter = await tx<{ flow_id: string; merged_from: string }[]>`
+        SELECT flow_id, merged_from FROM flows WHERE flow_id IN ${tx(archivedBefore.length ? archivedBefore.map((f) => f.flow_id) : [NONE])} ORDER BY flow_id`;
+      if (JSON.stringify(archivedAfter.map((f) => [f.flow_id, f.merged_from])) !== JSON.stringify(archivedBefore.map((f) => [f.flow_id, f.merged_from]))) {
+        failures.push('flows: cambió el merged_from de un flow que ya era historial');
+      }
       const movedFlows = await one(tx`SELECT count(*)::int AS n FROM flows WHERE tenant_id = ${tenantId} AND project = ${into}`);
       if (movedFlows !== flowsIntoBefore[0]!.n + flowsBefore[0]!.n) failures.push('flows: no todos pasaron al destino');
       const leftFlows = await one(tx`SELECT count(*)::int AS n FROM flows WHERE tenant_id = ${tenantId} AND project IN ${tx(from)}`);

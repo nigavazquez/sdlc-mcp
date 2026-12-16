@@ -29,7 +29,9 @@
  *     "duration_ms": number,
  *     "verification_failures"?: string[]   // si la verificación de huellas obligó al rollback
  *   }
- * Códigos de problema: source_not_found, target_not_found, target_is_source, already_merged,
+ * Códigos de problema: source_not_found, target_not_found, target_is_source, already_merged
+ * (un workspace ya unido a otro, o un origen que ya recibió workspaces: no se encadenan uniones; un destino
+ * que ya recibió otros sí puede recibir más),
  * open_flows, target_without_integration, release_approval_conflict, ticket_anchor_conflict.
  * Eventos de log (una línea JSON en stderr): workspaces.merged y workspaces.merge_rejected.
  */

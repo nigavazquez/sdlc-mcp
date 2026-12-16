@@ -204,6 +204,45 @@ describeIfDb('unión de workspaces (Postgres)', () => {
       expect(c.problems.find((p) => p.code === 'already_merged')).toMatchObject({ workspace: 'nigav-web' });
     });
 
+    it('no se encadenan uniones: A→B y después B→C se rechaza en plan y en merge sin cambiar la base', async () => {
+      const first = await runMerge(sql, { ...OPTS, from: ['sdlc-mcp'], into: 'nigav' });
+      expect(first.merged).toBe(true);
+      const before = await dump();
+      const opts = { ...OPTS, from: ['nigav'], into: 'otro' };
+      const plan = await planMerge(sql, opts);
+      expect(plan.ok).toBe(false);
+      const p = plan.problems.find((x) => x.code === 'already_merged')!;
+      expect(p.workspace).toBe('nigav');
+      expect(p.message).toContain('"sdlc-mcp"');
+      const r = await runMerge(sql, opts);
+      expect(r.merged).toBe(false);
+      expect(r.problems.map((x) => x.code)).toContain('already_merged');
+      expect(await dump()).toEqual(before);
+    });
+
+    it('un destino que ya recibió uniones puede recibir más: A→B y D→B, y los flows de A conservan su origen', async () => {
+      expect((await runMerge(sql, { ...OPTS, from: ['sdlc-mcp'], into: 'nigav' })).merged).toBe(true);
+      const r = await runMerge(sql, { ...OPTS, from: ['nigav-web'], into: 'nigav' });
+      expect(r.merged).toBe(true);
+      const m = await sql<{ flow_id: string; project: string; merged_from: string | null }[]>`SELECT flow_id, project, merged_from FROM flows ORDER BY flow_id`;
+      const by = Object.fromEntries(m.map((f) => [f.flow_id, f]));
+      expect(by[`${T}:sdlc-mcp:uno`]).toMatchObject({ project: 'nigav', merged_from: 'sdlc-mcp' });
+      expect(by[`${T}:nigav-web:tres`]).toMatchObject({ project: 'nigav', merged_from: 'nigav-web' });
+      expect(by[`${T}:nigav:propio`]).toMatchObject({ merged_from: null });
+    });
+
+    it('defensa: si algo pisa el merged_from de un flow que ya era historial, rollback', async () => {
+      expect((await runMerge(sql, { ...OPTS, from: ['sdlc-mcp'], into: 'nigav' })).merged).toBe(true);
+      const before = await dump();
+      const r = await runMerge(sql, { ...OPTS, from: ['nigav-web'], into: 'nigav' }, {
+        afterMutations: async (tx) => void (await tx`UPDATE flows SET merged_from = 'otro-origen' WHERE flow_id = ${`${T}:sdlc-mcp:uno`}`),
+      });
+      expect(r.merged).toBe(false);
+      expect(r.verification_failures?.join('\n')).toContain('merged_from');
+      const after = await dump();
+      expect(after).toEqual(before);
+    });
+
     it('un plan sin problemas no cambia nada y cuenta lo que se movería', async () => {
       const before = await dump();
       const plan = await planMerge(sql, OPTS);
