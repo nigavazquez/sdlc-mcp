@@ -30,6 +30,8 @@ const TOKENS: Record<string, TenantCtx> = {
   stale: testCtx({ tenantId: 't1', userId: 'ana', roles: ['product-manager', 'developer'], workspaces: ['viejo', 'nuevo'] }),
   // Miembro sólo del workspace viejo: no tiene acceso al destino.
   soloViejo: testCtx({ tenantId: 't1', userId: 'bob', roles: ['product-manager', 'developer'], workspaces: ['viejo'] }),
+  // Caso normal tras la unión: la unión borró sus membresías viejas y el token lista sólo el destino.
+  soloNuevo: testCtx({ tenantId: 't1', userId: 'ivo', roles: ['product-manager', 'developer'], workspaces: ['nuevo'] }),
   ajeno: testCtx({ tenantId: 't1', userId: 'eva', roles: ['developer'], workspaces: ['otro'] }),
 };
 async function authenticate(req: AuthRequestLike): Promise<TenantCtx> {
@@ -83,6 +85,13 @@ describe('criterio 1: start_flow y bypass sobre un workspace unido', () => {
     expect(await flows.listFlows('t1')).toEqual([]);
   });
 
+  it('start_flow con un token que lista sólo el destino: rechaza como unido y nombra el destino', async () => {
+    const res = await startFlow(TOKENS.soloNuevo!, 'viejo');
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('"viejo" se unió a "nuevo"');
+    expect(res.error).not.toContain('No tenés acceso');
+  });
+
   it('start_flow en el destino sigue andando', async () => {
     const res = await startFlow(TOKENS.stale!, 'nuevo');
     expect(res.ok).toBe(true);
@@ -127,6 +136,12 @@ describe('criterio 1: start_flow y bypass sobre un workspace unido', () => {
     expect(res.json().error).not.toContain('"nuevo"');
   });
 
+  it('bypass con un token que lista sólo el destino: rechaza como unido y nombra el destino', async () => {
+    const res = await bypass('soloNuevo');
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toContain('"viejo" se unió a "nuevo"');
+  });
+
   it('bypass sobre el destino sigue andando', async () => {
     expect((await bypass('stale', 'nuevo')).statusCode).toBe(200);
   });
@@ -156,6 +171,26 @@ describe('criterio 3: el gate sobre un repo con workspace unido', () => {
     const res = await check('soloViejo');
     expect(res.json().data.reason).toBe('workspace_merged');
     expect(res.json().data.next_step).not.toContain('nuevo');
+  });
+
+  it('check de lease con un token que lista sólo el destino: workspace_merged, no 403', async () => {
+    const res = await check('soloNuevo');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ valid: false, reason: 'workspace_merged' });
+    expect(res.json().data.next_step).toContain('sdlc init --workspace nuevo');
+  });
+
+  it('check de ref con un token que lista sólo el destino: deny workspace_merged con el destino', async () => {
+    const res = await refCheck('soloNuevo');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'workspace_merged' });
+    expect(res.json().data.next_step).toContain('sdlc init --workspace nuevo');
+  });
+
+  it('release-check con un token que lista sólo el destino: rechaza como unido', async () => {
+    const res = await post('/gate/v1/release-check', { workspace: 'viejo', repo: REPO, tag: 'v1.0.0', commit_sha: A }, 'soloNuevo');
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toContain('"viejo" se unió a "nuevo"');
   });
 
   it('check de ref: niega (enforce) aunque el workspace viejo ya no tenga integración', async () => {

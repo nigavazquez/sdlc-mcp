@@ -28,13 +28,41 @@ export async function findMergedWorkspace(
   return { into, nameable: assertWorkspaceAccess(ctx, into) === null };
 }
 
+/**
+ * Para las rutas que hoy empiezan con `assertWorkspaceAccess`: después de la unión el caso normal es un
+ * token que lista sólo el destino, y la denegación de siempre ("pedí el alta en el workspace viejo") sería
+ * imposible de cumplir. Si el workspace está unido y el ctx es miembro del viejo o del destino, devuelve la
+ * unión; en cualquier otro caso `null` y el caller responde la denegación de siempre, sin revelar nada.
+ */
+export async function findMergedForMember(
+  store: Pick<FlowStore, 'getWorkspaceMergedInto'>,
+  ctx: TenantCtx,
+  workspaceId: string,
+): Promise<MergedWorkspace | null> {
+  const merged = await findMergedWorkspace(store, ctx, workspaceId);
+  if (!merged) return null;
+  return merged.nameable || assertWorkspaceAccess(ctx, workspaceId) === null ? merged : null;
+}
+
+/** Igual que `assertWorkspaceAccess` pero un workspace unido sólo se rechaza como unido (a quien es miembro). */
+export async function assertAccessOrMerged(
+  store: Pick<FlowStore, 'getWorkspaceMergedInto'>,
+  ctx: TenantCtx,
+  workspaceId: string,
+): Promise<{ denied: string } | { merged: MergedWorkspace } | null> {
+  const merged = await findMergedForMember(store, ctx, workspaceId);
+  if (merged) return { merged };
+  const denied = assertWorkspaceAccess(ctx, workspaceId);
+  return denied ? { denied } : null;
+}
+
 /** Mensaje para las tools de escritura (`start_flow`, bypass). `null` si el workspace no se unió. */
 export async function assertWorkspaceNotMerged(
   store: Pick<FlowStore, 'getWorkspaceMergedInto'>,
   ctx: TenantCtx,
   workspaceId: string,
 ): Promise<string | null> {
-  const merged = await findMergedWorkspace(store, ctx, workspaceId);
+  const merged = await findMergedForMember(store, ctx, workspaceId);
   if (!merged) return null;
   return merged.nameable
     ? `El workspace "${workspaceId}" se unió a "${merged.into}" y ya no recibe trabajo nuevo. Usá "${merged.into}".`

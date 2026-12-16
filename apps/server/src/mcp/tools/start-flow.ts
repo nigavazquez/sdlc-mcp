@@ -64,11 +64,13 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
     inputSchema: StartFlowInput,
     handler: async (input: StartFlowInput, ctx: TenantCtx) => {
       // El project es el workspace_id: exigir membresía si el ctx trae el claim `workspaces`.
-      const denied = assertWorkspaceAccess(ctx, input.project);
-      if (denied) return { ok: false, error: denied };
-      // Un workspace unido no recibe flows nuevos (el token puede traerlo todavía).
+      // Un workspace unido no recibe flows nuevos. Va antes de la membresía: tras la unión el token suele
+      // traer sólo el destino, y pedir el alta en el viejo sería imposible. Quien no es miembro de ninguno de
+      // los dos recibe la denegación de siempre.
       const mergedDenied = await assertWorkspaceNotMerged(store, ctx, input.project);
       if (mergedDenied) return { ok: false, error: mergedDenied };
+      const denied = assertWorkspaceAccess(ctx, input.project);
+      if (denied) return { ok: false, error: denied };
 
       // Guarda de rol antes de cualquier side-effect: abrir la iniciativa es el
       // primer eslabón, y sin esto un solo `developer` recorría PRD → RFC →

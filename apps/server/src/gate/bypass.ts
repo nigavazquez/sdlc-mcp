@@ -67,11 +67,11 @@ export async function createBypass(
   ctx: TenantCtx,
   req: BypassRequest,
 ): Promise<{ error: string } | { lease_id: string; expires_at: string }> {
-  const denied = assertWorkspaceAccess(ctx, req.workspace);
-  if (denied) return { error: denied };
-  // Un bypass sobre un workspace unido no se emite: el token puede traerlo todavía.
+  // Un bypass sobre un workspace unido no se emite. Antes de la membresía: el token puede traer sólo el destino.
   const mergedDenied = deps.flowStore ? await assertWorkspaceNotMerged(deps.flowStore, ctx, req.workspace) : null;
   if (mergedDenied) return { error: mergedDenied };
+  const denied = assertWorkspaceAccess(ctx, req.workspace);
+  if (denied) return { error: denied };
 
   const now = (deps.now ?? (() => new Date()))();
   const leaseId = newLeaseId();

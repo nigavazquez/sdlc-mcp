@@ -36,11 +36,11 @@ export async function releaseCheck(
   ctx: TenantCtx,
   req: ReleaseCheckRequest,
 ): Promise<{ error: string } | { result: ReleaseCheckResult }> {
-  const denied = assertWorkspaceAccess(ctx, req.workspace);
-  if (denied) return { error: denied };
   // Un workspace unido ya no tiene integración: sin esto la puerta de release quedaría "apagada" y dejaría pasar el tag.
   const mergedDenied = await assertWorkspaceNotMerged(deps.flowStore, ctx, req.workspace);
   if (mergedDenied) return { error: mergedDenied };
+  const denied = assertWorkspaceAccess(ctx, req.workspace);
+  if (denied) return { error: denied };
 
   const process = await deps.integrations?.getProcessConfig(ctx.tenantId, req.workspace);
   const release = releaseConfigOf(process?.gate, req.repo);
