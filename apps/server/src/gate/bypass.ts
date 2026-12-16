@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
 import { hashLeaseId, newLeaseId } from './lease.js';
+import { assertWorkspaceNotMerged } from '../mcp/tools/workspace-merged.js';
+import type { FlowStore } from '../state/store.js';
 import type { GateStore } from './types.js';
 
 /**
@@ -51,6 +53,8 @@ export interface GateSummary {
 
 export interface GateBypassDeps {
   gateStore: GateStore;
+  /** Para rechazar un bypass sobre un workspace unido; sin store no se chequea (tests viejos). */
+  flowStore?: Pick<FlowStore, 'getWorkspaceMergedInto'>;
   now?: () => Date;
 }
 
@@ -65,6 +69,9 @@ export async function createBypass(
 ): Promise<{ error: string } | { lease_id: string; expires_at: string }> {
   const denied = assertWorkspaceAccess(ctx, req.workspace);
   if (denied) return { error: denied };
+  // Un bypass sobre un workspace unido no se emite: el token puede traerlo todavía.
+  const mergedDenied = deps.flowStore ? await assertWorkspaceNotMerged(deps.flowStore, ctx, req.workspace) : null;
+  if (mergedDenied) return { error: mergedDenied };
 
   const now = (deps.now ?? (() => new Date()))();
   const leaseId = newLeaseId();

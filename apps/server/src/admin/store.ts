@@ -4,6 +4,8 @@ export interface WorkspaceRecord {
   group_id?: string;
   /** Si quien implementa una historia puede firmar su propio QA y review (default true). */
   self_signoff: boolean;
+  /** Workspace al que se unió (RFC unificar-workspaces): ya no recibe miembros, integración ni flows. */
+  merged_into?: string;
   created_at: string;
 }
 

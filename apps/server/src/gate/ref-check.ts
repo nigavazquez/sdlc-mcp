@@ -4,6 +4,7 @@ import type { ProcessConfig } from '../integrations/types.js';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
 import { lazyCounter, lazyHistogram } from '../telemetry/meter.js';
 import { COMMIT_SHA_RE, foldRef, tagMatches, releaseConfigOf } from '../approvals/release.js';
+import { findMergedWorkspace, mergedGateNextStep } from '../mcp/tools/workspace-merged.js';
 import { hashLeaseId, STORY_LEASE_TTL_MS } from './lease.js';
 import { repoConfig, type RepoConfigDeps } from './repo-config.js';
 import { releaseCheck } from './release-check.js';
@@ -82,7 +83,8 @@ export type RefDenyReason =
   | 'branch_mismatch'
   | 'invalid_ref'
   | 'default_branch'
-  | 'release_unapproved';
+  | 'release_unapproved'
+  | 'workspace_merged';
 
 export type RefCheckMode = 'off' | 'observe' | 'enforce';
 
@@ -165,7 +167,10 @@ export async function checkRef(
   const started = performance.now();
   const now = (deps.now ?? (() => new Date()))();
   const process = await deps.integrations?.getProcessConfig(ctx.tenantId, req.workspace);
-  const mode: RefCheckMode = process?.gate?.git_hook ?? 'off';
+  // Un workspace unido ya no tiene integración (la unión la borra): sin esto el modo sería `off` y
+  // dejaría pasar todo. Un repo que apunta a él no puede trabajar hasta correr `sdlc init`, así que se niega siempre.
+  const merged = await findMergedWorkspace(deps.flowStore, ctx, req.workspace);
+  const mode: RefCheckMode = merged ? 'enforce' : (process?.gate?.git_hook ?? 'off');
   if (mode === 'off') return { result: { decision: 'allow', mode } };
 
   const cfg = await repoConfig(deps, ctx, {
@@ -191,7 +196,13 @@ export async function checkRef(
   const verdicts: Verdict[] = [];
   for (const r of req.refs) {
     const branch = headsBranch(r.ref);
-    if (!isCanonicalRef(r.ref)) {
+    if (merged) {
+      verdicts.push({
+        ok: false,
+        reason: 'workspace_merged',
+        next_step: mergedGateNextStep(req.workspace, merged),
+      });
+    } else if (!isCanonicalRef(r.ref)) {
       verdicts.push({
         ok: false,
         reason: 'invalid_ref',

@@ -29,6 +29,13 @@ export class InMemoryAdminStore implements AdminStore {
     return record;
   }
 
+  /** Helper de tests: marca el workspace como unido a otro. */
+  markMerged(workspaceId: string, into: string): void {
+    const current = this.workspaces.get(workspaceId);
+    if (!current) throw new Error(`Unknown workspace: ${workspaceId}`);
+    this.workspaces.set(workspaceId, { ...current, merged_into: into });
+  }
+
   async setSelfSignoff(workspaceId: string, enabled: boolean, actor: string): Promise<WorkspaceRecord | undefined> {
     const current = this.workspaces.get(workspaceId);
     if (!current) return undefined;

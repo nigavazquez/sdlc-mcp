@@ -31,6 +31,7 @@ import {
   validateConfigInput,
   configInputWarnings,
 } from '../integrations/config-io.js';
+import { findMergedProjects } from '../integrations/seed.js';
 import { PostgresIntegrationConfigStore } from '../integrations/postgres.js';
 import { createSecretResolver, type SecretsBackend } from '../secrets/factory.js';
 
@@ -121,6 +122,16 @@ export async function runIntegrations(
       for (const w of configInputWarnings(config)) io.out(`Aviso: ${w}`);
       const conn = openDb();
       try {
+        if (cmd === 'apply') {
+          const merged = await findMergedProjects(conn.db, config);
+          if (merged.length > 0) {
+            for (const m of merged) {
+              io.err(`El workspace "${m.workspace}" se unió a "${m.into}" y no admite cambios de integración: hacelos en "${m.into}".`);
+            }
+            io.err('No se aplicó nada.');
+            return 1;
+          }
+        }
         const diffs = await diffIntegrations(conn.db, config);
         const unchanged = diffs.every((d) => d.kind === 'same');
         if (cmd === 'diff' || !rest.includes('--no-diff')) for (const l of formatDiff(diffs)) io.out(l);

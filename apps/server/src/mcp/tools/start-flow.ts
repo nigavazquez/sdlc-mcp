@@ -4,6 +4,7 @@ import { FlowCreation, InitiativeType, trackForInitiative, type Flow, type RoleI
 import type { TaskItem, TenantCtx } from '@sdlc/adapters-contracts';
 import { AnchorTakenError, slugify, type FlowStore } from '../../state/index.js';
 import { assertWorkspaceAccess } from './workspace-access.js';
+import { assertWorkspaceNotMerged } from './workspace-merged.js';
 import { assertRole } from './role-guard.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
@@ -65,6 +66,9 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
       // El project es el workspace_id: exigir membresía si el ctx trae el claim `workspaces`.
       const denied = assertWorkspaceAccess(ctx, input.project);
       if (denied) return { ok: false, error: denied };
+      // Un workspace unido no recibe flows nuevos (el token puede traerlo todavía).
+      const mergedDenied = await assertWorkspaceNotMerged(store, ctx, input.project);
+      if (mergedDenied) return { ok: false, error: mergedDenied };
 
       // Guarda de rol antes de cualquier side-effect: abrir la iniciativa es el
       // primer eslabón, y sin esto un solo `developer` recorría PRD → RFC →
@@ -114,6 +118,13 @@ export function makeStartFlowTool(store: FlowStore, integrations?: IntegrationCo
 
       const slug = input.slug?.trim() ? slugify(input.slug) : slugify(input.title);
       const existing = await store.getFlow(`${ctx.tenantId}:${input.project}:${slug}`);
+      if (existing?.merged_from) {
+        // Historial de un workspace unido: no se retoma ni se pisa, se abre uno con otro slug.
+        return {
+          ok: false,
+          error: `Ya existe un flow archivado con ese slug en "${input.project}" (historial de "${existing.merged_from}"): no se puede reabrir. Pasá otro "slug".`,
+        };
+      }
       if (existing) {
         return {
           ok: false,

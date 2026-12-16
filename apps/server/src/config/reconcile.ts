@@ -34,6 +34,13 @@ export async function reconcileStructure(
   // ── 2. Ensure workspaces exist ──────────────────────────────────────────────
   for (const ws of cfg.workspaces ?? []) {
     const existing = await store.getWorkspace(ws.id);
+    if (existing?.merged_into) {
+      // La fila ya existe y marca la unión: no se vuelve a crear ni se toca, aunque el YAML siga listándolo.
+      log.warn(
+        `reconcile: workspace "${ws.id}" se unió a "${existing.merged_into}"; se ignora lo que dice el YAML (quitalo de sdlc.config.yaml)`,
+      );
+      continue;
+    }
     if (!existing) {
       await store.createWorkspace({
         workspace_id: ws.id,

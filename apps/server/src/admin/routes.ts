@@ -99,6 +99,16 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
   };
 
   // Public metadata endpoint — no session guard needed (used by SPA before login).
+  /** 409 si el workspace se unió a otro: no recibe miembros ni cambios de integración. El panel es de admins: se nombra el destino. */
+  const rejectIfMerged = async (id: string, reply: FastifyReply): Promise<boolean> => {
+    const ws = await deps.adminStore.getWorkspace(id);
+    if (!ws?.merged_into) return false;
+    await reply.code(409).send({
+      error: `el workspace "${id}" se unió a "${ws.merged_into}" y no admite cambios: hacelos en "${ws.merged_into}"`,
+    });
+    return true;
+  };
+
   app.get('/admin/api/meta', async () => ({ labels: deps.labels }));
 
   app.get('/admin/api/me', async (req, reply) => {
@@ -186,6 +196,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     if (!(await deps.adminStore.getWorkspace(id))) {
       return reply.code(404).send({ error: `unknown workspace: ${id}` });
     }
+    if (await rejectIfMerged(id, reply)) return;
     const parsed = MemberBody.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'invalid body', issues: parsed.error.issues });
     const member = await deps.directory.upsertMember({
@@ -218,6 +229,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
   app.put('/admin/api/workspaces/:id/integration', async (req, reply) => {
     if (!guard(req, reply)) return;
     const { id } = req.params as { id: string };
+    if (await rejectIfMerged(id, reply)) return;
     const parsed = IntegrationBody.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'invalid body', issues: parsed.error.issues });
     // Mismo cast que seedIntegrations: el schema zod valida la forma exacta de IntegrationRef.
@@ -243,6 +255,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const keys = Object.keys(patch.data);
     if (keys.length === 0) return reply.code(400).send({ error: 'invalid body', issues: [{ message: 'empty patch' }] });
     if (!(await deps.adminStore.getWorkspace(id))) return reply.code(404).send({ error: 'workspace not found' });
+    if (await rejectIfMerged(id, reply)) return;
 
     let failure: { error: string; issues: unknown } | undefined;
     const row = await deps.integrations.mergeIntegration(tenantId, id, (current) => {

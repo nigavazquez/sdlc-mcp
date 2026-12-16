@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
-import { tenant_integrations } from '../state/schema.js';
+import { tenant_integrations, workspaces } from '../state/schema.js';
 import { ProcessConfig, type DocStoreConfig, type IntegrationConfig, type IntegrationRef } from './types.js';
 import { validateIntegrationConfig } from './validate.js';
 
@@ -54,6 +54,30 @@ export interface SeedResult {
   updated: string[];
 }
 
+/** Un workspace del archivo se unió a otro: no se escribe nada (RFC unificar-workspaces). */
+export class MergedWorkspaceError extends Error {
+  constructor(public readonly merged: Array<{ workspace: string; into: string }>) {
+    super(
+      merged.map((m) => `el workspace "${m.workspace}" se unió a "${m.into}" y no admite cambios de integración`).join('; '),
+    );
+    this.name = 'MergedWorkspaceError';
+  }
+}
+
+/** Workspaces del archivo que ya se unieron a otro (con el destino). */
+export async function findMergedProjects(
+  db: PostgresJsDatabase,
+  config: IntegrationsConfig,
+): Promise<Array<{ workspace: string; into: string }>> {
+  const ids = [...new Set(config.tenants.flatMap((t) => t.projects.map((p) => p.project)))];
+  if (ids.length === 0) return [];
+  const rows = await db
+    .select({ workspace: workspaces.workspace_id, into: workspaces.merged_into })
+    .from(workspaces)
+    .where(and(inArray(workspaces.workspace_id, ids), isNotNull(workspaces.merged_into)));
+  return rows.map((r) => ({ workspace: r.workspace, into: r.into! }));
+}
+
 /**
  * Upserts one `tenant_integrations` row per (tenant, project) in the config.
  * The file is canonical for each row: omitted refs are written as NULL.
@@ -65,6 +89,10 @@ export async function seedIntegrations(
 ): Promise<SeedResult> {
   const created: string[] = [];
   const updated: string[] = [];
+
+  // Antes de escribir nada: un workspace unido rechaza todo el archivo, sin cambios parciales.
+  const merged = await findMergedProjects(db, config);
+  if (merged.length > 0) throw new MergedWorkspaceError(merged);
 
   // Classify created vs updated by checking existing keys first.
   for (const tenant of config.tenants) {
