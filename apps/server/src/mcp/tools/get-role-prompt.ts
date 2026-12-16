@@ -49,7 +49,7 @@ export function makeGetRolePromptTool(catalog: Catalog, store: FlowStore) {
       // datos de ese flow, y las skills de escenario que se mergean los delatan por
       // presencia. Que el dato salga envuelto en algo público no lo hace público.
       if (input.flow_id) {
-        const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
+        const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read' });
         if (!resolved.ok) return { ok: false, error: resolved.error };
         const flow = resolved.flow;
         const scenarioObj: ScenarioContext = {};

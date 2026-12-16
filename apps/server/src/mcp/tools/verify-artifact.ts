@@ -138,7 +138,7 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
       'kind="adr" is rejected: submit_adr never persists a sha256, so there is no anchor to compare against.',
     inputSchema: VerifyArtifactInput,
     handler: async (input: VerifyArtifactInput, ctx: TenantCtx) => {
-      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
+      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read' });
       if (!resolved.ok) return { ok: false, error: resolved.error };
       const flow = resolved.flow;
 

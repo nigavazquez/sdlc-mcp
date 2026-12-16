@@ -39,6 +39,12 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
   constructor(private readonly deps: ConfigBackedTaskSystemProviderDeps) {}
 
   async resolve(ctx: TenantCtx, flow: Flow): Promise<TaskSystemAdapter> {
+    // Segunda barrera: un flow archivado (de un workspace unido) no habla con el sistema de tareas.
+    if (flow.merged_from) {
+      throw new Error(
+        `El flow "${flow.flow_id}" es historial de "${flow.merged_from}" y no opera sobre el sistema de tareas de "${flow.project}".`,
+      );
+    }
     const cfg = await this.deps.configStore.getTaskSystemConfig(ctx.tenantId, flow.project);
     switch (cfg.kind) {
       case 'in-memory':

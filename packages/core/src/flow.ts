@@ -207,6 +207,8 @@ export const Flow = z.object({
     .optional(),
   /** QA funcional de la historia de usuario (RFC jira-y-flujo-configurable). */
   functional_qa: FlowFunctionalQa.optional(),
+  /** Workspace del que vino el flow al unirse a otro. Con valor, es historial de sólo lectura. */
+  merged_from: z.string().min(1).optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });

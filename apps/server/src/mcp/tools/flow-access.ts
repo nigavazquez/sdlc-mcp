@@ -60,6 +60,7 @@ export async function resolveFlowForCtx(
   store: FlowStore,
   ctx: TenantCtx,
   flowId: string,
+  opts: ResolveOpts = {},
 ): Promise<FlowResolution> {
   const parsed = workspaceFromResourceId(ctx, flowId);
   if (parsed.kind === 'other-tenant') {
@@ -69,7 +70,7 @@ export async function resolveFlowForCtx(
     return { ok: false, error: `Unknown flow: ${flowId}` };
   }
 
-  const deniedByClaim = assertWorkspaceAccess(ctx, parsed.workspaceId);
+  const deniedByClaim = await assertWorkspaceAccessWithAlias(store, ctx, parsed.workspaceId);
   if (deniedByClaim) return { ok: false, error: deniedByClaim };
 
   const flow = await store.getFlow(flowId);
@@ -80,7 +81,46 @@ export async function resolveFlowForCtx(
   const denied = assertFlowAccess(ctx, flow);
   if (denied) return { ok: false, error: denied };
 
+  // Historial de un workspace unido: sólo lo leen las tools que lo piden en forma explícita.
+  if (flow.merged_from && opts.archived !== 'read') {
+    return { ok: false, error: archivedFlowError(flow) };
+  }
+
   return { ok: true, flow };
+}
+
+/** Qué hace una tool con un flow archivado (de un workspace unido): por defecto se rechaza. */
+export interface ResolveOpts {
+  /** `'read'`: la tool sólo lee, así que puede ver el historial. Cualquier otra, incluida una futura, falla cerrada. */
+  archived?: 'read';
+}
+
+/**
+ * Membresía con alias: si el workspace del id se unió a otro (`merged_into`), la
+ * membresía se evalúa contra el destino. El alias es un dato del workspace y no del flow,
+ * así que la respuesta a quien no es miembro es idéntica exista o no el flow. Si no hay
+ * acceso, el mensaje es el de siempre con el nombre que vino en el id. No se encadenan
+ * alias (la unión lo impide). Sólo consulta el store cuando el acceso directo falla.
+ */
+async function assertWorkspaceAccessWithAlias(
+  store: FlowStore,
+  ctx: TenantCtx,
+  workspaceId: string,
+): Promise<string | null> {
+  const denied = assertWorkspaceAccess(ctx, workspaceId);
+  if (!denied) return null;
+  // Sin claim `workspaces` el alias no ayuda: el mensaje es el de falta de claim.
+  if (!ctx.workspaces) return denied;
+  const into = await store.getWorkspaceMergedInto(workspaceId);
+  if (!into) return denied;
+  return assertWorkspaceAccess(ctx, into) ? denied : null;
+}
+
+function archivedFlowError(flow: Flow): string {
+  return (
+    `El flow "${flow.flow_id}" es historial de "${flow.merged_from}", que se unió a "${flow.project}": ` +
+    `se puede leer, no modificar. Para retomar el trabajo, abrí un flow nuevo en "${flow.project}".`
+  );
 }
 
 /** Formato del id de historia, para que un `Unknown story` diga cómo se escribe (#380). */
@@ -134,6 +174,7 @@ export async function resolveStoryForCtx(
   store: FlowStore,
   ctx: TenantCtx,
   storyId: string,
+  opts: ResolveOpts = {},
 ): Promise<StoryResolution> {
   const parsed = workspaceFromResourceId(ctx, storyId);
   if (parsed.kind === 'other-tenant') {
@@ -145,7 +186,7 @@ export async function resolveStoryForCtx(
     return { ok: false, error: unknownStory(storyId) };
   }
 
-  const deniedByClaim = assertWorkspaceAccess(ctx, parsed.workspaceId);
+  const deniedByClaim = await assertWorkspaceAccessWithAlias(store, ctx, parsed.workspaceId);
   if (deniedByClaim) return { ok: false, error: deniedByClaim };
 
   const story = await store.getStory(storyId);
@@ -153,7 +194,7 @@ export async function resolveStoryForCtx(
 
   // El flow se resuelve por el camino completo: vuelve a pasar por el gate y por el
   // backstop, que es lo que cubre una story cuyo flow_id apunta a otro workspace.
-  const resolvedFlow = await resolveFlowForCtx(store, ctx, story.flow_id);
+  const resolvedFlow = await resolveFlowForCtx(store, ctx, story.flow_id, opts);
   if (!resolvedFlow.ok) return { ok: false, error: resolvedFlow.error };
 
   return { ok: true, story, flow: resolvedFlow.flow };

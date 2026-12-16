@@ -84,6 +84,25 @@ export class InMemoryFlowStore implements FlowStore {
     return flow;
   }
 
+  /** workspace_id → destino al que se unió. Sólo lo llenan los tests. */
+  private readonly mergedInto = new Map<string, string>();
+
+  /** Helper de tests: marca el workspace como unido a otro. */
+  setWorkspaceMergedInto(workspaceId: string, into: string): void {
+    this.mergedInto.set(workspaceId, into);
+  }
+
+  /** Helper de tests: deja el flow como historial de `from`, ahora dentro de `into`. */
+  archiveFlow(flowId: string, from: string, into: string): void {
+    const f = this.flows.get(flowId);
+    if (!f) throw new Error(`Unknown flow: ${flowId}`);
+    this.flows.set(flowId, { ...f, project: into, merged_from: from });
+  }
+
+  async getWorkspaceMergedInto(workspaceId: string): Promise<string | undefined> {
+    return this.mergedInto.get(workspaceId);
+  }
+
   async getFlow(flowId: string): Promise<Flow | undefined> {
     return this.flows.get(flowId);
   }

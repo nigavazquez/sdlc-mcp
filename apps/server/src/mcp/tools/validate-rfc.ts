@@ -17,7 +17,7 @@ export function makeValidateRfcTool(store: FlowStore) {
       'Runs the RFC structural validator. If "rfc_markdown" is supplied, validates that body directly (dry-run). Otherwise reports the stored reference (the body itself is not retained server-side).',
     inputSchema: ValidateRfcInput,
     handler: async (input: ValidateRfcInput, ctx: TenantCtx) => {
-      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
+      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read' });
       if (!resolved.ok) return { ok: false, error: resolved.error };
       // Misma decisión que en validate_prd: la guarda completa (tenant + workspace) vive
       // en resolveFlowForCtx y corre igual para el dry-run y para el modo que reporta
