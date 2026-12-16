@@ -68,7 +68,7 @@ export function FlowDetailView({
     >
       {mergedFrom && (
         <Notice title={`Historial de ${mergedFrom}`}>
-          Este {labels.flow.singular} viene de {mergedFrom}, que se unió a {workspaceName || wsId || 'otro workspace'}. Se puede
+          Este {labels.flow.singular} viene de {mergedFrom}, que se unió a {workspaceName || wsId || `otro ${labels.workspace.singular}`}. Se puede
           ver, no se modifica.
         </Notice>
       )}

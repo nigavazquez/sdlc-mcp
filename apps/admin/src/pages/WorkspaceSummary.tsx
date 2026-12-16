@@ -30,6 +30,8 @@ export interface SummaryData {
   stories: Record<string, FlowDetail['stories']>;
   /** Había más flows en implementación que los que se consultaron. */
   truncated?: boolean;
+  /** Workspace al que se unió este (abierto por URL directa): sólo historial, sin altas ni cambios. */
+  mergedInto?: string;
 }
 
 export type SummaryState =
@@ -64,11 +66,17 @@ export function SummaryView({
         <p>{state.message}. Reintentá; si sigue igual, revisá que la sesión no haya vencido.</p>
       </ErrorState>
     );
-  const { info, flows, stories, truncated } = state.data;
+  const { info, flows, stories, truncated, mergedInto } = state.data;
   const active = flows.filter(isActive);
-  const missing = info?.missing_config ?? [];
+  const missing = mergedInto ? [] : (info?.missing_config ?? []);
   return (
     <>
+      {mergedInto && (
+        <Notice title={`Se unió a ${mergedInto}`}>
+          Este {labels.workspace.singular} es historial: no admite altas ni cambios de configuración.{' '}
+          <Link to={`/workspaces/${mergedInto}`}>Ir a {mergedInto}</Link>
+        </Notice>
+      )}
       {missing.length > 0 && (
         <Notice title="Falta configurar:">
           {missingNames(missing).join(', ')}.{' '}
@@ -94,9 +102,7 @@ export function SummaryView({
         <Card>
           <div className="stat">
             <b>{info?.members ?? 0}</b>
-            <span>
-              <Link to={`${base}/people`}>Gente</Link>
-            </span>
+            <span>{mergedInto ? 'Gente' : <Link to={`${base}/people`}>Gente</Link>}</span>
           </div>
         </Card>
       </div>
@@ -148,7 +154,13 @@ export function WorkspaceSummary({ labels }: { labels: Labels }) {
     let live = true;
     setState({ kind: 'loading' });
     (async () => {
-      const [wsList, flowList] = await Promise.all([api.workspaces(), api.flows(id)]);
+      const [wsList, flowList, mergedList] = await Promise.all([
+        api.workspaces(),
+        api.flows(id),
+        // Si falla, el resumen se muestra igual (sin el aviso de unión).
+        api.mergedWorkspaces().catch(() => ({ workspaces: [] })),
+      ]);
+      const mergedInto = mergedList.workspaces.find((w) => w.workspace_id === id)?.merged_into;
       const flows = flowList.flows;
       const { ids, truncated } = flowsToDetail(flows);
       const details = await Promise.all(
@@ -164,6 +176,7 @@ export function WorkspaceSummary({ labels }: { labels: Labels }) {
         flows,
         stories: Object.fromEntries(details.filter((d) => d !== null)),
         truncated,
+        ...(mergedInto ? { mergedInto } : {}),
       };
     })()
       .then((data) => live && setState({ kind: 'ready', data }))

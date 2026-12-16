@@ -195,6 +195,43 @@ export function WorkspacesView({
 
 const ID_RE = /^[a-z0-9_-]+$/;
 
+export type MergedState =
+  | { kind: 'loading' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready'; workspaces: MergedWorkspace[] };
+
+/** "Ver unidos": el botón sólo alterna (`aria-expanded`); reintentar una carga fallida es `onRetry`. */
+export function MergedSection({
+  show,
+  merged,
+  names,
+  onToggle,
+  onRetry,
+}: {
+  show: boolean;
+  merged: MergedState;
+  names: Record<string, string>;
+  onToggle: () => void;
+  onRetry: () => void;
+}) {
+  return (
+    <>
+      <div className="ws-merged-toggle">
+        <Button aria-expanded={show} onClick={onToggle}>
+          {show ? 'Ocultar unidos' : 'Ver unidos'}
+        </Button>
+      </div>
+      {show && (
+        <Card title="Unidos">
+          {merged.kind === 'loading' && <Loading>Cargando…</Loading>}
+          {merged.kind === 'error' && <ErrorState onRetry={onRetry}>{merged.message}</ErrorState>}
+          {merged.kind === 'ready' && <MergedWorkspacesTable workspaces={merged.workspaces} names={names} />}
+        </Card>
+      )}
+    </>
+  );
+}
+
 export function Workspaces({ labels }: { labels: Labels }) {
   const [state, setState] = useState<WorkspacesState>({ kind: 'loading' });
   const [open, setOpen] = useState(false);
@@ -218,8 +255,9 @@ export function Workspaces({ labels }: { labels: Labels }) {
         setMerged({ kind: 'error', message: err instanceof ApiError ? err.message : 'Error de red' }),
       );
   };
+  // El botón sólo alterna; el reintento de un error de carga es `loadMerged`.
   const toggleMerged = () => {
-    const next = !showMerged || merged.kind === 'error';
+    const next = !showMerged;
     setShowMerged(next);
     if (next) loadMerged();
   };
@@ -299,23 +337,13 @@ export function Workspaces({ labels }: { labels: Labels }) {
         />
       )}
       <WorkspacesView state={state} labels={labels} onRetry={reload} onNew={() => setOpen(true)} />
-      <div className="ws-merged-toggle">
-        <Button aria-pressed={showMerged} onClick={toggleMerged}>
-          {showMerged ? 'Ocultar unidos' : 'Ver unidos'}
-        </Button>
-      </div>
-      {showMerged && (
-        <Card title="Unidos">
-          {merged.kind === 'loading' && <Loading>Cargando…</Loading>}
-          {merged.kind === 'error' && <ErrorState onRetry={toggleMerged}>{merged.message}</ErrorState>}
-          {merged.kind === 'ready' && (
-            <MergedWorkspacesTable
-              workspaces={merged.workspaces}
-              names={state.kind === 'ready' ? Object.fromEntries(state.workspaces.map((w) => [w.workspace_id, w.name])) : {}}
-            />
-          )}
-        </Card>
-      )}
+      <MergedSection
+        show={showMerged}
+        merged={merged}
+        names={state.kind === 'ready' ? Object.fromEntries(state.workspaces.map((w) => [w.workspace_id, w.name])) : {}}
+        onToggle={toggleMerged}
+        onRetry={loadMerged}
+      />
     </Page>
   );
 }
