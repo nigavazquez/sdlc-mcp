@@ -245,6 +245,39 @@ describe('admin routes (sesión Google)', () => {
     expect(missing.statusCode).toBe(404);
   });
 
+  it('workspaces unidos: la lista los oculta, ?merged=only los lista con destino y fecha; el destino ve los flows archivados', async () => {
+    const { app, adminStore, flowStore } = await makeApp();
+    await adminStore.createWorkspace({ workspace_id: 'viejo', name: 'Viejo' });
+    await adminStore.createWorkspace({ workspace_id: 'nuevo', name: 'Nuevo' });
+    adminStore.markMerged('viejo', 'nuevo', '2026-12-16T10:00:00.000Z');
+    const flow = await flowStore.createFlow({ tenant_id: TENANT, project: 'viejo', slug: 'h', title: 'Historial' });
+    await flowStore.createStory({
+      flow_id: flow.flow_id,
+      external_id: '34',
+      external_url: 'https://github.com/org/repo/issues/34',
+      title: 'Una historia',
+      acceptance_criteria: ['GIVEN a WHEN b THEN c'],
+    });
+    flowStore.archiveFlow(flow.flow_id, 'viejo', 'nuevo');
+
+    const list = await app.inject({ method: 'GET', url: '/admin/api/workspaces', headers: { cookie } });
+    expect(list.json().workspaces.map((w: { workspace_id: string }) => w.workspace_id)).toEqual(['nuevo']);
+
+    const merged = await app.inject({ method: 'GET', url: '/admin/api/workspaces?merged=only', headers: { cookie } });
+    expect(merged.json().workspaces).toEqual([
+      expect.objectContaining({ workspace_id: 'viejo', merged_into: 'nuevo', merged_at: '2026-12-16T10:00:00.000Z' }),
+    ]);
+
+    const flows = await app.inject({ method: 'GET', url: '/admin/api/workspaces/nuevo/flows', headers: { cookie } });
+    expect(flows.json().flows).toEqual([
+      expect.objectContaining({ flow_id: flow.flow_id, project: 'nuevo', merged_from: 'viejo' }),
+    ]);
+
+    const detail = await app.inject({ method: 'GET', url: `/admin/api/flows/${flow.flow_id}`, headers: { cookie } });
+    expect(detail.json().flow).toMatchObject({ project: 'nuevo', merged_from: 'viejo' });
+    expect(detail.json().stories[0].external_url).toBe('https://github.com/org/repo/issues/34');
+  });
+
   it('logout clears the cookie', async () => {
     const { app } = await makeApp();
     const out = await app.inject({ method: 'POST', url: '/admin/api/logout', headers: { cookie } });

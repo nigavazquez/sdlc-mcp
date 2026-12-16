@@ -68,6 +68,11 @@ export function FlowsView({
             <tr key={f.flow_id}>
               <Td label="Título">
                 <Link to={`/flows/${f.flow_id}`}>{f.title}</Link>
+                {f.merged_from && (
+                  <span className="ws-archived">
+                    <Tag>Historial de {f.merged_from}</Tag>
+                  </span>
+                )}
               </Td>
               <Td label="Tipo">
                 {f.initiative_type ? (

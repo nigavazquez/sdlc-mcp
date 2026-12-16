@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { DEFAULT_LABELS, type FlowSummary, type WorkspaceSummary } from '../src/api';
-import { NewWorkspaceForm, WorkspacesView, type WorkspacesState } from '../src/pages/Workspaces';
+import { MergedWorkspacesTable, NewWorkspaceForm, WorkspacesView, type WorkspacesState } from '../src/pages/Workspaces';
 import { SummaryView, countInReview, type SummaryState } from '../src/pages/WorkspaceSummary';
 import { FlowsView, type FlowsState } from '../src/pages/WorkspaceFlows';
 import { configState, createErrors, flowsToDetail, sortFlows } from '../src/pages/workspaces-view';
@@ -255,5 +255,35 @@ describe('recorte del detalle y errores de alta', () => {
     });
     expect(e).toEqual({ id: 'Invalid', name: 'Requerido' });
     expect(createErrors({ status: 500, message: 'boom' })).toEqual({ general: 'boom' });
+  });
+});
+
+describe('workspaces unidos', () => {
+  it('la tabla muestra el destino (con link) y la fecha de la unión', () => {
+    const out = html(
+      <MergedWorkspacesTable
+        workspaces={[
+          { workspace_id: 'viejo', name: 'Viejo', created_at: '2026-01-01', merged_into: 'nuevo', merged_at: '2026-12-16T12:00:00Z' },
+        ]}
+        names={{ nuevo: 'Nuevo' }}
+      />,
+    );
+    expect(out).toContain('Viejo');
+    expect(out).toContain('href="/workspaces/nuevo"');
+    expect(out).toContain('>Nuevo<');
+    expect(out).toContain(new Date('2026-12-16T12:00:00Z').toLocaleDateString());
+  });
+  it('sin unidos avisa que no hay ninguno', () => {
+    expect(html(<MergedWorkspacesTable workspaces={[]} names={{}} />)).toContain('Todavía no se unió ninguno');
+  });
+  it('la lista de flows del destino marca los archivados con su origen', () => {
+    const state: FlowsState = {
+      kind: 'ready',
+      flows: [flow({ flow_id: 'a', title: 'Nuevo flow' }), flow({ flow_id: 'b', title: 'Viejo flow', merged_from: 'viejo' })],
+    };
+    const out = html(<FlowsView state={state} labels={L} filter="active" onFilter={noop} onRetry={noop} />);
+    expect(out).toContain('Nuevo flow');
+    expect(out).toContain('Historial de viejo');
+    expect(out.match(/Historial de/g)).toHaveLength(1);
   });
 });

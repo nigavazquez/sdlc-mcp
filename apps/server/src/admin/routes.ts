@@ -119,7 +119,22 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
 
   app.get('/admin/api/workspaces', async (req, reply) => {
     if (!guard(req, reply)) return;
-    const wsList = await deps.adminStore.listWorkspaces();
+    const all = await deps.adminStore.listWorkspaces();
+    // Los unidos son historial: no entran en la lista; `?merged=only` devuelve sólo ellos.
+    if ((req.query as { merged?: string }).merged === 'only') {
+      return {
+        workspaces: all
+          .filter((ws) => ws.merged_into)
+          .map((ws) => ({
+            workspace_id: ws.workspace_id,
+            name: ws.name,
+            created_at: ws.created_at,
+            merged_into: ws.merged_into,
+            merged_at: ws.merged_at ?? null,
+          })),
+      };
+    }
+    const wsList = all.filter((ws) => !ws.merged_into);
     const rows = await deps.integrations.listIntegrations(tenantId);
     const configByWs = new Map(rows.map((r) => [r.project, r.config]));
     const activeFlows = await deps.flowStore.countActiveFlowsByProject(tenantId);
@@ -295,6 +310,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       flows: flows.map((f) => ({
         flow_id: f.flow_id,
         project: f.project,
+        merged_from: f.merged_from ?? null,
         title: f.title,
         initiative_type: f.initiative_type ?? null,
         status: f.status,
