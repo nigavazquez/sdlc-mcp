@@ -7,7 +7,7 @@ import type { FileConfig } from './file-config.js';
  *
  * - Creates missing groups (idempotent: checks via listGroups before create).
  * - Creates missing workspaces (idempotent: checks via getWorkspace before create).
- * - Reports "drift": workspace ids present in the store but absent from config.
+ * - Reports "drift": workspace ids present in the store but absent from config (menos los unidos).
  * - NEVER deletes anything.
  *
  * Safe to run on every boot.
@@ -58,6 +58,8 @@ export async function reconcileStructure(
   const drift: string[] = [];
 
   for (const sw of allStoreWorkspaces) {
+    // Un workspace unido ya no está en el YAML a propósito: no es drift.
+    if (sw.merged_into) continue;
     if (!cfgWorkspaceIds.has(sw.workspace_id)) {
       drift.push(sw.workspace_id);
       log.warn(`reconcile: drift detected — workspace "${sw.workspace_id}" exists in store but not in config`);

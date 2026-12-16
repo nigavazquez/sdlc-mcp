@@ -7,8 +7,8 @@ import { assertWorkspaceAccess } from './workspace-access.js';
  * (`workspaces.merged_into`) no recibe trabajo nuevo. Hace falta aunque la membresía ya no
  * exista, porque un access token vive hasta una hora y todavía puede traer el workspace viejo.
  *
- * Se llama **después** de la guarda de membresía: un acceso denegado sigue respondiendo lo de
- * siempre. Y el destino sólo se nombra si el ctx también es miembro de él: a quien no lo es no
+ * Para un acceso denegado sigue respondiendo lo de siempre: quien no es miembro ni del viejo ni del destino no ve
+ * nada de la unión. Y el destino sólo se nombra si el ctx también es miembro de él: a quien no lo es no
  * se le revela a qué workspace se unió.
  */
 export interface MergedWorkspace {
@@ -66,7 +66,7 @@ export async function assertWorkspaceNotMerged(
   if (!merged) return null;
   return merged.nameable
     ? `El workspace "${workspaceId}" se unió a "${merged.into}" y ya no recibe trabajo nuevo. Usá "${merged.into}".`
-    : `El workspace "${workspaceId}" se unió a otro workspace y ya no recibe trabajo nuevo. Pedile a un admin el workspace al que te toca pasar.`;
+    : `El workspace "${workspaceId}" se unió a otro workspace y ya no recibe trabajo nuevo. Pedile a un admin el workspace al que te toca pasar y volvé a iniciar sesión.`;
 }
 
 /** Próximo paso del gate para un repo que apunta a un workspace unido. */

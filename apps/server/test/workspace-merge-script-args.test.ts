@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { parseArgs, runWorkspaces, type ScriptIo } from '../src/scripts/workspaces.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { main, openPostgres, parseArgs, runWorkspaces, type ScriptIo } from '../src/scripts/workspaces.js';
 
 /** Uso del script (sin base): un argumento dudoso sale 2 antes de abrir la conexión. */
 function harness() {
@@ -67,5 +67,50 @@ describe('argumentos del script de unión', () => {
       expect(typeof o.duration_ms).toBe('number');
       expect(h.out[0]).not.toContain('secreto');
     }
+  });
+});
+
+describe('--json sin base utilizable escribe igual un objeto', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('DATABASE_URL ausente: un objeto con error, ok=false y salida 1', async () => {
+    const saved = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((l: string) => void lines.push(l));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await main(['plan', ...BASE, '--json'])).toBe(1);
+    } finally {
+      if (saved !== undefined) process.env.DATABASE_URL = saved;
+    }
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ command: 'plan', ok: false, error: 'DATABASE_URL ausente', problems: [] });
+  });
+
+  it('DATABASE_URL ausente sin --json: nada en stdout', async () => {
+    const saved = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await main(['plan', ...BASE])).toBe(1);
+    } finally {
+      if (saved !== undefined) process.env.DATABASE_URL = saved;
+    }
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('DATABASE_URL inválida: un objeto con error, sin la URL, y salida 1', async () => {
+    const out: string[] = [];
+    const io: ScriptIo = { out: (l) => out.push(l), err: () => {}, env: {} };
+    const code = await runWorkspaces(['merge', ...BASE, '--yes', '--json'], io, () => openPostgres('esto no es una url://secreto', io));
+    expect(code).toBe(1);
+    expect(out).toHaveLength(1);
+    const o = JSON.parse(out[0]!);
+    expect(o).toMatchObject({ command: 'merge', ok: false, merged: false });
+    expect(typeof o.error).toBe('string');
+    expect(out[0]).not.toContain('secreto');
+    expect(o.counts).toBeUndefined();
   });
 });

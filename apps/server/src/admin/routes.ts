@@ -98,7 +98,6 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     return true;
   };
 
-  // Public metadata endpoint — no session guard needed (used by SPA before login).
   /** 409 si el workspace se unió a otro: no recibe miembros ni cambios de integración. El panel es de admins: se nombra el destino. */
   const rejectIfMerged = async (id: string, reply: FastifyReply): Promise<boolean> => {
     const ws = await deps.adminStore.getWorkspace(id);
@@ -109,6 +108,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     return true;
   };
 
+  // Public metadata endpoint — no session guard needed (used by SPA before login).
   app.get('/admin/api/meta', async () => ({ labels: deps.labels }));
 
   app.get('/admin/api/me', async (req, reply) => {
@@ -188,6 +188,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const { id } = req.params as { id: string };
     const parsed = SettingsBody.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'invalid body', issues: parsed.error.issues });
+    if (await rejectIfMerged(id, reply)) return;
     const actor = String(session(req)?.email ?? 'unknown');
     const updated = await deps.adminStore.setSelfSignoff(id, parsed.data.self_signoff, actor);
     if (!updated) return reply.code(404).send({ error: `workspace "${id}" not found` });
