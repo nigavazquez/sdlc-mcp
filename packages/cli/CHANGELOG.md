@@ -1,5 +1,12 @@
 # Changelog de @nigav/sdlc
 
+## Sin publicar
+
+### Nuevo
+
+- **`sdlc server workspaces merge`**: une workspaces de una instancia (`--from A,B --into C`, `--copy-members`, `--dry-run`, `--yes`). Muestra el plan, hace un backup y lo verifica antes de frenar nada, pide escribir el nombre del destino, frena el server, corre la unión con la imagen y lo vuelve a levantar siempre; si no queda sano, dice con qué comando levantarlo (sale 3). Al final muestra la ruta del backup y cómo volver atrás. Pide server 0.3.0 o mayor (#633).
+- `sdlc doctor` marca el repo cuyo workspace se unió a otro y nombra el destino (`workspace unido`) (#633).
+
 ## 0.2.1 — 2026-12-15
 
 ### Nuevo

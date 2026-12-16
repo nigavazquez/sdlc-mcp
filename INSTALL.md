@@ -149,6 +149,10 @@ npx @nigav/sdlc server init --name mi-org --public-url https://sdlc.example.com
   cambios y registra el evento de log `integrations.applied`. El CLI y la imagen del server
   deben ir juntos (`sdlc server upgrade`): `apply` decide por el código de salida del script
   del server.
+- Para juntar varios workspaces en uno, `sdlc server workspaces merge --from A,B --into C --name N`
+  (CLI y server 0.3.0 o mayor; `--dry-run` sólo muestra el plan). Hace un backup verificado,
+  frena el server durante la unión y lo vuelve a levantar siempre. Ver
+  [Unir workspaces](docs/runbook-organizacion.md#unir-workspaces).
 - La operación se hace con `sdlc server upgrade`, `sdlc server rollback` y
   `sdlc server doctor`.
   Antes de `upgrade`, leé la sección "Al actualizar" de la versión en
@@ -309,6 +313,16 @@ dc exec -T postgres pg_dump -U sdlc sdlc | gzip > backups/sdlc-$(date +%F).sql.g
 Programalo con cron (por ejemplo, una vez por día) y copiá los archivos a otro lugar:
 están en el mismo disco que la base. Para restaurar sobre una base vacía:
 `gunzip -c backups/sdlc-AAAA-MM-DD.sql.gz | dc exec -T postgres psql -U sdlc -d sdlc`.
+
+Para unir workspaces desde el repo se corre el mismo script que usa el CLI, con el server frenado
+(`dc stop server`), después del backup y de un `plan` sin problemas; ver
+[Unir workspaces](docs/runbook-organizacion.md#unir-workspaces):
+
+```bash
+dc run --rm --no-deps server node dist/scripts/workspaces.js plan --from A,B --into C
+dc run --rm --no-deps server node dist/scripts/workspaces.js merge --from A,B --into C --yes
+dc up -d server
+```
 
 Opcionales de operación, todos con default razonable: traces y métricas (`OTEL_TRACES_ENABLED`,
 `OTEL_METRICS_ENABLED` + `OTEL_EXPORTER_OTLP_ENDPOINT` + `OTEL_METRIC_EXPORT_INTERVAL`, en ms, default
@@ -1054,6 +1068,8 @@ evals ([docs/runbook-evals.md](docs/runbook-evals.md)). Es sólo lectura y se ap
 | `sdlc doctor` marca el hook de git (hook ausente, otro sha, hooks path o git < 2.28) | Cada línea trae el comando: `sdlc init --git-hook <modo>` reinstala el hook (refresca las rutas absolutas de `node` y del bundle, y los wrappers de husky o lefthook); con git < 2.28 actualizá git primero. Si una persona quiere sacar el hook de su repo: `sdlc init --git-hook off`, o `git -c core.hooksPath= commit` desde su terminal. |
 | Un commit de una persona no registra `ref.unattended` o el hook la trata como agente | La persona no tiene que tener `SDLC_AGENT` en su shell ni un agente entre los procesos ancestros (`sdlc gate status` muestra la marca detectada). Sin marca el hook permite y registra en segundo plano; si el server no contesta, la línea queda en `.git/sdlc/ref-check.log`. |
 | `request_code_review` rechaza con "Auditoría de commits" | Con `process.gate.audit: enforce`, el PR tiene commits sin `ref.allowed` de la historia (hooks desactivados, escritura directa en `.git`, sesión sin marca de agente), más de 250 commits, o el provider no pudo listarlos. El mensaje lista sha, autor y committer. Rehacé esos cambios desde una sesión con lease o pedile el bypass a una persona; mientras pasás el workspace a `warn`, que acepta y deja la lista en el PR. Detalle en [docs/runbook-review.md](docs/runbook-review.md#auditoría-de-commits-del-pr). |
+| `sdlc doctor` marca `workspace unido` | El workspace del repo se unió a otro. Corré `sdlc init --workspace {destino}` (el destino lo dice el mensaje) y volvé a iniciar sesión. |
+| Un flow responde "es historial de…" | Es un flow de un workspace unido: se puede leer, no modificar. Abrí un flow nuevo en el workspace destino. |
 | Una integración falla con `Env var SECRET_… not set` | Falta la variable del secreto en el contenedor. Agregala a `infra/.env.local` y recreá el server (`up -d server`). |
 | Notion: `doctor` marca `notion base` en fallo | 404: la base no está compartida con la integración o `data_source_id` está mal (en la conexión de Notion: *Content access* → *Edit access*; y usá el id de la fuente de datos, *Copy data source ID*, no el de la URL). 403: faltan capabilities en la integración (*Read/Update/Insert content*). 401: el token no vale; corré `sdlc server credentials notion`. |
 | Jira responde 401 o 403 (`Jira no disponible (status 401)`) | 401: el email o el API token no valen; generá un token nuevo y corré `sdlc server credentials jira`. 403: el usuario no tiene *Browse projects* en el proyecto, o el `project_key` o el `site` están mal. `sdlc server integrations check {workspace}` lo reproduce. |

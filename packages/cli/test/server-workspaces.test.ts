@@ -1,0 +1,407 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { DockerOps, ServerPrompter } from '../src/server/types.js';
+import type { ServerState } from '../src/server/files.js';
+import {
+  interpretScript,
+  parseWorkspacesArgs,
+  runServerWorkspacesMerge,
+  type WorkspacesMergeDeps,
+} from '../src/server/workspaces.js';
+
+/**
+ * Historia #633 (RFC unificar-workspaces): `sdlc server workspaces merge`. Seam: la función con un
+ * DockerOps falso (que contesta como el script de la imagen), una instancia en un directorio temporal
+ * y un /health falso.
+ */
+
+const GOOD_DUMP = Buffer.from('-- PostgreSQL database dump\nCREATE TABLE flows ();\n-- PostgreSQL database dump complete\n');
+const COUNTS = {
+  flows: 96, flows_by_workspace: { 'sdlc-mcp': 91, 'nigav-web': 5 }, stories: 252, flow_events: 2700, flow_approvals: 10,
+  gate_events: 5, gate_leases: 2, release_approvals: 1, eval_runs: 0, leases_to_revoke: 1, eval_tokens_to_revoke: 0,
+  refresh_tokens_to_revoke: 2, integrations_to_delete: 2, oauth_codes_to_delete: 0, members_to_delete: 2, members_to_copy: 1,
+};
+const PLAN_OK = {
+  command: 'plan', ok: true, tenant: 'default', from: ['sdlc-mcp', 'nigav-web'], into: 'nigav', copy_members: true,
+  problems: [], counts: COUNTS, members: [{ email: 'n***@example.com', roles: ['developer'], from: ['sdlc-mcp'] }], duration_ms: 5,
+};
+const MERGE_OK = { ...PLAN_OK, command: 'merge', merged: true, duration_ms: 1234 };
+
+type Reply = { code: number; stdout?: unknown; stderr?: string };
+
+class FakeDocker implements DockerOps {
+  calls: string[] = [];
+  scriptArgs: string[][] = [];
+  plan: Reply | (() => Reply) = { code: 0, stdout: PLAN_OK };
+  merge: Reply | (() => Reply | Promise<Reply>) = { code: 0, stdout: MERGE_OK };
+  dump: { code: number; stdout: Buffer; stderr: string } = { code: 0, stdout: GOOD_DUMP, stderr: '' };
+  stopCode = 0;
+  upCode = 0;
+  /** Se llama al "correr" la unión, para simular Ctrl+C o excepciones. */
+  duringMerge?: () => void;
+  async composeVersion() {
+    return '2.29.1';
+  }
+  async composeAuth() {
+    return { code: 1, stdout: '' };
+  }
+  async pull() {
+    return { code: 0, output: '' };
+  }
+  async composeCapture(_d: string, args: string[]) {
+    if (args.includes('pg_dump')) {
+      this.calls.push('pg_dump');
+      return this.dump;
+    }
+    const sub = args[args.indexOf('dist/scripts/workspaces.js') + 1]!;
+    this.calls.push(sub);
+    this.scriptArgs.push(args);
+    if (sub === 'merge') this.duringMerge?.();
+    const src = sub === 'plan' ? this.plan : this.merge;
+    const r = await (typeof src === 'function' ? src() : src);
+    const stdout = r.stdout === undefined ? Buffer.alloc(0) : Buffer.from(typeof r.stdout === 'string' ? r.stdout : JSON.stringify(r.stdout));
+    return { code: r.code, stdout, stderr: r.stderr ?? '' };
+  }
+  async composeInput() {
+    return { code: 0, output: '' };
+  }
+  async compose(_d: string, args: string[]) {
+    this.calls.push(args.join(' '));
+    if (args[0] === 'stop') return { code: this.stopCode, output: this.stopCode ? 'no pude frenar' : '' };
+    if (args[0] === 'up') return { code: this.upCode, output: this.upCode ? 'up falló' : '' };
+    return { code: 0, output: '' };
+  }
+}
+
+let home: string;
+let lines: string[];
+let healthy = true;
+const dir = () => join(home, '.sdlc', 'servers', 'prueba');
+const out = () => lines.join('\n');
+const state = (): ServerState => JSON.parse(readFileSync(join(dir(), 'state.json'), 'utf8'));
+
+function instance(current = '0.3.0') {
+  mkdirSync(dir(), { recursive: true, mode: 0o700 });
+  const s: ServerState = {
+    version: 1, name: 'prueba', image: 'ghcr.io/nigavazquez/sdlc-mcp', current, public_url: 'http://localhost:3199',
+    created_at: '2026-12-16T00:00:00.000Z', backups: [], history: [], diagrams: false,
+  };
+  writeFileSync(join(dir(), 'state.json'), JSON.stringify(s), { mode: 0o600 });
+  writeFileSync(join(dir(), '.env'), `SDLC_IMAGE=ghcr.io/nigavazquez/sdlc-mcp:${current}\nSDLC_PORT=3199\nPOSTGRES_PASSWORD=x\n`, { mode: 0o600 });
+}
+
+function prompter(typed: string | Error): ServerPrompter & { asked: string[] } {
+  const asked: string[] = [];
+  return {
+    asked,
+    ask: async (q) => {
+      asked.push(q);
+      if (typed instanceof Error) throw typed;
+      return typed;
+    },
+    secret: async () => '',
+    confirm: async () => false,
+  };
+}
+
+let clock = 0;
+function deps(docker: FakeDocker, over: Partial<WorkspacesMergeDeps> = {}): WorkspacesMergeDeps {
+  return {
+    home, name: 'prueba', docker, prompter: prompter('nigav'),
+    from: ['sdlc-mcp', 'nigav-web'], into: 'nigav', copyMembers: true,
+    fetch: (async () => (healthy ? new Response(JSON.stringify({ ok: true, version: '0.3.0' })) : new Response('down', { status: 503 }))) as unknown as typeof fetch,
+    log: (l) => lines.push(l), sleep: async () => {}, now: () => new Date((clock += 1000)), healthTimeoutMs: 5_000, ...over,
+  };
+}
+
+const stops = (d: FakeDocker) => d.calls.filter((c) => c === 'stop server').length;
+const ups = (d: FakeDocker) => d.calls.filter((c) => c.startsWith('up -d')).length;
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'sdlc-server-workspaces-'));
+  lines = [];
+  healthy = true;
+  clock = 0;
+  instance();
+});
+
+describe('criterio 1: --dry-run', () => {
+  it('muestra el plan y no frena el server, no hace backup ni cambia datos', async () => {
+    const docker = new FakeDocker();
+    const code = await runServerWorkspacesMerge(deps(docker, { dryRun: true }));
+    expect(code, out()).toBe(0);
+    expect(docker.calls).toEqual(['plan']);
+    expect(docker.scriptArgs[0]).toEqual(expect.arrayContaining(['run', '--rm', '--no-deps', 'plan', '--from', 'sdlc-mcp,nigav-web', '--into', 'nigav', '--copy-members', '--json']));
+    expect(docker.scriptArgs[0]).not.toContain('--yes');
+    expect(out()).toContain('Unir sdlc-mcp, nigav-web → nigav');
+    expect(out()).toContain('96   (sdlc-mcp 91, nigav-web 5)');
+    expect(out()).toContain('n***@example.com');
+    expect(state().backups).toEqual([]);
+    expect(existsSync(join(dir(), 'backups'))).toBe(false);
+  });
+
+  it('un plan con problemas sale 1, los muestra (también los códigos nuevos) y no hace nada más', async () => {
+    const docker = new FakeDocker();
+    docker.plan = {
+      code: 1,
+      stdout: {
+        ...PLAN_OK, ok: false,
+        problems: [
+          { code: 'open_flows', message: 'Hay flows abiertos', items: ['default:nigav-web:x (impl_in_review)'] },
+          { code: 'other_tenant_rows', message: 'Hay filas de otro tenant' },
+          { code: 'codigo_del_futuro', message: 'algo nuevo' },
+        ],
+      },
+    };
+    const code = await runServerWorkspacesMerge(deps(docker));
+    expect(code).toBe(1);
+    expect(docker.calls).toEqual(['plan']);
+    expect(out()).toContain('[open_flows] Hay flows abiertos');
+    expect(out()).toContain('- default:nigav-web:x (impl_in_review)');
+    expect(out()).toContain('[other_tenant_rows] Hay filas de otro tenant');
+    expect(out()).toContain('[codigo_del_futuro] algo nuevo');
+    expect(out()).toContain('No se cambió nada');
+  });
+});
+
+describe('criterio 2: confirmación y backup antes de unir', () => {
+  it('confirmando con el nombre del destino: plan, backup, stop, merge y up, en ese orden', async () => {
+    const docker = new FakeDocker();
+    const p = prompter('nigav');
+    const code = await runServerWorkspacesMerge(deps(docker, { prompter: p }));
+    expect(code, out()).toBe(0);
+    expect(docker.calls).toEqual(['plan', 'pg_dump', 'stop server', 'merge', 'up -d server']);
+    expect(docker.scriptArgs[1]).toContain('--yes');
+    expect(p.asked[0]).toContain('nigav');
+    expect(out()).toContain('Unión confirmada en 1234 ms');
+    expect(out()).toContain('El server está levantado');
+    // El backup queda en disco, registrado y con la forma de volver atrás.
+    const b = state().backups[0]!;
+    expect(existsSync(join(dir(), 'backups', b.file))).toBe(true);
+    expect(out()).toContain(join(dir(), 'backups', b.file));
+    expect(out()).toContain('Para volver atrás');
+    expect(out()).toContain('gunzip -c');
+    expect(out()).toContain('sdlc init --workspace nigav');
+  });
+
+  it('--yes no pregunta', async () => {
+    const docker = new FakeDocker();
+    const p = prompter('lo que sea');
+    expect(await runServerWorkspacesMerge(deps(docker, { prompter: p, yes: true }))).toBe(0);
+    expect(p.asked).toEqual([]);
+    expect(docker.calls).toContain('merge');
+  });
+
+  it('un nombre equivocado cancela sin frenar el server y muestra el backup', async () => {
+    const docker = new FakeDocker();
+    const code = await runServerWorkspacesMerge(deps(docker, { prompter: prompter('nigav-web') }));
+    expect(code).toBe(1);
+    expect(docker.calls).toEqual(['plan', 'pg_dump']);
+    expect(out()).toContain('Cancelado');
+    expect(out()).toContain('Backup:');
+  });
+
+  it('sin terminal y sin --yes pide una terminal, sin frenar nada', async () => {
+    const docker = new FakeDocker();
+    const code = await runServerWorkspacesMerge(deps(docker, { prompter: prompter(new Error('hace falta una terminal')) }));
+    expect(code).toBe(1);
+    expect(docker.calls).toEqual(['plan', 'pg_dump']);
+    expect(out()).toMatch(/terminal.*--yes/);
+  });
+});
+
+describe('criterio 3: fallas, con el server siempre levantado', () => {
+  it('backup fallido: sale 1 y no frena el server', async () => {
+    const docker = new FakeDocker();
+    docker.dump = { code: 1, stdout: Buffer.alloc(0), stderr: 'no postgres' };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(docker.calls).toEqual(['plan', 'pg_dump']);
+    expect(out()).toContain('El backup falló');
+    expect(state().backups).toEqual([]);
+  });
+
+  it('un backup cortado no pasa la verificación: no frena nada y no queda registrado', async () => {
+    const docker = new FakeDocker();
+    docker.dump = { code: 0, stdout: Buffer.from('-- PostgreSQL database dump\nCREATE TABLE flows ();\n'), stderr: '' };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(docker.calls).toEqual(['plan', 'pg_dump']);
+    expect(out()).toContain('no pasó la verificación');
+    expect(state().backups).toEqual([]);
+  });
+
+  it('docker compose stop falla: no une y vuelve a levantar', async () => {
+    const docker = new FakeDocker();
+    docker.stopCode = 1;
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(docker.calls).toEqual(['plan', 'pg_dump', 'stop server', 'up -d server']);
+    expect(out()).toContain('No pude frenar el server');
+  });
+
+  it('unión rechazada (problemas dentro de la transacción): vuelve a levantar y sale 1', async () => {
+    const docker = new FakeDocker();
+    docker.merge = { code: 1, stdout: { ...MERGE_OK, ok: false, merged: false, problems: [{ code: 'open_flows', message: 'apareció un flow abierto' }] } };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(docker.calls.at(-1)).toBe('up -d server');
+    expect(out()).toContain('[open_flows] apareció un flow abierto');
+    expect(out()).toContain('la base quedó como estaba');
+    expect(out()).toContain('Backup:');
+  });
+
+  it('huellas distintas (rollback): muestra la verificación y vuelve a levantar', async () => {
+    const docker = new FakeDocker();
+    docker.merge = { code: 1, stdout: { ...MERGE_OK, ok: false, merged: false, verification_failures: ['flows: md5 distinto'] } };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(out()).toContain('flows: md5 distinto');
+    expect(docker.calls.at(-1)).toBe('up -d server');
+  });
+
+  it('excepción del script (error en el JSON, sin counts ni members): se muestra y se levanta el server', async () => {
+    const docker = new FakeDocker();
+    docker.merge = { code: 1, stdout: { command: 'merge', ok: false, merged: false, problems: [], error: 'Error (55P03)' } };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(out()).toContain('Error (55P03)');
+    expect(docker.calls.at(-1)).toBe('up -d server');
+  });
+
+  it('stdout vacío con código 1: falla legible y server levantado', async () => {
+    const docker = new FakeDocker();
+    docker.merge = { code: 1, stderr: 'docker: error response' };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(out()).toContain('docker: error response');
+    expect(docker.calls.at(-1)).toBe('up -d server');
+  });
+
+  it('docker compose run tira una excepción: igual se levanta el server', async () => {
+    const docker = new FakeDocker();
+    docker.merge = () => {
+      throw new Error('spawn docker ENOENT');
+    };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(out()).toContain('spawn docker ENOENT');
+    expect(docker.calls.at(-1)).toBe('up -d server');
+  });
+
+  it('Ctrl+C con el server frenado: termina el paso, levanta el server y lo dice', async () => {
+    const docker = new FakeDocker();
+    let fire: () => void = () => {};
+    let removed = false;
+    docker.duringMerge = () => fire();
+    docker.merge = { code: 1, stderr: 'terminated' };
+    const code = await runServerWorkspacesMerge(
+      deps(docker, {
+        onInterrupt: (h) => {
+          fire = h;
+          return () => {
+            removed = true;
+          };
+        },
+      }),
+    );
+    expect(code).toBe(1);
+    expect(out()).toContain('Interrumpido');
+    expect(out()).toContain('se interrumpió');
+    expect(docker.calls.at(-1)).toBe('up -d server');
+    expect(removed).toBe(true);
+  });
+
+  it('el server no vuelve a estar sano: sale 3 y dice con qué comando levantarlo', async () => {
+    const docker = new FakeDocker();
+    healthy = false;
+    const code = await runServerWorkspacesMerge(deps(docker));
+    expect(code).toBe(3);
+    expect(out()).toContain('El server no quedó sano');
+    expect(out()).toMatch(/docker compose --project-directory .* up -d server/);
+    expect(out()).toContain('Unión confirmada');
+  });
+
+  it('docker compose up falla: también sale 3 con el comando', async () => {
+    const docker = new FakeDocker();
+    docker.upCode = 1;
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(3);
+    expect(out()).toMatch(/up -d server/);
+    expect(ups(docker)).toBe(1);
+  });
+
+  it('el server siempre se levanta exactamente una vez tras frenarlo', async () => {
+    const docker = new FakeDocker();
+    await runServerWorkspacesMerge(deps(docker));
+    expect(stops(docker)).toBe(1);
+    expect(ups(docker)).toBe(1);
+  });
+});
+
+describe('criterio 4: imagen sin el script', () => {
+  it('el script no existe: pide actualizar con la versión mínima y no toca nada', async () => {
+    const docker = new FakeDocker();
+    docker.plan = { code: 1, stderr: "Error: Cannot find module '/app/dist/scripts/workspaces.js'\n  code: 'MODULE_NOT_FOUND'" };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(docker.calls).toEqual(['plan']);
+    expect(out()).toContain('0.3.0');
+    expect(out()).toContain('sdlc server upgrade --name prueba');
+  });
+
+  it('una instancia registrada en una versión anterior ni siquiera corre el plan', async () => {
+    instance('0.2.0');
+    const docker = new FakeDocker();
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(docker.calls).toEqual([]);
+    expect(out()).toContain('0.3.0 o mayor');
+  });
+
+  it('un plan que falla con error (conexión) no toca nada', async () => {
+    const docker = new FakeDocker();
+    docker.plan = { code: 1, stdout: { command: 'plan', ok: false, problems: [], error: 'PostgresError (28P01)' } };
+    expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
+    expect(docker.calls).toEqual(['plan']);
+    expect(out()).toContain('PostgresError (28P01)');
+  });
+
+  it('un plan sin counts ni members se muestra igual', async () => {
+    const docker = new FakeDocker();
+    docker.plan = { code: 0, stdout: { command: 'plan', ok: true, problems: [] } };
+    expect(await runServerWorkspacesMerge(deps(docker, { dryRun: true }))).toBe(0);
+    expect(out()).toContain('0 personas');
+  });
+});
+
+describe('interpretScript', () => {
+  const r = (code: number, stdout: string, stderr = '') => interpretScript({ code, stdout: Buffer.from(stdout), stderr });
+  it('mira error primero aunque haya otros campos', () => {
+    expect(r(1, JSON.stringify({ ok: true, merged: true, error: 'X' }))).toEqual({ kind: 'failed', detail: 'X' });
+  });
+  it('tolera stdout vacío y no JSON', () => {
+    expect(r(1, '', 'boom')).toEqual({ kind: 'failed', detail: 'boom' });
+    expect(r(1, 'no es json')).toMatchObject({ kind: 'failed' });
+    expect(r(0, '')).toMatchObject({ kind: 'failed' });
+  });
+  it('reconoce la imagen sin el script', () => {
+    expect(r(1, '', 'Error [ERR_MODULE_NOT_FOUND]: Cannot find module')).toEqual({ kind: 'missing' });
+  });
+});
+
+describe('flags', () => {
+  const ok = ['merge', '--from', 'a,b', '--into', 'c'];
+  it('acepta las flags del comando', () => {
+    expect(parseWorkspacesArgs([...ok, '--copy-members', '--dry-run', '--yes', '--name', 'n', '--tenant', 't'])).toMatchObject({
+      from: ['a', 'b'], into: 'c', copyMembers: true, dryRun: true, yes: true, name: 'n', tenant: 't',
+    });
+  });
+  const malos: [string, string[]][] = [
+    ['flag desconocido', [...ok, '--dry-runn']],
+    ['typo de --copy-members', [...ok, '--copy-member']],
+    ['flag repetido', [...ok, '--yes', '--yes']],
+    ['valor repetido', [...ok, '--into', 'd']],
+    ['valor ausente', ['merge', '--from', 'a', '--into']],
+    ['valor que empieza con --', ['merge', '--from', '--into', 'c']],
+    ['argumento suelto', [...ok, 'sobra']],
+    ['sin --from', ['merge', '--into', 'c']],
+    ['subcomando desconocido', ['borrar', '--from', 'a', '--into', 'c']],
+  ];
+  for (const [nombre, argv] of malos) {
+    it(`${nombre}: error`, () => {
+      expect(typeof parseWorkspacesArgs(argv)).toBe('string');
+    });
+  }
+});

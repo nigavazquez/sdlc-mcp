@@ -157,6 +157,13 @@ npx @nigav/sdlc server integrations check prj --name nigav                    # 
 - `check` publica y borra un archivo de prueba en cada destino de documentos. En Drive deja la carpeta `_sdlc-check` (vacía). Si el borrado falla, el chequeo dice cuál archivo quedó para borrarlo a mano.
 - **Volver atrás**: `export` antes de cambiar (o el respaldo que dejó `apply`) y `apply` de ese archivo después. Los workspaces que el cambio creó no están en el respaldo y quedan: el panel no los borra, ver [Sacar un workspace vacío](runbook-organizacion.md#sacar-un-workspace-vacío).
 
+## Unir workspaces
+
+`sdlc server workspaces merge --name nigav --from A,B --into C [--copy-members] [--dry-run] [--yes]` (CLI y
+server 0.3.0 o mayor). Hace el backup, lo verifica, pide escribir el nombre del destino, frena el server,
+une y lo vuelve a levantar. Procedimiento y vuelta atrás en
+[Unir workspaces](runbook-organizacion.md#unir-workspaces).
+
 ## Actualizar
 
 Antes de actualizar, leé la sección "Al actualizar" de esa versión en `apps/server/CHANGELOG.md` o en el Release `server-vX.Y.Z`.

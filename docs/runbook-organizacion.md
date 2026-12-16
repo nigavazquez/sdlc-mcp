@@ -142,6 +142,45 @@ Dónde correrlo:
 Si el workspace está en `sdlc.config.yaml`, sacalo antes del archivo: si no, el server lo
 vuelve a crear al arrancar.
 
+## Unir workspaces
+
+Juntar varios workspaces en uno conserva todo el historial: los flows mantienen su id, quedan
+como historial de sólo lectura (`merged_from`) y los workspaces viejos quedan marcados como
+unidos. Hay que tener el server en 0.3.0 o mayor y que el destino ya tenga integración.
+
+Con una instancia del CLI (camino B):
+
+```bash
+sdlc server workspaces merge --name N --from sdlc-mcp,nigav-web --into nigav --copy-members --dry-run
+sdlc server workspaces merge --name N --from sdlc-mcp,nigav-web --into nigav --copy-members
+```
+
+1. `--dry-run` sólo muestra el plan: no frena el server, no hace backup, no cambia datos. Si hay
+   problemas (flows abiertos, ya unidos, sin integración en el destino, conflictos de release o
+   de ticket ancla, filas de otro tenant), sale con 1 y no se cambió nada.
+2. Sin `--dry-run`: plan, backup en `backups/` (se verifica antes de seguir), confirmación
+   escribiendo el nombre del destino (o `--yes`), server frenado, unión y server levantado otra vez.
+3. Si algo falla en el medio, el server se vuelve a levantar igual y la base queda como estaba.
+   Si no llega a estar sano, el mensaje trae el comando para levantarlo y sale con 3.
+4. Después: dejá sólo el destino en `sdlc.config.yaml`, pedí volver a iniciar sesión y corré
+   `sdlc init --workspace {destino}` en cada repo (`sdlc doctor` avisa de los que apuntan a un
+   workspace unido).
+
+**Volver atrás**: la unión no se deshace con un comando, se vuelve al backup que el comando
+muestra al final (se pierde lo registrado después). Con la instancia del CLI:
+
+```bash
+D=~/.sdlc/servers/N; BK=$D/backups/{archivo}.sql.gz
+dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
+dc stop server
+(echo 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK") | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
+dc up -d server
+```
+
+`sdlc server rollback --restore-db` hace lo mismo, pero sólo si la instancia tiene una versión
+anterior registrada y además cambia la imagen a esa versión: para deshacer sólo la unión usá los
+pasos de arriba.
+
 ## Cuándo apagar "QA y review propios"
 
 La opción (`self_signoff`) está **prendida por defecto**: quien implementó una historia

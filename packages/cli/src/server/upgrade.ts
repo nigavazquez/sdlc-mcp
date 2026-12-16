@@ -35,14 +35,14 @@ export interface OpsDeps {
   healthTimeoutMs?: number;
 }
 
-interface Instance {
+export interface Instance {
   dir: string;
   state: ServerState;
   env: string;
   port: number;
 }
 
-function loadInstance(deps: OpsDeps): Instance | string {
+export function loadInstance(deps: OpsDeps): Instance | string {
   const dir = join(deps.root ?? join(deps.home, '.sdlc', 'servers'), deps.name);
   const statePath = join(dir, 'state.json');
   if (!existsSync(statePath) || !existsSync(join(dir, '.env'))) {
@@ -54,12 +54,12 @@ function loadInstance(deps: OpsDeps): Instance | string {
   return { dir, state, env, port };
 }
 
-function writePrivate(path: string, content: string | Buffer): void {
+export function writePrivate(path: string, content: string | Buffer): void {
   writeFileSync(path, content, { mode: 0o600 });
   chmodSync(path, 0o600);
 }
 
-function saveState(dir: string, state: ServerState): void {
+export function saveState(dir: string, state: ServerState): void {
   writePrivate(join(dir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`);
 }
 
@@ -80,7 +80,7 @@ function imagesToPull(state: ServerState, version: string): string[] {
  * Los servicios que upgrade y rollback recrean. Nombrar `diagrams` en `up` lo levanta
  * aunque su profile esté apagado, así que va sólo si la instancia lo usa.
  */
-function appServices(state: ServerState): string[] {
+export function appServices(state: ServerState): string[] {
   return diagramsEnabled(state) ? ['server', 'diagrams'] : ['server'];
 }
 
