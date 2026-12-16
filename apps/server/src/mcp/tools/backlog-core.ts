@@ -110,6 +110,7 @@ export async function crearStories(
         acceptance_criteria: story.acceptance_criteria,
         ...(story.labels ? { labels: story.labels } : {}),
         ...(story.estimate !== undefined ? { estimate: story.estimate } : {}),
+        ...(component ? { component: { name: component.name, repo: component.repo } } : {}),
       },
       ctx,
     );

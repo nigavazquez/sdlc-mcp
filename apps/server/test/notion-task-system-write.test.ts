@@ -279,6 +279,44 @@ describe('crear épica, historia y subtarea', () => {
   });
 });
 
+describe('componente al crear (#635)', () => {
+  const base = { project_key: '', epic_id: 'e', title: 'H', description: 'd', acceptance_criteria: ['c'] };
+  const map = { 'sdlc-mcp': { repo: 'https://github.com/nigavazquez/sdlc-mcp', base_branch: 'main' } };
+
+  async function componenteDe(settings: Record<string, unknown>, component?: { name: string; repo: string }) {
+    const { pages } = fakeNotion();
+    const a = build(settings);
+    const epic = await a.createEpic({ project_key: '', title: 'E', description: '' }, ctx);
+    const story = await a.createStory(
+      { ...base, epic_id: epic.external_id, ...(component ? { component } : {}) },
+      ctx,
+    );
+    return { props: pages.get(story.external_id)!.props, item: await a.getItem(story.external_id, ctx) };
+  }
+
+  it('usa la clave de component_map cuyo repo coincide, aunque el repo venga como otra URL', async () => {
+    const r = await componenteDe(
+      { component_map: map },
+      { name: 'otro-nombre', repo: 'github.com/nigavazquez/sdlc-mcp.git' },
+    );
+    expect(r.props['Componente']).toEqual({ type: 'select', select: { name: 'sdlc-mcp' } });
+    expect(r.item.components).toEqual(['sdlc-mcp']);
+  });
+
+  it('sin coincidencia en component_map deja el nombre del componente', async () => {
+    const r = await componenteDe(
+      { component_map: map },
+      { name: 'infra-tf', repo: 'https://github.com/nigavazquez/otro' },
+    );
+    expect(r.item.components).toEqual(['infra-tf']);
+  });
+
+  it('sin component_map también deja el nombre; sin componente no completa la propiedad', async () => {
+    expect((await componenteDe({}, { name: 'x', repo: 'r' })).item.components).toEqual(['x']);
+    expect((await componenteDe({})).props['Componente']).toBeUndefined();
+  });
+});
+
 describe('transition', () => {
   it('usa state_map y deja la página en la opción mapeada', async () => {
     const { pages } = fakeNotion();

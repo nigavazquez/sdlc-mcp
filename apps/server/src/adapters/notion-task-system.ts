@@ -15,6 +15,7 @@ import {
   type TenantCtx,
 } from '@sdlc/adapters-contracts';
 import { supports } from './capabilities.js';
+import { sameRepo } from '../repos/identity.js';
 import {
   NotionClient,
   NotionInvalidInputError,
@@ -306,7 +307,15 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
       parent: normalizeNotionId(input.epic_id),
       ...(input.labels ? { labels: input.labels } : {}),
       ...(input.estimate !== undefined ? { estimate: input.estimate } : {}),
+      ...(input.component ? { component: this.componentName(input.component) } : {}),
     });
+  }
+
+  /** Clave de `component_map` cuyo repo coincide; sin ninguna, el nombre del componente. */
+  private componentName(c: { name: string; repo: string }): string {
+    const map = this.settings.component_map ?? {};
+    const key = Object.entries(map).find(([, t]) => sameRepo(t.repo, c.repo))?.[0];
+    return key ?? c.name;
   }
 
   async createSubtask(input: SubtaskInput, _ctx: TenantCtx): Promise<ExternalRef> {
@@ -378,7 +387,14 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
   private async createPage(
     op: string,
     type: 'epic' | 'story' | 'subtask',
-    f: { title: string; markdown: string; parent?: string; labels?: string[]; estimate?: number },
+    f: {
+      title: string;
+      markdown: string;
+      parent?: string;
+      labels?: string[];
+      estimate?: number;
+      component?: string;
+    },
   ): Promise<ExternalRef> {
     await this.schema(); // falla antes de escribir si la base no tiene las propiedades
     const p = this.settings.properties;
@@ -390,6 +406,7 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     if (f.labels && f.labels.length > 0)
       properties[p.labels] = { multi_select: f.labels.map((name) => ({ name })) };
     if (f.estimate !== undefined && p.estimate) properties[p.estimate] = { number: f.estimate };
+    if (f.component !== undefined) properties[p.component] = { select: { name: f.component } };
     const page = await this.client.json<NotionPage>(
       op,
       this.settings.data_source_id,

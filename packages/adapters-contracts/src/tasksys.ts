@@ -23,6 +23,8 @@ export interface StoryInput {
   acceptance_criteria: string[];
   labels?: string[];
   estimate?: number;
+  /** Componente (repo) de la historia. Los adapters que no lo soportan lo ignoran. */
+  component?: { name: string; repo: string };
 }
 
 export interface SubtaskInput {
