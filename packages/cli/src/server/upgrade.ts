@@ -35,14 +35,14 @@ export interface OpsDeps {
   healthTimeoutMs?: number;
 }
 
-interface Instance {
+export interface Instance {
   dir: string;
   state: ServerState;
   env: string;
   port: number;
 }
 
-function loadInstance(deps: OpsDeps): Instance | string {
+export function loadInstance(deps: OpsDeps): Instance | string {
   const dir = join(deps.root ?? join(deps.home, '.sdlc', 'servers'), deps.name);
   const statePath = join(dir, 'state.json');
   if (!existsSync(statePath) || !existsSync(join(dir, '.env'))) {
@@ -54,12 +54,12 @@ function loadInstance(deps: OpsDeps): Instance | string {
   return { dir, state, env, port };
 }
 
-function writePrivate(path: string, content: string | Buffer): void {
+export function writePrivate(path: string, content: string | Buffer): void {
   writeFileSync(path, content, { mode: 0o600 });
   chmodSync(path, 0o600);
 }
 
-function saveState(dir: string, state: ServerState): void {
+export function saveState(dir: string, state: ServerState): void {
   writePrivate(join(dir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`);
 }
 
@@ -80,7 +80,7 @@ function imagesToPull(state: ServerState, version: string): string[] {
  * Los servicios que upgrade y rollback recrean. Nombrar `diagrams` en `up` lo levanta
  * aunque su profile esté apagado, así que va sólo si la instancia lo usa.
  */
-function appServices(state: ServerState): string[] {
+export function appServices(state: ServerState): string[] {
   return diagramsEnabled(state) ? ['server', 'diagrams'] : ['server'];
 }
 
@@ -96,7 +96,12 @@ async function healthyAt(deps: OpsDeps, port: number, version: string): Promise<
 }
 
 /** Dump de la base (plain, con --clean) a backups/{fecha}-{versión}.sql.gz, 0600. */
-export async function backupDatabase(deps: OpsDeps, inst: Instance): Promise<string | undefined> {
+export async function backupDatabase(
+  deps: OpsDeps,
+  inst: Instance,
+  /** Verificación opcional del archivo escrito: si falla, se borra y no se registra ni se rota (no cuesta un backup bueno). */
+  verify?: (path: string) => Promise<string | undefined>,
+): Promise<string | undefined> {
   const now = deps.now ?? (() => new Date());
   const r = await deps.docker.composeCapture(inst.dir, [
     'exec', '-T', 'postgres', 'pg_dump', '-U', 'sdlc', '-d', 'sdlc', '--clean', '--if-exists', '--no-owner',
@@ -111,6 +116,14 @@ export async function backupDatabase(deps: OpsDeps, inst: Instance): Promise<str
   const at = now();
   const file = `${at.toISOString().replace(/[:.]/g, '-')}-${inst.state.current}.sql.gz`;
   writePrivate(join(backups, file), gzipSync(r.stdout));
+  if (verify) {
+    const bad = await verify(join(backups, file));
+    if (bad) {
+      rmSync(join(backups, file), { force: true });
+      deps.log(`El backup no pasó la verificación: ${bad}`);
+      return undefined;
+    }
+  }
   inst.state.backups = [...inst.state.backups, { file, version: inst.state.current, at: at.toISOString() }];
   // Se quedan los últimos 5: los viejos se borran del disco también.
   while (inst.state.backups.length > MAX_BACKUPS) {

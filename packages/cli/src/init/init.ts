@@ -12,6 +12,7 @@ import {
 import { gitTree } from '../gate/git.js';
 import { repoId } from '../gate/remote.js';
 import { fetchRepoConfig, type RepoConfigResult } from '../gate/repo-config-client.js';
+import { fetchMergedNextStep } from '../doctor/merged-workspace.js';
 import { getAccessToken, LoginRequiredError } from '../token.js';
 import { homedir } from 'node:os';
 import { agentPath, planAgents, readCatalogAgents } from './agents.js';
@@ -84,6 +85,8 @@ export interface InitDeps {
   home?: string;
   /** Rutas absolutas que se escriben en el sh del hook de git: `node` (default `process.execPath`) y el bundle `gate-hook.mjs`. */
   gitHookRuntime?: { node: string; entry: string };
+  /** Si el workspace se unió a otro, el próximo paso que dice el server (para los tests); por defecto le pregunta. */
+  mergedNextStep?: (q: { server: string; token: string; workspace: string; repo: string }) => Promise<string | undefined>;
   /** `GET /gate/repo-config` (para los tests); por defecto le pregunta al server. */
   repoConfig?: (q: {
     server: string;
@@ -164,6 +167,22 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     token = await getAccessToken(server, { env });
   }
 
+  // Un workspace unido a otro ya no recibe trabajo: se avisa (o se frena, si lo piden con --workspace) y se nombra el destino.
+  const mergedStep = (ws: string) =>
+    (deps.mergedNextStep ?? ((a) => fetchMergedNextStep(a.server, a.token, { workspace: a.workspace, repo: a.repo })))({
+      server,
+      token,
+      workspace: ws,
+      repo: repoId(root),
+    });
+  const mergedMsg = (ws: string, step: string) => `el workspace "${ws}" se unió a otro y ya no recibe trabajo: ${step}`;
+  if (flags.workspace !== undefined) {
+    const step = await mergedStep(flags.workspace);
+    if (step) throw new Error(mergedMsg(flags.workspace, step));
+  } else if (previous?.workspace) {
+    const step = await mergedStep(previous.workspace);
+    if (step) deps.log(`Atención: ${mergedMsg(previous.workspace, step)}`);
+  }
   const workspaces = await deps.listWorkspaces(server, token);
   if (workspaces.length === 0) {
     throw new Error(
@@ -171,6 +190,10 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     );
   }
   const workspace = await chooseWorkspace(deps, workspaces, flags.workspace);
+  if (flags.workspace === undefined && workspace !== previous?.workspace) {
+    const step = await mergedStep(workspace);
+    if (step) throw new Error(mergedMsg(workspace, step));
+  }
 
   const exclude =
     flags.exclude ??

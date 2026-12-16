@@ -47,13 +47,16 @@ export interface ReviewDay {
   discarded: number;
 }
 
-const SQL =
-  "select coalesce(json_agg(json_build_object('tenant_id',tenant_id,'project',project,'task_system',task_system,'doc_store',doc_store,'process',process) order by tenant_id, project),'[]'::json) from tenant_integrations";
+const SQL_BASE =
+  "select coalesce(json_agg(json_build_object('tenant_id',tenant_id,'project',project,'task_system',task_system,'doc_store',doc_store,'process',process) order by tenant_id, project),'[]'::json) from tenant_integrations t";
+/** Los workspaces unidos a otro (workspaces.merged_into) no se chequean: ya no tienen integración ni la necesitan. */
+const NOT_MERGED = " where not exists (select 1 from workspaces w where w.workspace_id = t.project and w.merged_into is not null)";
+const SQL = SQL_BASE + NOT_MERGED;
 
 // Las mismas consultas que docs/runbook-review.md, acotadas al último día y al workspace.
 const REVIEW_EVENTS =
   "from flow_events e join flows f on f.flow_id = e.flow_id where f.tenant_id = t.tenant_id and f.project = t.project and e.ts > now() - interval '1 day'";
-const REVIEW_SQL =
+const REVIEW_BASE =
   "select coalesce(json_agg(json_build_object('tenant_id',tenant_id,'project',project," +
   "'flow_repos',(select coalesce(json_agg(distinct lower(c->>'repo')),'[]'::json) from flows f, jsonb_array_elements(f.components) c where f.tenant_id = t.tenant_id and f.project = t.project and c->>'repo' is not null)," +
   "'review_day',(select case when count(*) = 0 then null else json_build_object(" +
@@ -65,24 +68,30 @@ const REVIEW_SQL =
   `) end ${REVIEW_EVENTS} and e.type in ('review.publish_failed','review.outcome.submitted')))` +
   " order by tenant_id, project),'[]'::json) from tenant_integrations t";
 
-async function psql(docker: DockerOps, dir: string, sql: string): Promise<WorkspaceRow[] | undefined> {
+const REVIEW_SQL = REVIEW_BASE + NOT_MERGED;
+
+/** `null`: psql salió con error (por ejemplo, columna inexistente); `undefined`: respondió algo ilegible o vacío. */
+async function psql(docker: DockerOps, dir: string, sql: string): Promise<WorkspaceRow[] | undefined | null> {
   try {
     const r = await docker.compose(dir, ['exec', '-T', 'postgres', 'psql', '-U', 'sdlc', '-d', 'sdlc', '-tA', '-c', sql]);
-    if (r.code !== 0) return undefined;
+    if (r.code !== 0) return null;
     const line = r.output.trim().split('\n').filter(Boolean).pop();
     if (!line) return undefined;
     const rows = JSON.parse(line) as unknown;
     return Array.isArray(rows) ? (rows as WorkspaceRow[]) : undefined;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
 export async function readWorkspaces(docker: DockerOps, dir: string): Promise<WorkspaceRow[]> {
-  const rows = (await psql(docker, dir, SQL)) ?? [];
+  // Una base anterior a la migración 0024 no tiene merged_into: la consulta falla y se lee sin el filtro.
+  const first = await psql(docker, dir, SQL);
+  const rows = (first === null ? await psql(docker, dir, SQL_BASE) : first) ?? [];
   if (rows.length === 0) return rows;
   // Consulta aparte: si falla (esquema distinto, timeout), los demás chequeos siguen y se avisa.
-  const extra = await psql(docker, dir, REVIEW_SQL);
+  const firstExtra = await psql(docker, dir, REVIEW_SQL);
+  const extra = firstExtra === null ? await psql(docker, dir, REVIEW_BASE) : firstExtra;
   const byKey = new Map((extra ?? []).map((e) => [`${e.tenant_id}/${e.project}`, e]));
   return rows.map((w) => {
     const e = byKey.get(`${w.tenant_id}/${w.project}`);

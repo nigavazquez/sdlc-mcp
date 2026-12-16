@@ -101,6 +101,7 @@ describe('criterio 1: start_flow y bypass sobre un workspace unido', () => {
     const res = await startFlow(TOKENS.soloViejo!, 'viejo');
     expect(res.ok).toBe(false);
     expect(res.error).toContain('se unió a otro workspace');
+    expect(res.error).toContain('volvé a iniciar sesión');
     expect(res.error).not.toContain('"nuevo"');
   });
 
@@ -187,10 +188,20 @@ describe('criterio 3: el gate sobre un repo con workspace unido', () => {
     expect(res.json().data.next_step).toContain('sdlc init --workspace nuevo');
   });
 
-  it('release-check con un token que lista sólo el destino: rechaza como unido', async () => {
+  it('release-check con un token que lista sólo el destino: valid:false workspace_merged con el destino', async () => {
     const res = await post('/gate/v1/release-check', { workspace: 'viejo', repo: REPO, tag: 'v1.0.0', commit_sha: A }, 'soloNuevo');
-    expect(res.statusCode).toBe(403);
-    expect(res.json().error).toContain('"viejo" se unió a "nuevo"');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ valid: false, reason: 'workspace_merged' });
+    expect(res.json().data.next_step).toContain('sdlc init --workspace nuevo');
+  });
+
+  it('release-check: quien no es miembro del destino no lo ve nombrado, y un ajeno recibe 403', async () => {
+    const viejo = await post('/gate/v1/release-check', { workspace: 'viejo', repo: REPO, tag: 'v1.0.0', commit_sha: A }, 'soloViejo');
+    expect(viejo.json().data).toMatchObject({ valid: false, reason: 'workspace_merged' });
+    expect(viejo.json().data.next_step).not.toContain('"nuevo"');
+    const ajeno = await post('/gate/v1/release-check', { workspace: 'viejo', repo: REPO, tag: 'v1.0.0', commit_sha: A }, 'ajeno');
+    expect(ajeno.statusCode).toBe(403);
+    expect(ajeno.body).not.toContain('nuevo');
   });
 
   it('check de ref: niega (enforce) aunque el workspace viejo ya no tenga integración', async () => {
@@ -205,10 +216,10 @@ describe('criterio 3: el gate sobre un repo con workspace unido', () => {
     expect(res.body).not.toContain('nuevo');
   });
 
-  it('release-check sobre el workspace viejo no queda "apagado": se rechaza', async () => {
+  it('release-check sobre el workspace viejo no queda "apagado": valid:false', async () => {
     const res = await post('/gate/v1/release-check', { workspace: 'viejo', repo: REPO, tag: 'v1.0.0', commit_sha: A }, 'stale');
-    expect(res.statusCode).toBe(403);
-    expect(res.json().error).toContain('"viejo" se unió a "nuevo"');
+    expect(res.json().data).toMatchObject({ valid: false, reason: 'workspace_merged' });
+    expect(res.json().data.next_step).toContain('sdlc init --workspace nuevo');
   });
 
   it('un lease de historia sobre un flow archivado deja de valer (story_inactive)', async () => {
@@ -279,6 +290,19 @@ describe('criterio 2: miembros e integración por el panel', () => {
     expect(await ints.listIntegrations('t1')).toEqual([]);
   });
 
+  it('PUT de settings en el workspace unido: 409 y self_signoff no cambia', async () => {
+    const before = (await adminStore.getWorkspace('viejo'))?.self_signoff;
+    const res = await call('PUT', '/admin/api/workspaces/viejo/settings', { self_signoff: !before });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toContain('"nuevo"');
+    expect((await adminStore.getWorkspace('viejo'))?.self_signoff).toBe(before);
+  });
+
+  it('PUT de settings en el destino sigue andando', async () => {
+    const res = await call('PUT', '/admin/api/workspaces/nuevo/settings', { self_signoff: true });
+    expect(res.statusCode).toBe(200);
+  });
+
   it('PUT de integración en el destino sigue andando', async () => {
     const put = await call('PUT', '/admin/api/workspaces/nuevo/integration', { task_system: ts });
     expect(put.statusCode).toBe(200);
@@ -301,5 +325,19 @@ describe('criterio 4: reconcile con un YAML que todavía lista el workspace viej
     expect((await store.getWorkspace('viejo'))?.merged_into).toBe('nuevo');
     expect((await store.listWorkspaces()).map((w) => w.workspace_id).sort()).toEqual(['nuevo', 'viejo']);
     expect(warns.some((w) => w.includes('"viejo" se unió a "nuevo"'))).toBe(true);
+  });
+
+  it('no avisa drift por un workspace unido que ya no está en el YAML, pero sí por uno común', async () => {
+    const store = new InMemoryAdminStore();
+    await store.createWorkspace({ workspace_id: 'viejo', name: 'Viejo' });
+    await store.createWorkspace({ workspace_id: 'nuevo', name: 'Nuevo' });
+    await store.createWorkspace({ workspace_id: 'suelto', name: 'Suelto' });
+    store.markMerged('viejo', 'nuevo');
+    const warns: string[] = [];
+    const cfg = { tenantId: 't1', adminEmails: [], groups: [], workspaces: [{ id: 'nuevo', name: 'Nuevo' }] } as never;
+    const res = await reconcileStructure(store, cfg, { info() {}, warn: (m: string) => warns.push(m) });
+    expect(res.drift).toEqual(['suelto']);
+    expect(warns.some((w) => w.includes('"viejo"'))).toBe(false);
+    expect(warns.some((w) => w.includes('"suelto"'))).toBe(true);
   });
 });

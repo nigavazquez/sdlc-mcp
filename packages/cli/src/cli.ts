@@ -22,6 +22,7 @@ import { runServerCredentials, type JiraFlags, type NotionFlags } from './server
 import { runServerRollback, runServerUpgrade } from './server/upgrade.js';
 import { runServerDoctor } from './server/doctor.js';
 import { EVAL_TOKEN_USAGE, runServerEvalToken } from './server/eval-token.js';
+import { WORKSPACES_USAGE, parseWorkspacesArgs, runServerWorkspacesMerge } from './server/workspaces.js';
 import { parseIntegrationsArgs, runServerIntegrations } from './server/integrations.js';
 import { pickCredentialsPrompter } from './server/credentials-prompter.js';
 import { serverTerminalPrompter, systemDocker } from './server/terminal.js';
@@ -71,6 +72,9 @@ Comandos:
                          Configuración de integraciones de los workspaces (corre dentro del contenedor del server)
   server eval-token create|revoke --workspace W [--id TOKEN_ID | --all [--yes]] [--tenant T] [--name N] [--root DIR]
                          Token de reporte de evals de un workspace (se muestra una vez; la base guarda el hash)
+  server workspaces merge --from A,B --into C [--copy-members] [--tenant T] [--dry-run] [--yes] [--name N] [--root DIR]
+                         Une workspaces en uno (historial archivado, sólo lectura): plan, confirmación, backup verificado,
+                         server frenado durante la unión y vuelto a levantar siempre. --dry-run sólo muestra el plan
   server upgrade [X.Y.Z] --name N [--yes]
                          Backup, pull, migraciones y recreación; sin healthy, ofrece rollback (sale 3)
   server doctor --name N [--timeout S]
@@ -432,6 +436,44 @@ export async function main(argv: string[]): Promise<number> {
             confirm: async () => yes,
           },
       log,
+    });
+  }
+  if (command === 'server' && args[0] === 'workspaces') {
+    const parsed = parseWorkspacesArgs(args.slice(1));
+    if (typeof parsed === 'string') {
+      log(`✗ ${parsed}`);
+      log(WORKSPACES_USAGE);
+      return 1;
+    }
+    const { sub: _sub, name, root, ...mergeArgs } = parsed;
+    // Con la terminal cerrada (SIGHUP) stdout/stderr dan EPIPE/EIO por evento (o síncronos, que atrapa el
+    // comando): no deben cortar el proceso mientras el server está frenado. Quedan hasta que el proceso termina.
+    process.stdout.on('error', () => {});
+    process.stderr.on('error', () => {});
+    return runServerWorkspacesMerge({
+      home: homedir(),
+      name,
+      ...(root ? { root } : {}),
+      ...mergeArgs,
+      prompter: process.stdin.isTTY
+        ? serverTerminalPrompter()
+        : {
+            ask: async (q: string) => {
+              throw new Error(`hace falta una terminal para: ${q}`);
+            },
+            secret: async () => '',
+            confirm: async () => false,
+          },
+      docker: systemDocker,
+      fetch,
+      log,
+      onInterrupt: (handler) => {
+        const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+        for (const s of signals) process.on(s, handler);
+        return () => {
+          for (const s of signals) process.off(s, handler);
+        };
+      },
     });
   }
   if (command === 'server' && args[0] === 'eval-token') {

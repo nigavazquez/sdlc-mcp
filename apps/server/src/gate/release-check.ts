@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
-import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
-import { assertWorkspaceNotMerged } from '../mcp/tools/workspace-merged.js';
+import { assertAccessOrMerged, mergedGateNextStep } from '../mcp/tools/workspace-merged.js';
 import type { IntegrationConfigStore } from '../integrations/types.js';
 import type { FlowStore } from '../state/store.js';
 import { repoKey } from '../repos/identity.js';
@@ -24,7 +23,7 @@ export type ReleaseCheckRequest = z.infer<typeof ReleaseCheckRequest>;
 export type ReleaseCheckResult =
   | { valid: true; approved_by: string; self_signed: boolean }
   | { valid: true; reason: 'release_gate_off' }
-  | { valid: false; reason: 'release_not_approved' | 'release_sha_mismatch'; next_step: string };
+  | { valid: false; reason: 'release_not_approved' | 'release_sha_mismatch' | 'workspace_merged'; next_step: string };
 
 export interface ReleaseCheckDeps {
   flowStore: Pick<FlowStore, 'getReleaseApproval' | 'getWorkspaceMergedInto'>;
@@ -37,10 +36,15 @@ export async function releaseCheck(
   req: ReleaseCheckRequest,
 ): Promise<{ error: string } | { result: ReleaseCheckResult }> {
   // Un workspace unido ya no tiene integración: sin esto la puerta de release quedaría "apagada" y dejaría pasar el tag.
-  const mergedDenied = await assertWorkspaceNotMerged(deps.flowStore, ctx, req.workspace);
-  if (mergedDenied) return { error: mergedDenied };
-  const denied = assertWorkspaceAccess(ctx, req.workspace);
-  if (denied) return { error: denied };
+  // Con la unión el token suele traer sólo el destino: a quien es miembro del viejo o del destino se le responde
+  // `valid:false` con el próximo paso (el CLI lo muestra tal cual); el resto recibe la denegación de siempre.
+  const access = await assertAccessOrMerged(deps.flowStore, ctx, req.workspace);
+  if (access && 'denied' in access) return { error: access.denied };
+  if (access) {
+    return {
+      result: { valid: false, reason: 'workspace_merged', next_step: mergedGateNextStep(req.workspace, access.merged) },
+    };
+  }
 
   const process = await deps.integrations?.getProcessConfig(ctx.tenantId, req.workspace);
   const release = releaseConfigOf(process?.gate, req.repo);

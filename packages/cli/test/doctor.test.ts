@@ -208,6 +208,45 @@ describe('sdlc doctor', () => {
     });
   });
 
+  it('un repo que apunta a un workspace unido lo marca y nombra el destino', async () => {
+    let probed: { workspace?: string } | undefined;
+    const out = await runDoctor(
+      deps({
+        listWorkspaces: async () => ['mi-org'],
+        fetch: async (url, init) => {
+          if (String(url) === `${serverUrl}/gate/v1/check`) {
+            probed = JSON.parse(String(init?.body));
+            return Response.json({
+              ok: true,
+              data: {
+                valid: false,
+                reason: 'workspace_merged',
+                next_step: 'el repo apunta al workspace "demo", que se unió a "mi-org": corré `sdlc init --workspace mi-org` en este repo',
+              },
+            });
+          }
+          return catalogCurrent();
+        },
+      }),
+    );
+    expect(probed?.workspace).toBe('demo');
+    const c = out.checks.find((x) => x.name === 'workspace unido');
+    expect(c).toMatchObject({ ok: false, detail: expect.stringContaining('sdlc init --workspace mi-org') });
+    expect(out.exitCode).not.toBe(0);
+  });
+
+  it('un workspace que no se unió no agrega el chequeo (server viejo o respuesta normal)', async () => {
+    const out = await runDoctor(
+      deps({
+        fetch: async (url) =>
+          String(url) === `${serverUrl}/gate/v1/check`
+            ? Response.json({ ok: true, data: { valid: false, reason: 'no_lease', next_step: 'x' } })
+            : catalogCurrent(),
+      }),
+    );
+    expect(out.checks.some((x) => x.name === 'workspace unido')).toBe(false);
+  });
+
   it('sin sesión con el server falla en token', async () => {
     const out = await runDoctor(deps({ env: { XDG_CONFIG_HOME: join(home, 'vacio') } }));
     expect(out.checks.find((c) => c.name === 'token')).toMatchObject({

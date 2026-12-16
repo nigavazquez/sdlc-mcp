@@ -68,6 +68,7 @@ function deps(prompter: Prompter, extra: Partial<InitDeps> = {}): InitDeps & { l
     gateSource: '// gate\n',
     login: async () => loggedIn(),
     listWorkspaces: async () => ['cliente-a', 'sdlc-mcp'],
+    mergedNextStep: async () => undefined,
     env: { XDG_CONFIG_HOME: xdg },
     home: join(xdg, 'sin-catalogo'),
     lines,

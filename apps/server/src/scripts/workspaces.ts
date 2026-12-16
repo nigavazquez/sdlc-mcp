@@ -21,15 +21,17 @@
  *     "merged": boolean,                   // sólo merge: la transacción se confirmó
  *     "tenant": string, "from": string[], "into": string, "copy_members": boolean,
  *     "problems": [{ "code": ProblemCode, "message": string, "workspace"?: string, "items"?: string[] }],
- *     "counts": { flows, flows_by_workspace, stories, flow_events, flow_approvals, gate_events, gate_leases,
+ *     "counts"?: { flows, flows_by_workspace, stories, flow_events, flow_approvals, gate_events, gate_leases,
  *                 release_approvals, eval_runs, leases_to_revoke, eval_tokens_to_revoke,
  *                 refresh_tokens_to_revoke, integrations_to_delete, oauth_codes_to_delete,
  *                 members_to_delete, members_to_copy },
- *     "members": [{ "email": "n***@dominio", "roles": string[], "from": string[] }],
+ *     "members"?: [{ "email": "n***@dominio", "roles": string[], "from": string[] }],
  *     "duration_ms": number,                // también en plan
  *     "verification_failures"?: string[],   // si la verificación de huellas obligó al rollback
  *     "error"?: string                      // excepción (trigger, lock_timeout, conexión): sin datos; ok=false, salida 1
  *   }
+ * `counts` y `members` faltan cuando no hubo resultado (excepción, DATABASE_URL ausente o inválida): quien lee
+ * mira `error` primero y los trata como opcionales.
  * Ante una excepción con --json se escribe igual un solo objeto (ok=false, error con el tipo y el código
  * de Postgres, nunca el mensaje ni valores) y se sale 1. Flags desconocidos, repetidos, sin valor, o con un
  * valor que empieza con `--`, salen 2 antes de abrir la base. Los avisos (NOTICE) de Postgres van a stderr.
@@ -161,9 +163,10 @@ export async function runWorkspaces(
     actor: 'workspaces-merge-script',
   };
 
-  const conn = openDb();
   const started = Date.now();
+  let conn: { sql: postgres.Sql; close: () => Promise<void> } | undefined;
   try {
+    conn = openDb();
     const result: PlanResult | MergeResult = cmd === 'plan' ? await planMerge(conn.sql, opts) : await runMerge(conn.sql, opts);
     const merged = 'merged' in result && result.merged;
     const ok = cmd === 'plan' ? result.ok : merged;
@@ -224,7 +227,7 @@ export async function runWorkspaces(
     }
     return 1;
   } finally {
-    await conn.close();
+    await conn?.close();
   }
 }
 
@@ -238,6 +241,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
     console.error('DATABASE_URL es obligatorio.');
+    // Con --json el contrato es un solo objeto en stdout, también acá.
+    if (argv.includes('--json')) {
+      const cmd = argv[0] === 'plan' || argv[0] === 'merge' ? argv[0] : undefined;
+      console.log(JSON.stringify({ ...(cmd ? { command: cmd } : {}), ok: false, problems: [], error: 'DATABASE_URL ausente' }));
+    }
     return 1;
   }
   const io: ScriptIo = {

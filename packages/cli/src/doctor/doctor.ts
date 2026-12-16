@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fetchMergedNextStep } from './merged-workspace.js';
 import type { Env } from '../credentials.js';
 import { readConfig, type GateConfig } from '../gate/config.js';
 import { gitTree } from '../gate/git.js';
@@ -264,6 +265,13 @@ async function serverChecks(deps: DoctorDeps, config: GateConfig, add: Add, root
     return;
   }
   catalogCheck(deps, await serverCatalogDigest(deps, config.server_url, token), add);
+  const mergedStep = await fetchMergedNextStep(
+    config.server_url,
+    token,
+    { workspace: config.workspace, repo: repoId(root) },
+    deps.fetch ?? fetch,
+  );
+  if (mergedStep) add('workspace unido', false, `${config.workspace} ya no recibe trabajo: ${mergedStep}`);
   try {
     const workspaces = await deps.listWorkspaces(config.server_url, token);
     const member = workspaces.includes(config.workspace);
