@@ -5,6 +5,9 @@ export interface WorkspaceRecord {
   /** Si quien implementa una historia puede firmar su propio QA y review (default true). */
   self_signoff: boolean;
   created_at: string;
+  /** Workspace al que se unió (historial archivado); ausente si sigue vivo. */
+  merged_into?: string;
+  merged_at?: string;
 }
 
 /** Un cambio de configuración de un workspace, como queda en la auditoría. */

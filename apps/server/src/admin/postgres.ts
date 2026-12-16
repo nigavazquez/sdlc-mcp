@@ -29,6 +29,8 @@ export class PostgresAdminStore implements AdminStore {
       ...(r.group_id ? { group_id: r.group_id } : {}),
       self_signoff: r.self_signoff,
       created_at: r.created_at.toISOString(),
+      ...(r.merged_into ? { merged_into: r.merged_into } : {}),
+      ...(r.merged_at ? { merged_at: r.merged_at.toISOString() } : {}),
     };
   }
 
