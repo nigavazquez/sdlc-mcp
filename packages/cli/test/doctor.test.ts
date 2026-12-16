@@ -212,7 +212,7 @@ describe('sdlc doctor', () => {
     let probed: { workspace?: string } | undefined;
     const out = await runDoctor(
       deps({
-        listWorkspaces: async () => ['nigav'],
+        listWorkspaces: async () => ['mi-org'],
         fetch: async (url, init) => {
           if (String(url) === `${serverUrl}/gate/v1/check`) {
             probed = JSON.parse(String(init?.body));
@@ -221,7 +221,7 @@ describe('sdlc doctor', () => {
               data: {
                 valid: false,
                 reason: 'workspace_merged',
-                next_step: 'el repo apunta al workspace "demo", que se unió a "nigav": corré `sdlc init --workspace nigav` en este repo',
+                next_step: 'el repo apunta al workspace "demo", que se unió a "mi-org": corré `sdlc init --workspace mi-org` en este repo',
               },
             });
           }
@@ -231,7 +231,7 @@ describe('sdlc doctor', () => {
     );
     expect(probed?.workspace).toBe('demo');
     const c = out.checks.find((x) => x.name === 'workspace unido');
-    expect(c).toMatchObject({ ok: false, detail: expect.stringContaining('sdlc init --workspace nigav') });
+    expect(c).toMatchObject({ ok: false, detail: expect.stringContaining('sdlc init --workspace mi-org') });
     expect(out.exitCode).not.toBe(0);
   });
 

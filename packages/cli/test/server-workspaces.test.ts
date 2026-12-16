@@ -19,13 +19,13 @@ import {
 
 const GOOD_DUMP = Buffer.from('-- PostgreSQL database dump\nCREATE TABLE flows ();\n-- PostgreSQL database dump complete\n');
 const COUNTS = {
-  flows: 96, flows_by_workspace: { 'sdlc-mcp': 91, 'nigav-web': 5 }, stories: 252, flow_events: 2700, flow_approvals: 10,
+  flows: 12, flows_by_workspace: { 'equipo-a': 9, 'equipo-b': 3 }, stories: 30, flow_events: 240, flow_approvals: 6,
   gate_events: 5, gate_leases: 2, release_approvals: 1, eval_runs: 0, leases_to_revoke: 1, eval_tokens_to_revoke: 0,
   refresh_tokens_to_revoke: 2, integrations_to_delete: 2, oauth_codes_to_delete: 0, members_to_delete: 2, members_to_copy: 1,
 };
 const PLAN_OK = {
-  command: 'plan', ok: true, tenant: 'default', from: ['sdlc-mcp', 'nigav-web'], into: 'nigav', copy_members: true,
-  problems: [], counts: COUNTS, members: [{ email: 'n***@example.com', roles: ['developer'], from: ['sdlc-mcp'] }], duration_ms: 5,
+  command: 'plan', ok: true, tenant: 'default', from: ['equipo-a', 'equipo-b'], into: 'equipo', copy_members: true,
+  problems: [], counts: COUNTS, members: [{ email: 'n***@example.com', roles: ['developer'], from: ['equipo-a'] }], duration_ms: 5,
 };
 const MERGE_OK = { ...PLAN_OK, command: 'merge', merged: true, duration_ms: 1234 };
 
@@ -109,8 +109,8 @@ function prompter(typed: string | Error): ServerPrompter & { asked: string[] } {
 let clock = 0;
 function deps(docker: FakeDocker, over: Partial<WorkspacesMergeDeps> = {}): WorkspacesMergeDeps {
   return {
-    home, name: 'prueba', docker, prompter: prompter('nigav'),
-    from: ['sdlc-mcp', 'nigav-web'], into: 'nigav', copyMembers: true,
+    home, name: 'prueba', docker, prompter: prompter('equipo'),
+    from: ['equipo-a', 'equipo-b'], into: 'equipo', copyMembers: true,
     fetch: (async () => (healthy ? new Response(JSON.stringify({ ok: true, version: '0.3.0' })) : new Response('down', { status: 503 }))) as unknown as typeof fetch,
     log: (l) => lines.push(l), sleep: async () => {}, now: () => new Date((clock += 1000)), healthTimeoutMs: 5_000, ...over,
   };
@@ -133,10 +133,10 @@ describe('criterio 1: --dry-run', () => {
     const code = await runServerWorkspacesMerge(deps(docker, { dryRun: true }));
     expect(code, out()).toBe(0);
     expect(docker.calls).toEqual(['plan']);
-    expect(docker.scriptArgs[0]).toEqual(expect.arrayContaining(['run', '--rm', '--no-deps', 'plan', '--from', 'sdlc-mcp,nigav-web', '--into', 'nigav', '--copy-members', '--json']));
+    expect(docker.scriptArgs[0]).toEqual(expect.arrayContaining(['run', '--rm', '--no-deps', 'plan', '--from', 'equipo-a,equipo-b', '--into', 'equipo', '--copy-members', '--json']));
     expect(docker.scriptArgs[0]).not.toContain('--yes');
-    expect(out()).toContain('Unir sdlc-mcp, nigav-web → nigav');
-    expect(out()).toContain('96   (sdlc-mcp 91, nigav-web 5)');
+    expect(out()).toContain('Unir equipo-a, equipo-b → equipo');
+    expect(out()).toContain('12   (equipo-a 9, equipo-b 3)');
     expect(out()).toContain('n***@example.com');
     expect(state().backups).toEqual([]);
     expect(existsSync(join(dir(), 'backups'))).toBe(false);
@@ -149,7 +149,7 @@ describe('criterio 1: --dry-run', () => {
       stdout: {
         ...PLAN_OK, ok: false,
         problems: [
-          { code: 'open_flows', message: 'Hay flows abiertos', items: ['default:nigav-web:x (impl_in_review)'] },
+          { code: 'open_flows', message: 'Hay flows abiertos', items: ['default:equipo-b:x (impl_in_review)'] },
           { code: 'other_tenant_rows', message: 'Hay filas de otro tenant' },
           { code: 'codigo_del_futuro', message: 'algo nuevo' },
         ],
@@ -159,7 +159,7 @@ describe('criterio 1: --dry-run', () => {
     expect(code).toBe(1);
     expect(docker.calls).toEqual(['plan']);
     expect(out()).toContain('[open_flows] Hay flows abiertos');
-    expect(out()).toContain('- default:nigav-web:x (impl_in_review)');
+    expect(out()).toContain('- default:equipo-b:x (impl_in_review)');
     expect(out()).toContain('[other_tenant_rows] Hay filas de otro tenant');
     expect(out()).toContain('[codigo_del_futuro] algo nuevo');
     expect(out()).toContain('No se cambió nada');
@@ -169,12 +169,12 @@ describe('criterio 1: --dry-run', () => {
 describe('criterio 2: confirmación, después backup antes de unir', () => {
   it('confirmando con el nombre del destino: plan, backup, stop, merge y up, en ese orden', async () => {
     const docker = new FakeDocker();
-    const p = prompter('nigav');
+    const p = prompter('equipo');
     const code = await runServerWorkspacesMerge(deps(docker, { prompter: p }));
     expect(code, out()).toBe(0);
     expect(docker.calls).toEqual(['plan', 'pg_dump', 'stop server', 'merge', 'up -d server']);
     expect(docker.scriptArgs[1]).toContain('--yes');
-    expect(p.asked[0]).toContain('nigav');
+    expect(p.asked[0]).toContain('equipo');
     expect(out()).toContain('Unión confirmada en 1234 ms');
     expect(out()).toContain('El server está levantado');
     // El backup queda en disco, registrado y con la forma de volver atrás.
@@ -185,12 +185,12 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
     expect(out()).toContain('gunzip -t');
     expect(out()).toContain('gunzip -c');
     expect(out()).toContain('--single-transaction -v ON_ERROR_STOP=1');
-    expect(out()).toContain('sdlc init --workspace nigav');
+    expect(out()).toContain('sdlc init --workspace equipo');
   });
 
   it('el backup se hace después de confirmar, no mientras se espera la respuesta', async () => {
     const docker = new FakeDocker();
-    const p = prompter('nigav');
+    const p = prompter('equipo');
     const ask = p.ask;
     let callsAtAsk: string[] = [];
     p.ask = async (q) => {
@@ -212,7 +212,7 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
 
   it('un nombre equivocado cancela sin frenar el server y muestra el backup', async () => {
     const docker = new FakeDocker();
-    const code = await runServerWorkspacesMerge(deps(docker, { prompter: prompter('nigav-web') }));
+    const code = await runServerWorkspacesMerge(deps(docker, { prompter: prompter('equipo-b') }));
     expect(code).toBe(1);
     // Cancelar no deja un backup sin uso: el backup viene después de confirmar.
     expect(docker.calls).toEqual(['plan']);
