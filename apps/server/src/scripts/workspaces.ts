@@ -26,13 +26,17 @@
  *                 refresh_tokens_to_revoke, integrations_to_delete, oauth_codes_to_delete,
  *                 members_to_delete, members_to_copy },
  *     "members": [{ "email": "n***@dominio", "roles": string[], "from": string[] }],
- *     "duration_ms": number,
- *     "verification_failures"?: string[]   // si la verificación de huellas obligó al rollback
+ *     "duration_ms": number,                // también en plan
+ *     "verification_failures"?: string[],   // si la verificación de huellas obligó al rollback
+ *     "error"?: string                      // excepción (trigger, lock_timeout, conexión): sin datos; ok=false, salida 1
  *   }
+ * Ante una excepción con --json se escribe igual un solo objeto (ok=false, error con el tipo y el código
+ * de Postgres, nunca el mensaje ni valores) y se sale 1. Flags desconocidos, repetidos, sin valor, o con un
+ * valor que empieza con `--`, salen 2 antes de abrir la base. Los avisos (NOTICE) de Postgres van a stderr.
  * Códigos de problema: source_not_found, target_not_found, target_is_source, already_merged
  * (un workspace ya unido a otro, o un origen que ya recibió workspaces: no se encadenan uniones; un destino
  * que ya recibió otros sí puede recibir más),
- * open_flows, target_without_integration, release_approval_conflict, ticket_anchor_conflict.
+ * open_flows, target_without_integration, release_approval_conflict, ticket_anchor_conflict, other_tenant_rows (hay filas de un origen con otro tenant_id).
  * Eventos de log (una línea JSON en stderr): workspaces.merged y workspaces.merge_rejected.
  */
 import { pathToFileURL } from 'node:url';
@@ -53,9 +57,35 @@ const USAGE = [
   '  merge  une los workspaces en una sola transacción; exige --yes',
 ];
 
-function flagValue(args: string[], name: string): string | undefined {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
+const VALUE_FLAGS = ['--from', '--into', '--tenant'];
+const BOOL_FLAGS = ['--copy-members', '--json'];
+
+interface ParsedArgs {
+  values: Record<string, string>;
+  flags: Set<string>;
+}
+
+/** Parseo estricto: un flag desconocido, repetido o sin valor es un error de uso. */
+export function parseArgs(cmd: 'plan' | 'merge', rest: string[]): ParsedArgs | string {
+  const values: Record<string, string> = {};
+  const flags = new Set<string>();
+  const boolFlags = cmd === 'merge' ? [...BOOL_FLAGS, '--yes'] : BOOL_FLAGS;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (VALUE_FLAGS.includes(a)) {
+      const v = rest[i + 1];
+      if (v === undefined || v.startsWith('--')) return `Falta el valor de ${a}.`;
+      if (a in values) return `${a} está repetido.`;
+      values[a] = v;
+      i++;
+    } else if (boolFlags.includes(a)) {
+      if (flags.has(a)) return `${a} está repetido.`;
+      flags.add(a);
+    } else {
+      return `Argumento desconocido para ${cmd}: ${a}`;
+    }
+  }
+  return { values, flags };
 }
 
 function render(command: 'plan' | 'merge', opts: MergeOptions, r: PlanResult | MergeResult): string[] {
@@ -105,27 +135,34 @@ export async function runWorkspaces(
     for (const l of USAGE) io.err(l);
     return 2;
   }
-  const from = (flagValue(rest, '--from') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  const into = flagValue(rest, '--into')?.trim();
+  const parsed = parseArgs(cmd, rest);
+  if (typeof parsed === 'string') {
+    io.err(parsed);
+    for (const l of USAGE) io.err(l);
+    return 2;
+  }
+  const from = (parsed.values['--from'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const into = parsed.values['--into']?.trim();
   if (from.length === 0 || !into) {
     io.err('Faltan --from y --into.');
     for (const l of USAGE) io.err(l);
     return 2;
   }
-  if (cmd === 'merge' && !rest.includes('--yes')) {
+  if (cmd === 'merge' && !parsed.flags.has('--yes')) {
     io.err('merge cambia datos de producción: confirmalo con --yes (corré plan antes).');
     return 2;
   }
-  const json = rest.includes('--json');
+  const json = parsed.flags.has('--json');
   const opts: MergeOptions = {
-    tenantId: flagValue(rest, '--tenant') ?? io.env.TENANT_ID ?? 'default',
+    tenantId: parsed.values['--tenant'] ?? io.env.TENANT_ID ?? 'default',
     from,
     into,
-    copyMembers: rest.includes('--copy-members'),
+    copyMembers: parsed.flags.has('--copy-members'),
     actor: 'workspaces-merge-script',
   };
 
   const conn = openDb();
+  const started = Date.now();
   try {
     const result: PlanResult | MergeResult = cmd === 'plan' ? await planMerge(conn.sql, opts) : await runMerge(conn.sql, opts);
     const merged = 'merged' in result && result.merged;
@@ -162,7 +199,7 @@ export async function runWorkspaces(
           problems: result.problems,
           counts: result.counts,
           members: result.members,
-          duration_ms: 'duration_ms' in result ? result.duration_ms : undefined,
+          duration_ms: 'duration_ms' in result ? result.duration_ms : Date.now() - started,
           ...('verification_failures' in result && result.verification_failures ? { verification_failures: result.verification_failures } : {}),
         }),
       );
@@ -170,9 +207,31 @@ export async function runWorkspaces(
       for (const l of render(cmd, opts, result)) io.out(l);
     }
     return ok ? 0 : 1;
+  } catch (err) {
+    // Sin datos: el tipo y el código de Postgres, nunca el mensaje (puede traer valores).
+    const code = (err as { code?: unknown } | null)?.code;
+    const error = `${err instanceof Error ? err.constructor.name : typeof err}${typeof code === 'string' ? ` (${code})` : ''}`;
+    io.log?.({ event: 'workspaces.merge_failed', error });
+    if (json) {
+      io.out(
+        JSON.stringify({
+          command: cmd, ok: false, ...(cmd === 'merge' ? { merged: false } : {}), tenant: opts.tenantId, from: opts.from,
+          into: opts.into, copy_members: opts.copyMembers, problems: [], duration_ms: Date.now() - started, error,
+        }),
+      );
+    } else {
+      io.err(`workspaces falló: ${error}. La base quedó como estaba.`);
+    }
+    return 1;
   } finally {
     await conn.close();
   }
+}
+
+/** Conexión del script: los avisos de Postgres (NOTICE) van a stderr, nunca a stdout (rompen --json). */
+export function openPostgres(databaseUrl: string, io: Pick<ScriptIo, 'err'>): { sql: postgres.Sql; close: () => Promise<void> } {
+  const sql = postgres(databaseUrl, { max: 2, onnotice: (n) => io.err(`aviso de Postgres: ${n.message ?? ''}`) });
+  return { sql, close: () => sql.end({ timeout: 5 }) };
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
@@ -187,10 +246,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     log: (e) => console.error(JSON.stringify({ level: 'info', time: new Date().toISOString(), ...e })),
     env: process.env,
   };
-  return runWorkspaces(argv, io, () => {
-    const sql = postgres(databaseUrl, { max: 2 });
-    return { sql, close: () => sql.end({ timeout: 5 }) };
-  });
+  return runWorkspaces(argv, io, () => openPostgres(databaseUrl, io));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -69,13 +69,13 @@ export const MERGE_TABLES: Record<string, MergeTableRule> = {
   },
   oauth_refresh_tokens: {
     workspaceColumns: ['workspaces'],
-    changed: ['revoked_at'],
-    action: 'se revocan los de las personas miembro de algún origen',
+    changed: [],
+    action: 'se revocan los de miembros de algún origen y los que listan un origen en su claim',
   },
   oauth_codes: {
     workspaceColumns: ['workspaces'],
     changed: [],
-    action: 'se borran los de las personas miembro de algún origen',
+    action: 'se borran los de miembros de algún origen y los que listan un origen en su claim',
   },
   workspaces: {
     workspaceColumns: ['workspace_id'],
@@ -133,7 +133,9 @@ export type ProblemCode =
   | 'open_flows'
   | 'target_without_integration'
   | 'release_approval_conflict'
-  | 'ticket_anchor_conflict';
+  | 'ticket_anchor_conflict'
+  /** Hay filas de un origen con otro tenant_id: la unión es por tenant y las dejaría atrás. */
+  | 'other_tenant_rows';
 
 export interface MergeProblem {
   code: ProblemCode;
@@ -231,6 +233,16 @@ export function maskEmail(email: string): string {
   return `${user.slice(0, 1)}***@${domain}`;
 }
 
+/**
+ * Sesiones OAuth que la unión invalida: las de personas miembro de algún origen (por email) y las
+ * que todavía listan un origen en su claim `workspaces` (también las de ex miembros). Es la única
+ * definición: la usan los conteos, la huella, la revocación y la verificación.
+ */
+function sessionMatch(sql: Sql, emails: string[], sources: string[]) {
+  const lowered = emails.map((e) => e.toLowerCase());
+  return sql`(lower(email) IN ${sql(lowered.length ? lowered : [NONE])} OR workspaces ?| ${sql.array(sources, 25)}::text[])`;
+}
+
 /** Valor que no coincide con nada, para un IN con lista vacía. */
 const NONE = '\u0001sin-valores';
 const uniq = (xs: string[]): string[] => [...new Set(xs)];
@@ -294,7 +306,7 @@ async function buildPlan(sql: Sql, opts: MergeOptions): Promise<PlanResult & { a
       problems.push({
         code: 'already_merged',
         workspace: r.received_by,
-        message: `El workspace "${r.received_by}" ya recibió a ${r.sources.map((x) => `"${x}"`).join(', ')}: no se encadenan uniones. Unilos al mismo destino en lugar de pasar por "${r.received_by}".`,
+        message: `El workspace "${r.received_by}" ya recibió a ${r.sources.map((x) => `"${x}"`).join(', ')}: no se encadenan uniones. Usá "${r.received_by}" como destino de la unión.`,
       });
     }
   }
@@ -359,6 +371,28 @@ async function buildPlan(sql: Sql, opts: MergeOptions): Promise<PlanResult & { a
     });
   }
 
+  // Filas de un origen con otro tenant_id: la unión es por tenant, así que quedarían atrás sin aviso.
+  if (sources.length) {
+    const strays: string[] = [];
+    for (const [table, col] of [
+      ['flows', 'project'], ['gate_events', 'workspace_id'], ['gate_leases', 'workspace_id'], ['release_approvals', 'workspace_id'],
+      ['release_approval_requests', 'workspace_id'], ['eval_runs', 'workspace_id'], ['eval_report_tokens', 'workspace_id'],
+      ['tenant_integrations', 'project'],
+    ] as const) {
+      const rows = await sql<{ tenant_id: string; n: number }[]>`
+        SELECT tenant_id, count(*)::int AS n FROM ${sql(table)}
+        WHERE ${sql(col)} IN ${sql(sources)} AND tenant_id <> ${tenantId} GROUP BY tenant_id ORDER BY tenant_id`;
+      for (const r of rows) strays.push(`${table}: ${r.n} filas del tenant "${r.tenant_id}"`);
+    }
+    if (strays.length) {
+      problems.push({
+        code: 'other_tenant_rows',
+        message: `Los orígenes tienen filas de otro tenant que la unión (tenant "${tenantId}") no mueve: resolvelas antes de unir (no se unen a medias).`,
+        items: strays,
+      });
+    }
+  }
+
   // Conteos de lo que se mueve.
   const n = async (q: Promise<{ n: number }[]>): Promise<number> => (await q)[0]?.n ?? 0;
   const src = sources.length ? sources : [NONE];
@@ -386,8 +420,7 @@ async function buildPlan(sql: Sql, opts: MergeOptions): Promise<PlanResult & { a
     });
     if (opts.copyMembers) expectedTarget.set(email, unionRoles(existing, roles));
   }
-  const lowered = affectedEmails.map((e) => e.toLowerCase());
-  const emailsFilter = lowered.length ? lowered : [NONE];
+  const sessions = sessionMatch(sql, affectedEmails, sources.length ? sources : [NONE]);
 
   const counts: MergeCounts = {
     flows: Object.values(flowsByWorkspace).reduce((a, b) => a + b, 0),
@@ -410,10 +443,10 @@ async function buildPlan(sql: Sql, opts: MergeOptions): Promise<PlanResult & { a
     eval_tokens_to_revoke: await n(sql`
       SELECT count(*)::int AS n FROM eval_report_tokens WHERE tenant_id = ${tenantId} AND workspace_id IN ${sql(src)} AND revoked_at IS NULL`),
     refresh_tokens_to_revoke: await n(sql`
-      SELECT count(*)::int AS n FROM oauth_refresh_tokens WHERE lower(email) IN ${sql(emailsFilter)} AND revoked_at IS NULL`),
+      SELECT count(*)::int AS n FROM oauth_refresh_tokens WHERE ${sessions} AND revoked_at IS NULL`),
     integrations_to_delete: await n(sql`
       SELECT count(*)::int AS n FROM tenant_integrations WHERE tenant_id = ${tenantId} AND project IN ${sql(src)}`),
-    oauth_codes_to_delete: await n(sql`SELECT count(*)::int AS n FROM oauth_codes WHERE lower(email) IN ${sql(emailsFilter)}`),
+    oauth_codes_to_delete: await n(sql`SELECT count(*)::int AS n FROM oauth_codes WHERE ${sessions}`),
     members_to_delete: originMembers.length,
     members_to_copy: opts.copyMembers ? affectedEmails.filter((e) => !members.some((m) => m.workspace_id === into && m.email === e)).length : 0,
   };
@@ -443,15 +476,16 @@ function stableFilter(
   opts: MergeOptions & { affectedEmails: string[]; auditMaxId: number },
 ) {
   const sources = uniq(opts.from);
-  const lowered = opts.affectedEmails.map((e) => e.toLowerCase());
-  const emails = lowered.length ? lowered : [NONE];
+  const sessions = sessionMatch(sql, opts.affectedEmails, sources);
   switch (table) {
     case 'tenant_integrations':
       return sql`WHERE NOT (tenant_id = ${opts.tenantId} AND project IN ${sql(sources)})`;
     case 'workspace_members':
       return sql`WHERE workspace_id NOT IN ${sql(uniq([...sources, opts.into]))}`;
     case 'oauth_codes':
-      return sql`WHERE lower(email) NOT IN ${sql(emails)}`;
+    case 'oauth_refresh_tokens':
+      // Sólo las sesiones ajenas: cualquier cambio en ellas (incluido un revoked_at) cambia la huella.
+      return sql`WHERE NOT ${sessions}`;
     case 'workspace_settings_audit':
       return sql`WHERE id <= ${opts.auditMaxId}`;
     default:
@@ -494,7 +528,8 @@ const LOCK_TABLES_TIMEOUT = '30s';
 
 /**
  * Une los workspaces. Devuelve `merged: false` con los problemas si el plan no pasa (la base no
- * cambia); lanza si la verificación de huellas falla (la transacción se revirtió completa).
+ * cambia). Si la verificación de huellas falla, la transacción se revierte completa y devuelve
+ * `merged: false` con `verification_failures`; sólo lanza ante un error de la base (trigger, lock_timeout).
  */
 export async function runMerge(sql: Sql, opts: MergeOptions, hooks: MergeHooks = {}): Promise<MergeResult> {
   const started = Date.now();
@@ -564,11 +599,9 @@ export async function runMerge(sql: Sql, opts: MergeOptions, hooks: MergeHooks =
         }
       }
       await tx`DELETE FROM workspace_members WHERE workspace_id IN ${tx(from)}`;
-      if (affectedEmails.length) {
-        const lowered = affectedEmails.map((e) => e.toLowerCase());
-        await tx`UPDATE oauth_refresh_tokens SET revoked_at = now() WHERE lower(email) IN ${tx(lowered)} AND revoked_at IS NULL`;
-        await tx`DELETE FROM oauth_codes WHERE lower(email) IN ${tx(lowered)}`;
-      }
+      const sessions = sessionMatch(tx, affectedEmails, from);
+      await tx`UPDATE oauth_refresh_tokens SET revoked_at = now() WHERE ${sessions} AND revoked_at IS NULL`;
+      await tx`DELETE FROM oauth_codes WHERE ${sessions}`;
       await tx`UPDATE workspaces SET merged_into = ${into}, merged_at = now() WHERE workspace_id IN ${tx(from)}`;
 
       if (hooks.afterMutations) await hooks.afterMutations(tx);
@@ -622,13 +655,10 @@ export async function runMerge(sql: Sql, opts: MergeOptions, hooks: MergeHooks =
         tx`SELECT count(*)::int AS n FROM workspaces WHERE workspace_id IN ${tx(from)} AND merged_into = ${into} AND merged_at IS NOT NULL`,
       );
       if (marks !== from.length) failures.push('workspaces: algún origen no quedó marcado');
-      if (affectedEmails.length) {
-        const lowered = affectedEmails.map((e) => e.toLowerCase());
-        const liveRt = await one(tx`SELECT count(*)::int AS n FROM oauth_refresh_tokens WHERE lower(email) IN ${tx(lowered)} AND revoked_at IS NULL`);
-        if (liveRt !== 0) failures.push('oauth_refresh_tokens: quedaron tokens vigentes');
-        const codes = await one(tx`SELECT count(*)::int AS n FROM oauth_codes WHERE lower(email) IN ${tx(lowered)}`);
-        if (codes !== 0) failures.push('oauth_codes: quedaron códigos');
-      }
+      const liveRt = await one(tx`SELECT count(*)::int AS n FROM oauth_refresh_tokens WHERE ${sessions} AND revoked_at IS NULL`);
+      if (liveRt !== 0) failures.push('oauth_refresh_tokens: quedaron tokens vigentes');
+      const codes = await one(tx`SELECT count(*)::int AS n FROM oauth_codes WHERE ${sessions}`);
+      if (codes !== 0) failures.push('oauth_codes: quedaron códigos');
 
       if (failures.length) throw new VerificationError(failures, planOut);
       return { ...planOut, merged: true, duration_ms: Date.now() - started, fingerprints: before };

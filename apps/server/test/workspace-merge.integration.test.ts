@@ -7,7 +7,7 @@ import { PostgresGateStore } from '../src/gate/postgres.js';
 import { PostgresEvalStore } from '../src/evals/postgres.js';
 import { PostgresOAuthStore } from '../src/oauth/oauth-postgres.js';
 import { MERGE_TABLES, planMerge, runMerge, untreatedWorkspaceColumns, type MergeOptions } from '../src/workspaces/merge.js';
-import { runWorkspaces, type ScriptIo } from '../src/scripts/workspaces.js';
+import { openPostgres, runWorkspaces, type ScriptIo } from '../src/scripts/workspaces.js';
 
 /**
  * Historia #632: unión de workspaces contra Postgres real. Base propia (se crea y se borra), así no
@@ -214,6 +214,7 @@ describeIfDb('unión de workspaces (Postgres)', () => {
       const p = plan.problems.find((x) => x.code === 'already_merged')!;
       expect(p.workspace).toBe('nigav');
       expect(p.message).toContain('"sdlc-mcp"');
+      expect(p.message).toContain('Usá "nigav" como destino');
       const r = await runMerge(sql, opts);
       expect(r.merged).toBe(false);
       expect(r.problems.map((x) => x.code)).toContain('already_merged');
@@ -243,6 +244,51 @@ describeIfDb('unión de workspaces (Postgres)', () => {
       expect(after).toEqual(before);
     });
 
+    it('filas de un origen con otro tenant_id: el plan las informa y la unión no sigue', async () => {
+      await sql`INSERT INTO gate_events (tenant_id, workspace_id, user_id, repo, kind) VALUES ('otro-tenant', 'sdlc-mcp', 'u', 'r', 'commit.allowed')`;
+      const before = await dump();
+      const plan = await planMerge(sql, OPTS);
+      const p = plan.problems.find((x) => x.code === 'other_tenant_rows')!;
+      expect(p.items).toEqual(['gate_events: 1 filas del tenant "otro-tenant"']);
+      const r = await runMerge(sql, OPTS);
+      expect(r.merged).toBe(false);
+      expect(r.problems.map((x) => x.code)).toContain('other_tenant_rows');
+      expect(await dump()).toEqual(before);
+    });
+
+    it('un aviso (NOTICE) de Postgres va a stderr y no rompe la salida', async () => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const conn = openPostgres(url, { err: (l) => err.push(l) });
+      try {
+        await conn.sql.unsafe("DO $$ BEGIN RAISE NOTICE 'hola'; END $$");
+      } finally {
+        await conn.close();
+      }
+      expect(out).toEqual([]);
+      expect(err.join('\n')).toContain('hola');
+    });
+
+    it('con --json, una excepción de la base (trigger) escribe un solo objeto con ok false y sale 1', async () => {
+      await sql.unsafe(`CREATE FUNCTION falla_unir() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'dato sensible'; END $$ LANGUAGE plpgsql`);
+      await sql.unsafe('CREATE TRIGGER falla_unir BEFORE UPDATE ON workspaces FOR EACH ROW EXECUTE FUNCTION falla_unir()');
+      try {
+        const before = await dump();
+        const out: string[] = [];
+        const io: ScriptIo = { out: (l) => out.push(l), err: () => {}, env: {} };
+        const code = await runWorkspaces(['merge', '--from', 'sdlc-mcp,nigav-web', '--into', 'nigav', '--yes', '--json'], io, () => openPostgres(url, io));
+        expect(code).toBe(1);
+        expect(out).toHaveLength(1);
+        const o = JSON.parse(out[0]!);
+        expect(o).toMatchObject({ ok: false, merged: false, error: 'PostgresError (P0001)' });
+        expect(out[0]).not.toContain('sensible');
+        expect(await dump()).toEqual(before);
+      } finally {
+        await sql.unsafe('DROP TRIGGER falla_unir ON workspaces');
+        await sql.unsafe('DROP FUNCTION falla_unir()');
+      }
+    });
+
     it('un plan sin problemas no cambia nada y cuenta lo que se movería', async () => {
       const before = await dump();
       const plan = await planMerge(sql, OPTS);
@@ -269,6 +315,7 @@ describeIfDb('unión de workspaces (Postgres)', () => {
       const json = JSON.parse(out.pop()!);
       expect(json).toMatchObject({ command: 'plan', ok: true, tenant: T, from: ['sdlc-mcp', 'nigav-web'], into: 'nigav', copy_members: false, problems: [] });
       expect(json.counts.flows).toBe(3);
+      expect(typeof json.duration_ms).toBe('number');
       expect(JSON.stringify(json)).not.toContain('autora@example.com');
       expect(await run(['plan', '--from', 'sdlc-mcp', '--into', 'nada'])).toBe(1);
       expect(out.join('\n')).toContain('[target_not_found]');
@@ -352,6 +399,44 @@ describeIfDb('unión de workspaces (Postgres)', () => {
         expect((await evals.findTokenByHash('eh-nigav'))?.revoked_at).toBeNull();
       } finally {
         await Promise.all([oauth.close(), gate.close(), evals.close()]);
+      }
+    });
+
+    it('un ex miembro cuya sesión todavía lista un origen también se revoca; las sesiones ajenas no se tocan', async () => {
+      const oauth = new PostgresOAuthStore({ databaseUrl: url });
+      try {
+        const claimsEx = { email: 'exmiembro@example.com', tenant_id: T, roles: ['developer'], workspaces: { 'nigav-web': ['developer'], otro: ['developer'] } };
+        const rtEx = await oauth.issueRefreshToken({ ...claimsEx, client_id: 'c' });
+        const codeEx = await oauth.issueCode({ ...claimsEx, client_id: 'c', redirect_uri: 'http://x', code_challenge: 'cc' });
+        const ajeno = { email: 'ajeno@example.com', tenant_id: T, roles: ['developer'], workspaces: { otro: ['developer'] } };
+        const rtAjeno = await oauth.issueRefreshToken({ ...ajeno, client_id: 'c' });
+        const codeAjeno = await oauth.issueCode({ ...ajeno, client_id: 'c', redirect_uri: 'http://x', code_challenge: 'cc' });
+        const plan = await planMerge(sql, OPTS);
+        expect(plan.counts).toMatchObject({ refresh_tokens_to_revoke: 1, oauth_codes_to_delete: 1 });
+        expect((await runMerge(sql, OPTS)).merged).toBe(true);
+        expect(await oauth.consumeRefreshToken(rtEx)).toBeNull();
+        expect(await oauth.consumeCode(codeEx)).toBeNull();
+        expect(await oauth.consumeRefreshToken(rtAjeno)).not.toBeNull();
+        expect(await oauth.consumeCode(codeAjeno)).not.toBeNull();
+      } finally {
+        await oauth.close();
+      }
+    });
+
+    it('un revoked_at puesto por error en una sesión ajena revierte la unión', async () => {
+      const oauth = new PostgresOAuthStore({ databaseUrl: url });
+      try {
+        const rtAjeno = await oauth.issueRefreshToken({ email: 'ajeno@example.com', tenant_id: T, roles: ['developer'], workspaces: { otro: ['developer'] }, client_id: 'c' });
+        const before = await dump();
+        const r = await runMerge(sql, OPTS, {
+          afterMutations: async (tx) => void (await tx`UPDATE oauth_refresh_tokens SET revoked_at = now() WHERE email = 'ajeno@example.com'`),
+        });
+        expect(r.merged).toBe(false);
+        expect(r.verification_failures?.join('\n')).toContain('oauth_refresh_tokens: la huella cambió');
+        expect(await dump()).toEqual(before);
+        expect(await oauth.consumeRefreshToken(rtAjeno)).not.toBeNull();
+      } finally {
+        await oauth.close();
       }
     });
 
