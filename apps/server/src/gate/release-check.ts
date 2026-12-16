@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
+import { assertWorkspaceNotMerged } from '../mcp/tools/workspace-merged.js';
 import type { IntegrationConfigStore } from '../integrations/types.js';
 import type { FlowStore } from '../state/store.js';
 import { repoKey } from '../repos/identity.js';
@@ -26,7 +27,7 @@ export type ReleaseCheckResult =
   | { valid: false; reason: 'release_not_approved' | 'release_sha_mismatch'; next_step: string };
 
 export interface ReleaseCheckDeps {
-  flowStore: Pick<FlowStore, 'getReleaseApproval'>;
+  flowStore: Pick<FlowStore, 'getReleaseApproval' | 'getWorkspaceMergedInto'>;
   integrations?: Pick<IntegrationConfigStore, 'getProcessConfig'> | undefined;
 }
 
@@ -35,6 +36,9 @@ export async function releaseCheck(
   ctx: TenantCtx,
   req: ReleaseCheckRequest,
 ): Promise<{ error: string } | { result: ReleaseCheckResult }> {
+  // Un workspace unido ya no tiene integración: sin esto la puerta de release quedaría "apagada" y dejaría pasar el tag.
+  const mergedDenied = await assertWorkspaceNotMerged(deps.flowStore, ctx, req.workspace);
+  if (mergedDenied) return { error: mergedDenied };
   const denied = assertWorkspaceAccess(ctx, req.workspace);
   if (denied) return { error: denied };
 

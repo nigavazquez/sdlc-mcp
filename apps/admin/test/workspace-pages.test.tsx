@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { DEFAULT_LABELS, type FlowSummary, type WorkspaceSummary } from '../src/api';
-import { MergedWorkspacesTable, NewWorkspaceForm, WorkspacesView, type WorkspacesState } from '../src/pages/Workspaces';
+import { MergedSection, MergedWorkspacesTable, NewWorkspaceForm, WorkspacesView, type WorkspacesState } from '../src/pages/Workspaces';
 import { SummaryView, countInReview, type SummaryState } from '../src/pages/WorkspaceSummary';
 import { FlowsView, type FlowsState } from '../src/pages/WorkspaceFlows';
 import { configState, createErrors, flowsToDetail, sortFlows } from '../src/pages/workspaces-view';
@@ -259,6 +260,39 @@ describe('recorte del detalle y errores de alta', () => {
 });
 
 describe('workspaces unidos', () => {
+  it('"Ver unidos" usa aria-expanded (no aria-pressed) y el texto cambia con el estado', () => {
+    const closed = html(<MergedSection show={false} merged={{ kind: 'loading' }} names={{}} onToggle={noop} onRetry={noop} />);
+    expect(closed).toContain('aria-expanded="false"');
+    expect(closed).toContain('Ver unidos');
+    expect(closed).not.toContain('aria-pressed');
+    const open = html(<MergedSection show merged={{ kind: 'error', message: 'Error de red' }} names={{}} onToggle={noop} onRetry={noop} />);
+    expect(open).toContain('aria-expanded="true"');
+    expect(open).toContain('Ocultar unidos');
+    expect(open).toContain('Error de red');
+  });
+  it('el botón sólo alterna y el reintento usa loadMerged', () => {
+    const page = readFileSync(new URL('../src/pages/Workspaces.tsx', import.meta.url), 'utf8');
+    expect(page).toContain('onToggle={toggleMerged}');
+    expect(page).toContain('onRetry={loadMerged}');
+    expect(page).toMatch(/const next = !showMerged;/);
+  });
+  it('un workspace unido abierto por URL directa avisa, linkea al destino y no ofrece Gente ni Configuración', () => {
+    const state: SummaryState = {
+      kind: 'ready',
+      data: { info: null, flows: [], stories: {}, mergedInto: 'nuevo' },
+    };
+    const out = html(<SummaryView state={state} labels={L} base="/workspaces/viejo" onRetry={noop} />);
+    expect(out).toContain('Se unió a nuevo');
+    expect(out).toContain('href="/workspaces/nuevo"');
+    expect(out).not.toContain('/workspaces/viejo/people');
+    expect(out).not.toContain('/workspaces/viejo/settings');
+  });
+  it('un workspace vivo sigue mostrando Gente y no el aviso', () => {
+    const state: SummaryState = { kind: 'ready', data: { info: ws({}), flows: [], stories: {} } };
+    const out = html(<SummaryView state={state} labels={L} base="/workspaces/proj" onRetry={noop} />);
+    expect(out).toContain('/workspaces/proj/people');
+    expect(out).not.toContain('Se unió a');
+  });
   it('la tabla muestra el destino (con link) y la fecha de la unión', () => {
     const out = html(
       <MergedWorkspacesTable

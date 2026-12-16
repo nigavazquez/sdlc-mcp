@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { StoryStatus } from '@sdlc/core';
 import type { FlowStore } from '../state/store.js';
-import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
+import { assertAccessOrMerged, mergedGateNextStep } from '../mcp/tools/workspace-merged.js';
 import { hashLeaseId, STORY_LEASE_TTL_MS } from './lease.js';
 import { sanitizeTrigger, textRuleOf } from './trigger.js';
 import { GATE_EVENT_KINDS, type GateEventRow, type GateLease, type GateStore } from './types.js';
@@ -78,6 +78,7 @@ export type CheckReason =
   | 'story_inactive'
   | 'branch_mismatch'
   | 'workspace_mismatch'
+  | 'workspace_merged'
   | 'unknown';
 
 export type CheckResult =
@@ -93,6 +94,8 @@ export const NEXT_STEP: Record<CheckReason, string> = {
     'el lease está atado a otra branch o repo: trabajá en la branch donde reclamaste la historia, o reclamala de nuevo acá',
   workspace_mismatch:
     'el lease es de otro workspace: revisá `workspace` en .claude/sdlc/config.json',
+  workspace_merged:
+    'el workspace de este repo se unió a otro: corré `sdlc init` con el workspace destino',
   unknown: 'lease desconocido: reclamá una historia con claim_story',
 };
 
@@ -134,10 +137,13 @@ export async function checkLease(
   ctx: TenantCtx,
   req: CheckRequest,
 ): Promise<{ error: string } | { result: CheckResult }> {
-  const denied = assertWorkspaceAccess(ctx, req.workspace);
-  if (denied) return { error: denied };
-
-  const result = await evaluate(deps, ctx, req);
+  // Un workspace unido se responde como tal a quien es miembro del viejo o del destino (tras la unión el
+  // token suele traer sólo el destino). Quien no es miembro de ninguno recibe la denegación de siempre.
+  const access = await assertAccessOrMerged(deps.flowStore, ctx, req.workspace);
+  if (access && 'denied' in access) return { error: access.denied };
+  const result: CheckResult = access
+    ? { valid: false, reason: 'workspace_merged', next_step: mergedGateNextStep(req.workspace, access.merged) }
+    : await evaluate(deps, ctx, req);
   checkCounter.add(1, { valid: result.valid, reason: result.valid ? 'ok' : result.reason });
   return { result };
 }
@@ -185,7 +191,8 @@ export async function storyIsActive(flowStore: FlowStore, lease: GateLease): Pro
   const story = await flowStore.getStory(lease.story_id);
   if (!story || !ACTIVE_STORY_STATUSES.has(story.status)) return false;
   const flow = await flowStore.getFlow(story.flow_id);
-  return !!flow && flow.status !== 'aborted';
+  // Un flow archivado (historial de un workspace unido) ya no reparte trabajo.
+  return !!flow && flow.status !== 'aborted' && !flow.merged_from;
 }
 
 /**
@@ -198,8 +205,10 @@ export async function recordEvents(
   ctx: TenantCtx,
   req: EventsRequest,
 ): Promise<{ error: string } | { stored: number }> {
-  const denied = assertWorkspaceAccess(ctx, req.workspace);
-  if (denied) return { error: denied };
+  // Los eventos de un repo con workspace unido se registran igual (el hook anota el bloqueo): sólo se
+  // pide membresía del viejo o del destino.
+  const access = await assertAccessOrMerged(deps.flowStore, ctx, req.workspace);
+  if (access && 'denied' in access) return { error: access.denied };
 
   const now = (deps.now ?? (() => new Date()))().toISOString();
   const rows: GateEventRow[] = [];

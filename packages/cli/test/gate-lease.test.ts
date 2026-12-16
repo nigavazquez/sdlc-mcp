@@ -328,6 +328,39 @@ describe('resolveLease', () => {
     });
   });
 
+  it('workspace unido (#631): una razón que el CLI no conoce niega y muestra el próximo paso del server', async () => {
+    writeLease(wt, { lease_id: 'gl_ok', kind: 'story', expires_at: 'x' });
+    const merged: GateServer = {
+      check: async () => ({
+        valid: false,
+        reason: 'workspace_merged',
+        next_step: 'corré `sdlc init --workspace nuevo` en este repo',
+      }),
+      events: async () => undefined,
+    } as unknown as GateServer;
+    for (const c of [edit, commit]) {
+      expect(await resolveLease(c, deps(merged))).toMatchObject({
+        allow: false,
+        reason: expect.stringMatching(/workspace_merged/),
+        next: expect.stringMatching(/sdlc init --workspace nuevo/),
+      });
+    }
+  });
+
+  it('un 403 del server (sin acceso al workspace) niega y no deja pasar', async () => {
+    writeLease(wt, { lease_id: 'gl_ok', kind: 'story', expires_at: 'x' });
+    const forbidden = {
+      check: async () => {
+        throw new ServerUnavailableError('el server respondió 403: No tenés acceso al workspace "viejo"');
+      },
+      events: async () => undefined,
+    } as unknown as GateServer;
+    expect(await resolveLease(commit, deps(forbidden))).toMatchObject({
+      allow: false,
+      reason: expect.stringMatching(/403/),
+    });
+  });
+
   it('server caído: deny sugiriendo sdlc bypass', async () => {
     const f = fakeServer(['gl_ok']);
     writeLease(wt, { lease_id: 'gl_ok', kind: 'story', expires_at: 'x' });

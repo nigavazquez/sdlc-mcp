@@ -11,7 +11,7 @@ import type { GateConfig } from '../src/gate/config.js';
 import { scrubGitEnv } from '../src/gate/git-hook/main.js';
 import { EXIT_ALLOW, EXIT_DENY, runRefCheck, type RefCheckDeps } from '../src/gate/git-hook/ref-check.js';
 import type { HookTree } from '../src/gate/git-hook/tree.js';
-import type { RefCheckResponse } from '../src/gate/server.js';
+import { ServerUnavailableError, type RefCheckResponse } from '../src/gate/server.js';
 
 // Historia #547: seguimientos de H4. (a) el hook permite SÓLO con `allow`; (b) las evasiones niegan también en
 // observe; (c) el job en segundo plano no lee config ni árbol del entorno de git de quien corrió el comando.
@@ -95,6 +95,36 @@ describe('(a) el hook permite sólo con un allow explícito (falla cerrado)', ()
     expect(r.exit).toBe(EXIT_DENY);
     expect(r.stderr.join('\n')).toContain('no_lease');
     expect(r.stderr.join('\n')).toContain('reclamá una historia');
+  });
+
+  it('workspace unido (#631): un deny con un reason que el CLI no conoce niega, también en observe, y muestra el próximo paso', async () => {
+    const deny = () => ({
+      decision: 'deny',
+      mode: 'enforce',
+      reason: 'workspace_merged',
+      next_step: 'corré `sdlc init --workspace nuevo` en este repo',
+    });
+    for (const mode of ['observe', 'enforce'] as const) {
+      const r = await runRefCheck(STDIN, fake({ mode, respond: deny }));
+      expect(r.exit, mode).toBe(EXIT_DENY);
+      expect(r.stderr.join('\n'), mode).toContain('workspace_merged');
+      expect(r.stderr.join('\n'), mode).toContain('sdlc init --workspace nuevo');
+    }
+  });
+
+  it('un 403 del server (sin acceso al workspace) en enforce niega y muestra el motivo', async () => {
+    const r = await runRefCheck(
+      STDIN,
+      fake({
+        mode: 'enforce',
+        respond: () => {
+          throw new ServerUnavailableError('el server respondió 403: No tenés acceso al workspace "viejo"');
+        },
+      }),
+    );
+    expect(r.exit).toBe(EXIT_DENY);
+    expect(r.stderr.join('\n')).toContain('403');
+    expect(r.stderr.join('\n')).toMatch(/Próximo paso:/);
   });
 
   it('allow explícito permite', async () => {

@@ -32,7 +32,7 @@ const VALID = {
 
 /** Una "base" que sólo sabe devolver filas de tenant_integrations (lo que usan export y diff). */
 function fakeDb(rows: Array<Record<string, unknown>>): PostgresJsDatabase {
-  return { select: () => ({ from: () => ({ orderBy: async () => rows }) }) } as unknown as PostgresJsDatabase;
+  return { select: () => ({ from: () => ({ orderBy: async () => rows, where: async () => [] }) }) } as unknown as PostgresJsDatabase;
 }
 const row = (project: string, extra: Record<string, unknown>) => ({
   tenant_id: 'default',
@@ -162,7 +162,7 @@ describe('diff --exit-code y apply', () => {
     const db = {
       ...(fakeDb([same]) as object),
       insert: () => ({ values: (v: unknown) => ({ onConflictDoUpdate: async () => void written.push(v) }) }),
-      select: () => ({ from: () => ({ orderBy: async () => [same], where: () => ({ limit: async () => [] }) }) }),
+      select: () => ({ from: () => ({ orderBy: async () => [same], where: () => Object.assign(Promise.resolve([] as unknown[]), { limit: async () => [] }) }) }),
     } as unknown as PostgresJsDatabase;
     const code = await runIntegrations(['apply', '-', '--yes'], io, () => ({ db, databaseUrl: 'x', close: async () => {} }));
     expect(code).toBe(0);
@@ -177,7 +177,7 @@ describe('diff --exit-code y apply', () => {
     const db = {
       ...(fakeDb([]) as object),
       insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
-      select: () => ({ from: () => ({ orderBy: async () => [], where: () => ({ limit: async () => [] }) }) }),
+      select: () => ({ from: () => ({ orderBy: async () => [], where: () => Object.assign(Promise.resolve([] as unknown[]), { limit: async () => [] }) }) }),
     } as unknown as PostgresJsDatabase;
     await runIntegrations(['apply', '-', '--yes', '--no-diff'], io, () => ({ db, databaseUrl: 'x', close: async () => {} }));
     expect(out.join('\n')).not.toContain('(nuevo)');
