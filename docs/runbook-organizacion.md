@@ -162,6 +162,10 @@ filas y huellas por tabla antes y después: si algo difiere, se deshace entera. 
 confirmada no se deshace con un comando: se vuelve al backup (ver
 [Volver atrás de una unión](#volver-atrás-de-una-unión)).
 
+Los comandos de `docker` de estos bloques leen la entrada estándar. Por eso llevan `</dev/null`
+(menos el `psql` de la restauración, que recibe el volcado por el pipe): sin él, al pegar un bloque
+entero en una terminal se comen las líneas que siguen.
+
 ### Antes de empezar
 
 1. **Versión y migración.** Server 0.3.0 o mayor, con la migración `0024` aplicada, y un CLI que
@@ -173,11 +177,12 @@ confirmada no se deshace con un comando: se vuelve al backup (ver
      volver atrás" de [INSTALL.md](../INSTALL.md), con el `dc` de ese camino:
 
      ```bash
-     docker tag sdlc-mcp:local sdlc-mcp:pre-unir
-     git pull && dc build
-     dc --profile migrate run --rm migrate
-     dc up -d --no-build server
+     docker tag sdlc-mcp:local sdlc-mcp:pre-unir && git pull && dc build && dc --profile migrate run --rm migrate && dc up -d --no-build server || { echo "NO se actualizó: falló un paso de arriba. El server no se reemplazó."; false; }
      ```
+
+     Pegado entero, el primer paso que falla corta la cadena y imprime el mensaje (el bloque sale
+     con código distinto de 0). Si falló el `build` o el `migrate`, el server sigue con la imagen
+     anterior (no se recreó): no unas workspaces hasta que el `migrate` termine bien.
 
      Si el script corre contra una base sin la `0024` (se actualizó la imagen y falta migrar),
      falla sin tocar nada con `workspaces falló: PostgresError (42703). La base quedó como estaba.`
@@ -241,12 +246,14 @@ confirmada no se deshace con un comando: se vuelve al backup (ver
    ```bash
    D=~/.sdlc/servers/mi-org
    dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
-   dc exec -T postgres psql -U sdlc -d sdlc \
+   dc exec -T postgres psql -U sdlc -d sdlc </dev/null \
      -c "SELECT project, merged_from, count(*) FROM flows GROUP BY 1, 2 ORDER BY 1, 2" \
      -c "SELECT count(*) AS historias_de_los_origenes FROM stories s JOIN flows f USING (flow_id) WHERE f.merged_from IS NOT NULL"
-   curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3100/health        # el puerto de la instancia
+   curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3100/health
    sdlc server doctor --name mi-org
    ```
+
+   (`3100` es el puerto de la instancia.)
 
    Los flows por `merged_from` y las historias de los orígenes tienen que dar los conteos del
    plan (el destino puede tener flows e historias propios, que no entran en esa cuenta). Leé un flow de cada origen: desde un repo con la sesión nueva, `get_flow_state` con el
@@ -266,42 +273,55 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
 1. **Plan.**
 
    ```bash
-   dc run --rm --no-deps -T server node dist/scripts/workspaces.js plan --from equipo-a,equipo-b --into equipo --copy-members
+   dc run --rm --no-deps -T server node dist/scripts/workspaces.js plan --from equipo-a,equipo-b --into equipo --copy-members </dev/null
    ```
 
    Sale 0 con "Sin problemas. No se cambió nada." y 1 si hay problemas. Anotá los conteos.
 2. **Backup verificado.** Este camino no hace backups solo. El volcado trae todos los datos de la
    base y el `.env.local` trae secretos: guardalos **fuera del repo**, en un directorio sólo tuyo
-   (700) y con archivos 600. La vuelta atrás usa las copias del YAML y del `.env.local`.
+   (700) y con archivos 600. El backup y las copias del YAML y del `.env.local` llevan la misma
+   marca de fecha y hora, y la vuelta atrás usa esas copias. Pegá el bloque entero: si algo falla
+   imprime `NO hay backup verificado` y sale con código distinto de 0; en ese caso no sigas.
 
    ```bash
+   verificar() { gunzip -t "$1" && gunzip -c "$1" | tail -n 20 | grep -q 'PostgreSQL database dump complete'; }
    B=~/.sdlc/backups/mi-org
-   mkdir -p -m 700 "$B"
-   BK=$B/sdlc-$(date +%F-%H%M).sql.gz
-   (umask 077; dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$BK")
-   gunzip -t "$BK" && gunzip -c "$BK" | grep -c 'PostgreSQL database dump complete'   # tiene que dar 1
-   (umask 077; cp sdlc.config.yaml "$B/sdlc.config.yaml"; cp infra/.env.local "$B/env.local")
+   T=$(date +%F-%H%M%S)
+   BK=$B/sdlc-$T.sql.gz
+   mkdir -p -m 700 "$B" && (umask 077; dc exec -T postgres pg_dump -U sdlc sdlc </dev/null | gzip > "$BK") && verificar "$BK" && (umask 077; cp sdlc.config.yaml "$B/sdlc-$T.config.yaml" && cp infra/.env.local "$B/sdlc-$T.env.local") && echo "Backup verificado: $BK" || { echo "NO hay backup verificado: no sigas."; false; }
    ```
-3. **Unión**, con el server frenado:
+
+   `verificar` comprueba que el `.gz` no esté cortado y que el volcado traiga la marca de cierre de
+   `pg_dump` (sin `pipefail`, un `pg_dump | gzip` que falla igual devuelve 0: por eso se mira el
+   archivo).
+3. **Unión**, en la misma terminal que el paso 2 (usa `verificar` y `BK`). Sólo une si el backup
+   se verifica, frena el server, une y lo levanta siempre, con el resultado a la vista:
 
    ```bash
-   dc stop server
-   dc run --rm --no-deps -T server node dist/scripts/workspaces.js merge --from equipo-a,equipo-b --into equipo --copy-members --yes
-   echo $?        # 0 = unión confirmada
-   dc up -d server
+   unir() {
+     verificar "$BK" || { echo "NO se unió: no hay un backup verificado en $BK. No se tocó nada."; return 1; }
+     dc stop server || { echo "NO se unió: no pude frenar el server. No se tocó la base."; return 1; }
+     dc run --rm --no-deps -T server node dist/scripts/workspaces.js merge --from equipo-a,equipo-b --into equipo --copy-members --yes </dev/null
+     local rc=$?
+     dc up -d server
+     if [ $rc -eq 0 ]; then echo "Unión confirmada."; else echo "La unión NO se confirmó (código $rc). Si el script dijo que la rechazó o la revirtió, la base está como estaba; si se cortó sin un mensaje claro, verificalo con el plan del paso 1. El server se levantó igual."; fi
+     return $rc
+   }
+   unir
    ```
 
    El script repite las validaciones adentro de la transacción. Si falla o la verificación de
-   huellas difiere, hace rollback y la base queda como estaba: levantá el server igual con
-   `dc up -d server`. Si el script se cortó sin decir "Unión confirmada" ni rechazarla, no se
-   sabe si se confirmó: verificalo con el `plan` del paso 1 (con `already_merged`, se confirmó).
-4. **Verificación**, con los mismos conteos y la misma lectura que en el camino B:
+   huellas difiere, hace rollback y la base queda como estaba. Si se cortó sin decir "Unión
+   confirmada" ni rechazarla, no se sabe si se confirmó: verificalo con el `plan` del paso 1
+   (con `already_merged`, se confirmó).
+4. **Verificación**, con los mismos conteos y la misma lectura que en el camino B (`3000` es el
+   `SDLC_PORT` de `infra/.env.local`):
 
    ```bash
-   dc exec -T postgres psql -U sdlc -d sdlc \
+   dc exec -T postgres psql -U sdlc -d sdlc </dev/null \
      -c "SELECT project, merged_from, count(*) FROM flows GROUP BY 1, 2 ORDER BY 1, 2" \
      -c "SELECT count(*) AS historias_de_los_origenes FROM stories s JOIN flows f USING (flow_id) WHERE f.merged_from IS NOT NULL"
-   curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health        # el SDLC_PORT de infra/.env.local
+   curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health
    ```
 5. **`sdlc.config.yaml`.** Igual que en el camino B: sacá los orígenes después de verificar y
    reiniciá con `dc restart server` (el archivo se monta, no hace falta recrear). Con los orígenes
@@ -321,45 +341,75 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
 ### Volver atrás de una unión
 
 La unión no se deshace con un comando: se vuelve al backup, y se pierde lo registrado después.
-Antes de restaurar, guardá el estado actual por si hubo trabajo nuevo (con `umask 077`: el volcado
-trae todos los datos). La restauración va en una transacción: `BEGIN` al principio y `COMMIT` sólo
-si el volcado se leyó completo, y antes de tocar la base se comprueban dos cosas:
+Pegá el bloque entero de tu camino, en una terminal bash o zsh (sin `exit` ni `set -e`: no te
+cierran la terminal). Define `verificar` y `restaurar` y las corre encadenadas, de modo que cualquier
+falla frena lo que sigue, imprime `NO se restauró: …` y deja un código distinto de 0:
 
-- `gunzip -t`: el `.gz` no está cortado.
-- La marca `PostgreSQL database dump complete` en las últimas 20 líneas: un `.gz` válido puede
-  contener un volcado cortado justo entre dos sentencias, que `gunzip -t` no ve y que dejaría la
-  base a medias. Se mira con `tail` y no con `grep -q` sobre el pipe de `gunzip`, para no cortarle
-  la salida a `gunzip` (falla con `pipefail`); y en las últimas líneas porque `pg_dump` puede
-  escribir algo después de la marca.
+1. Verifica el backup antes de tocar nada: `gunzip -t` (el `.gz` no está cortado) y la marca
+   `PostgreSQL database dump complete` en las últimas 20 líneas. Un `.gz` válido puede traer un
+   volcado cortado entre dos sentencias, que `gunzip -t` no ve y que dejaría la base a medias. Se
+   mira con `tail` y no con `grep -q` sobre el pipe de `gunzip` para no cortarle la salida (falla
+   con `pipefail`), y en las últimas líneas porque `pg_dump` puede escribir algo después de la marca.
+2. Frena el server y guarda el estado actual en `antes-de-volver-{fecha-hora}.sql.gz`, junto al
+   backup: con fecha y segundos, para que repetir el bloque nunca pise un respaldo anterior. Lo
+   verifica igual que al backup y, si no sirve (por ejemplo, `pg_dump` falló o esperó más de 30 s
+   un lock de una sesión trabada), no sigue. Se mira el archivo y no el código de `pg_dump`
+   porque, sin `pipefail`, `pg_dump | gzip` devuelve 0 aunque `pg_dump` falle.
+3. Restaura en una transacción: `BEGIN` al principio y `COMMIT` sólo si `gunzip` leyó el volcado
+   completo, y da la restauración por buena sólo si psql imprime la marca final. Con un lock
+   trabado espera 30 s y falla; un corte a mitad (Ctrl+C, un error de SQL) deja la base como estaba.
+   No uses `--single-transaction`: ante un corte, psql ve el fin de la entrada y confirma lo que
+   recibió, que es una restauración a medias.
 
-Si algo de eso falla, el comando sale con un código distinto de 0 y no toca nada; el último paso va
-sólo si el anterior terminó bien. No uses `--single-transaction`: ante un corte, psql ve el fin de
-la entrada y confirma lo que recibió, que es una restauración a medias.
+Si falla, el server queda **frenado** y la base como estaba: el mensaje dice qué hacer. Se levanta
+con `dc up -d server` o se reintenta el bloque.
 
-**Camino B** (el comando de la unión muestra estas líneas con las rutas reales):
+**Camino B** (el comando de la unión imprime este mismo bloque con las rutas reales):
 
 ```bash
-D=~/.sdlc/servers/mi-org; BK=$D/backups/{archivo}.sql.gz
+D=~/.sdlc/servers/mi-org
+BK=$D/backups/{archivo}.sql.gz
 dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
-dc stop server
-(umask 077; dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$D/backups/antes-de-volver.sql.gz")
-gunzip -t "$BK" && gunzip -c "$BK" | tail -n 20 | grep -q 'PostgreSQL database dump complete' && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
-# sólo si el paso anterior terminó bien:
-dc up -d server
+verificar() { gunzip -t "$1" && gunzip -c "$1" | tail -n 20 | grep -q 'PostgreSQL database dump complete'; }
+restaurar() {
+  verificar "$BK" || { echo "NO se restauró: $BK está cortado o incompleto. No se tocó nada."; return 1; }
+  dc stop server || { echo "NO se restauró: no pude frenar el server. No se tocó la base."; return 1; }
+  AV=$(dirname "$BK")/antes-de-volver-$(date +%F-%H%M%S).sql.gz
+  (umask 077; dc exec -T postgres pg_dump -U sdlc --lock-wait-timeout=30s sdlc </dev/null | gzip > "$AV")
+  verificar "$AV" || { rm -f "$AV"; echo "NO se restauró: no pude guardar el estado actual en $AV (¿hay una sesión trabada?). La base está como estaba y el server frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
+  (echo "SET lock_timeout = '30s'; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"; gunzip -c "$BK" && echo "COMMIT; SELECT 'restaurado-ok';") | dc exec -T postgres psql -U sdlc -d sdlc -tA -v ON_ERROR_STOP=1 -q | grep -qx restaurado-ok || { echo "NO se restauró: la restauración falló o se cortó y no se confirmó nada, así que la base está como estaba. El server sigue frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
+  echo "Base restaurada. El estado anterior quedó en $AV."
+}
+restaurar && { dc up -d server && echo "Server levantado." || echo "La base se restauró, pero el server no levantó: mirá dc logs server."; }
 ```
 
-**Camino C**, con el `dc` de INSTALL y `B` y `BK` apuntando al directorio y al backup del paso 2:
+**Camino C**, con el `dc` de INSTALL y `BK` apuntando al backup del paso 2 (`sdlc-{fecha-hora}.sql.gz`
+en `~/.sdlc/backups/mi-org`); restaura también las copias del YAML y del `.env.local` que tienen la
+misma marca:
 
 ```bash
-B=~/.sdlc/backups/mi-org; BK=$B/sdlc-AAAA-MM-DD-HHMM.sql.gz
-dc stop server
-(umask 077; dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$B/antes-de-volver.sql.gz")
-gunzip -t "$BK" && gunzip -c "$BK" | tail -n 20 | grep -q 'PostgreSQL database dump complete' && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
-# sólo si el paso anterior terminó bien:
-cp "$B/sdlc.config.yaml" sdlc.config.yaml; cp "$B/env.local" infra/.env.local   # si los cambiaste
-dc up -d --force-recreate server
-curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health
+BK=~/.sdlc/backups/mi-org/sdlc-{fecha-hora}.sql.gz
+verificar() { gunzip -t "$1" && gunzip -c "$1" | tail -n 20 | grep -q 'PostgreSQL database dump complete'; }
+restaurar() {
+  verificar "$BK" || { echo "NO se restauró: $BK está cortado o incompleto. No se tocó nada."; return 1; }
+  dc stop server || { echo "NO se restauró: no pude frenar el server. No se tocó la base."; return 1; }
+  AV=$(dirname "$BK")/antes-de-volver-$(date +%F-%H%M%S).sql.gz
+  (umask 077; dc exec -T postgres pg_dump -U sdlc --lock-wait-timeout=30s sdlc </dev/null | gzip > "$AV")
+  verificar "$AV" || { rm -f "$AV"; echo "NO se restauró: no pude guardar el estado actual en $AV (¿hay una sesión trabada?). La base está como estaba y el server frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
+  (echo "SET lock_timeout = '30s'; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"; gunzip -c "$BK" && echo "COMMIT; SELECT 'restaurado-ok';") | dc exec -T postgres psql -U sdlc -d sdlc -tA -v ON_ERROR_STOP=1 -q | grep -qx restaurado-ok || { echo "NO se restauró: la restauración falló o se cortó y no se confirmó nada, así que la base está como estaba. El server sigue frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
+  echo "Base restaurada. El estado anterior quedó en $AV."
+}
+restaurar && { cp "${BK%.sql.gz}.config.yaml" sdlc.config.yaml && cp "${BK%.sql.gz}.env.local" infra/.env.local && dc up -d --force-recreate server && curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health || echo "La base se restauró, pero falló un paso de después (copiar la config, levantar el server o el health): repetilo a mano."; }
 ```
+
+**Si te arrepentís de la vuelta atrás.** El `antes-de-volver-{fecha-hora}.sql.gz` es un volcado
+completo del estado previo: se restaura con el mismo bloque, apuntando `BK` a ese archivo. En el
+camino C no tiene copias de la config (usá las de la unión). El CLI, en cambio, conserva sólo los
+últimos 5 backups que hace (`sdlc server upgrade` y `workspaces merge` cuentan juntos) y borra los
+más viejos del disco: puede borrar el backup de la unión después de cinco operaciones más. Los
+`antes-de-volver-*` y los archivos del camino C no están en esa lista y no se borran solos. Si
+querés conservar el backup de la unión, copialo afuera (a un directorio 700, como
+`~/.sdlc/backups/mi-org`).
 
 **Si cortaste la restauración (Ctrl+C) o se cayó la conexión.** No se confirmó nada, pero el
 `psql` que corre dentro del contenedor puede quedar vivo con la transacción abierta y el
@@ -368,11 +418,11 @@ volcado trae `SET idle_in_transaction_session_timeout = 0`). Según dónde lleg�
 figura como `idle in transaction`, como `idle in transaction (aborted)` (si hubo un error antes) o
 como `active` con `wait_event` `ClientRead` (en medio de un `COPY … FROM stdin`, donde se va la
 mayor parte de una restauración). Con el server frenado, antes de reintentar o de levantarlo,
-mirá si hay alguna y cerrala (con el mismo `dc` de cada camino):
+mirá si hay alguna y cerrala (con el mismo `dc` de cada camino) y después reintentá el bloque:
 
 ```bash
-dc exec -T postgres psql -U sdlc -d sdlc -c "SELECT pid, application_name, state, wait_event, now() - xact_start AS abierta, left(query, 45) AS ultima FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"
-dc exec -T postgres psql -U sdlc -d sdlc -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"
+dc exec -T postgres psql -U sdlc -d sdlc </dev/null -c "SELECT pid, application_name, state, wait_event, now() - xact_start AS abierta, left(query, 45) AS ultima FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"
+dc exec -T postgres psql -U sdlc -d sdlc </dev/null -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"
 ```
 
 La segunda consulta usa el mismo filtro que la primera: cierra las sesiones de `psql` que no están

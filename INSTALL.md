@@ -322,8 +322,8 @@ procedimiento completo, la verificación y la vuelta atrás están en
 [Unir workspaces](docs/runbook-organizacion.md#unir-workspaces):
 
 ```bash
-dc run --rm --no-deps -T server node dist/scripts/workspaces.js plan --from A,B --into C
-dc run --rm --no-deps -T server node dist/scripts/workspaces.js merge --from A,B --into C --yes
+dc run --rm --no-deps -T server node dist/scripts/workspaces.js plan --from A,B --into C </dev/null
+dc run --rm --no-deps -T server node dist/scripts/workspaces.js merge --from A,B --into C --yes </dev/null
 dc up -d server
 ```
 

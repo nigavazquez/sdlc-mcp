@@ -5,6 +5,7 @@ import { createGzip } from 'node:zlib';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { DockerOps, ServerPrompter } from '../src/server/types.js';
 import type { ServerState } from '../src/server/files.js';
+import { VERIFICAR_FN, RESTAURAR_FN } from '../src/server/restore-script.js';
 import {
   interpretScript,
   parseWorkspacesArgs,
@@ -184,22 +185,30 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
     expect(existsSync(join(dir(), 'backups', b.file))).toBe(true);
     expect(out()).toContain(join(dir(), 'backups', b.file));
     expect(out()).toContain('Para volver atrás');
-    // Sin --single-transaction: sin el volcado completo no hay COMMIT (un corte a mitad no confirma nada).
-    expect(out()).toContain('gunzip -t');
-    // Antes de tocar la base: la marca de cierre de pg_dump en las últimas líneas (tail, no grep -q sobre el pipe de gunzip).
-    expect(out()).toContain("| tail -n 20 | grep -q 'PostgreSQL database dump complete' && (echo 'BEGIN;");
-    expect(out()).toContain("(echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ");
-    // Respaldo previo con umask 077, antes de restaurar, y qué hacer con la sesión que queda tras un Ctrl+C.
+    // Un bloque único, encadenado: verifica el backup (gunzip -t y la marca de pg_dump en las últimas líneas, con tail
+    // y no con grep -q sobre el pipe de gunzip), guarda el estado actual con fecha y segundos y verificado, y restaura
+    // en una transacción que sólo confirma con el volcado completo.
     const o = out();
-    expect(o).toContain("(umask 077; ");
-    expect(o).toContain('antes-de-volver.sql.gz');
-    expect(o.indexOf('antes-de-volver.sql.gz')).toBeLessThan(o.indexOf("BEGIN; DROP SCHEMA"));
+    expect(o).toContain('Pegá este bloque entero');
+    expect(o).toContain(VERIFICAR_FN);
+    expect(o).toContain("gunzip -t \"$1\" && gunzip -c \"$1\" | tail -n 20 | grep -q 'PostgreSQL database dump complete'");
+    expect(o).toContain('antes-de-volver-$(date +%F-%H%M%S).sql.gz');
+    expect(o).not.toContain('antes-de-volver.sql.gz');
+    expect(o).toContain('(umask 077; dc exec -T postgres pg_dump');
+    expect(o).toContain('verificar "$AV"');
+    expect(o).toContain('NO se restauró');
+    expect(o).toContain("BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
+    expect(o).toContain("restaurado-ok");
+    expect(o).not.toContain('--single-transaction');
+    expect(o).not.toMatch(/^\s*#/m);
+    expect(o.indexOf('verificar "$AV"')).toBeLessThan(o.indexOf('BEGIN; DROP SCHEMA'));
+    // Sin comentarios de shell dentro del bloque: en zsh interactivo un `# …` al final de línea pasa como argumento.
+    expect(o).not.toMatch(/ # /);
     expect(o).toContain('pg_terminate_backend');
     // Los tres estados en que puede quedar la sesión, sin tocar las del server (otro application_name).
     expect(o).toContain("application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()");
     expect(o).toContain('idle in transaction (aborted)');
     expect(o).not.toContain("state = 'idle in transaction'");
-    expect(out()).toContain("&& echo 'COMMIT;')");
     expect(out()).not.toContain('--single-transaction');
     expect(out()).toContain('-v ON_ERROR_STOP=1');
     expect(out()).toContain('sdlc init --workspace equipo');
@@ -450,7 +459,7 @@ describe('revisión: mensajes ciertos, terminal cerrada y backups', () => {
     expect(out()).toContain('Unión confirmada');
     expect(out()).toContain('código 130');
     expect(out()).not.toContain('rechazó');
-    expect(out()).not.toContain('como estaba');
+    expect(out()).not.toContain('quedó como estaba');
     expect(out()).toContain('sdlc init --workspace equipo');
   });
 
@@ -459,7 +468,7 @@ describe('revisión: mensajes ciertos, terminal cerrada y backups', () => {
     docker.merge = { code: 1, stdout: { command: 'merge', ok: false, problems: [] } };
     expect(await runServerWorkspacesMerge(deps(docker))).toBe(1);
     expect(out()).toContain('no se sabe si se confirmó');
-    expect(out()).not.toContain('como estaba');
+    expect(out()).not.toContain('quedó como estaba');
   });
 
   it('una falla del script no dice que la base quedó como estaba: dice que se verifique', async () => {
@@ -554,4 +563,27 @@ describe('revisión: mensajes ciertos, terminal cerrada y backups', () => {
     writeFileSync(join(home, 'cortado.sql.gz'), readFileSync(path).subarray(0, 4000));
     expect(await verifyBackupFile(join(home, 'cortado.sql.gz'))).toMatch(/no se pudo leer/);
   }, 120_000);
+});
+
+
+describe('el runbook y el CLI usan el mismo bloque de vuelta atrás', () => {
+  const runbook = readFileSync(join(__dirname, '../../../docs/runbook-organizacion.md'), 'utf8');
+  const blocks = [...runbook.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]!);
+
+  it('los bloques de los caminos B y C traen verificar y restaurar idénticos a los del CLI', () => {
+    const conRestaurar = blocks.filter((b) => b.includes('restaurar() {'));
+    expect(conRestaurar).toHaveLength(2);
+    for (const b of conRestaurar) {
+      expect(b).toContain(VERIFICAR_FN);
+      expect(b).toContain(RESTAURAR_FN);
+    }
+  });
+
+  it('ningún bloque de la sección "Unir workspaces" lleva comentarios de shell', () => {
+    const a = runbook.indexOf('## Unir workspaces');
+    const z = runbook.indexOf('## Cuándo apagar');
+    const seccion = [...runbook.slice(a, z).matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]!);
+    expect(seccion.length).toBeGreaterThan(5);
+    for (const b of seccion) expect(b, b.slice(0, 60)).not.toMatch(/(^|\s)#\s/m);
+  });
 });

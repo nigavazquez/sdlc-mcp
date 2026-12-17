@@ -4,6 +4,7 @@ import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 import { waitHealthy } from './init.js';
+import { restoreBlockLines } from './restore-script.js';
 import {
   EXIT_UPGRADE_UNHEALTHY,
   appServices,
@@ -282,26 +283,15 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
   const backupNote = (): void => {
     log(`Backup: ${backupPath}`);
     log('Para volver atrás (se pierde lo registrado después de la unión):');
-    log(`  1. ${composeBase} stop server`);
-    // Primero se guarda el estado actual, por si hubo trabajo nuevo. Con umask 077: el volcado trae todos los datos.
-    log(
-      `  2. (umask 077; ${composeBase} exec -T postgres pg_dump -U sdlc sdlc | gzip > ${q(join(inst.dir, 'backups', 'antes-de-volver.sql.gz'))})`,
-    );
-    // Sin --single-transaction: si el corte llega a mitad (Ctrl+C), psql vería el fin de la entrada y confirmaría
-    // lo recibido. Con BEGIN al principio y COMMIT sólo si gunzip terminó bien, sin el volcado completo no hay COMMIT.
-    // `gunzip -t` hace que un .gz cortado falle sin tocar la base; la marca de cierre de pg_dump (en las últimas
-    // líneas: pg_dump puede escribir algo después) atrapa un volcado válido pero cortado en un límite de sentencia.
-    // `tail` lee todo el volcado, así que `grep -q` no le corta el pipe a gunzip.
-    log(
-      `  3. gunzip -t ${q(backupPath)} && gunzip -c ${q(backupPath)} | tail -n 20 | grep -q 'PostgreSQL database dump complete' && ` +
-        `(echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ${q(backupPath)} && echo 'COMMIT;') | ` +
-        `${composeBase} exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q`,
-    );
-    log(`  4. (sólo si el 3 terminó bien) ${composeBase} up -d server`);
+    // Un solo bloque para pegar entero: verifica el backup, guarda el estado actual con fecha y segundos (verificado),
+    // restaura en una transacción que sólo confirma con el volcado completo y encadena todo para que una falla frene
+    // lo que sigue. Es el mismo texto que el runbook (restore-script.ts).
+    log('  Pegá este bloque entero en una terminal bash o zsh (si algo falla, imprime "NO se restauró" y deja el server frenado):');
+    for (const l of restoreBlockLines(inst.dir, backupPath)) log(`    ${l.replace(/\n/g, '\n    ')}`);
     const sessions = (cols: string) =>
-      `${composeBase} exec -T postgres psql -U sdlc -d sdlc -c "SELECT ${cols} FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"`;
+      `${composeBase} exec -T postgres psql -U sdlc -d sdlc </dev/null -c "SELECT ${cols} FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"`;
     log(
-      '  Si cortás el paso 3 con Ctrl+C no se confirma nada, pero el psql del contenedor puede quedar vivo con la transacción abierta ' +
+      '  Si cortás la restauración con Ctrl+C no se confirma nada, pero el psql del contenedor puede quedar vivo con la transacción abierta ' +
         '(idle in transaction, idle in transaction (aborted) o active en un COPY) y trabar todo. Con el server frenado, antes de reintentar:',
     );
     log(`  - ver cuáles: ${sessions('pid, state, wait_event, left(query, 45)')}`);
