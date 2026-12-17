@@ -344,3 +344,25 @@ describe('GitHubIssuesTaskSystemAdapter — search', () => {
     expect(items[0]!.parent_id).toBe('4');
   });
 });
+
+describe('createStory con y sin component (#635)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('el pedido HTTP es idéntico con y sin component', async () => {
+    const story = {
+      project_key: 'p',
+      epic_id: '1',
+      title: 'S',
+      description: 'cuerpo',
+      acceptance_criteria: ['AC1'],
+    };
+    const run = async (extra: object) => {
+      const spy = ghMock(() => ({ status: 201, body: issueResponse() }));
+      await new GitHubIssuesTaskSystemAdapter(BASE_OPTS).createStory({ ...story, ...extra }, ctx);
+      return spy.mock.calls.map((c) => [c[0], c[1]]);
+    };
+    const sin = await run({});
+    const con = await run({ component: { name: 'api', repo: 'https://github.com/o/api' } });
+    expect(con).toEqual(sin);
+  });
+});

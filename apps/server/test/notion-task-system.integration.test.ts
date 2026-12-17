@@ -7,7 +7,7 @@
  * NOTION_TEST_DATA_SOURCE_ID (no necesita ancla). CREA páginas en la base y las manda a la
  * papelera al terminar: usá una base de prueba.
  */
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { annotationMarker } from '@sdlc/adapters-contracts';
 import { NOTION_API_BASE, NOTION_VERSION } from '../src/adapters/notion-client.js';
@@ -143,6 +143,74 @@ cycle('NotionTaskSystemAdapter - ciclo de escritura real', () => {
     } finally {
       await Promise.all(created.map(trash));
     }
+  }, 60_000);
+});
+
+cycle('NotionTaskSystemAdapter - componente y estados del server real (#635)', () => {
+  const ctx: TenantCtx = {
+    tenantId: 'integration-test',
+    userId: 'ci',
+    roles: [],
+    resolveSecret: async () => token!,
+  };
+  const created: string[] = [];
+
+  afterAll(async () => {
+    await Promise.all(
+      created.map((id) =>
+        fetch(`${NOTION_API_BASE}/v1/pages/${id}`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Notion-Version': NOTION_VERSION,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ in_trash: true }),
+        }).catch(() => undefined),
+      ),
+    );
+  });
+
+  it('la historia se lee con su componente y recorre Active, Resolved, Closed y Removed', async () => {
+    // La base de pruebas necesita las opciones En curso, En revisión, Hecho y Descartada.
+    const settings = NotionSettings.parse({
+      data_source_id: dataSource,
+      component_map: { 'sdlc-mcp': { repo: 'https://github.com/nigavazquez/sdlc-mcp', base_branch: 'main' } },
+      state_map: { Active: 'En curso', Resolved: 'En revisión', Closed: 'Hecho', Removed: 'Descartada' },
+    });
+    const adapter = new NotionTaskSystemAdapter({ token: token!, settings });
+    const stamp = new Date().toISOString();
+    const epic = await adapter.createEpic(
+      { project_key: '', title: `[test] épica componente ${stamp}`, description: 'Prueba' },
+      ctx,
+    );
+    created.push(epic.external_id);
+    const story = await adapter.createStory(
+      {
+        project_key: '',
+        epic_id: epic.external_id,
+        title: `[test] historia componente ${stamp}`,
+        description: 'Prueba',
+        acceptance_criteria: ['Un criterio'],
+        component: { name: 'otro-nombre', repo: 'github.com/nigavazquez/sdlc-mcp' },
+      },
+      ctx,
+    );
+    created.push(story.external_id);
+    expect((await adapter.getItem(story.external_id, ctx)).components).toEqual(['sdlc-mcp']);
+
+    for (const [server, option] of [
+      ['Active', 'En curso'],
+      ['Resolved', 'En revisión'],
+      ['Closed', 'Hecho'],
+    ] as const) {
+      await adapter.transition(story.external_id, server, ctx);
+      expect((await adapter.getItem(story.external_id, ctx)).status).toBe(option);
+    }
+
+    // Exige la opción "Descartada" en la base: si falta, esta transición falla y el test también.
+    await adapter.transition(story.external_id, 'Removed', ctx);
+    expect((await adapter.getItem(story.external_id, ctx)).status).toBe('Descartada');
   }, 60_000);
 });
 

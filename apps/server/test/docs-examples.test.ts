@@ -14,7 +14,24 @@ import { parseFileConfig } from '../src/config/file-config.js';
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = (p: string) => readFileSync(join(REPO, p), 'utf8');
 
+/** Estados que el server manda a transition (claim_story, report_progress, submit_qa_results, discard_story). */
+const SERVER_STATES = ['Active', 'Resolved', 'Closed', 'Removed'];
+
+function stateMapKeys(node: unknown): string[] {
+  if (Array.isArray(node)) return node.flatMap(stateMapKeys);
+  if (typeof node !== 'object' || node === null) return [];
+  return Object.entries(node).flatMap(([k, v]) =>
+    k === 'state_map' && typeof v === 'object' && v !== null ? Object.keys(v) : stateMapKeys(v),
+  );
+}
+
 describe('configuraciones de ejemplo', () => {
+  it('el state_map de infra/integrations.example.json sólo usa estados que el server emite', () => {
+    const keys = stateMapKeys(JSON.parse(read('infra/integrations.example.json')));
+    expect(keys.length).toBeGreaterThan(0);
+    for (const k of keys) expect(SERVER_STATES, `clave ${k}`).toContain(k);
+  });
+
   it('infra/integrations.example.json pasa sdlc server integrations validate sin errores', () => {
     const { problems, config } = validateConfigInput(JSON.parse(read('infra/integrations.example.json')));
     expect(problems).toEqual([]);

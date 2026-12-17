@@ -82,7 +82,7 @@
             "settings": {
               "data_source_id": "0123456789abcdef0123456789abcdef",
               "properties": { "status": "Estado", "component": "Componente" },
-              "state_map": { "in_progress": "En curso", "done": "Listo" },
+              "state_map": { "Active": "En curso", "Resolved": "En revisión", "Closed": "Hecho", "Removed": "Descartada" },
               "capabilities": ["read", "create", "transition", "comment"],
               "component_map": {
                 "backoffice": { "repo": "https://github.com/org/backoffice", "base_branch": "main" }

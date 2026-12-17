@@ -640,3 +640,33 @@ describe('AzureDevOpsTaskSystemAdapter — security: HTML escaping in createStor
     expect(acOp.value).toContain('&quot;hello&quot;');
   });
 });
+
+describe('AzureDevOpsTaskSystemAdapter — createStory con y sin component (#635)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('el pedido HTTP es idéntico con y sin component', async () => {
+    const ctx = { tenantId: 't1', userId: 'u', roles: [], resolveSecret: async () => '' };
+    const story = {
+      project_key: 'p',
+      epic_id: '1',
+      title: 'Story',
+      description: 'desc',
+      acceptance_criteria: ['AC1'],
+    };
+    const run = async (extra: object) => {
+      const spy = vi.fn().mockImplementation(
+        async () =>
+          new Response(JSON.stringify(adoWorkItemResponse(7)), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      );
+      vi.stubGlobal('fetch', spy);
+      await new AzureDevOpsTaskSystemAdapter(BASE_OPTS).createStory({ ...story, ...extra }, ctx);
+      return spy.mock.calls.map((c) => [c[0], c[1]]);
+    };
+    const sin = await run({});
+    const con = await run({ component: { name: 'api', repo: 'https://github.com/o/api' } });
+    expect(con).toEqual(sin);
+  });
+});

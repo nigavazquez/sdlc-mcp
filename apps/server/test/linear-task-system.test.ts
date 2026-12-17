@@ -383,3 +383,25 @@ describe('LinearTaskSystemAdapter — search', () => {
     expect(items[0]!.description).toBe('');
   });
 });
+
+describe('LinearTaskSystemAdapter — createStory con y sin component (#635)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('el pedido HTTP es idéntico con y sin component', async () => {
+    const story = {
+      project_key: 'p',
+      epic_id: 'e1',
+      title: 'S',
+      description: 'cuerpo',
+      acceptance_criteria: ['AC1'],
+    };
+    const run = async (extra: object) => {
+      const spy = gqlMock(() => issueCreated('s1'));
+      await new LinearTaskSystemAdapter(BASE_OPTS).createStory({ ...story, ...extra }, ctx);
+      return spy.mock.calls.map((c) => [c[0], c[1]]);
+    };
+    const sin = await run({});
+    const con = await run({ component: { name: 'api', repo: 'https://github.com/o/api' } });
+    expect(con).toEqual(sin);
+  });
+});
