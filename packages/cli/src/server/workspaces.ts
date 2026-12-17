@@ -134,7 +134,7 @@ function renderProblems(d: ScriptJson): string[] {
 export async function verifyBackupFile(path: string): Promise<string | undefined> {
   let bytes = 0;
   let tables = false;
-  let tail = '';
+  let dumpTail = '';
   let carry = '';
   try {
     await pipeline(
@@ -146,7 +146,7 @@ export async function verifyBackupFile(path: string): Promise<string | undefined
           const text = chunk.toString('latin1');
           if (!tables && /CREATE TABLE/.test(carry + text)) tables = true;
           carry = text.slice(-16);
-          tail = (tail + text).slice(-400);
+          dumpTail = (dumpTail + text).slice(-400);
           cb();
         },
       }),
@@ -156,7 +156,7 @@ export async function verifyBackupFile(path: string): Promise<string | undefined
   }
   if (bytes === 0) return 'el archivo está vacío';
   if (!tables) return 'el volcado no tiene tablas';
-  if (!/PostgreSQL database dump complete/.test(tail)) return 'el volcado está cortado (falta el cierre de pg_dump)';
+  if (!/PostgreSQL database dump complete/.test(dumpTail)) return 'el volcado está cortado (falta el cierre de pg_dump)';
   return undefined;
 }
 
