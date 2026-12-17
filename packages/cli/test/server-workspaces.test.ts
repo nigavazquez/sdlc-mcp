@@ -652,6 +652,20 @@ describe('el runbook y el CLI usan el mismo bloque de vuelta atrás', () => {
     expect(runbook).not.toContain('El server no se reemplazó');
   });
 
+  it('el runbook cubre lo que dejó el ensayo: crear el destino, flows abiertos, mensajes y permisos', () => {
+    expect(runbook).toContain('### Crear el destino');
+    expect(runbook).toContain('"qa_comment": true');
+    expect(runbook).toContain('abort_flow({flow_id, reason})');
+    expect(runbook).toContain('mkdir -p "$B" && chmod 700 "$B" &&');
+    expect(runbook).not.toContain('mkdir -p -m 700');
+    expect(runbook).toContain('No llegó la confirmación de la unión (código $rc)');
+    expect(runbook).not.toContain('La unión NO se confirmó');
+    expect(runbook).toContain('Pegá un bloque por vez');
+    expect(runbook).toContain('también se lo repone a quien se lo había quitado a');
+    expect(runbook).toContain('y reponé los orígenes que sacaste');
+    expect(runbook).not.toContain('y repone los orígenes');
+  });
+
   it('ningún bloque de la sección "Unir workspaces" lleva comentarios de shell', () => {
     const a = runbook.indexOf('## Unir workspaces');
     const z = runbook.indexOf('## Cuándo apagar');
