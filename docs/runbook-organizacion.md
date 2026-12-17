@@ -177,7 +177,9 @@ ya están resueltos antes del corte.
 
 El destino es un workspace nuevo y tiene que existir, con su integración, **antes** de la unión: el
 plan lo rechaza si no (`target_not_found`, `target_without_integration`). Es parte del corte, así que
-se hace una vez y se verifica antes del día. Con Notion como sistema de tareas:
+se hace una vez y se verifica antes del día. Primero actualizá el server a 0.3.0 (paso 1 de
+[Antes de empezar](#antes-de-empezar)): uno anterior no completa `Componente` en Notion. Con Notion
+como sistema de tareas:
 
 1. **El workspace.** Camino B o C con YAML: agregalo a `workspaces` de `sdlc.config.yaml`
    (con su `group` si usás) y reiniciá el server (`dc restart server`; el archivo se monta, no
@@ -196,7 +198,8 @@ se hace una vez y se verifica antes del día. Con Notion como sistema de tareas:
    (un `restart` no relee el archivo).
 3. **La integración**, en un archivo JSON (`equipo.json`) con una clave de `component_map` **por cada
    repo de los orígenes**: la historia que se abre en el destino sale de la clave cuyo repo coincide,
-   y un repo sin clave queda sin componente.
+   y con un repo sin clave el server escribe el nombre del componente tal cual, lo que agrega una
+   opción nueva al select `Componente` de la base.
 
    ```json
    {
@@ -219,7 +222,7 @@ se hace una vez y se verifica antes del día. Con Notion como sistema de tareas:
                  }
                }
              },
-             "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-equipo", "settings": {} }
+             "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-token", "settings": {} }
            }
          ]
        }
@@ -229,13 +232,17 @@ se hace una vez y se verifica antes del día. Con Notion como sistema de tareas:
 
    - `qa_comment: true` es lo que deja el resultado del QA como comentario de la historia en
      Notion; sin él (el default es `false`) el QA pasa pero Notion no recibe nada.
-   - `pr_provider` hace falta para trabajar: sin él, un QA o un review propios se rechazan
-     (`No hay pr_provider configurado`) porque la firma tiene que quedar marcada en el PR. Usá el
-     mismo `secret_ref` que los orígenes (`sdlc server integrations export equipo-a --name mi-org`).
+   - `pr_provider` hace falta para trabajar: sin él se rechaza todo review, y el QA sólo pasa si lo
+     firma otra persona (una firma propia tiene que quedar marcada en el PR). Usá el mismo
+     `secret_ref` que los orígenes: lo muestra `sdlc server integrations export equipo-a --name mi-org`
+     (camino C: `dc exec -T server node dist/scripts/integrations.js export equipo-a </dev/null`).
    - Si los orígenes tenían `process` (modo del hook de git, review, creación), copialo del
      `export` de uno de ellos: lo que no pongas queda en el default.
    - Con `doc_store`, los documentos de los flows nuevos se publican ahí; sin él no se publican
      (el flow sigue). Copialo de un origen si querés lo mismo.
+   - El destino no hereda la opción "QA y review propios": nace prendida. Si los orígenes la tenían
+     apagada, apagala también en el destino. Y si `APPROVALS_REQUIRED` o `BACKLOG_APPROVAL_REQUIRED`
+     listan workspaces por id, sumá el destino.
 4. **Cargarla y verificarla.** Camino B:
    `sdlc server integrations validate equipo.json --name mi-org`, `sdlc server integrations apply equipo.json --name mi-org`
    y `sdlc server integrations check equipo --name mi-org`. Camino C, con el `dc` de INSTALL:
@@ -255,9 +262,17 @@ se hace una vez y se verifica antes del día. Con Notion como sistema de tareas:
    `check` tiene que terminar con "Todos los chequeos pasaron" (los avisos por repos que no
    puede verificar sin un `pr_provider` no son fallas). Las opciones de `Estado` de `state_map`
    tienen que existir en la base de Notion, incluida `Descartada`.
-5. **Probarla con un flow de prueba.** Un flow `improvement` con `submit_change_note` crea la épica
-   y la historia en Notion; la historia pasa por `En curso` y `En revisión` hasta `Hecho` con el QA
-   aprobado, y recibe el comentario. Después archivá esas páginas en Notion a mano.
+5. **Probarla con un flow de prueba.** Antes, date de alta como miembro del destino en el panel, con
+   los roles que vayas a usar, y volvé a iniciar sesión. Un flow `improvement` con
+   `submit_change_note` crea la épica y la historia en Notion; la historia pasa por `En curso` y
+   `En revisión` hasta `Hecho` con el QA aprobado, y recibe el comentario. Hace falta:
+   - un repo de los del `component_map`, declarado en la nota de cambio, y el componente de la
+     historia con ese mismo repo;
+   - un PR real en ese repo, para pasar a revisión y para la firma propia;
+   - en el QA, la evidencia completa y una `evidence_url` que exista (`example.com` se rechaza).
+
+   Al final cerrá el flow (o abandonalo con `abort_flow`), cerrá el PR y archivá esas páginas en
+   Notion a mano.
 
 ### Antes de empezar
 
