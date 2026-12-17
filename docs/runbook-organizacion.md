@@ -180,9 +180,15 @@ plan lo rechaza si no (`target_not_found`, `target_without_integration`). Es par
 se hace una vez y se verifica antes del día. Con Notion como sistema de tareas:
 
 1. **El workspace.** Camino B o C con YAML: agregalo a `workspaces` de `sdlc.config.yaml`
-   (`- { id: equipo, name: equipo }`, con su `group` si usás) y reiniciá el server
-   (`dc restart server`; el archivo se monta, no hace falta recrear). También se crea desde el
-   panel (id y nombre).
+   (con su `group` si usás) y reiniciá el server (`dc restart server`; el archivo se monta, no
+   hace falta recrear). También se crea desde el panel (id y nombre).
+
+   ```yaml
+   workspaces:
+     - id: equipo
+       name: equipo
+   ```
+
 2. **El token de Notion**, de una integración con acceso a la base del backlog
    ([credenciales](runbook-credenciales.md#5-notion-lectura-y-escritura)). Camino B:
    `sdlc server credentials notion --name mi-org --workspace equipo --data-source {id-de-la-base}`.
