@@ -135,12 +135,25 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
       'Returns ok:true only when the content is accounted for (byte-identical, or identical after forgiving ' +
       'BOM / CRLF / trailing-newline rewrites, or the approval status line the server stamps on approval, which is reported explicitly). A hash mismatch, an unfetchable ' +
       'document or a reference that cannot be verified all return ok:false with the verdict in data.verdict. ' +
-      'kind="adr" is rejected: submit_adr never persists a sha256, so there is no anchor to compare against.',
+      'kind="adr" is rejected: submit_adr never persists a sha256, so there is no anchor to compare against. ' +
+      'flow_id accepts the full id (tenant:workspace:slug) or just the slug, searched among your workspaces.',
     inputSchema: VerifyArtifactInput,
     handler: async (input: VerifyArtifactInput, ctx: TenantCtx) => {
-      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read' });
+      // Consultado con el slug solo, la persona no tiene el id completo: va en `data.flow_id` (#649).
+      const resolvedId: { value?: string } = {};
+      const result = (await run(input, ctx, resolvedId)) as { data?: Record<string, unknown> };
+      if (resolvedId.value && resolvedId.value !== input.flow_id && result.data) {
+        return { ...result, data: { ...result.data, flow_id: resolvedId.value } };
+      }
+      return result;
+    },
+  };
+
+  async function run(input: VerifyArtifactInput, ctx: TenantCtx, resolvedId: { value?: string }) {
+      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read', bySlug: 'read' });
       if (!resolved.ok) return { ok: false, error: resolved.error };
       const flow = resolved.flow;
+      resolvedId.value = flow.flow_id;
 
       // El ADR no tiene ancla. `submit_adr` guarda url/external_id/gdoc_id en
       // `adr_refs` y nunca un sha256, así que no hay contra qué comparar: podríamos
@@ -405,6 +418,5 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
         },
         next_actions: [submitTool, 'verify_artifact'],
       };
-    },
-  };
+  }
 }

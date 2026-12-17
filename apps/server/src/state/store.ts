@@ -217,6 +217,12 @@ export interface FlowStore {
   getWorkspaceMergedInto(workspaceId: string): Promise<string | undefined>;
   listFlows(tenantId: string, project?: string): Promise<Flow[]>;
   /**
+   * Flows del tenant con ese `slug`, de cualquier estado. `projects` limita por `flow.project`
+   * (el workspace actual: en un flow archivado es el destino, no el del id); sin él, todo el tenant.
+   * Alimenta la consulta por slug solo de las tools de lectura.
+   */
+  listFlowsBySlug(tenantId: string, slug: string, projects?: string[]): Promise<Flow[]>;
+  /**
    * Flows activos (status distinto de `merged` y `aborted`) por workspace, en una sola
    * consulta agregada. Los workspaces sin flows activos no aparecen en el mapa.
    */
