@@ -122,8 +122,8 @@ export function flowBySlugSuite(name: string, newEnv: () => Promise<SlugSuiteEnv
       const nada = await t({ flow_id: 'inexistente' }, sinClaim);
 
       expect(res.ok).toBe(false);
-      expect(res.error!.startsWith('Unknown flow: checkout')).toBe(true);
-      expect(nada.error!.startsWith('Unknown flow: inexistente')).toBe(true);
+      expect(res.error).toContain('claim "workspaces"');
+      expect(res.error!.replace('checkout', 'X')).toBe(nada.error!.replace('inexistente', 'X'));
     });
 
     it.each(both)('%s: con SDLC_ALLOW_UNSCOPED_CTX busca en todo el tenant, y nunca en otro', async (tool) => {
@@ -203,7 +203,7 @@ export function flowBySlugSuite(name: string, newEnv: () => Promise<SlugSuiteEnv
       const t = tools(env.store).get_flow_state;
       const existe = await t({ flow_id: 'checkout' }, sinClaim);
       const noExiste = await t({ flow_id: 'inexistente' }, sinClaim);
-      expect(existe.error).toContain('volvé a autenticarte');
+      expect(existe.error).toContain('Volvé a autenticarte');
       expect(existe.error!.replace('checkout', 'X')).toBe(noExiste.error!.replace('inexistente', 'X'));
     });
 
@@ -217,12 +217,76 @@ export function flowBySlugSuite(name: string, newEnv: () => Promise<SlugSuiteEnv
       expect(res.error).not.toContain('workspaces tuyos');
     });
 
+    it.each(both)('%s: con un slug repetido entre uno vigente y uno archivado, marca el archivado y su origen', async (tool) => {
+      const env = await newEnv();
+      const viejo = await mk(env, 'viejo', 'checkout');
+      await env.archive(viejo.flow_id, 'viejo', 'nuevo');
+      const vigente = await mk(env, 'nuevo', 'checkout');
+
+      const res = await tools(env.store)[tool]({ flow_id: 'checkout' }, ctxOf('nuevo'));
+
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain(`${viejo.flow_id} (archivado, historial del workspace "viejo")`);
+      expect(res.error).toContain(vigente.flow_id);
+      expect(res.error).not.toContain(`${vigente.flow_id} (archivado`);
+    });
+
+    it.each(both)('%s: sin ver el archivado, el slug repetido no lo nombra', async (tool) => {
+      const env = await newEnv();
+      const viejo = await mk(env, 'viejo', 'checkout');
+      await env.archive(viejo.flow_id, 'viejo', 'nuevo');
+      const vigente = await mk(env, 'nuevo', 'checkout');
+
+      // Sólo miembro del workspace viejo: el historial no se ve, así que no hay nada que desambiguar.
+      const soloViejo = await tools(env.store)[tool]({ flow_id: 'checkout' }, ctxOf('viejo'));
+      expect(soloViejo.error).not.toContain('archivado');
+      expect(soloViejo.error).not.toContain(vigente.flow_id);
+    });
+
+    it.each(both)('%s: un slug de un flow ajeno y uno inexistente dan la misma respuesta completa, con find_flows', async (tool) => {
+      const env = await newEnv();
+      await mk(env, 'ajeno', 'secreto');
+      const t = tools(env.store)[tool];
+
+      const ajeno = await t({ flow_id: 'secreto' }, ctxOf('a'));
+      const noExiste = await t({ flow_id: 'inexistente' }, ctxOf('a'));
+
+      expect(ajeno.error).toContain('find_flows');
+      expect(ajeno).toEqual({ ...noExiste, error: noExiste.error!.replace('inexistente', 'secreto') });
+    });
+
+    it('sin el claim workspaces no dice que no existe ni ofrece el id completo', async () => {
+      const env = await newEnv();
+      await mk(env, 'a', 'checkout');
+      const sinClaim = { ...ctxOf('a'), workspaces: undefined } as TenantCtx;
+      for (const tool of both) {
+        const res = await tools(env.store)[tool]({ flow_id: 'checkout' }, sinClaim);
+        expect(res.error, tool).toContain('Volvé a autenticarte');
+        expect(res.error, tool).not.toMatch(/Unknown flow|No hay un flow/);
+        expect(res.error, tool).not.toMatch(/usá el id completo|Formato del id/i);
+      }
+    });
+
+    it('verify_artifact: sólo agrega flow_id cuando se consultó por slug, y no cambia nada más', async () => {
+      const env = await newEnv();
+      const flow = await mk(env, 'a', 'checkout');
+      await env.store.updateFlow(flow.flow_id, { prd_ref: { url: 'https://x/prd', external_id: 'e1', sha256: 'abc' } } as never);
+      const t = tools(env.store).verify_artifact;
+      for (const kind of ['adr', 'prd', 'rfc', 'change_note']) {
+        const porSlug = await t({ flow_id: 'checkout', kind }, ctxOf('a'));
+        const porId = await t({ flow_id: flow.flow_id, kind }, ctxOf('a'));
+        expect(porId.ok, kind).toBe(false);
+        expect((porId.data as Record<string, unknown>).flow_id, kind).toBeUndefined();
+        expect(porSlug, kind).toEqual({ ...porId, data: { ...(porId.data as object), flow_id: flow.flow_id } });
+      }
+    });
+
     it.each(both)('%s: con el id completo los errores de acceso y de inexistencia no cambian', async (tool) => {
       const env = await newEnv();
       await mk(env, 'ajeno', 'checkout');
       const t = tools(env.store)[tool];
 
-      expect((await t({ flow_id: 't1:a:no-existe' }, ctxOf('a'))).error).toBe('Unknown flow: t1:a:no-existe');
+      expect((await t({ flow_id: 't1:a:no-existe' }, ctxOf('a'))).error).toMatch(/^Unknown flow: t1:a:no-existe\. .*find_flows/);
       expect((await t({ flow_id: 't1:ajeno:checkout' }, ctxOf('a'))).error).toContain('No tenés acceso al workspace "ajeno"');
       expect((await t({ flow_id: 'otro:a:checkout' }, ctxOf('a'))).error).toBe('Flow belongs to a different tenant');
     });

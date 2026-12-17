@@ -78,7 +78,7 @@ export async function resolveFlowForCtx(
   if (deniedByClaim) return { ok: false, error: deniedByClaim };
 
   const flow = await store.getFlow(flowId);
-  if (!flow) return { ok: false, error: `Unknown flow: ${flowId}` };
+  if (!flow) return { ok: false, error: `Unknown flow: ${flowId}. ${FIND_FLOWS_HINT}` };
 
   // Backstop contra el record cargado: el parseo es una heurística sobre un string
   // del caller, la autoridad es el record.
@@ -131,11 +131,15 @@ export async function workspaceAccessWithAlias(
   store: FlowStore,
   ctx: TenantCtx,
   workspaceId: string,
+  /** El destino ya consultado de este workspace (`into` puede ser undefined si no se unió): evita repetir la consulta. */
+  known?: { into: string | undefined },
 ): Promise<{ denied: string | null; into: string | undefined }> {
   const direct = assertWorkspaceAccess(ctx, workspaceId);
-  // Sin claim `workspaces` el alias no ayuda: el mensaje es el de falta de claim (o pasa en dev).
-  const into = await store.getWorkspaceMergedInto(workspaceId);
-  if (!ctx.workspaces || !into) return { denied: direct, into };
+  // Sin claim `workspaces` el alias no ayuda y no se consulta: el mensaje es el de falta de claim (o pasa
+  // en dev) y `into` queda sin resolver. Quien lo necesite en dev, lo consulta aparte.
+  if (!ctx.workspaces) return { denied: direct, into: undefined };
+  const into = known ? known.into : await store.getWorkspaceMergedInto(workspaceId);
+  if (!into) return { denied: direct, into };
   if (assertWorkspaceAccess(ctx, into) === null) return { denied: null, into };
   // El token puede traer el workspace viejo: se arma el denegado sin él, con el mismo texto de siempre.
   const { [workspaceId]: _viejo, ...resto } = ctx.workspaces;
@@ -153,12 +157,15 @@ export async function filterVisibleFlows<T extends { flow_id: string; project: s
   store: FlowStore,
   ctx: TenantCtx,
   items: readonly T[],
+  /** El alias de un workspace que quien llama ya consultó, para no repetirlo. */
+  known?: { workspaceId: string; into: string | undefined },
 ): Promise<T[]> {
   const byWorkspace = new Map<string, boolean>();
   const idWorkspaceVisible = async (workspaceId: string): Promise<boolean> => {
     let ok = byWorkspace.get(workspaceId);
     if (ok === undefined) {
-      ok = (await assertWorkspaceAccessWithAlias(store, ctx, workspaceId)) === null;
+      const alias = known && known.workspaceId === workspaceId ? { into: known.into } : undefined;
+      ok = (await workspaceAccessWithAlias(store, ctx, workspaceId, alias)).denied === null;
       byWorkspace.set(workspaceId, ok);
     }
     return ok;
@@ -176,12 +183,16 @@ export async function filterVisibleFlows<T extends { flow_id: string; project: s
 
 const FLOW_ID_FORMAT = 'tenant:workspace:slug';
 
+/** Qué hacer cuando no se tiene el id: es la misma frase para un flow ajeno y para uno que no existe. */
+const FIND_FLOWS_HINT =
+  'Si no tenés el id, buscalo con find_flows (palabras del título, el slug o la clave del ticket).';
+
 /** Error para un id sin ':' que no se pudo resolver: empieza igual que siempre y dice cómo se escribe. */
 function bareFlowIdError(id: string, searched: boolean): string {
   return searched
-    ? `Unknown flow: ${id}. No hay un flow con ese slug en tus workspaces. Formato del id completo: ${FLOW_ID_FORMAT}.`
+    ? `Unknown flow: ${id}. No hay un flow con ese slug en tus workspaces. Formato del id completo: ${FLOW_ID_FORMAT}. ${FIND_FLOWS_HINT}`
     : `Unknown flow: ${id}. Esta tool necesita el id completo (${FLOW_ID_FORMAT}), no el slug solo. ` +
-        `get_flow_state devuelve el id completo si le pasás el slug.`;
+        `get_flow_state devuelve el id completo si le pasás el slug. ${FIND_FLOWS_HINT}`;
 }
 
 /**
@@ -198,13 +209,14 @@ async function resolveBySlug(
 ): Promise<FlowResolution> {
   const notFound: FlowResolution = { ok: false, error: bareFlowIdError(slug, true) };
   // Sin el claim `workspaces` no hay con qué acotar la búsqueda: sólo se abre en dev/tests.
-  // El mensaje no depende de si el flow existe: sólo dice cómo volver a tener el claim.
+  // El mensaje no depende de si el flow existe, y no dice que no existe ni ofrece el id completo
+  // (también se rechaza sin el claim): sólo dice cómo volver a tener el claim.
   if (!ctx.workspaces && !allowsUnscopedCtx()) {
     return {
       ok: false,
       error:
-        `${bareFlowIdError(slug, true)} Tu token no trae el claim "workspaces", así que no se puede buscar por slug: ` +
-        `volvé a autenticarte contra el MCP (borrá el token cacheado del cliente y repetí el login OAuth) o usá el id completo.`,
+        `Tu token no trae el claim "workspaces", así que no se puede consultar un flow por slug ni buscarlo con find_flows ` +
+        `(tampoco sirve el id completo). Volvé a autenticarte contra el MCP: borrá el token cacheado del cliente y repetí el login OAuth.`,
     };
   }
   const found = await store.listFlowsBySlug(ctx.tenantId, slug, ctx.workspaces ? Object.keys(ctx.workspaces) : undefined);
@@ -214,7 +226,8 @@ async function resolveBySlug(
     return {
       ok: false,
       error:
-        `En tus workspaces hay ${visible.length} flows con el slug "${slug}": ${visible.map((f) => f.flow_id).join(', ')}. ` +
+        `En tus workspaces hay ${visible.length} flows con el slug "${slug}": ` +
+        `${visible.map((f) => (f.merged_from ? `${f.flow_id} (archivado, historial del workspace "${f.merged_from}")` : f.flow_id)).join(', ')}. ` +
         `Usá el id completo (${FLOW_ID_FORMAT}).`,
     };
   }

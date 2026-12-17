@@ -78,16 +78,20 @@ export function makeFindFlowsTool(store: FlowStore, deps: { logger?: FindFlowsLo
       // membresía responde igual exista o no, y si se unió a otro, sólo se ve su historial en el destino.
       let projects = ctx.workspaces ? Object.keys(ctx.workspaces) : undefined;
       let historyOf: string | undefined;
+      let known: { workspaceId: string; into: string | undefined } | undefined;
       const requested = input.workspace?.trim();
       if (requested) {
-        const { denied, into } = await workspaceAccessWithAlias(store, ctx, requested);
-        if (denied) return { ok: false, error: denied };
+        const access = await workspaceAccessWithAlias(store, ctx, requested);
+        if (access.denied) return { ok: false, error: access.denied };
+        // Sin claim (sólo dev) el helper no consulta el alias; se consulta acá, ya autorizado.
+        const into = ctx.workspaces ? access.into : await store.getWorkspaceMergedInto(requested);
+        known = { workspaceId: requested, into };
         projects = [into ?? requested];
         if (into) historyOf = requested;
       }
       const summaries = await store.listFlowSummaries(ctx.tenantId, projects);
       const inScope = historyOf ? summaries.filter((f) => f.merged_from === historyOf) : summaries;
-      const visible = await filterVisibleFlows(store, ctx, inScope);
+      const visible = await filterVisibleFlows(store, ctx, inScope, known);
       const matches = matchFlows(visible, parsed.words, parsed.whole);
       const shown = matches.slice(0, MAX_FLOW_RESULTS).map(resultOf);
       // Con el claim, los workspaces del token (o el pedido). Sin claim (sólo dev/tests con

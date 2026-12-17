@@ -226,6 +226,31 @@ export function findFlowsSuite(name: string, newEnv: () => Promise<FindFlowsEnv>
       expect(spy).toHaveBeenCalledTimes(2);
     });
 
+    it('con workspace, el alias de ese workspace también se consulta una sola vez', async () => {
+      const env = await newEnv();
+      for (let i = 0; i < 12; i++) await mk(env, 'a', `item-${i}`, 'Item');
+      const spy = vi.spyOn(env.store, 'getWorkspaceMergedInto');
+
+      const res = await makeFindFlowsTool(env.store).handler({ query: 'item', workspace: 'a' }, ctxOf('a')) as Out;
+
+      expect(res.data.total).toBe(12);
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+
+    it('sin el claim workspaces rechaza sin consultar el alias', async () => {
+      const env = await newEnv();
+      await mk(env, 'a', 'checkout');
+      const sinClaim = { ...ctxOf('a'), workspaces: undefined } as TenantCtx;
+      const spy = vi.spyOn(env.store, 'getWorkspaceMergedInto');
+
+      const sinWs = await search(env.store, 'checkout', sinClaim);
+      const conWs = await makeFindFlowsTool(env.store).handler({ query: 'checkout', workspace: 'a' }, sinClaim) as Out;
+
+      expect(sinWs.ok).toBe(false);
+      expect(conWs.ok).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it('una palabra con forma de clave coincide como palabra entera: prj-12 no trae "PRJ-123" ni 649 trae fix-1649', async () => {
       const env = await newEnv();
       const largo = await mk(env, 'a', 'otro-uno', 'PRJ-123 notificaciones');
@@ -335,8 +360,8 @@ export function findFlowsSuite(name: string, newEnv: () => Promise<FindFlowsEnv>
       const env = await newEnv();
       const merged = await mk(env, 'a', 'cierre-uno', 'Cierre uno', 3);
       const aborted = await mk(env, 'a', 'cierre-dos', 'Cierre dos', 2);
-      await seedFlowStatus(env.store, merged.flow_id, { status: 'merged', current_phase: 'closed' });
-      await seedFlowStatus(env.store, aborted.flow_id, { status: 'aborted', current_phase: 'closed' });
+      await seedFlowStatus(env.store, merged.flow_id, { status: 'merged', current_phase: 'done' });
+      await seedFlowStatus(env.store, aborted.flow_id, { status: 'aborted', current_phase: 'implementation' });
       await env.setUpdatedAt(merged.flow_id, DAY(3));
       await env.setUpdatedAt(aborted.flow_id, DAY(2));
 
