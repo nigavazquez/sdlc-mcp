@@ -306,12 +306,14 @@ Una instancia que nunca define la variable sigue andando igual que siempre.
 **Este camino no hace backups solo** (el CLI del camino B sí). Un volcado de la base:
 
 ```bash
-mkdir -p backups
-dc exec -T postgres pg_dump -U sdlc sdlc | gzip > backups/sdlc-$(date +%F).sql.gz
+mkdir -p -m 700 backups
+(umask 077; dc exec -T postgres pg_dump -U sdlc sdlc | gzip > backups/sdlc-$(date +%F).sql.gz)
 ```
 
-Programalo con cron (por ejemplo, una vez por día) y copiá los archivos a otro lugar:
-están en el mismo disco que la base. Para restaurar sobre una base vacía:
+El volcado tiene todos los datos de la base: el directorio queda en 700 y los archivos en 600, y
+`backups/` y los `*.sql.gz` están en el `.gitignore`, pero lo más seguro es guardarlos fuera del repo
+(por ejemplo `~/.sdlc/backups/mi-org`). Programalo con cron (por ejemplo, una vez por día) y copiá los
+archivos a otro lugar: están en el mismo disco que la base. Para restaurar sobre una base vacía:
 `gunzip -c backups/sdlc-AAAA-MM-DD.sql.gz | dc exec -T postgres psql -U sdlc -d sdlc`.
 
 Para unir workspaces desde el repo se corre el mismo script que usa el CLI, con el server frenado

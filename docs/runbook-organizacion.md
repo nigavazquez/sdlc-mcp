@@ -157,10 +157,25 @@ confirmada no se deshace con un comando: se vuelve al backup (ver
 
 ### Antes de empezar
 
-1. **Versión.** Server 0.3.0 o mayor y un CLI que traiga `sdlc server workspaces merge`. Con un
-   server anterior el comando lo dice y no toca nada: `sdlc server upgrade` primero (camino B) o
-   `dc build` y `dc up -d` con el repo actualizado (camino C). Antes de actualizar, leé el
-   "Al actualizar" de esa versión en `apps/server/CHANGELOG.md`.
+1. **Versión y migración.** Server 0.3.0 o mayor, con la migración `0024` aplicada, y un CLI que
+   traiga `sdlc server workspaces merge`. Antes de actualizar, leé el "Al actualizar" de esa
+   versión en `apps/server/CHANGELOG.md`.
+   - Camino B: `sdlc server upgrade --name mi-org` hace el backup, cambia la imagen y migra. Con un
+     server anterior, el comando de unión lo dice y no toca nada.
+   - Camino C: con un backup como el del paso 2 del camino C, los mismos pasos de "Actualizar y
+     volver atrás" de [INSTALL.md](../INSTALL.md), con el `dc` de ese camino:
+
+     ```bash
+     docker tag sdlc-mcp:local sdlc-mcp:pre-unir
+     git pull && dc build
+     dc --profile migrate run --rm migrate
+     dc up -d --no-build server
+     ```
+
+     Si el script corre contra una base sin la `0024` (se actualizó la imagen y falta migrar),
+     falla sin tocar nada con `workspaces falló: PostgresError (42703). La base quedó como estaba.`
+     y sale 1 (es la columna `merged_into` o `merged_from` que no existe). Corré el `migrate` de
+     arriba y repetí el plan.
 2. **Flows abiertos cerrados.** Todo flow de los orígenes tiene que estar `merged` o `aborted`.
    El plan los lista. Una historia trabada porque el PR se mergeó antes de firmar el review se
    cierra con [Historia trabada](runbook-review.md#historia-trabada-el-pr-se-mergeó-antes-de-firmar-el-review).
@@ -216,7 +231,7 @@ confirmada no se deshace con un comando: se vuelve al backup (ver
    dc exec -T postgres psql -U sdlc -d sdlc \
      -c "SELECT project, merged_from, count(*) FROM flows GROUP BY 1, 2 ORDER BY 1, 2" \
      -c "SELECT count(*) AS stories FROM stories"
-   curl -fsS http://localhost:3100/health        # el puerto de la instancia
+   curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3100/health        # el puerto de la instancia
    sdlc server doctor --name mi-org
    ```
 
@@ -242,15 +257,17 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
    ```
 
    Sale 0 con "Sin problemas. No se cambió nada." y 1 si hay problemas. Anotá los conteos.
-2. **Backup verificado.** Este camino no hace backups solo. Guardá también el YAML y el
-   `.env.local`: la vuelta atrás los usa.
+2. **Backup verificado.** Este camino no hace backups solo. El volcado trae todos los datos de la
+   base y el `.env.local` trae secretos: guardalos **fuera del repo**, en un directorio sólo tuyo
+   (700) y con archivos 600. La vuelta atrás usa las copias del YAML y del `.env.local`.
 
    ```bash
-   mkdir -p backups
-   BK=backups/sdlc-$(date +%F-%H%M).sql.gz
-   dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$BK"
+   B=~/.sdlc/backups/mi-org
+   mkdir -p -m 700 "$B"
+   BK=$B/sdlc-$(date +%F-%H%M).sql.gz
+   (umask 077; dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$BK")
    gunzip -t "$BK" && gunzip -c "$BK" | grep -c 'PostgreSQL database dump complete'   # tiene que dar 1
-   cp sdlc.config.yaml sdlc.config.yaml.antes; cp infra/.env.local infra/.env.local.antes
+   (umask 077; cp sdlc.config.yaml "$B/sdlc.config.yaml"; cp infra/.env.local "$B/env.local")
    ```
 3. **Unión**, con el server frenado:
 
@@ -271,7 +288,7 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
    dc exec -T postgres psql -U sdlc -d sdlc \
      -c "SELECT project, merged_from, count(*) FROM flows GROUP BY 1, 2 ORDER BY 1, 2" \
      -c "SELECT count(*) AS stories FROM stories"
-   curl -fsS http://localhost:3000/health        # el SDLC_PORT de infra/.env.local
+   curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health        # el SDLC_PORT de infra/.env.local
    ```
 5. **`sdlc.config.yaml`.** Igual que en el camino B: sacá los orígenes después de verificar y
    reiniciá con `dc restart server` (el archivo se monta, no hace falta recrear). Con los orígenes
@@ -308,17 +325,17 @@ gunzip -t "$BK" && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SC
 dc up -d server
 ```
 
-**Camino C**, con el `dc` de INSTALL y `BK` apuntando al backup del paso 2:
+**Camino C**, con el `dc` de INSTALL y `B` y `BK` apuntando al directorio y al backup del paso 2:
 
 ```bash
-BK=backups/sdlc-AAAA-MM-DD-HHMM.sql.gz
+B=~/.sdlc/backups/mi-org; BK=$B/sdlc-AAAA-MM-DD-HHMM.sql.gz
 dc stop server
-dc exec -T postgres pg_dump -U sdlc sdlc | gzip > backups/antes-de-volver.sql.gz
+(umask 077; dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$B/antes-de-volver.sql.gz")
 gunzip -t "$BK" && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
 # sólo si el paso anterior terminó bien:
-cp sdlc.config.yaml.antes sdlc.config.yaml; cp infra/.env.local.antes infra/.env.local   # si los cambiaste
+cp "$B/sdlc.config.yaml" sdlc.config.yaml; cp "$B/env.local" infra/.env.local   # si los cambiaste
 dc up -d --force-recreate server
-curl -fsS http://localhost:3000/health
+curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health
 ```
 
 Después, en los repos que ya corrieron `sdlc init --workspace equipo`, revertí ese commit y volvé a
