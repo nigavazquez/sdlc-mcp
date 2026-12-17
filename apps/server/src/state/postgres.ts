@@ -180,6 +180,22 @@ export class PostgresFlowStore implements FlowStore {
     return rows.map(rowToFlow);
   }
 
+  async listFlowsBySlug(tenantId: string, slug: string, projects?: string[]): Promise<Flow[]> {
+    if (projects && projects.length === 0) return [];
+    const rows = await this.db
+      .select()
+      .from(flows)
+      .where(
+        and(
+          eq(flows.tenant_id, tenantId),
+          eq(flows.slug, slug),
+          ...(projects ? [inArray(flows.project, projects)] : []),
+        ),
+      )
+      .orderBy(asc(flows.flow_id));
+    return rows.map(rowToFlow);
+  }
+
   async countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>> {
     const rows = await this.db
       .select({ project: flows.project, n: sql<number>`count(*)::int` })

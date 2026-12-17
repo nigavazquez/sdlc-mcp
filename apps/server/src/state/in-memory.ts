@@ -154,6 +154,12 @@ export class InMemoryFlowStore implements FlowStore {
     );
   }
 
+  async listFlowsBySlug(tenantId: string, slug: string, projects?: string[]): Promise<Flow[]> {
+    return [...this.flows.values()].filter(
+      (f) => f.tenant_id === tenantId && f.slug === slug && (!projects || projects.includes(f.project)),
+    );
+  }
+
   async countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>> {
     const counts = new Map<string, number>();
     for (const f of this.flows.values()) {

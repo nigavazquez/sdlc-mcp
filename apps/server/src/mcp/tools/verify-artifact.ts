@@ -135,10 +135,11 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
       'Returns ok:true only when the content is accounted for (byte-identical, or identical after forgiving ' +
       'BOM / CRLF / trailing-newline rewrites, or the approval status line the server stamps on approval, which is reported explicitly). A hash mismatch, an unfetchable ' +
       'document or a reference that cannot be verified all return ok:false with the verdict in data.verdict. ' +
-      'kind="adr" is rejected: submit_adr never persists a sha256, so there is no anchor to compare against.',
+      'kind="adr" is rejected: submit_adr never persists a sha256, so there is no anchor to compare against. ' +
+      'flow_id accepts the full id (tenant:workspace:slug) or just the slug, searched among your workspaces.',
     inputSchema: VerifyArtifactInput,
     handler: async (input: VerifyArtifactInput, ctx: TenantCtx) => {
-      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read' });
+      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read', bySlug: 'read' });
       if (!resolved.ok) return { ok: false, error: resolved.error };
       const flow = resolved.flow;
 
