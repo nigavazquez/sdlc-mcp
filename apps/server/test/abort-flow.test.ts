@@ -566,6 +566,7 @@ const SOLO_LECTURA = [
   'list_roles',
   'get_role_prompt',
   'get_flow_state',
+  'find_flows',
   'export_backlog',
   'get_implementation_context',
   'generate_rfc_skeleton',

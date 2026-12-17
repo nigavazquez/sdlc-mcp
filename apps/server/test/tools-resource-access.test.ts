@@ -45,8 +45,11 @@ const POR_STORY_ID = [
  *    workspace donde ya tenés rol: no es un oráculo cruzado.
  *  - `request_release_approval` (#430) no resuelve ningún flow ni story: su recurso es
  *    `input.workspace`, que valida assertWorkspaceAccess antes de leer nada.
+ *  - `find_flows` (#659) no recibe un id de recurso: lee los resúmenes de los workspaces del
+ *    token y filtra cada flow con `filterVisibleFlows` (la regla de la consulta por slug) antes
+ *    de comparar y contar. Sin el claim `workspaces` rechaza. Lo cubre `find-flows.test.ts`.
  */
-const EXENTAS = ['whoami', 'list_roles', 'start_flow', 'request_release_approval'];
+const EXENTAS = ['whoami', 'list_roles', 'start_flow', 'request_release_approval', 'find_flows'];
 
 function makeRegistry(catalog: Catalog) {
   return buildToolRegistry({

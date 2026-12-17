@@ -2,6 +2,7 @@ import { and, asc, desc, eq, gt, gte, inArray, lt, isNull, ne, notInArray, sql }
 import { randomUUID } from 'node:crypto';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
+import { toFlowSummary } from './flow-search.js';
 import type {
   Approval,
   ApprovalArtifact,
@@ -38,6 +39,7 @@ import type {
   FlowStatusTransition,
   FlowStatusWriteResult,
   FlowStore,
+  FlowSummary,
   FlowWithEvents,
   RecordApprovalInput,
   UpdateFlowInput,
@@ -194,6 +196,59 @@ export class PostgresFlowStore implements FlowStore {
       )
       .orderBy(asc(flows.flow_id));
     return rows.map(rowToFlow);
+  }
+
+  async listFlowSummaries(tenantId: string, projects?: string[]): Promise<FlowSummary[]> {
+    if (projects && projects.length === 0) return [];
+    const scope = and(eq(flows.tenant_id, tenantId), ...(projects ? [inArray(flows.project, projects)] : []));
+    // Dos consultas y sin los campos pesados: de las referencias sólo sale el link.
+    const rows = await this.db
+      .select({
+        flow_id: flows.flow_id,
+        project: flows.project,
+        slug: flows.slug,
+        title: flows.title,
+        status: flows.status,
+        current_phase: flows.current_phase,
+        updated_at: flows.updated_at,
+        merged_from: flows.merged_from,
+        epic_external_id: flows.epic_external_id,
+        anchor: sql<string | null>`${flows.spec_ref}->>'external_id'`,
+        prd_url: sql<string | null>`${flows.prd_ref}->>'url'`,
+        rfc_url: sql<string | null>`${flows.rfc_ref}->>'url'`,
+        change_note_url: sql<string | null>`${flows.change_note_ref}->>'url'`,
+      })
+      .from(flows)
+      .where(scope);
+    const storyRows = await this.db
+      .select({ flow_id: stories.flow_id, external_id: stories.external_id })
+      .from(stories)
+      .innerJoin(flows, eq(stories.flow_id, flows.flow_id))
+      .where(scope);
+    const keysByFlow = new Map<string, string[]>();
+    for (const r of storyRows) {
+      const keys = keysByFlow.get(r.flow_id);
+      if (keys) keys.push(r.external_id);
+      else keysByFlow.set(r.flow_id, [r.external_id]);
+    }
+    return rows.map((r) =>
+      toFlowSummary(
+        {
+          flow_id: r.flow_id,
+          project: r.project,
+          slug: r.slug,
+          title: r.title,
+          status: r.status,
+          current_phase: r.current_phase,
+          updated_at: r.updated_at.toISOString(),
+          ...(r.merged_from ? { merged_from: r.merged_from } : {}),
+          ...(r.prd_url ? { prd_url: r.prd_url } : {}),
+          ...(r.rfc_url ? { rfc_url: r.rfc_url } : {}),
+          ...(r.change_note_url ? { change_note_url: r.change_note_url } : {}),
+        },
+        [r.anchor, r.epic_external_id, ...(keysByFlow.get(r.flow_id) ?? [])],
+      ),
+    );
   }
 
   async countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>> {
