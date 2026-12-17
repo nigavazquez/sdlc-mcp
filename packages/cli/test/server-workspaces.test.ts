@@ -1,4 +1,5 @@
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGzip } from 'node:zlib';
@@ -216,6 +217,14 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
     // Sin comentarios de shell dentro del bloque: en zsh interactivo un `# …` al final de línea pasa como argumento.
     expect(o).not.toMatch(/ # /);
     expect(o).toContain('pg_terminate_backend');
+    // Los comandos de ver y cerrar sesiones, copiados de la salida, llegan a docker con -c como un solo argumento.
+    for (const marca of ['ver cuáles:', 'cerrarlas (']) {
+      const linea = o.split('\n').find((l) => l.includes(marca))!;
+      const cmd = linea.slice(linea.indexOf('docker compose'));
+      const args = bash(`docker() { printf '%s\\n' "$@"; }\n${cmd}`).split('\n');
+      const sql = args[args.indexOf('-c') + 1]!;
+      expect(sql, marca).toMatch(/^SELECT .* FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid\(\)$/);
+    }
     // Los tres estados en que puede quedar la sesión, sin tocar las del server (otro application_name).
     expect(o).toContain("application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()");
     expect(o).toContain('idle in transaction (aborted)');
@@ -576,6 +585,35 @@ describe('revisión: mensajes ciertos, terminal cerrada y backups', () => {
   }, 120_000);
 });
 
+
+/** Corre `script` en bash y devuelve stdout. */
+function bash(script: string): string {
+  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8' });
+  return r.stdout;
+}
+
+describe('los comandos que imprimen los mensajes se pueden copiar y pegar', () => {
+  it('el de la comprobación de "no llegó la confirmación" queda con comillas válidas y con los orígenes entre comillas SQL', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'restore-'));
+    const bk = join(dir, 'b.sql.gz');
+    const out = bash(`
+      cd ${JSON.stringify(dir)}
+      (echo 'SELECT 1;'; echo '-- PostgreSQL database dump complete') | gzip > ${JSON.stringify(bk)}
+      BK=${JSON.stringify(bk)}
+      O="'equipo-a','equipo-b'"
+      dc() { case "$*" in *pg_dump*) echo '-- PostgreSQL database dump complete';; *psql*) cat >/dev/null;; esac; }
+      ${VERIFICAR_FN}
+      ${RESTAURAR_FN}
+      restaurar
+    `);
+    const msg = out.split('\n').find((l) => l.includes('no llegó la confirmación'))!;
+    expect(msg).toBeDefined();
+    const cmd = msg.slice(msg.indexOf('dc exec'), msg.indexOf('</dev/null;') + '</dev/null'.length);
+    // Se pega en una terminal donde O no está definida: el comando impreso ya trae los valores.
+    const args = bash(`unset O; dc() { printf '%s\\n' "$@"; }\n${cmd}`).split('\n');
+    expect(args).toContain("SELECT workspace_id, merged_into FROM workspaces WHERE workspace_id IN ('equipo-a','equipo-b')");
+  });
+});
 
 describe('el runbook y el CLI usan el mismo bloque de vuelta atrás', () => {
   const runbook = readFileSync(join(__dirname, '../../../docs/runbook-organizacion.md'), 'utf8');

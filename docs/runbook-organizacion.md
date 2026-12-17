@@ -420,7 +420,7 @@ restaurar() {
   AV=$(dirname "$BK")/antes-de-volver-$(date +%F-%H%M%S).sql.gz
   (umask 077; dc exec -T postgres pg_dump -U sdlc --lock-wait-timeout=30s sdlc </dev/null | gzip > "$AV")
   verificar "$AV" || { rm -f "$AV"; echo "NO se restauró: no pude guardar el estado actual en $AV (¿hay una sesión trabada?). La base está como estaba y el server frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
-  (echo "SET lock_timeout = '30s'; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"; gunzip -c "$BK" && echo "GRANT USAGE ON SCHEMA public TO PUBLIC; COMMIT; SELECT 'restaurado-ok';") | dc exec -T postgres psql -U sdlc -d sdlc -tA -v ON_ERROR_STOP=1 -q | grep -qx restaurado-ok || { echo "NO se restauró: no llegó la confirmación de la restauración (falló, se cortó o se cayó la conexión). Lo más probable es que la base esté como estaba, pero comprobalo: dc exec -T postgres psql -U sdlc -d sdlc -c 'SELECT workspace_id, merged_into FROM workspaces WHERE workspace_id IN ($O)' </dev/null; con merged_into lleno en los orígenes sigue unida, vacío se restauró (si el backup que usaste es posterior a una unión, es al revés). El server sigue frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
+  (echo "SET lock_timeout = '30s'; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"; gunzip -c "$BK" && echo "GRANT USAGE ON SCHEMA public TO PUBLIC; COMMIT; SELECT 'restaurado-ok';") | dc exec -T postgres psql -U sdlc -d sdlc -tA -v ON_ERROR_STOP=1 -q | grep -qx restaurado-ok || { echo "NO se restauró: no llegó la confirmación de la restauración (falló, se cortó o se cayó la conexión). Lo más probable es que la base esté como estaba, pero comprobalo: dc exec -T postgres psql -U sdlc -d sdlc -c \"SELECT workspace_id, merged_into FROM workspaces WHERE workspace_id IN ($O)\" </dev/null; con merged_into lleno en los orígenes sigue unida, vacío se restauró (si el backup que usaste es posterior a una unión, es al revés). El server sigue frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
   echo "Base restaurada. El estado anterior quedó en $AV."
 }
 levantar() {
@@ -435,7 +435,7 @@ completo del estado previo: se restaura con el mismo bloque, apuntando `BK` a es
 camino C no hay nada más que hacer: el bloque no toca la config). En la comprobación del mensaje
 de falla, `merged_into` lleno quiere decir que se restauró.
 
-**Qué pasa si el YAML no coincide con la base.** Lo comprobé en los dos sentidos con un server 0.3.0:
+**Qué pasa si el YAML no coincide con la base.** Comprobado en los dos sentidos con un server 0.3.0:
 - Volviste atrás (base sin unir) y ya habías sacado los orígenes de `sdlc.config.yaml` (paso 5):
   el server arranca igual y no borra nada. Los orígenes siguen en la base, con sus flows y sus
   miembros; en el log sólo avisa `drift detected — workspace "equipo-a" exists in store but not in
