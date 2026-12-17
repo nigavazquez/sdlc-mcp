@@ -38,8 +38,8 @@ export function parseQuery(raw: string): QueryParse {
 }
 
 /**
- * Palabra con forma de clave de ticket: sólo dígitos (`649`) o letras seguidas de `-` y dígitos
- * (`prj-12`, `kan-5`). Ya viene sin mayúsculas ni `#`. Estas palabras no se buscan como subcadena
+ * Palabra con forma de clave de ticket: sólo dígitos (`649`), o una letra seguida de letras, dígitos
+ * o `_`, un guion y dígitos (`prj-12`, `kan-5`, `a1-7`). Ya viene sin mayúsculas ni `#`. Estas palabras no se buscan como subcadena
  * (`prj-12` no está en `prj-123`, `649` no está en `fix-1649`): coinciden como palabra entera en
  * el título o el slug, o con una clave de ticket igual.
  */

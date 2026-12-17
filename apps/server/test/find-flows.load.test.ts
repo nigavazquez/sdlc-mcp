@@ -10,8 +10,9 @@ import { testCtx } from './helpers/tenant-ctx.js';
 /**
  * Prueba de carga de `find_flows` (RFC, § Performance): 1.000 flows y 5.000 historias en Postgres;
  * falla si el p95 de 50 búsquedas pasa los 500 ms. No corre en el CI ni en `pnpm test` común: pide
- * TEST_DATABASE_URL (una base descartable, se vacía) y FIND_FLOWS_LOAD=1. Cómo correrla: docs en
- * apps/server/CHANGELOG.md y en el PR; en corto, `FIND_FLOWS_LOAD=1 TEST_DATABASE_URL=... pnpm vitest run test/find-flows.load.test.ts`.
+ * TEST_DATABASE_URL (una base descartable, se vacía) y FIND_FLOWS_LOAD=1. Cómo correrla, con una base
+ * descartable y recién creada (las migraciones no se repiten sobre una base usada):
+ * `FIND_FLOWS_LOAD=1 TEST_DATABASE_URL=postgresql://... pnpm --filter @sdlc/server exec vitest run test/find-flows.load.test.ts`.
  */
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 const enabled = Boolean(TEST_DATABASE_URL) && process.env.FIND_FLOWS_LOAD === '1';

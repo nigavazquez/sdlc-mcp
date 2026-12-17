@@ -123,15 +123,23 @@ export async function assertWorkspaceAccessWithAlias(
   ctx: TenantCtx,
   workspaceId: string,
 ): Promise<string | null> {
+  return (await workspaceAccessWithAlias(store, ctx, workspaceId)).denied;
+}
+
+/** Igual que `assertWorkspaceAccessWithAlias`, y además devuelve el destino de la unión (una sola consulta al alias). */
+export async function workspaceAccessWithAlias(
+  store: FlowStore,
+  ctx: TenantCtx,
+  workspaceId: string,
+): Promise<{ denied: string | null; into: string | undefined }> {
   const direct = assertWorkspaceAccess(ctx, workspaceId);
   // Sin claim `workspaces` el alias no ayuda: el mensaje es el de falta de claim (o pasa en dev).
-  if (!ctx.workspaces) return direct;
   const into = await store.getWorkspaceMergedInto(workspaceId);
-  if (!into) return direct;
-  if (assertWorkspaceAccess(ctx, into) === null) return null;
+  if (!ctx.workspaces || !into) return { denied: direct, into };
+  if (assertWorkspaceAccess(ctx, into) === null) return { denied: null, into };
   // El token puede traer el workspace viejo: se arma el denegado sin él, con el mismo texto de siempre.
   const { [workspaceId]: _viejo, ...resto } = ctx.workspaces;
-  return direct ?? assertWorkspaceAccess({ ...ctx, workspaces: resto }, workspaceId);
+  return { denied: direct ?? assertWorkspaceAccess({ ...ctx, workspaces: resto }, workspaceId), into };
 }
 
 /**

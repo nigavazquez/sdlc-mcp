@@ -3,7 +3,10 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore, FlowSummary } from '../../state/index.js';
 import { MAX_FLOW_RESULTS, MAX_QUERY_LENGTH, matchFlows, parseQuery } from '../../state/flow-search.js';
 import { allowsUnscopedCtx } from '../../config.js';
-import { assertWorkspaceAccessWithAlias, filterVisibleFlows } from './flow-access.js';
+import { filterVisibleFlows, workspaceAccessWithAlias } from './flow-access.js';
+
+/** Tope del nombre de workspace: sobra para un id y corta lo absurdo antes del store. */
+const MAX_WORKSPACE_LENGTH = 100;
 
 export const FindFlowsInput = z.object({
   query: z
@@ -13,6 +16,7 @@ export const FindFlowsInput = z.object({
     .describe('Palabras del título o del slug, o la clave de un ticket (PRJ-12, 649, #649). De 2 a 200 caracteres.'),
   workspace: z
     .string()
+    .max(MAX_WORKSPACE_LENGTH)
     .optional()
     .describe('Opcional: busca sólo en este workspace de tu token. Si se unió a otro, busca en su historial.'),
 });
@@ -76,9 +80,8 @@ export function makeFindFlowsTool(store: FlowStore, deps: { logger?: FindFlowsLo
       let historyOf: string | undefined;
       const requested = input.workspace?.trim();
       if (requested) {
-        const denied = await assertWorkspaceAccessWithAlias(store, ctx, requested);
+        const { denied, into } = await workspaceAccessWithAlias(store, ctx, requested);
         if (denied) return { ok: false, error: denied };
-        const into = await store.getWorkspaceMergedInto(requested);
         projects = [into ?? requested];
         if (into) historyOf = requested;
       }

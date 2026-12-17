@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../src/state/index.js';
 import { makeFindFlowsTool } from '../../src/mcp/tools/find-flows.js';
+import { seedFlowStatus } from './flow-status.js';
 import { testCtx } from './tenant-ctx.js';
 
 /** Lo que cambia entre el store en memoria y Postgres: cómo se arma un flow archivado y se fija la fecha. */
@@ -250,11 +251,12 @@ export function findFlowsSuite(name: string, newEnv: () => Promise<FindFlowsEnv>
       const a = await mk(env, 'a', 'pagos-a', 'Pagos A');
       const b = await mk(env, 'b', 'pagos-b', 'Pagos B');
       const todos = await search(env.store, 'pagos', ctxOf('a', 'b'));
-      const soloB = await search(env.store, 'pagos', { ...ctxOf('a', 'b') });
       const acotado = await makeFindFlowsTool(env.store).handler({ query: 'pagos', workspace: 'b' }, ctxOf('a', 'b')) as Out;
 
       expect(ids(todos).sort()).toEqual([a.flow_id, b.flow_id].sort());
-      expect(soloB).toEqual(todos);
+      const soloA = await makeFindFlowsTool(env.store).handler({ query: 'pagos', workspace: 'a' }, ctxOf('a', 'b')) as Out;
+      expect(ids(soloA)).toEqual([a.flow_id]);
+      expect(JSON.stringify(soloA)).not.toContain(b.flow_id);
       expect(ids(acotado)).toEqual([b.flow_id]);
       expect(acotado.data).toMatchObject({ searched_workspaces: ['b'], total: 1, has_more: false });
     });
@@ -293,6 +295,12 @@ export function findFlowsSuite(name: string, newEnv: () => Promise<FindFlowsEnv>
       expect(soloViejo.ok).toBe(false);
       expect(soloViejo.error).toContain('No tenés acceso al workspace "viejo"');
       expect(JSON.stringify(soloViejo)).not.toContain(hist.flow_id);
+      // Para quien no es miembro del destino, un workspace unido da lo mismo que uno inexistente.
+      const ajeno = await run('viejo', ctxOf('otro-ws'));
+      const fantasma = await run('fantasma', ctxOf('otro-ws'));
+      expect(ajeno.ok).toBe(false);
+      expect(JSON.stringify(ajeno).replaceAll('viejo', 'X')).toBe(JSON.stringify(fantasma).replaceAll('fantasma', 'X'));
+      expect(JSON.stringify(ajeno)).not.toContain('nuevo');
     });
 
     it('con SDLC_ALLOW_UNSCOPED_CTX, searched_workspaces sale de los flows visibles del tenant y no cambia con el texto', async () => {
@@ -321,6 +329,39 @@ export function findFlowsSuite(name: string, newEnv: () => Promise<FindFlowsEnv>
       await env.store.createFlow({ tenant_id: 'otro', project: 'a', slug: 'dos', title: 'x' });
       expect((await env.store.listFlowSummaries(T)).map((f) => f.tenant_id)).toEqual([T]);
       expect((await env.store.listFlowSummaries('otro', ['a'])).map((f) => f.tenant_id)).toEqual(['otro']);
+    });
+
+    it('los flows cerrados (merged y aborted) aparecen con su estado', async () => {
+      const env = await newEnv();
+      const merged = await mk(env, 'a', 'cierre-uno', 'Cierre uno', 3);
+      const aborted = await mk(env, 'a', 'cierre-dos', 'Cierre dos', 2);
+      await seedFlowStatus(env.store, merged.flow_id, { status: 'merged', current_phase: 'closed' });
+      await seedFlowStatus(env.store, aborted.flow_id, { status: 'aborted', current_phase: 'closed' });
+      await env.setUpdatedAt(merged.flow_id, DAY(3));
+      await env.setUpdatedAt(aborted.flow_id, DAY(2));
+
+      const res = await search(env.store, 'cierre', ctxOf('a'));
+
+      expect(res.data.flows.map((f: { flow_id: string; status: string }) => [f.flow_id, f.status])).toEqual([
+        [merged.flow_id, 'merged'],
+        [aborted.flow_id, 'aborted'],
+      ]);
+    });
+
+    it('una respuesta de 10 resultados con textos largos pesa menos de 8 KB', async () => {
+      const env = await newEnv();
+      const largo = 'informe de cobranzas '.repeat(10).trim().slice(0, 190);
+      for (let i = 0; i < 12; i++) {
+        const f = await mk(env, 'a', `informe-${String(i).padStart(2, '0')}-${'x'.repeat(40)}`, `${largo} ${i}`, 1 + i);
+        await env.store.updateFlow(f.flow_id, { prd_ref: { url: `https://docs.example.com/${'p'.repeat(60)}` }, rfc_ref: { url: `https://docs.example.com/${'r'.repeat(60)}` } });
+        await env.setUpdatedAt(f.flow_id, DAY(1 + i));
+      }
+
+      const res = await search(env.store, 'informe cobranzas', ctxOf('a'));
+
+      expect(res.data.flows).toHaveLength(10);
+      expect(res.data).toMatchObject({ total: 12, has_more: true });
+      expect(Buffer.byteLength(JSON.stringify(res), 'utf8')).toBeLessThan(8 * 1024);
     });
 
     it('sin coincidencias: ok, lista vacía, los workspaces donde se buscó y una sugerencia', async () => {
