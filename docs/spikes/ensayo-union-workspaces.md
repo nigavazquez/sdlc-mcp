@@ -81,19 +81,27 @@ Antes del día (se pueden repetir las veces que haga falta):
    con un flow de prueba y archivar las páginas de prueba en Notion.
 3. Cerrar los flows abiertos de los orígenes (`merged` o `aborted`).
 4. Avisar a cada persona del corte y a qué workspace le toca pasar.
-5. Correr el plan hasta que diga "Sin problemas" y anotar los conteos.
+5. Decidir si se usa `--copy-members` y revisar los roles que muestra el plan.
+6. Correr el plan hasta que diga "Sin problemas" y anotar los conteos.
 
 El día del corte, con nadie trabajando:
 
-1. Backup verificado, con las copias del YAML y del `.env.local`, fuera del repo.
-2. Plan una vez más. Si cambió algo (un flow nuevo, una historia), volver a "antes".
+1. Plan una vez más. Si cambió algo (un flow nuevo, una historia), volver a "antes".
+2. Backup verificado, con las copias del YAML y del `.env.local`, fuera del repo. Uno nuevo en cada
+   intento: `unir` comprueba que el backup esté completo, no que sea reciente, y con uno viejo la
+   vuelta atrás perdería lo que se registró después.
 3. Unión (`unir`). Si dice que no llegó la confirmación, verificar con el plan.
-4. Verificación: conteos de flows e historias contra el plan, y leer un flow de cada origen.
+4. Verificación: conteos de flows e historias contra el plan, y leer un flow de cada origen (desde el
+   panel, o con una sesión iniciada después de la unión).
 5. Sacar los orígenes del `sdlc.config.yaml` y reiniciar el server.
 6. Cada persona: volver a iniciar sesión y correr `sdlc init --workspace {destino}` en cada repo, y
    commitear lo que cambie.
 7. Un flow de prueba en el destino, con un commit real, y archivar sus páginas.
-8. Si algo falla antes del paso 5: vuelta atrás con el bloque del runbook y avisar.
+
+Si algo falla, se vuelve atrás con el bloque del runbook y se avisa. Conviene decidirlo antes del
+paso 5: hasta ahí no se pierde trabajo, porque nadie volvió a usar el server. Después también se
+puede, pero se pierde lo registrado desde el backup, hay que revertir los commits de `sdlc init` y
+el server avisa `drift` por los orígenes que ya no están en el YAML.
 
 ## Lo que no se probó
 
