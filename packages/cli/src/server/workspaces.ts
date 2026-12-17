@@ -4,6 +4,7 @@ import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 import { waitHealthy } from './init.js';
+import { restoreBlockLines } from './restore-script.js';
 import {
   EXIT_UPGRADE_UNHEALTHY,
   appServices,
@@ -134,7 +135,7 @@ function renderProblems(d: ScriptJson): string[] {
 export async function verifyBackupFile(path: string): Promise<string | undefined> {
   let bytes = 0;
   let tables = false;
-  let tail = '';
+  let dumpTail = '';
   let carry = '';
   try {
     await pipeline(
@@ -146,7 +147,7 @@ export async function verifyBackupFile(path: string): Promise<string | undefined
           const text = chunk.toString('latin1');
           if (!tables && /CREATE TABLE/.test(carry + text)) tables = true;
           carry = text.slice(-16);
-          tail = (tail + text).slice(-400);
+          dumpTail = (dumpTail + text).slice(-400);
           cb();
         },
       }),
@@ -156,7 +157,7 @@ export async function verifyBackupFile(path: string): Promise<string | undefined
   }
   if (bytes === 0) return 'el archivo está vacío';
   if (!tables) return 'el volcado no tiene tablas';
-  if (!/PostgreSQL database dump complete/.test(tail)) return 'el volcado está cortado (falta el cierre de pg_dump)';
+  if (!/PostgreSQL database dump complete/.test(dumpTail)) return 'el volcado está cortado (falta el cierre de pg_dump)';
   return undefined;
 }
 
@@ -282,15 +283,19 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
   const backupNote = (): void => {
     log(`Backup: ${backupPath}`);
     log('Para volver atrás (se pierde lo registrado después de la unión):');
-    log(`  1. ${composeBase} stop server`);
-    // Sin --single-transaction: si el corte llega a mitad (Ctrl+C), psql vería el fin de la entrada y confirmaría
-    // lo recibido. Con BEGIN al principio y COMMIT sólo si gunzip terminó bien, sin el volcado completo no hay COMMIT.
-    // `gunzip -t` primero hace que un .gz cortado falle con código de salida distinto de 0 y sin tocar la base.
+    // Un solo bloque para pegar entero: verifica el backup, guarda el estado actual con fecha y segundos (verificado),
+    // restaura en una transacción que sólo confirma con el volcado completo y encadena todo para que una falla frene
+    // lo que sigue. Es el mismo texto que el runbook (restore-script.ts).
+    log('  Pegá este bloque entero en una terminal bash o zsh (si algo falla, imprime "NO se restauró" y deja el server frenado):');
+    for (const l of restoreBlockLines(inst.dir, backupPath, deps.from)) log(`    ${l.replace(/\n/g, '\n    ')}`);
+    const sessions = (cols: string) =>
+      `${composeBase} exec -T postgres psql -U sdlc -d sdlc </dev/null -c "SELECT ${cols} FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"`;
     log(
-      `  2. gunzip -t ${q(backupPath)} && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ${q(backupPath)} && echo 'COMMIT;') | ` +
-        `${composeBase} exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q`,
+      '  Si cortás la restauración con Ctrl+C lo más probable es que no se confirme nada (comprobalo con workspaces.merged_into de los orígenes: lleno, sigue unida), pero el psql del contenedor puede quedar vivo con la transacción abierta ' +
+        '(idle in transaction, idle in transaction (aborted) o active en un COPY) y trabar todo. Con el server frenado, antes de reintentar:',
     );
-    log(`  3. (sólo si el 2 terminó bien) ${composeBase} up -d server`);
+    log(`  - ver cuáles: ${sessions('pid, state, wait_event, left(query, 45)')}`);
+    log(`  - cerrarlas (las mismas; cierra cualquier psql no inactivo de esa base, no las del server ni pg_dump): ${sessions('pg_terminate_backend(pid)')}`);
     log(
       `  (\`sdlc server rollback --name ${deps.name} --restore-db ${file}\` también lo restaura, pero exige una versión anterior registrada y además cambia la imagen a esa versión.)`,
     );

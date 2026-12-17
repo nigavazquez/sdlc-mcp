@@ -303,6 +303,18 @@ describe('componente al crear (#635)', () => {
     expect(r.item.components).toEqual(['sdlc-mcp']);
   });
 
+  it('con dos claves al mismo repo prefiere la del nombre del componente, y si no, la primera', async () => {
+    const repo = 'https://github.com/nigavazquez/sdlc-mcp';
+    const dos = {
+      component_map: { primero: { repo, base_branch: 'main' }, segundo: { repo, base_branch: 'main' } },
+    };
+    expect((await componenteDe(dos, { name: 'segundo', repo })).item.components).toEqual(['segundo']);
+    expect((await componenteDe(dos, { name: 'tercero', repo })).item.components).toEqual(['primero']);
+    // El nombre es clave pero de otro repo: no gana por el nombre.
+    const otra = { component_map: { ...dos.component_map, tercero: { repo: 'https://github.com/x/y', base_branch: 'main' } } };
+    expect((await componenteDe(otra, { name: 'tercero', repo })).item.components).toEqual(['primero']);
+  });
+
   it('sin coincidencia en component_map deja el nombre del componente', async () => {
     const r = await componenteDe(
       { component_map: map },

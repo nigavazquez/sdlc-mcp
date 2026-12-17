@@ -54,14 +54,31 @@ describe('configuraciones de ejemplo', () => {
         } catch {
           continue; // fragmentos ilustrativos (con "…") no son configuración completa
         }
-        const project = parsed as { project?: unknown; task_system?: unknown; doc_store?: unknown };
-        if (typeof project.project !== 'string') continue;
-        const { problems } = validateConfigInput({ tenants: [{ tenant_id: 'default', projects: [parsed] }] });
+        const project = parsed as { project?: unknown; tenants?: unknown };
+        // Un archivo completo (`tenants`) se valida tal cual; un bloque de un workspace, envuelto en uno.
+        const input = Array.isArray(project.tenants)
+          ? parsed
+          : typeof project.project === 'string'
+            ? { tenants: [{ tenant_id: 'default', projects: [parsed] }] }
+            : undefined;
+        if (!input) continue;
+        const { problems } = validateConfigInput(input);
         expect({ file, block: block.slice(0, 60), problems }).toEqual({ file, block: block.slice(0, 60), problems: [] });
         checked++;
       }
     }
     expect(checked).toBeGreaterThan(0);
+  });
+
+  it('el ejemplo de Notion con varios repos de INSTALL.md pasa validate y usa los estados que el server emite', () => {
+    const block = jsonBlocks(read('INSTALL.md')).find((b) => b.includes('"kind": "notion"') && b.includes('component_map'));
+    expect(block, 'falta el ejemplo de Notion con component_map').toBeDefined();
+    const parsed = JSON.parse(block!);
+    const { problems, config } = validateConfigInput({ tenants: [{ tenant_id: 'default', projects: [parsed] }] });
+    expect(problems).toEqual([]);
+    const settings = config!.tenants[0]!.projects[0]!.task_system!.settings as { component_map: Record<string, unknown> };
+    expect(Object.keys(settings.component_map).length).toBeGreaterThan(1);
+    expect([...new Set(stateMapKeys(parsed))].sort()).toEqual([...SERVER_STATES].sort());
   });
 
   it('sdlc.config.example.yaml es una config de organización válida', () => {

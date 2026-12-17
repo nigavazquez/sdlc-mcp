@@ -32,6 +32,13 @@ infra/integrations.json
 # La referencia versionada es sdlc.config.example.yaml.
 sdlc.config.yaml
 
+# Backups y copias de config de una unión de workspaces o de un volcado diario (datos y secretos).
+# Las guías los guardan fuera del repo; esto es la defensa si alguien los deja adentro.
+/backups/
+*.sql.gz
+.env.local.*
+sdlc.config.yaml.*
+
 # Wrapper de dev local (usa apps/server/.env.local)
 apps/server/dev.local.sh
 

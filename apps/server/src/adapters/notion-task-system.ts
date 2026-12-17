@@ -311,9 +311,11 @@ export class NotionTaskSystemAdapter implements TaskSystemAdapter {
     });
   }
 
-  /** Clave de `component_map` cuyo repo coincide; sin ninguna, el nombre del componente. */
+  /** Clave de `component_map` cuyo repo coincide (la del propio nombre si coincide; si no, la primera); sin ninguna, el nombre. */
   private componentName(c: { name: string; repo: string }): string {
     const map = this.settings.component_map ?? {};
+    const own = map[c.name];
+    if (own && sameRepo(own.repo, c.repo)) return c.name;
     const key = Object.entries(map).find(([, t]) => sameRepo(t.repo, c.repo))?.[0];
     return key ?? c.name;
   }
