@@ -23,8 +23,8 @@ const READ_TOOLS = new Set([
   'get_flow_state', 'export_backlog', 'get_implementation_context', 'verify_artifact',
   'get_role_prompt', 'validate_prd', 'validate_rfc',
 ]);
-/** No reciben un flow existente: no hay historial que proteger. */
-const NO_FLOW_TOOLS = new Set(['whoami', 'list_roles', 'start_flow', 'request_release_approval']);
+/** No reciben un flow existente: no hay historial que proteger (`find_flows` filtra con la misma regla de visibilidad; ver find-flows.test.ts). */
+const NO_FLOW_TOOLS = new Set(['whoami', 'list_roles', 'start_flow', 'request_release_approval', 'find_flows']);
 
 /** Entradas mínimas (válidas) de cada tool de escritura. */
 const WRITE_INPUTS: Record<string, Record<string, unknown>> = {

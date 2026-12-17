@@ -28,6 +28,24 @@ import type {
   BacklogDraft,
 } from '@sdlc/core';
 
+/** Lo que `find_flows` necesita de un flow para comparar, ordenar y responder. */
+export interface FlowSummary {
+  flow_id: string;
+  /** Workspace actual del flow (en un flow archivado, el destino). */
+  project: string;
+  slug: string;
+  title: string;
+  status: string;
+  current_phase: string;
+  updated_at: string;
+  merged_from?: string;
+  /** Ticket de origen, épica e historias, sin repetir. */
+  ticket_keys: string[];
+  prd_url?: string;
+  rfc_url?: string;
+  change_note_url?: string;
+}
+
 export interface CreateFlowInput {
   tenant_id: string;
   project: string;
@@ -222,6 +240,12 @@ export interface FlowStore {
    * Alimenta la consulta por slug solo de las tools de lectura.
    */
   listFlowsBySlug(tenantId: string, slug: string, projects?: string[]): Promise<Flow[]>;
+  /**
+   * Resumen liviano de los flows del tenant, de cualquier estado, sin los campos pesados
+   * (borrador, aprobaciones, eventos). `projects` limita por `flow.project`; sin él, todo el tenant.
+   * No decide qué ve quien llama: eso lo filtra `find_flows` antes de comparar. Alimenta la búsqueda.
+   */
+  listFlowSummaries(tenantId: string, projects?: string[]): Promise<FlowSummary[]>;
   /**
    * Flows activos (status distinto de `merged` y `aborted`) por workspace, en una sola
    * consulta agregada. Los workspaces sin flows activos no aparecen en el mapa.

@@ -34,7 +34,7 @@ const SOLO_LITE = ['submit_change_note'];
  * y quien firma son idénticos en los dos.
  */
 const AMBOS = [
-  'whoami', 'list_roles', 'get_role_prompt', 'start_flow', 'get_flow_state',
+  'whoami', 'list_roles', 'get_role_prompt', 'start_flow', 'get_flow_state', 'find_flows',
   'submit_prd', 'validate_prd', 'generate_rfc_skeleton', 'submit_rfc', 'validate_rfc',
   'submit_adr', 'verify_artifact', 'propose_breakdown', 'create_epic', 'create_stories',
   'link_subtasks', 'sync_backlog', 'claim_story', 'get_implementation_context',
@@ -154,6 +154,7 @@ describe('ninguna tool de AMBOS rechaza por track', () => {
           outcome: 'approved',
           reviewers: ['ana'],
           pr_url: 'https://github.com/nigavazquez/sdlc-mcp/pull/1',
+          query: 'un fix',
         } as never,
         CTX,
       )) as { ok: boolean; error?: string };
