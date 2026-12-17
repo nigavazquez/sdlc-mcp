@@ -31,6 +31,7 @@ import type {
 /** Lo que `find_flows` necesita de un flow para comparar, ordenar y responder. */
 export interface FlowSummary {
   flow_id: string;
+  tenant_id: string;
   /** Workspace actual del flow (en un flow archivado, el destino). */
   project: string;
   slug: string;

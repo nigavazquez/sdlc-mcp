@@ -86,6 +86,8 @@ export interface BuildRegistryDeps {
   capabilityLogger?: CapabilityLogger;
   /** Log de `flow.archived_write_rejected`. El server pasa `app.log`. */
   archivedLogger?: { warn(obj: Record<string, unknown>, msg?: string): void };
+  /** Log de `flow.search` (sólo números). El server pasa `app.log`. */
+  searchLogger?: { info(obj: Record<string, unknown>, msg?: string): void };
   /** Opcional: sin esto `claim_story` no emite `gate_lease` (ver ClaimStoryGate). */
   gate?: ClaimStoryGate;
   /** Qué workspaces exigen aprobación de fases. Default: ninguno (comportamiento de antes). */
@@ -129,7 +131,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeGetRolePromptTool(catalog, store) as unknown as ToolDef,
     makeStartFlowTool(store, deps.integrationConfig, { taskSystemProvider, docStoreProvider, adminStore, approvals, labels }) as unknown as ToolDef,
     makeGetFlowStateTool(store, adminStore, approvals) as unknown as ToolDef,
-    makeFindFlowsTool(store) as unknown as ToolDef,
+    makeFindFlowsTool(store, { ...(deps.searchLogger ? { logger: deps.searchLogger } : {}) }) as unknown as ToolDef,
     makeRequestApprovalTool(store, approvals) as unknown as ToolDef,
     makeRequestReleaseApprovalTool(store, deps.integrationConfig, approvals) as unknown as ToolDef,
     makeSubmitPrdTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,

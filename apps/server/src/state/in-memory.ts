@@ -176,6 +176,7 @@ export class InMemoryFlowStore implements FlowStore {
         toFlowSummary(
           {
             flow_id: f.flow_id,
+            tenant_id: f.tenant_id,
             project: f.project,
             slug: f.slug,
             title: f.title,

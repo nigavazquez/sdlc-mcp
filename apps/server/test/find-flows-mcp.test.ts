@@ -14,8 +14,10 @@ import { testCtx } from './helpers/tenant-ctx.js';
 async function setup() {
   const catalog = await Catalog.load();
   const store = new InMemoryFlowStore();
+  const logs: Array<Record<string, unknown>> = [];
   const registry = buildToolRegistry({
     catalog,
+    searchLogger: { info: (o) => logs.push(o) },
     store,
     taskSystemProvider: new ConfigBackedTaskSystemProvider({
       configStore: new InMemoryIntegrationConfigStore(),
@@ -25,7 +27,6 @@ async function setup() {
   const flow = await store.createFlow({ tenant_id: 't1', project: 'demo', slug: 'checkout', title: 'Checkout con tarjeta' });
   await store.updateFlow(flow.flow_id, { prd_ref: { url: 'https://docs.example.com/prd' } });
   await store.createFlow({ tenant_id: 't1', project: 'ajeno', slug: 'checkout-ajeno', title: 'Checkout ajeno' });
-  const logs: Array<Record<string, unknown>> = [];
   const server = buildMcpServer({
     registry,
     resolveCtx: () => testCtx({ tenantId: 't1', workspaces: ['demo'] }),
@@ -49,6 +50,8 @@ describe('find_flows por MCP', () => {
     const t = tools.find((x) => x.name === 'find_flows')!;
     expect(t).toBeDefined();
     expect(t.inputSchema.required).toEqual(['query']);
+    expect((t.inputSchema.properties as any).query.maxLength).toBe(200);
+    expect((t.inputSchema.properties as any).workspace.type).toBe('string');
   });
 
   it('responde con el flow_id completo y la forma final, en compacto y en verbose', async () => {
@@ -97,5 +100,34 @@ describe('find_flows por MCP', () => {
     const { call, logs } = await setup();
     await call({ query: 'tarjeta' });
     expect(JSON.stringify(logs)).not.toContain('tarjeta');
+  });
+
+  it('flow.search loguea sólo números: ni el texto buscado, ni los títulos, ni los ids', async () => {
+    const { call, logs, flow } = await setup();
+    await call({ query: 'tarjeta' });
+    await call({ query: 'inexistente' });
+
+    const searches = logs.filter((l) => l.evt === 'flow.search');
+    expect(searches).toEqual([
+      { evt: 'flow.search', results: 1, has_more: false, workspaces_count: 1, duration_ms: expect.any(Number) },
+      { evt: 'flow.search', results: 0, has_more: false, workspaces_count: 1, duration_ms: expect.any(Number) },
+    ]);
+    const todo = JSON.stringify(logs);
+    for (const prohibido of ['tarjeta', 'inexistente', 'Checkout', flow.flow_id, 'checkout']) expect(todo).not.toContain(prohibido);
+  });
+
+  it('acepta workspace y rechaza uno sin membresía', async () => {
+    const { call } = await setup();
+    expect((await call({ query: 'tarjeta', workspace: 'demo' })).data.total).toBe(1);
+    const res = await call({ query: 'tarjeta', workspace: 'ajeno' });
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('No tenés acceso');
+  });
+
+  it('el tope de 200 caracteres sale en el schema y rechaza antes de la tool', async () => {
+    const { client, call } = await setup();
+    const r = await client.callTool({ name: 'find_flows', arguments: { query: 'x'.repeat(201) } });
+    expect(r.isError).toBe(true);
+    expect((await call({ query: `  ${'x'.repeat(200)}  ` })).ok).toBe(true);
   });
 });

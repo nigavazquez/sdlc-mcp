@@ -225,6 +225,104 @@ export function findFlowsSuite(name: string, newEnv: () => Promise<FindFlowsEnv>
       expect(spy).toHaveBeenCalledTimes(2);
     });
 
+    it('una palabra con forma de clave coincide como palabra entera: prj-12 no trae "PRJ-123" ni 649 trae fix-1649', async () => {
+      const env = await newEnv();
+      const largo = await mk(env, 'a', 'otro-uno', 'PRJ-123 notificaciones');
+      const sufijo = await mk(env, 'a', 'fix-1649', 'Arreglo');
+      const entero = await mk(env, 'a', 'pr-649-algo', 'Algo del PRJ-12 nuevo');
+      const porTicket = await mk(env, 'a', 'sin-clave', 'Sin clave');
+      await addStory(env, porTicket.flow_id, 'PRJ-12');
+
+      expect(ids(await search(env.store, 'prj-12', ctxOf('a'))).sort()).toEqual([entero.flow_id, porTicket.flow_id].sort());
+      expect(ids(await search(env.store, 'PRJ-123', ctxOf('a')))).toEqual([largo.flow_id]);
+      expect(ids(await search(env.store, '649', ctxOf('a')))).toEqual([entero.flow_id]);
+      // 1649 sí es una palabra entera del slug fix-1649 (separada por el guion).
+      expect(ids(await search(env.store, '#1649', ctxOf('a')))).toEqual([sufijo.flow_id]);
+      // Una palabra común sigue coincidiendo como subcadena.
+      expect(ids(await search(env.store, 'notif', ctxOf('a')))).toEqual([largo.flow_id]);
+      // Combinada con otras palabras, la clave sigue siendo entera.
+      expect(ids(await search(env.store, 'prj-12 notificaciones', ctxOf('a')))).toEqual([]);
+      expect(ids(await search(env.store, 'prj-123 notificaciones', ctxOf('a')))).toEqual([largo.flow_id]);
+    });
+
+    it('workspace acota la búsqueda a uno del token', async () => {
+      const env = await newEnv();
+      const a = await mk(env, 'a', 'pagos-a', 'Pagos A');
+      const b = await mk(env, 'b', 'pagos-b', 'Pagos B');
+      const todos = await search(env.store, 'pagos', ctxOf('a', 'b'));
+      const soloB = await search(env.store, 'pagos', { ...ctxOf('a', 'b') });
+      const acotado = await makeFindFlowsTool(env.store).handler({ query: 'pagos', workspace: 'b' }, ctxOf('a', 'b')) as Out;
+
+      expect(ids(todos).sort()).toEqual([a.flow_id, b.flow_id].sort());
+      expect(soloB).toEqual(todos);
+      expect(ids(acotado)).toEqual([b.flow_id]);
+      expect(acotado.data).toMatchObject({ searched_workspaces: ['b'], total: 1, has_more: false });
+    });
+
+    it('workspace sin membresía: el mismo rechazo exista o no, sin nombrar flows', async () => {
+      const env = await newEnv();
+      await mk(env, 'ajeno', 'pagos', 'Pagos');
+      const run = (ws: string) => makeFindFlowsTool(env.store).handler({ query: 'pagos', workspace: ws }, ctxOf('a')) as Promise<Out>;
+
+      const existe = await run('ajeno');
+      const noExiste = await run('fantasma');
+
+      expect(existe.ok).toBe(false);
+      expect(existe.error).toContain('No tenés acceso al workspace "ajeno"');
+      expect(JSON.stringify(existe).replaceAll('ajeno', 'X')).toBe(JSON.stringify(noExiste).replaceAll('fantasma', 'X'));
+    });
+
+    it('workspace ya unido: el miembro del destino ve sólo el historial de ese origen; con sólo el origen, el rechazo de siempre', async () => {
+      const env = await newEnv();
+      const hist = await mk(env, 'viejo', 'pagos-viejo', 'Pagos del viejo');
+      await env.archive(hist.flow_id, 'viejo', 'nuevo');
+      const propio = await mk(env, 'nuevo', 'pagos-nuevo', 'Pagos del nuevo');
+      const otroOrigen = await mk(env, 'otro', 'pagos-otro', 'Pagos del otro');
+      await env.archive(otroOrigen.flow_id, 'otro', 'nuevo');
+      const run = (ws: string, ctx: TenantCtx) => makeFindFlowsTool(env.store).handler({ query: 'pagos', workspace: ws }, ctx) as Promise<Out>;
+
+      const delOrigen = await run('viejo', ctxOf('nuevo'));
+      const conAmbos = await run('viejo', ctxOf('nuevo', 'viejo'));
+      const destino = await run('nuevo', ctxOf('nuevo'));
+      const soloViejo = await run('viejo', ctxOf('viejo'));
+
+      expect(ids(delOrigen)).toEqual([hist.flow_id]);
+      expect(delOrigen.data.searched_workspaces).toEqual(['viejo']);
+      expect(ids(conAmbos)).toEqual([hist.flow_id]);
+      expect(ids(destino).sort()).toEqual([hist.flow_id, otroOrigen.flow_id, propio.flow_id].sort());
+      expect(soloViejo.ok).toBe(false);
+      expect(soloViejo.error).toContain('No tenés acceso al workspace "viejo"');
+      expect(JSON.stringify(soloViejo)).not.toContain(hist.flow_id);
+    });
+
+    it('con SDLC_ALLOW_UNSCOPED_CTX, searched_workspaces sale de los flows visibles del tenant y no cambia con el texto', async () => {
+      const env = await newEnv();
+      await mk(env, 'b', 'checkout-b');
+      await mk(env, 'a', 'pagos-a');
+      await env.store.createFlow({ tenant_id: 'otro', project: 'zeta', slug: 'checkout-z', title: 'x' });
+      const sinClaim = { ...ctxOf('a'), workspaces: undefined } as TenantCtx;
+      vi.stubEnv('SDLC_ALLOW_UNSCOPED_CTX', 'true');
+      try {
+        const coincide = await search(env.store, 'checkout', sinClaim);
+        const noCoincide = await search(env.store, 'inexistente', sinClaim);
+        expect(coincide.data.searched_workspaces).toEqual(['a', 'b']);
+        expect(noCoincide.data.searched_workspaces).toEqual(['a', 'b']);
+        const acotado = await makeFindFlowsTool(env.store).handler({ query: 'checkout', workspace: 'b' }, sinClaim) as Out;
+        expect(acotado.data.searched_workspaces).toEqual(['b']);
+        expect(acotado.data.total).toBe(1);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('cada resumen trae su tenant_id', async () => {
+      const env = await newEnv();
+      await mk(env, 'a', 'uno');
+      await env.store.createFlow({ tenant_id: 'otro', project: 'a', slug: 'dos', title: 'x' });
+      expect((await env.store.listFlowSummaries(T)).map((f) => f.tenant_id)).toEqual([T]);
+      expect((await env.store.listFlowSummaries('otro', ['a'])).map((f) => f.tenant_id)).toEqual(['otro']);
+    });
+
     it('sin coincidencias: ok, lista vacía, los workspaces donde se buscó y una sugerencia', async () => {
       const env = await newEnv();
       const res = await search(env.store, 'nada', ctxOf('b', 'a'));

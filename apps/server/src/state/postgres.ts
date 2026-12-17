@@ -205,6 +205,7 @@ export class PostgresFlowStore implements FlowStore {
     const rows = await this.db
       .select({
         flow_id: flows.flow_id,
+        tenant_id: flows.tenant_id,
         project: flows.project,
         slug: flows.slug,
         title: flows.title,
@@ -235,6 +236,7 @@ export class PostgresFlowStore implements FlowStore {
       toFlowSummary(
         {
           flow_id: r.flow_id,
+          tenant_id: r.tenant_id,
           project: r.project,
           slug: r.slug,
           title: r.title,

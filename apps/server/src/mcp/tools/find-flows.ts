@@ -1,17 +1,30 @@
 import { z } from 'zod';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore, FlowSummary } from '../../state/index.js';
-import { MAX_FLOW_RESULTS, matchFlows, parseQuery } from '../../state/flow-search.js';
+import { MAX_FLOW_RESULTS, MAX_QUERY_LENGTH, matchFlows, parseQuery } from '../../state/flow-search.js';
 import { allowsUnscopedCtx } from '../../config.js';
-import { filterVisibleFlows } from './flow-access.js';
+import { assertWorkspaceAccessWithAlias, filterVisibleFlows } from './flow-access.js';
 
 export const FindFlowsInput = z.object({
-  query: z.string().describe('Palabras del título o del slug, o la clave de un ticket (PRJ-12, 649, #649). De 2 a 200 caracteres.'),
+  query: z
+    .string()
+    .trim()
+    .max(MAX_QUERY_LENGTH)
+    .describe('Palabras del título o del slug, o la clave de un ticket (PRJ-12, 649, #649). De 2 a 200 caracteres.'),
+  workspace: z
+    .string()
+    .optional()
+    .describe('Opcional: busca sólo en este workspace de tu token. Si se unió a otro, busca en su historial.'),
 });
 export type FindFlowsInput = z.infer<typeof FindFlowsInput>;
 
 export const FIND_FLOWS_NOTE = 'El acceso a cada documento se pide en el sistema donde está publicado.';
 const NO_RESULTS_NOTE = 'No hay flows que coincidan con todas las palabras. Probá con menos palabras o con la clave del ticket.';
+
+/** Destino del log `flow.search` (pino). */
+export interface FindFlowsLogger {
+  info(obj: Record<string, unknown>, msg?: string): void;
+}
 
 function resultOf(f: FlowSummary) {
   const docs = {
@@ -36,7 +49,7 @@ function resultOf(f: FlowSummary) {
  * token puede ver. Lo que no ve no se cuenta ni se nombra: el filtro de visibilidad corre ANTES de
  * comparar, contar y ordenar, así que `total`, `has_more` y las notas salen sólo de lo visible.
  */
-export function makeFindFlowsTool(store: FlowStore) {
+export function makeFindFlowsTool(store: FlowStore, deps: { logger?: FindFlowsLogger } = {}) {
   return {
     name: 'find_flows',
     description:
@@ -45,6 +58,7 @@ export function makeFindFlowsTool(store: FlowStore) {
       'Returns up to 10 flows with the full flow_id (use it with get_flow_state), workspace, phase, status, last update and links to the PRD, RFC or change note.',
     inputSchema: FindFlowsInput,
     handler: async (input: FindFlowsInput, ctx: TenantCtx) => {
+      const started = Date.now();
       const parsed = parseQuery(input.query);
       if (!parsed.ok) return { ok: false, error: parsed.error };
       // Sin el claim `workspaces` no hay con qué acotar la búsqueda: sólo se abre en dev/tests.
@@ -56,14 +70,34 @@ export function makeFindFlowsTool(store: FlowStore) {
             '(borrá el token cacheado del cliente y repetí el login OAuth).',
         };
       }
-      const projects = ctx.workspaces ? Object.keys(ctx.workspaces) : undefined;
+      // `workspace` acota a uno del token, con la misma regla de membresía (y alias) de siempre: sin
+      // membresía responde igual exista o no, y si se unió a otro, sólo se ve su historial en el destino.
+      let projects = ctx.workspaces ? Object.keys(ctx.workspaces) : undefined;
+      let historyOf: string | undefined;
+      const requested = input.workspace?.trim();
+      if (requested) {
+        const denied = await assertWorkspaceAccessWithAlias(store, ctx, requested);
+        if (denied) return { ok: false, error: denied };
+        const into = await store.getWorkspaceMergedInto(requested);
+        projects = [into ?? requested];
+        if (into) historyOf = requested;
+      }
       const summaries = await store.listFlowSummaries(ctx.tenantId, projects);
-      const visible = await filterVisibleFlows(store, ctx, summaries);
+      const inScope = historyOf ? summaries.filter((f) => f.merged_from === historyOf) : summaries;
+      const visible = await filterVisibleFlows(store, ctx, inScope);
       const matches = matchFlows(visible, parsed.words, parsed.whole);
       const shown = matches.slice(0, MAX_FLOW_RESULTS).map(resultOf);
-      const searched = projects ? [...projects].sort() : [...new Set(visible.map((f) => f.project))].sort();
+      // Con el claim, los workspaces del token (o el pedido). Sin claim (sólo dev/tests con
+      // SDLC_ALLOW_UNSCOPED_CTX) no hay lista del token: salen los workspaces de los flows visibles del
+      // tenant, que no dependen del texto buscado ni de qué flows coinciden.
+      const searched = requested ? [requested] : projects ? [...projects].sort() : [...new Set(visible.map((f) => f.project))].sort();
       const hasDocs = shown.some((f) => f.docs);
       const note = matches.length === 0 ? NO_RESULTS_NOTE : hasDocs ? FIND_FLOWS_NOTE : undefined;
+      deps.logger?.info(
+        // Sólo números: nada del texto buscado, de los títulos ni de los ids.
+        { evt: 'flow.search', results: shown.length, has_more: matches.length > shown.length, workspaces_count: searched.length, duration_ms: Date.now() - started },
+        'flow.search',
+      );
       return {
         ok: true,
         data: {

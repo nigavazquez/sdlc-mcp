@@ -118,7 +118,7 @@ export interface ResolveOpts {
  * Si no hay acceso, el mensaje es el de siempre con el nombre que vino en el id. No se
  * encadenan alias (la unión lo impide).
  */
-async function assertWorkspaceAccessWithAlias(
+export async function assertWorkspaceAccessWithAlias(
   store: FlowStore,
   ctx: TenantCtx,
   workspaceId: string,
@@ -141,7 +141,7 @@ async function assertWorkspaceAccessWithAlias(
  * nombra: quien llama filtra con esto ANTES de comparar, contar u ordenar. Sin el claim `workspaces`
  * falla cerrado (salvo `SDLC_ALLOW_UNSCOPED_CTX`). El alias de cada workspace se consulta una vez.
  */
-export async function filterVisibleFlows<T extends { flow_id: string; project: string; tenant_id?: string }>(
+export async function filterVisibleFlows<T extends { flow_id: string; project: string; tenant_id: string }>(
   store: FlowStore,
   ctx: TenantCtx,
   items: readonly T[],
@@ -159,7 +159,7 @@ export async function filterVisibleFlows<T extends { flow_id: string; project: s
   for (const f of items) {
     const idWs = workspaceFromResourceId(ctx, f.flow_id);
     if (idWs.kind !== 'ok') continue;
-    if (assertFlowAccess(ctx, { tenant_id: f.tenant_id ?? ctx.tenantId, project: f.project })) continue;
+    if (assertFlowAccess(ctx, { tenant_id: f.tenant_id, project: f.project })) continue;
     if (!(await idWorkspaceVisible(idWs.workspaceId))) continue;
     visible.push(f);
   }
