@@ -119,7 +119,7 @@ describe('resolveFlowForCtx', () => {
 
     const res = await resolveFlowForCtx(store, ctx, 't1:platform:no-existe');
 
-    expect(res).toEqual({ ok: false, error: 'Unknown flow: t1:platform:no-existe' });
+    expect(res).toEqual({ ok: false, error: expect.stringMatching(/^Unknown flow: t1:platform:no-existe\. .*find_flows/) });
   });
 
   it('EL PUNTO DEL CAMBIO: para un no-miembro, existir o no da la misma respuesta', async () => {
@@ -220,7 +220,7 @@ describe('resolveStoryForCtx', () => {
 
     const res = await resolveStoryForCtx(huerfana, ctx, story.story_id);
 
-    expect(res).toEqual({ ok: false, error: 'Unknown flow: t1:platform:borrado' });
+    expect(res).toEqual({ ok: false, error: expect.stringMatching(/^Unknown flow: t1:platform:borrado\. .*find_flows/) });
   });
 
   it('para un no-miembro, existir o no da la misma respuesta', async () => {

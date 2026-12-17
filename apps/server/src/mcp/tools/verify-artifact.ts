@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
+import type { Flow } from '@sdlc/core';
 import type { FlowStore } from '../../state/index.js';
 import { resolveFlowForCtx } from './flow-access.js';
 import { isNoOpDocStoreAdapter } from '../../adapters/doc-store-provider.js';
@@ -139,22 +140,18 @@ export function makeVerifyArtifactTool(store: FlowStore, docStoreProvider: DocSt
       'flow_id accepts the full id (tenant:workspace:slug) or just the slug, searched among your workspaces.',
     inputSchema: VerifyArtifactInput,
     handler: async (input: VerifyArtifactInput, ctx: TenantCtx) => {
+      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read', bySlug: 'read' });
+      if (!resolved.ok) return { ok: false, error: resolved.error };
+      const result = (await verifyFlow(input, ctx, resolved.flow)) as { data?: Record<string, unknown> };
       // Consultado con el slug solo, la persona no tiene el id completo: va en `data.flow_id` (#649).
-      const resolvedId: { value?: string } = {};
-      const result = (await run(input, ctx, resolvedId)) as { data?: Record<string, unknown> };
-      if (resolvedId.value && resolvedId.value !== input.flow_id && result.data) {
-        return { ...result, data: { ...result.data, flow_id: resolvedId.value } };
+      if (resolved.flow.flow_id !== input.flow_id && result.data) {
+        return { ...result, data: { ...result.data, flow_id: resolved.flow.flow_id } };
       }
       return result;
     },
   };
 
-  async function run(input: VerifyArtifactInput, ctx: TenantCtx, resolvedId: { value?: string }) {
-      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read', bySlug: 'read' });
-      if (!resolved.ok) return { ok: false, error: resolved.error };
-      const flow = resolved.flow;
-      resolvedId.value = flow.flow_id;
-
+  async function verifyFlow(input: VerifyArtifactInput, ctx: TenantCtx, flow: Flow) {
       // El ADR no tiene ancla. `submit_adr` guarda url/external_id/gdoc_id en
       // `adr_refs` y nunca un sha256, así que no hay contra qué comparar: podríamos
       // bajar el documento pero no afirmar nada sobre él. Decirlo es mejor que

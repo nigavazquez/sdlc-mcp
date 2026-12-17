@@ -11,7 +11,7 @@ import { buildMcpServer } from '../src/mcp/server.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
 /** Historia #649, por el camino MCP real: la respuesta compacta tiene que devolver el id completo. */
-async function setup() {
+async function setup(verbose = false) {
   const catalog = await Catalog.load();
   const store = new InMemoryFlowStore();
   const registry = buildToolRegistry({
@@ -34,7 +34,7 @@ async function setup() {
   const client = new Client({ name: 'test', version: '0' });
   await client.connect(ct);
   const call = async (name: string, args: Record<string, unknown>) => {
-    const res = await client.callTool({ name, arguments: args });
+    const res = await client.callTool({ name, arguments: verbose ? { ...args, verbose: true } : args });
     return JSON.parse((res.content as Array<{ text: string }>)[0]!.text) as Record<string, any>;
   };
   return { call, flow, logs };
@@ -67,5 +67,45 @@ describe('consulta por slug por MCP', () => {
     await call('get_flow_state', { flow_id: 'checkout' });
     const log = logs.filter((l) => l.evt === 'response').pop()!;
     expect(log.flow_id).toBe(flow.flow_id);
+  });
+
+  it.each([false, true])('un slug ajeno y uno inexistente dan la misma respuesta por MCP, con find_flows (verbose: %s)', async (verbose) => {
+    const { call } = await setup(verbose);
+    for (const [name, extra] of [['get_flow_state', {}], ['verify_artifact', { kind: 'prd' }]] as const) {
+      const noExiste = await call(name, { flow_id: 'inexistente', ...extra });
+      const otro = await call(name, { flow_id: 'otro', ...extra });
+      expect(noExiste.ok).toBe(false);
+      expect(noExiste.error).toContain('find_flows');
+      expect({ ...otro, error: otro.error.replace('otro', 'inexistente') }).toEqual(noExiste);
+    }
+  });
+
+  it.each([false, true])('sin el claim workspaces pide volver a loguearse por MCP (verbose: %s)', async (verbose) => {
+    const store = new InMemoryFlowStore();
+    await store.createFlow({ tenant_id: 't1', project: 'demo', slug: 'checkout', title: 'Checkout' });
+    const registry = buildToolRegistry({
+      catalog: await Catalog.load(),
+      store,
+      taskSystemProvider: new ConfigBackedTaskSystemProvider({
+        configStore: new InMemoryIntegrationConfigStore(),
+        inMemory: new InMemoryTaskSystemAdapter(),
+      }),
+    });
+    const server = buildMcpServer({
+      registry,
+      resolveCtx: () => ({ ...testCtx({ tenantId: 't1' }), workspaces: undefined }),
+      logger: { info: () => {}, warn: () => {} },
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    const client = new Client({ name: 'test', version: '0' });
+    await client.connect(ct);
+    for (const [name, extra] of [['get_flow_state', {}], ['verify_artifact', { kind: 'prd' }]] as const) {
+      const res = await client.callTool({ name, arguments: { flow_id: 'checkout', ...extra, ...(verbose ? { verbose: true } : {}) } });
+      const body = JSON.parse((res.content as Array<{ text: string }>)[0]!.text);
+      expect(body.ok).toBe(false);
+      expect(body.error).toContain('Volvé a autenticarte');
+      expect(body.error).not.toMatch(/Unknown flow|No hay un flow|usá el id completo/i);
+    }
   });
 });
