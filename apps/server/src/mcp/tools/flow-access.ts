@@ -3,6 +3,7 @@ import type { Flow, Story } from '@sdlc/core';
 import type { FlowStore } from '../../state/index.js';
 import { assertFlowAccess, assertWorkspaceAccess } from './workspace-access.js';
 import { noteCallScope } from '../call-scope.js';
+import { allowsUnscopedCtx } from '../../config.js';
 
 /**
  * Resultado de leer el workspace de un id de recurso.
@@ -68,7 +69,9 @@ export async function resolveFlowForCtx(
     return { ok: false, error: 'Flow belongs to a different tenant' };
   }
   if (parsed.kind === 'unaddressable') {
-    return { ok: false, error: `Unknown flow: ${flowId}` };
+    // Un slug suelto (sin ':') sólo se busca si la tool lo pidió; las demás lo rechazan sin leer el store.
+    if (opts.bySlug === 'read' && !flowId.includes(':')) return resolveBySlug(store, ctx, flowId, opts);
+    return { ok: false, error: bareFlowIdError(flowId, opts.bySlug === 'read') };
   }
 
   const deniedByClaim = await assertWorkspaceAccessWithAlias(store, ctx, parsed.workspaceId);
@@ -98,6 +101,11 @@ export async function resolveFlowForCtx(
 export interface ResolveOpts {
   /** `'read'`: la tool sólo lee, así que puede ver el historial. Cualquier otra, incluida una futura, falla cerrada. */
   archived?: 'read';
+  /**
+   * `'read'`: la tool acepta el slug solo (sin `tenant:workspace:`) y lo busca entre los workspaces
+   * del token. Sólo las dos tools de lectura lo piden; cualquier otra, incluida una futura, falla cerrada.
+   */
+  bySlug?: 'read' | undefined;
   /** Link a la tarea original, para el mensaje de rechazo (lo pone `resolveStoryForCtx`). */
   taskUrl?: string;
 }
@@ -124,6 +132,60 @@ async function assertWorkspaceAccessWithAlias(
   // El token puede traer el workspace viejo: se arma el denegado sin él, con el mismo texto de siempre.
   const { [workspaceId]: _viejo, ...resto } = ctx.workspaces;
   return direct ?? assertWorkspaceAccess({ ...ctx, workspaces: resto }, workspaceId);
+}
+
+const FLOW_ID_FORMAT = 'tenant:workspace:slug';
+
+/** Error para un id sin ':' que no se pudo resolver: empieza igual que siempre y dice cómo se escribe. */
+function bareFlowIdError(id: string, searched: boolean): string {
+  return searched
+    ? `Unknown flow: ${id}. No hay un flow con ese slug en tus workspaces. Formato del id completo: ${FLOW_ID_FORMAT}.`
+    : `Unknown flow: ${id}. Esta tool necesita el id completo (${FLOW_ID_FORMAT}), no el slug solo. ` +
+        `get_flow_state devuelve el id completo si le pasás el slug.`;
+}
+
+/**
+ * Busca un flow por slug entre los workspaces del token y lo resuelve con su id completo, por el
+ * camino de siempre (así la autorización es la misma). Un candidato cuenta sólo si el ctx tiene acceso
+ * al workspace actual del flow (`flow.project`) y al del id (con alias): lo que no se puede ver no
+ * se cuenta ni se nombra, y da la misma respuesta que un slug que no existe.
+ */
+async function resolveBySlug(
+  store: FlowStore,
+  ctx: TenantCtx,
+  slug: string,
+  opts: ResolveOpts,
+): Promise<FlowResolution> {
+  const notFound: FlowResolution = { ok: false, error: bareFlowIdError(slug, true) };
+  // Sin el claim `workspaces` no hay con qué acotar la búsqueda: sólo se abre en dev/tests.
+  // El mensaje no depende de si el flow existe: sólo dice cómo volver a tener el claim.
+  if (!ctx.workspaces && !allowsUnscopedCtx()) {
+    return {
+      ok: false,
+      error:
+        `${bareFlowIdError(slug, true)} Tu token no trae el claim "workspaces", así que no se puede buscar por slug: ` +
+        `volvé a autenticarte contra el MCP (borrá el token cacheado del cliente y repetí el login OAuth) o usá el id completo.`,
+    };
+  }
+  const found = await store.listFlowsBySlug(ctx.tenantId, slug, ctx.workspaces ? Object.keys(ctx.workspaces) : undefined);
+  const visible: Flow[] = [];
+  for (const f of found) {
+    const idWs = workspaceFromResourceId(ctx, f.flow_id);
+    if (idWs.kind !== 'ok') continue;
+    if (assertFlowAccess(ctx, f)) continue;
+    if (await assertWorkspaceAccessWithAlias(store, ctx, idWs.workspaceId)) continue;
+    visible.push(f);
+  }
+  if (visible.length === 0) return notFound;
+  if (visible.length > 1) {
+    return {
+      ok: false,
+      error:
+        `En tus workspaces hay ${visible.length} flows con el slug "${slug}": ${visible.map((f) => f.flow_id).join(', ')}. ` +
+        `Usá el id completo (${FLOW_ID_FORMAT}).`,
+    };
+  }
+  return resolveFlowForCtx(store, ctx, visible[0]!.flow_id, { ...opts, bySlug: undefined });
 }
 
 function archivedFlowError(flow: Flow, taskUrl?: string): string {

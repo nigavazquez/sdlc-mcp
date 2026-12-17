@@ -6,6 +6,8 @@ Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye 
 
 ### Nuevo
 
+- **Consulta de un flow con el slug solo**: `get_flow_state` y `verify_artifact` aceptan `flow_id` como slug (sin `tenant:workspace:`) y lo buscan entre los workspaces del token. Si está en varios, devuelven `ok:false` con los ids completos; si no hay coincidencia (o es de un workspace ajeno), `Unknown flow: <slug>` con el formato del id. Un flow archivado se encuentra siendo miembro del destino. Las demás tools siguen exigiendo el id completo y ahora lo explican. Sin migración (#649).
+
 - **Unión de workspaces**: script `dist/scripts/workspaces.js` (`plan` y `merge`, con `--from`, `--into`, `--copy-members`, `--json`). Une workspaces en una sola transacción, con las tablas bloqueadas para escritura y huellas (filas y md5 por tabla) antes y después: si algo difiere, rollback completo. Los flows conservan su id y quedan con `merged_from`; se revocan los leases, los tokens de evals y las sesiones OAuth de los orígenes (de miembros y de ex miembros que aún los listan). No se encadenan uniones, y filas de un origen con otro tenant frenan el plan (#632).
 
 ## 0.2.0 — 2026-12-15

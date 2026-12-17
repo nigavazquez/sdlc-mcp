@@ -27,10 +27,10 @@ export function makeGetFlowStateTool(
   return {
     name: 'get_flow_state',
     description:
-      'Returns the current phase, status, and artifact references for a flow, plus the most recent events. Use this at the start of any session to know where you are.',
+      'Returns the current phase, status, and artifact references for a flow, plus the most recent events. Use this at the start of any session to know where you are. flow_id accepts the full id (tenant:workspace:slug) or just the slug, searched among your workspaces; if the slug is in several, it lists the full ids.',
     inputSchema: GetFlowStateInput,
     handler: async (input: GetFlowStateInput, ctx: TenantCtx) => {
-      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read' });
+      const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read', bySlug: 'read' });
       if (!resolved.ok) return { ok: false, error: resolved.error };
       // La guarda completa (tenant + workspace) vive en resolveFlowForCtx, la misma que
       // usan las tools de escritura. Antes acá sólo se comparaba el tenant, y como el

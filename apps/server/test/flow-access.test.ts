@@ -102,7 +102,9 @@ describe('resolveFlowForCtx', () => {
   it('id no direccionable: "no existe", sin leer el store', async () => {
     const res = await resolveFlowForCtx(explodingStore, ctx, 'abc');
 
-    expect(res).toEqual({ ok: false, error: 'Unknown flow: abc' });
+    expect(res.ok).toBe(false);
+    expect(res.ok === false && res.error).toContain('Unknown flow: abc. ');
+    expect(res.ok === false && res.error).toContain('tenant:workspace:slug');
   });
 
   it('sin membresía en el workspace del id: rechaza sin leer el store', async () => {
