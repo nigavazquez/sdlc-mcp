@@ -198,9 +198,9 @@ Notion no se crea desde sdlc-mcp: se valida. La base necesita estas propiedades 
 |---|---|---|
 | `Name` | título | Título del ítem |
 | `Tipo` | select | `Épica`, `Historia` o `Subtarea` (cambian con `type_values`) |
-| `Estado` | status | Estado del ítem; se agrega una opción por cada estado de sdlc que uses (ver `state_map`) |
+| `Estado` | status | Estado del ítem; tiene que tener una opción por cada estado de sdlc que uses, incluida la de descartada (ver [Componente y estados](#componente-y-estados-en-notion)) |
 | `Padre` | relation a la misma base | Épica de la historia, historia de la subtarea |
-| `Componente` | select | Componente del ítem; con origen `ticket` se resuelve a un repo con `component_map` |
+| `Componente` | select | Componente del ítem: se completa al crear cada historia, y con origen `ticket` se resuelve a un repo con `component_map` |
 | `Bloqueado por` | relation a la misma base | Bloqueos entre ítems |
 | `Etiquetas` | multi-select | Etiquetas y marcas del server |
 | (opcional) estimación | number | Se activa con `settings.properties.estimate` |
@@ -224,10 +224,30 @@ Pide el token sin eco (o `--token-stdin`). Lo valida con `GET /v1/users/me` y, s
 | `data_source_id` | Id de la base (32 hex o UUID) | obligatorio |
 | `properties` | Nombre de cada propiedad: `title`, `type`, `status`, `parent`, `component`, `blocked_by`, `labels` y opcional `estimate` | `Name`, `Tipo`, `Estado`, `Padre`, `Componente`, `Bloqueado por`, `Etiquetas` |
 | `type_values` | Valor de `Tipo` para `epic`, `story` y `subtask` | `Épica`, `Historia`, `Subtarea` |
-| `state_map` | Estado de sdlc → opción de la propiedad de estado (si no está, se usa el nombre tal cual). La opción tiene que existir en la base: no se crea | `{}` |
+| `state_map` | Estado de sdlc → opción de la propiedad de estado (si no está, se usa el nombre tal cual). La opción tiene que existir en la base: no se crea. El server usa `Active`, `Resolved`, `Closed` y `Removed` (descartada) | `{}` |
 | `capabilities` | Subconjunto de `read`, `create`, `transition`, `comment`; tiene que incluir `read` | las cuatro |
-| `component_map` | Valor de `Componente` → `{ repo, base_branch }`. Obligatorio con origen `ticket` | — |
+| `component_map` | Valor de `Componente` → `{ repo, base_branch }`. Obligatorio con origen `ticket`; al crear historias, la clave cuyo repo coincide es la que se completa | — |
 | `children`, `blocked_by_link`, `spec`, `qa_comment` | Los mismos que en Jira ([tabla](#settings-de-jira)); con Notion `blocked_by_link` es `Bloqueado por`, `is blocked by` | ver Jira |
+
+### Componente y estados en Notion
+
+**Componente.** Cada historia que el server crea en Notion lleva su componente (el repo donde se implementa) en la propiedad `Componente`. El valor es la clave de `component_map` cuyo repo coincide con el de la historia. Si dos claves apuntan al mismo repo, gana la que tiene el nombre del componente y, si ninguna lo tiene, la primera del mapa. Un nombre sin ninguna coincidencia en `component_map` se escribe tal cual y **agrega una opción nueva al select** `Componente`: si no la querías, sumá el componente a `component_map` y borrá la opción de más desde Notion. Las épicas y las subtareas no llevan componente.
+
+**Estados.** El server mueve las historias con cuatro estados y `state_map` los traduce a opciones de la propiedad `Estado`:
+
+| Estado de sdlc | Cuándo | Ejemplo de opción |
+|---|---|---|
+| `Active` | Reclamada | `En curso` |
+| `Resolved` | En revisión | `En revisión` |
+| `Closed` | QA aprobado | `Hecho` |
+| `Removed` | Descartada | `Descartada` |
+
+Todas las opciones que nombra `state_map` tienen que existir en la propiedad `Estado`, incluida la de descartada: la API de Notion no crea opciones de estado y, sin ella, `discard_story` falla con "La base de Notion no tiene la opción de estado". Las historias nuevas entran con el estado inicial de la base, que sdlc no mueve. `sdlc server integrations check {workspace}` avisa cuáles faltan. Para agregarlas desde la interfaz:
+
+1. Abrí la base y hacé clic en el título de la columna `Estado`.
+2. **Editar propiedad**.
+3. En el grupo que corresponde (*Not started*, *In progress* o *Complete*) apretá **+** y escribí el nombre de la opción.
+4. No renombres una opción que ya existe: renombrarla cambia todas las filas que la usan. Si querés otro nombre, agregá una nueva y apuntá `state_map` a ella.
 
 `sdlc server integrations validate` rechaza las claves que el esquema no conoce (por ejemplo `properties.statuss`) **sólo en Notion**: en Jira y en los demás, una clave desconocida se ignora sin avisar.
 

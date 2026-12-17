@@ -4,8 +4,18 @@ Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye 
 
 ## Sin publicar
 
+### Al actualizar
+
+- **Migración `0024_workspace_merge`**: la aplica `sdlc server upgrade` después del backup (o `dc --profile migrate run --rm migrate` en una instancia desde el repo). Es aditiva e idempotente: suma `workspaces.merged_into`, `workspaces.merged_at` y `flows.merged_from`, todas nulas, y no cambia ninguna fila. Un server que no unió nada se comporta igual que antes (#630).
+- **`sdlc server workspaces merge` del CLI necesita este server** (0.3.0 o mayor): corre `dist/scripts/workspaces.js` de la imagen. Con un server anterior el CLI lo dice y no toca nada. El procedimiento está en [Unir workspaces](../../docs/runbook-organizacion.md#unir-workspaces) (#632, #633).
+- **Notion**: si un workspace usa `state_map`, la opción de `Removed` (descartada) tiene que existir en la propiedad `Estado`, además de las de `Active`, `Resolved` y `Closed`. Y las historias nuevas completan `Componente`: un nombre sin coincidencia en `component_map` agrega una opción al select. Ver [Componente y estados en Notion](../../docs/runbook-credenciales.md#componente-y-estados-en-notion) (#635).
+
 ### Nuevo
 
+- **Flows de un workspace unido, con su id original**: si el workspace del id se unió a otro, la membresía se evalúa contra el destino, con el mismo mensaje de siempre para quien no es miembro. Los flows unidos quedan como historial de sólo lectura: `get_flow_state`, `export_backlog`, `get_implementation_context`, `verify_artifact`, `get_role_prompt`, `validate_prd` y `validate_rfc` los leen, y el resto de las tools (también las futuras) los rechaza nombrando el workspace destino y, si hay, el link original de la tarea. El link de aprobación de un flow archivado responde 410 y el provider de tareas lo rechaza como segunda barrera. Las trazas toman el workspace del flow resuelto y se loguea `flow.archived_write_rejected` (#630).
+- **Un workspace unido no recibe trabajo nuevo**: `start_flow`, el bypass del gate, el alta de miembros, la edición de integración y `integrations apply` lo rechazan nombrando el destino, y el gate dice que hay que correr `sdlc init --workspace {destino}`. Al arrancar, el server no vuelve a crear un workspace unido aunque siga en `sdlc.config.yaml`: lo ignora y avisa en el log (#631).
+- **Panel**: la lista no muestra los workspaces unidos (el enlace "Ver unidos" los lista con su destino, y se abren por URL directa), y el detalle de un flow archivado muestra "Historial de {origen}" con cada historia y su link original (#631, #634).
+- **Notion completa `Componente` al crear historias** (`create_stories` y `submit_change_note`): la clave de `component_map` cuyo repo coincide o, si no hay, el nombre del componente. Con dos claves al mismo repo gana la del nombre del componente y, si no, la primera. `StoryInput` suma `component`, opcional; GitHub, Azure DevOps y Linear no cambian. El ejemplo de Notion de `infra/integrations.example.json` usa los estados que el server emite (#635).
 - **Unión de workspaces**: script `dist/scripts/workspaces.js` (`plan` y `merge`, con `--from`, `--into`, `--copy-members`, `--json`). Une workspaces en una sola transacción, con las tablas bloqueadas para escritura y huellas (filas y md5 por tabla) antes y después: si algo difiere, rollback completo. Los flows conservan su id y quedan con `merged_from`; se revocan los leases, los tokens de evals y las sesiones OAuth de los orígenes (de miembros y de ex miembros que aún los listan). No se encadenan uniones, y filas de un origen con otro tenant frenan el plan (#632).
 
 ## 0.2.0 — 2026-12-15

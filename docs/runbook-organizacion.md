@@ -144,50 +144,188 @@ vuelve a crear al arrancar.
 
 ## Unir workspaces
 
-Juntar varios workspaces en uno conserva todo el historial: los flows mantienen su id, quedan
-como historial de sólo lectura (`merged_from`) y los workspaces viejos quedan marcados como
-unidos. Hay que tener el server en 0.3.0 o mayor y que el destino ya tenga integración.
+Juntar varios workspaces en uno conserva todo el historial. Los flows mantienen su id, pasan al
+workspace destino como historial de sólo lectura (`merged_from`) y los workspaces viejos quedan
+marcados como unidos (`merged_into`): quien es miembro del destino lee los flows viejos con su id
+original. Los flows nuevos se abren en el destino. Los ejemplos usan `mi-org` (la instancia),
+`equipo-a` y `equipo-b` (los orígenes) y `equipo` (el destino).
 
-Con una instancia del CLI (camino B):
+La unión corre en una sola transacción, con las tablas bloqueadas para escritura, y compara
+filas y huellas por tabla antes y después: si algo difiere, se deshace entera. Una vez
+confirmada no se deshace con un comando: se vuelve al backup (ver
+[Volver atrás de una unión](#volver-atrás-de-una-unión)).
 
-```bash
-sdlc server workspaces merge --name mi-org --from equipo-a,equipo-b --into equipo --copy-members --dry-run
-sdlc server workspaces merge --name mi-org --from equipo-a,equipo-b --into equipo --copy-members
-```
+### Antes de empezar
 
-1. `--dry-run` sólo muestra el plan: no frena el server, no hace backup, no cambia datos. Si hay
-   problemas (flows abiertos, ya unidos, sin integración en el destino, conflictos de release o
-   de ticket ancla, filas de otro tenant), sale con 1 y no se cambió nada.
-2. Sin `--dry-run`: plan, confirmación escribiendo el nombre del destino (o `--yes`), backup en
-   `backups/` (se verifica antes de seguir), server frenado, unión y server levantado otra vez. El
-   backup va después de confirmar para que no envejezca esperando la respuesta (la vuelta atrás
-   pierde lo escrito entre el backup y la unión) y para no dejar uno sin uso si se cancela.
-3. Si algo falla en el medio, el server se vuelve a levantar igual y la base queda como estaba.
-   Si no llega a estar sano, el mensaje trae el comando para levantarlo y sale con 3.
-4. Después: dejá sólo el destino en `sdlc.config.yaml`, pedí volver a iniciar sesión y corré
-   `sdlc init --workspace equipo` en cada repo. `sdlc doctor` e `sdlc init` avisan de los repos que
-   apuntan a un workspace unido y nombran el destino; `sdlc server doctor` no chequea los unidos.
+1. **Versión.** Server 0.3.0 o mayor y un CLI que traiga `sdlc server workspaces merge`. Con un
+   server anterior el comando lo dice y no toca nada: `sdlc server upgrade` primero (camino B) o
+   `dc build` y `dc up -d` con el repo actualizado (camino C). Antes de actualizar, leé el
+   "Al actualizar" de esa versión en `apps/server/CHANGELOG.md`.
+2. **Flows abiertos cerrados.** Todo flow de los orígenes tiene que estar `merged` o `aborted`.
+   El plan los lista. Una historia trabada porque el PR se mergeó antes de firmar el review se
+   cierra con [Historia trabada](runbook-review.md#historia-trabada-el-pr-se-mergeó-antes-de-firmar-el-review).
+3. **El destino ya tiene integración.** Sin sistema de tareas configurado el destino usaría el de
+   memoria y el plan lo rechaza (`target_without_integration`). Verificalo con
+   `sdlc server integrations export equipo --name mi-org` y `integrations check equipo`. Los
+   orígenes pierden su integración al unirse (queda copiada en la auditoría del workspace).
+4. **Sesiones activas.** Avisá a las personas: la unión revoca los leases del gate, los tokens de
+   evals y los refresh tokens de los orígenes, así que cada una tiene que volver a iniciar sesión.
+   Un access token vive hasta una hora y todavía puede traer el workspace viejo: ahí `start_flow`
+   y el gate responden que el workspace se unió y nombran el destino. Nadie debería trabajar
+   durante el corte: el server queda frenado.
+5. **Miembros.** Sin `--copy-members` nadie se agrega al destino. Con la bandera, quien tenía un
+   rol en un origen lo tiene sobre todos los repos del destino: el plan muestra los roles
+   resultantes (con los emails tapados). Revisalos antes de seguir.
+6. **Plan.** `--dry-run` en el camino B y `plan` en el C sólo leen: corrélos las veces que
+   quieras. Salen con 1 y no cambian nada si hay problemas (`open_flows`, `already_merged`,
+   `target_without_integration`, `release_approval_conflict`, `ticket_anchor_conflict` o filas
+   de otro tenant).
 
-**Volver atrás**: la unión no se deshace con un comando, se vuelve al backup que el comando
-muestra al final (se pierde lo registrado después). Con la instancia del CLI:
+### Camino B: instancia del CLI
+
+1. **Plan.**
+
+   ```bash
+   sdlc server workspaces merge --name mi-org --from equipo-a,equipo-b --into equipo --copy-members --dry-run
+   ```
+
+   Con todo en orden termina con "Sin problemas. Es --dry-run". Anotá los conteos de flows y
+   de historias.
+2. **Unión**, con la misma línea sin `--dry-run`:
+
+   ```bash
+   sdlc server workspaces merge --name mi-org --from equipo-a,equipo-b --into equipo --copy-members
+   ```
+
+   Muestra el plan, pide escribir el nombre del destino (`equipo`; en un script, `--yes`), hace el
+   backup en `~/.sdlc/servers/mi-org/backups/` y lo verifica, frena el server, une y lo vuelve a
+   levantar. El backup va después de confirmar para que no envejezca esperando la respuesta, y
+   para no dejar uno sin uso si cancelás. Al final muestra la ruta del backup y los comandos
+   para volver atrás.
+3. **Si algo falla**, el server se vuelve a levantar igual. Si el mensaje dice que la base quedó
+   como estaba, es así: la unión es una transacción. Si dice que no se sabe si se confirmó (el
+   comando se cortó o el script no devolvió un resultado claro), no lo des por hecho: verificalo
+   con `--dry-run`. Si el plan dice `already_merged`, se confirmó; si lista los flows sin
+   problemas, no. Si el server no queda sano, el mensaje trae el comando para levantarlo y el
+   comando sale con 3.
+4. **Verificación.**
+
+   ```bash
+   D=~/.sdlc/servers/mi-org
+   dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
+   dc exec -T postgres psql -U sdlc -d sdlc \
+     -c "SELECT project, merged_from, count(*) FROM flows GROUP BY 1, 2 ORDER BY 1, 2" \
+     -c "SELECT count(*) AS stories FROM stories"
+   curl -fsS http://localhost:3100/health        # el puerto de la instancia
+   sdlc server doctor --name mi-org
+   ```
+
+   Los flows por `merged_from` tienen que sumar los conteos del plan, y las historias, las mismas
+   de antes. Leé un flow de cada origen: desde un repo con la sesión nueva, `get_flow_state` con el
+   id original, o en el panel el enlace "Ver unidos" y el detalle del flow ("Historial de
+   equipo-a"). `sdlc server doctor` no chequea los workspaces unidos: ya no tienen integración.
+5. **`sdlc.config.yaml`.** Sacá los orígenes de `~/.sdlc/servers/mi-org/sdlc.config.yaml`, dejá el
+   destino y reiniciá con `dc restart server`. Si los dejás, no pasa nada grave: al arrancar, el
+   server ve que los orígenes tienen la marca de unidos, no los vuelve a crear ni los toca, y avisa
+   en el log (`se unió a "equipo"; se ignora lo que dice el YAML`) en cada arranque. Hacelo después
+   de verificar, así una vuelta atrás no necesita tocar el archivo.
+
+### Camino C: instancia levantada desde el repo
+
+Con el `dc` de [INSTALL.md](../INSTALL.md) (camino C), desde la raíz del repo y con el repo y la
+imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
+
+1. **Plan.**
+
+   ```bash
+   dc run --rm --no-deps -T server node dist/scripts/workspaces.js plan --from equipo-a,equipo-b --into equipo --copy-members
+   ```
+
+   Sale 0 con "Sin problemas. No se cambió nada." y 1 si hay problemas. Anotá los conteos.
+2. **Backup verificado.** Este camino no hace backups solo. Guardá también el YAML y el
+   `.env.local`: la vuelta atrás los usa.
+
+   ```bash
+   mkdir -p backups
+   BK=backups/sdlc-$(date +%F-%H%M).sql.gz
+   dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$BK"
+   gunzip -t "$BK" && gunzip -c "$BK" | grep -c 'PostgreSQL database dump complete'   # tiene que dar 1
+   cp sdlc.config.yaml sdlc.config.yaml.antes; cp infra/.env.local infra/.env.local.antes
+   ```
+3. **Unión**, con el server frenado:
+
+   ```bash
+   dc stop server
+   dc run --rm --no-deps -T server node dist/scripts/workspaces.js merge --from equipo-a,equipo-b --into equipo --copy-members --yes
+   echo $?        # 0 = unión confirmada
+   dc up -d server
+   ```
+
+   El script repite las validaciones adentro de la transacción. Si falla o la verificación de
+   huellas difiere, hace rollback y la base queda como estaba: levantá el server igual con
+   `dc up -d server`. Si el script se cortó sin decir "Unión confirmada" ni rechazarla, no se
+   sabe si se confirmó: verificalo con el `plan` del paso 1 (con `already_merged`, se confirmó).
+4. **Verificación**, con los mismos conteos y la misma lectura que en el camino B:
+
+   ```bash
+   dc exec -T postgres psql -U sdlc -d sdlc \
+     -c "SELECT project, merged_from, count(*) FROM flows GROUP BY 1, 2 ORDER BY 1, 2" \
+     -c "SELECT count(*) AS stories FROM stories"
+   curl -fsS http://localhost:3000/health        # el SDLC_PORT de infra/.env.local
+   ```
+5. **`sdlc.config.yaml`.** Igual que en el camino B: sacá los orígenes después de verificar y
+   reiniciá con `dc restart server` (el archivo se monta, no hace falta recrear). Con los orígenes
+   en el archivo el server arranca igual, no los recrea y avisa en el log.
+
+### Después: cada persona
+
+1. Volver a iniciar sesión (los refresh tokens de los orígenes están revocados).
+2. En cada repo, `sdlc init --workspace equipo` y commitear lo que cambie. `sdlc doctor` marca
+   `workspace unido` en los repos que todavía apuntan a un origen y nombra el destino; `sdlc init`
+   avisa lo mismo y, con `--workspace` hacia un origen, se niega.
+3. Los flows viejos se leen, no se modifican: lo que faltó se retoma abriendo un flow nuevo en el
+   destino.
+
+### Volver atrás de una unión
+
+La unión no se deshace con un comando: se vuelve al backup, y se pierde lo registrado después.
+Antes de restaurar, guardá el estado actual por si hubo trabajo nuevo. La restauración va en una
+transacción: `BEGIN` al principio y `COMMIT` sólo si `gunzip` leyó el volcado completo. Si el corte
+llega a mitad (Ctrl+C, un `.gz` cortado, un error de SQL), psql termina con la transacción abierta
+y la base queda como estaba. No uses `--single-transaction`: ante un corte, psql ve el fin de la
+entrada y confirma lo que recibió, que es una restauración a medias. `gunzip -t` frena antes de
+tocar nada si el archivo está cortado, y el último paso va sólo si el anterior terminó bien.
+
+**Camino B** (el comando de la unión muestra estas líneas con las rutas reales):
 
 ```bash
 D=~/.sdlc/servers/mi-org; BK=$D/backups/{archivo}.sql.gz
 dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
 dc stop server
+dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$D/backups/antes-de-volver.sql.gz"
 gunzip -t "$BK" && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
 # sólo si el paso anterior terminó bien:
 dc up -d server
 ```
 
-El `COMMIT` sólo se manda si `gunzip` leyó el volcado completo. Si el corte llega a mitad (Ctrl+C,
-un `.gz` cortado, un error de SQL), psql termina con la transacción abierta y la base queda como
-estaba. No uses `--single-transaction`: ante un corte, psql ve el fin de la entrada y confirma lo que
-recibió, que es una restauración a medias. `gunzip -t` frena antes de tocar nada si el archivo está
-cortado y deja un código de salida distinto de 0; el paso `dc up -d server` va sólo si el anterior
-terminó bien.
-`sdlc server rollback --restore-db` sólo sirve si la instancia tiene una versión anterior
-registrada y además cambia la imagen a esa versión: para deshacer sólo la unión usá los pasos de arriba.
+**Camino C**, con el `dc` de INSTALL y `BK` apuntando al backup del paso 2:
+
+```bash
+BK=backups/sdlc-AAAA-MM-DD-HHMM.sql.gz
+dc stop server
+dc exec -T postgres pg_dump -U sdlc sdlc | gzip > backups/antes-de-volver.sql.gz
+gunzip -t "$BK" && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
+# sólo si el paso anterior terminó bien:
+cp sdlc.config.yaml.antes sdlc.config.yaml; cp infra/.env.local.antes infra/.env.local   # si los cambiaste
+dc up -d --force-recreate server
+curl -fsS http://localhost:3000/health
+```
+
+Después, en los repos que ya corrieron `sdlc init --workspace equipo`, revertí ese commit y volvé a
+iniciar sesión. La imagen nueva funciona con la base restaurada: las columnas de la migración 0024
+ya estaban en el backup, vacías. `sdlc server rollback --restore-db` sólo sirve si la instancia
+tiene una versión anterior registrada y además cambia la imagen a esa versión: para deshacer sólo
+la unión usá los pasos de arriba.
 
 ## Cuándo apagar "QA y review propios"
 

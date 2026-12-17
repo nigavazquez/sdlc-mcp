@@ -315,12 +315,13 @@ están en el mismo disco que la base. Para restaurar sobre una base vacía:
 `gunzip -c backups/sdlc-AAAA-MM-DD.sql.gz | dc exec -T postgres psql -U sdlc -d sdlc`.
 
 Para unir workspaces desde el repo se corre el mismo script que usa el CLI, con el server frenado
-(`dc stop server`), después del backup y de un `plan` sin problemas; ver
+(`dc stop server`), después de un backup verificado (`gunzip -t`) y de un `plan` sin problemas. El
+procedimiento completo, la verificación y la vuelta atrás están en
 [Unir workspaces](docs/runbook-organizacion.md#unir-workspaces):
 
 ```bash
-dc run --rm --no-deps server node dist/scripts/workspaces.js plan --from A,B --into C
-dc run --rm --no-deps server node dist/scripts/workspaces.js merge --from A,B --into C --yes
+dc run --rm --no-deps -T server node dist/scripts/workspaces.js plan --from A,B --into C
+dc run --rm --no-deps -T server node dist/scripts/workspaces.js merge --from A,B --into C --yes
 dc up -d server
 ```
 
@@ -468,6 +469,38 @@ documentos (en Drive, dentro de `_sdlc-check`); sale con 1 si algo falla.
 | | `github-repo` | `owner`, `repo` (y opcional `branch`): commitea los documentos en `docs/sdlc/…` |
 | | varios destinos | `doc_store` como lista: el primero es el principal y los demás son copias |
 | Pull requests | `github` · `azure-devops-repos` | — |
+
+Con `notion`, cada historia que el server crea lleva su componente en la propiedad `Componente`: la
+clave de `component_map` cuyo repo coincide con el de la historia (con varias claves al mismo repo,
+la del nombre del componente y, si no, la primera), o el nombre del componente tal cual si ninguna
+coincide, lo que agrega una opción al select. `state_map` tiene que traducir `Active`, `Resolved`,
+`Closed` y `Removed` (descartada) a opciones que existan en `Estado`. Ejemplo con varios repos:
+
+```json
+{
+  "project": "equipo",
+  "task_system": {
+    "kind": "notion",
+    "secret_ref": "aws-sm://notion-equipo",
+    "settings": {
+      "data_source_id": "0123456789abcdef0123456789abcdef",
+      "state_map": {
+        "Active": "En curso",
+        "Resolved": "En revisión",
+        "Closed": "Hecho",
+        "Removed": "Descartada"
+      },
+      "component_map": {
+        "api": { "repo": "https://github.com/mi-org/api", "base_branch": "main" },
+        "web": { "repo": "https://github.com/mi-org/web", "base_branch": "main" }
+      }
+    }
+  },
+  "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-equipo", "settings": {} }
+}
+```
+
+Cómo agregar las opciones de `Estado` desde Notion: [Componente y estados en Notion](docs/runbook-credenciales.md#componente-y-estados-en-notion).
 
 **Credenciales.** La integración guarda una referencia (`secret_ref`), nunca el valor. Con
 `SECRETS_BACKEND=env` (los caminos B y C), `aws-sm://nombre` se lee de la variable
@@ -1068,8 +1101,11 @@ evals ([docs/runbook-evals.md](docs/runbook-evals.md)). Es sólo lectura y se ap
 | `sdlc doctor` marca el hook de git (hook ausente, otro sha, hooks path o git < 2.28) | Cada línea trae el comando: `sdlc init --git-hook <modo>` reinstala el hook (refresca las rutas absolutas de `node` y del bundle, y los wrappers de husky o lefthook); con git < 2.28 actualizá git primero. Si una persona quiere sacar el hook de su repo: `sdlc init --git-hook off`, o `git -c core.hooksPath= commit` desde su terminal. |
 | Un commit de una persona no registra `ref.unattended` o el hook la trata como agente | La persona no tiene que tener `SDLC_AGENT` en su shell ni un agente entre los procesos ancestros (`sdlc gate status` muestra la marca detectada). Sin marca el hook permite y registra en segundo plano; si el server no contesta, la línea queda en `.git/sdlc/ref-check.log`. |
 | `request_code_review` rechaza con "Auditoría de commits" | Con `process.gate.audit: enforce`, el PR tiene commits sin `ref.allowed` de la historia (hooks desactivados, escritura directa en `.git`, sesión sin marca de agente), más de 250 commits, o el provider no pudo listarlos. El mensaje lista sha, autor y committer. Rehacé esos cambios desde una sesión con lease o pedile el bypass a una persona; mientras pasás el workspace a `warn`, que acepta y deja la lista en el PR. Detalle en [docs/runbook-review.md](docs/runbook-review.md#auditoría-de-commits-del-pr). |
-| `sdlc doctor` marca `workspace unido` | El workspace del repo se unió a otro. Corré `sdlc init --workspace {destino}` (el destino lo dice el mensaje) y volvé a iniciar sesión. |
-| Un flow responde "es historial de…" | Es un flow de un workspace unido: se puede leer, no modificar. Abrí un flow nuevo en el workspace destino. |
+| Una tool responde `El flow "…" es historial de "equipo-a", que se unió a "equipo": se puede leer, no modificar.` (y "Para retomar el trabajo, abrí un flow nuevo en "equipo".") | El flow es de un workspace unido: queda como historial. `get_flow_state`, `export_backlog`, `get_implementation_context`, `verify_artifact`, `get_role_prompt`, `validate_prd` y `validate_rfc` lo leen; el resto lo rechaza, y también `start_flow` con el mismo slug (`Ya existe un flow archivado con ese slug`). Abrí un flow nuevo en el destino, con otro slug. Si trae un link a la tarea, es el issue original. |
+| El link de aprobación de un flow viejo responde 410 `Link no disponible` con "es historial de … que se unió a …: no se aprueba" | Es un flow archivado: no se aprueba. A quien no es miembro del destino le sale el texto genérico `Este link ya no sirve: lo que aprobaba no existe o fue abandonado`. Abrí un flow nuevo en el destino. |
+| `start_flow` responde `El workspace "equipo-a" se unió a "equipo" y ya no recibe trabajo nuevo. Usá "equipo".` | El workspace del repo o del token se unió a otro. Corré `sdlc init --workspace equipo` en el repo y volvé a iniciar sesión (un token puede traer el workspace viejo hasta una hora). El mismo rechazo aplica al alta de miembros y a la edición de integración en el panel: `el workspace "equipo-a" se unió a "equipo" y no admite cambios: hacelos en "equipo"`. |
+| El gate responde: el repo apunta al workspace "equipo-a", que se unió a "equipo": corré sdlc init --workspace equipo en este repo | El repo quedó apuntando al workspace viejo. `sdlc init --workspace equipo` y volver a iniciar sesión. `sdlc doctor` lo marca como `workspace unido` y `sdlc init` avisa lo mismo. |
+| El server avisa en el log `workspace "equipo-a" se unió a "equipo"; se ignora lo que dice el YAML` | `sdlc.config.yaml` todavía lista un workspace unido. No lo vuelve a crear ni rompe nada; sacalo del archivo y reiniciá para que deje de avisar. |
 | Una integración falla con `Env var SECRET_… not set` | Falta la variable del secreto en el contenedor. Agregala a `infra/.env.local` y recreá el server (`up -d server`). |
 | Notion: `doctor` marca `notion base` en fallo | 404: la base no está compartida con la integración o `data_source_id` está mal (en la conexión de Notion: *Content access* → *Edit access*; y usá el id de la fuente de datos, *Copy data source ID*, no el de la URL). 403: faltan capabilities en la integración (*Read/Update/Insert content*). 401: el token no vale; corré `sdlc server credentials notion`. |
 | Jira responde 401 o 403 (`Jira no disponible (status 401)`) | 401: el email o el API token no valen; generá un token nuevo y corré `sdlc server credentials jira`. 403: el usuario no tiene *Browse projects* en el proyecto, o el `project_key` o el `site` están mal. `sdlc server integrations check {workspace}` lo reproduce. |
