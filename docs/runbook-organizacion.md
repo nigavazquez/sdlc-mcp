@@ -164,7 +164,100 @@ confirmada no se deshace con un comando: se vuelve al backup (ver
 
 Los comandos de `docker` de estos bloques leen la entrada estándar. Por eso llevan `</dev/null`
 (menos el `psql` de la restauración, que recibe el volcado por el pipe): sin él, al pegar un bloque
-entero en una terminal se comen las líneas que siguen.
+entero en una terminal se comen las líneas que siguen. Pegá un bloque por vez y esperá a que
+termine (que vuelva el prompt) antes de pegar el siguiente: varios pegados juntos se pisan, y
+con un `docker compose` en el medio el segundo arranca antes de que el primero acabe.
+
+Los tiempos de este procedimiento se midieron en un ensayo sobre una copia de los datos reales:
+[ensayo-union-workspaces.md](spikes/ensayo-union-workspaces.md). Con el server frenado la unión
+tarda segundos; la ventana de 30 minutos alcanza si el destino, los avisos y los flows abiertos
+ya están resueltos antes del corte.
+
+### Crear el destino
+
+El destino es un workspace nuevo y tiene que existir, con su integración, **antes** de la unión: el
+plan lo rechaza si no (`target_not_found`, `target_without_integration`). Es parte del corte, así que
+se hace una vez y se verifica antes del día. Con Notion como sistema de tareas:
+
+1. **El workspace.** Camino B o C con YAML: agregalo a `workspaces` de `sdlc.config.yaml`
+   (con su `group` si usás) y reiniciá el server (`dc restart server`; el archivo se monta, no
+   hace falta recrear). También se crea desde el panel (id y nombre).
+
+   ```yaml
+   workspaces:
+     - id: equipo
+       name: equipo
+   ```
+
+2. **El token de Notion**, de una integración con acceso a la base del backlog
+   ([credenciales](runbook-credenciales.md#5-notion-lectura-y-escritura)). Camino B:
+   `sdlc server credentials notion --name mi-org --workspace equipo --data-source {id-de-la-base}`.
+   Camino C: `SECRET_NOTION_EQUIPO=…` en `infra/.env.local` y `dc up -d --force-recreate server`
+   (un `restart` no relee el archivo).
+3. **La integración**, en un archivo JSON (`equipo.json`) con una clave de `component_map` **por cada
+   repo de los orígenes**: la historia que se abre en el destino sale de la clave cuyo repo coincide,
+   y un repo sin clave queda sin componente.
+
+   ```json
+   {
+     "tenants": [
+       {
+         "tenant_id": "default",
+         "projects": [
+           {
+             "project": "equipo",
+             "task_system": {
+               "kind": "notion",
+               "secret_ref": "aws-sm://notion-equipo",
+               "settings": {
+                 "data_source_id": "0123456789abcdef0123456789abcdef",
+                 "state_map": { "Active": "En curso", "Resolved": "En revisión", "Closed": "Hecho", "Removed": "Descartada" },
+                 "qa_comment": true,
+                 "component_map": {
+                   "equipo-a": { "repo": "https://github.com/mi-org/repo-a", "base_branch": "main" },
+                   "equipo-b": { "repo": "https://github.com/mi-org/repo-b", "base_branch": "main" }
+                 }
+               }
+             },
+             "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-equipo", "settings": {} }
+           }
+         ]
+       }
+     ]
+   }
+   ```
+
+   - `qa_comment: true` es lo que deja el resultado del QA como comentario de la historia en
+     Notion; sin él (el default es `false`) el QA pasa pero Notion no recibe nada.
+   - `pr_provider` hace falta para trabajar: sin él, un QA o un review propios se rechazan
+     (`No hay pr_provider configurado`) porque la firma tiene que quedar marcada en el PR. Usá el
+     mismo `secret_ref` que los orígenes (`sdlc server integrations export equipo-a --name mi-org`).
+   - Si los orígenes tenían `process` (modo del hook de git, review, creación), copialo del
+     `export` de uno de ellos: lo que no pongas queda en el default.
+   - Con `doc_store`, los documentos de los flows nuevos se publican ahí; sin él no se publican
+     (el flow sigue). Copialo de un origen si querés lo mismo.
+4. **Cargarla y verificarla.** Camino B:
+   `sdlc server integrations validate equipo.json --name mi-org`, `sdlc server integrations apply equipo.json --name mi-org`
+   y `sdlc server integrations check equipo --name mi-org`. Camino C, con el `dc` de INSTALL:
+
+   ```bash
+   dc exec -T server node dist/scripts/integrations.js validate - < equipo.json
+   ```
+
+   ```bash
+   dc exec -T server node dist/scripts/integrations.js apply - --yes < equipo.json
+   ```
+
+   ```bash
+   dc exec -T server node dist/scripts/integrations.js check equipo </dev/null
+   ```
+
+   `check` tiene que terminar con "Todos los chequeos pasaron" (los avisos por repos que no
+   puede verificar sin un `pr_provider` no son fallas). Las opciones de `Estado` de `state_map`
+   tienen que existir en la base de Notion, incluida `Descartada`.
+5. **Probarla con un flow de prueba.** Un flow `improvement` con `submit_change_note` crea la épica
+   y la historia en Notion; la historia pasa por `En curso` y `En revisión` hasta `Hecho` con el QA
+   aprobado, y recibe el comentario. Después archivá esas páginas en Notion a mano.
 
 ### Antes de empezar
 
@@ -191,8 +284,12 @@ entero en una terminal se comen las líneas que siguen.
      arriba y repetí el plan.
 2. **Flows abiertos cerrados.** Todo flow de los orígenes tiene que estar `merged` o `aborted`.
    El plan los lista. Una historia trabada porque el PR se mergeó antes de firmar el review se
-   cierra con [Historia trabada](runbook-review.md#historia-trabada-el-pr-se-mergeó-antes-de-firmar-el-review).
-3. **El destino ya tiene integración.** Sin sistema de tareas configurado el destino usaría el de
+   cierra con [Historia trabada](runbook-review.md#historia-trabada-el-pr-se-mergeó-antes-de-firmar-el-review)
+   (hace falta el `pr_provider` del origen: el server lee el PR). Un flow que no se va a terminar se
+   abandona con `abort_flow({flow_id, reason})`, con rol `tech-lead` o `pmo`: no toca las
+   historias ni el sistema de tareas, sólo deja el flow `aborted` (no se deshace). El trabajo que
+   falte se retoma con un flow nuevo en el destino.
+3. **El destino ya existe y tiene integración** ([Crear el destino](#crear-el-destino)). Sin sistema de tareas configurado el destino usaría el de
    memoria y el plan lo rechaza (`target_without_integration`). Verificalo con
    `sdlc server integrations export equipo --name mi-org` y
    `sdlc server integrations check equipo --name mi-org` (camino C: `dc exec -T server node dist/scripts/integrations.js export equipo` y
@@ -280,7 +377,7 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
    Sale 0 con "Sin problemas. No se cambió nada." y 1 si hay problemas. Anotá los conteos.
 2. **Backup verificado.** Este camino no hace backups solo. El volcado trae todos los datos de la
    base y el `.env.local` trae secretos: guardalos **fuera del repo**, en un directorio sólo tuyo
-   (700) y con archivos 600. El backup y las copias del YAML y del `.env.local` llevan la misma
+   (700, que el bloque fija aunque ya existiera) y con archivos 600. El backup y las copias del YAML y del `.env.local` llevan la misma
    marca de fecha y hora. Las copias del YAML y del `.env.local` quedan de referencia: la unión no modifica esos archivos y la vuelta atrás tampoco los toca. Pegá el bloque entero: si algo falla
    imprime `NO hay backup verificado` y sale con código distinto de 0; en ese caso no sigas.
 
@@ -289,7 +386,7 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
    B=~/.sdlc/backups/mi-org
    T=$(date +%F-%H%M%S)
    BK=$B/sdlc-$T.sql.gz
-   mkdir -p -m 700 "$B" && (umask 077; dc exec -T postgres pg_dump -U sdlc sdlc </dev/null | gzip > "$BK") && verificar "$BK" && (umask 077; cp sdlc.config.yaml "$B/sdlc-$T.config.yaml" && cp infra/.env.local "$B/sdlc-$T.env.local") && echo "Backup verificado: $BK" || { echo "NO hay backup verificado: no sigas."; false; }
+   mkdir -p "$B" && chmod 700 "$B" && (umask 077; dc exec -T postgres pg_dump -U sdlc sdlc </dev/null | gzip > "$BK") && verificar "$BK" && (umask 077; cp sdlc.config.yaml "$B/sdlc-$T.config.yaml" && cp infra/.env.local "$B/sdlc-$T.env.local") && echo "Backup verificado: $BK" || { echo "NO hay backup verificado: no sigas."; false; }
    ```
 
    `verificar` comprueba que el `.gz` no esté cortado y que el volcado traiga la marca de cierre de
@@ -307,7 +404,7 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
      local rc=$?
      dc up -d --wait --wait-timeout 120 server
      local up=$?
-     if [ $rc -eq 0 ]; then echo "Unión confirmada."; else echo "La unión NO se confirmó (código $rc). Si el script dijo que la rechazó o la revirtió, la base está como estaba; si se cortó sin un mensaje claro, verificalo con el plan del paso 1."; fi
+     if [ $rc -eq 0 ]; then echo "Unión confirmada."; else echo "No llegó la confirmación de la unión (código $rc). Si el script dijo que la rechazó o la revirtió, la base está como estaba; si se cortó sin un mensaje claro, no se sabe: verificalo con el plan del paso 1."; fi
      if [ $up -eq 0 ]; then echo "El server está levantado y sano."; else echo "El server no levantó o no quedó sano: mirá dc logs server."; fi
      [ $rc -eq 0 ] && [ $up -eq 0 ]
    }
@@ -365,8 +462,13 @@ falla frena lo que sigue, imprime `NO se restauró: …` y deja un código disti
    trabado espera 30 s y falla; un corte a mitad (Ctrl+C, un error de SQL) no confirma nada.
    Antes del `COMMIT` repone `USAGE` del schema `public` para `PUBLIC`: el `DROP SCHEMA … CASCADE`
    lo deja sin ese permiso, y va después del volcado porque uno tomado sin él trae su propio
-   `REVOKE`. No uses `--single-transaction`: ante un corte, psql ve el fin de la entrada y confirma lo que
+   `REVOKE`. Ojo: el `GRANT … TO PUBLIC` también se lo repone a quien se lo había quitado a
+   propósito; si tu instancia lo restringe, volvé a quitarlo después de restaurar. No uses `--single-transaction`: ante un corte, psql ve el fin de la entrada y confirma lo que
    recibió, que es una restauración a medias.
+
+Mientras restaura, `psql` imprime `NOTICE: drop cascades to N other objects` y la lista de tablas
+del `DROP SCHEMA … CASCADE`: es normal y no es un error. La restauración sólo vale si el bloque
+termina con `Base restaurada.`
 
 Si falla antes de restaurar (el backup no sirve, no se pudo guardar el estado actual), el server
 queda **frenado** y la base como estaba: el mensaje lo dice. Si falla la restauración misma y no
@@ -441,12 +543,14 @@ de falla, `merged_into` lleno quiere decir que se restauró.
   miembros; en el log sólo avisa `drift detected — workspace "equipo-a" exists in store but not in
   config`. No hace falta tocar el archivo. Si querés que lo declare otra vez, comparalo con la
   copia del paso 2 (`diff ~/.sdlc/backups/mi-org/sdlc-{fecha-hora}.config.yaml sdlc.config.yaml`)
-  y repone los orígenes que sacaste; después `dc restart server`.
+  y reponé los orígenes que sacaste; después `dc restart server`.
 - Te arrepentiste (base unida) con los orígenes todavía en el YAML: el server los ve con la marca de
   unidos, no los recrea y avisa en el log.
 
 El `.env.local` no cambia con la unión ni con la vuelta atrás (en el camino B, tampoco el `.env`
-de la instancia). El CLI, en cambio, conserva sólo los
+de la instancia).
+
+El CLI, en cambio, conserva sólo los
 últimos 5 backups que hace (`sdlc server upgrade` y `workspaces merge` cuentan juntos) y borra los
 más viejos del disco: puede borrar el backup de la unión después de cinco operaciones más. Los
 `antes-de-volver-*` y los archivos del camino C no están en esa lista y no se borran solos. Si
