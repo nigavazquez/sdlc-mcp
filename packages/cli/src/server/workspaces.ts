@@ -298,10 +298,14 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
         `${composeBase} exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q`,
     );
     log(`  4. (sólo si el 3 terminó bien) ${composeBase} up -d server`);
+    const sessions = (cols: string) =>
+      `${composeBase} exec -T postgres psql -U sdlc -d sdlc -c "SELECT ${cols} FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"`;
     log(
-      '  Si cortás el paso 3 con Ctrl+C no se confirma nada, pero el psql del contenedor puede seguir con la transacción abierta y trabar todo: ' +
-        `cerralo con ${composeBase} exec -T postgres psql -U sdlc -d sdlc -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'sdlc' AND state = 'idle in transaction' AND pid <> pg_backend_pid()" antes de reintentar o de levantar el server.`,
+      '  Si cortás el paso 3 con Ctrl+C no se confirma nada, pero el psql del contenedor puede quedar vivo con la transacción abierta ' +
+        '(idle in transaction, idle in transaction (aborted) o active en un COPY) y trabar todo. Con el server frenado, antes de reintentar:',
     );
+    log(`  - ver cuáles: ${sessions('pid, state, wait_event, left(query, 45)')}`);
+    log(`  - cerrarlas (las mismas; cierra cualquier psql no inactivo de esa base, no las del server ni pg_dump): ${sessions('pg_terminate_backend(pid)')}`);
     log(
       `  (\`sdlc server rollback --name ${deps.name} --restore-db ${file}\` también lo restaura, pero exige una versión anterior registrada y además cambia la imagen a esa versión.)`,
     );

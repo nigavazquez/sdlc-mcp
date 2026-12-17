@@ -195,7 +195,10 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
     expect(o).toContain('antes-de-volver.sql.gz');
     expect(o.indexOf('antes-de-volver.sql.gz')).toBeLessThan(o.indexOf("BEGIN; DROP SCHEMA"));
     expect(o).toContain('pg_terminate_backend');
-    expect(o).toContain("state = 'idle in transaction'");
+    // Los tres estados en que puede quedar la sesión, sin tocar las del server (otro application_name).
+    expect(o).toContain("application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()");
+    expect(o).toContain('idle in transaction (aborted)');
+    expect(o).not.toContain("state = 'idle in transaction'");
     expect(out()).toContain("&& echo 'COMMIT;')");
     expect(out()).not.toContain('--single-transaction');
     expect(out()).toContain('-v ON_ERROR_STOP=1');

@@ -362,19 +362,24 @@ curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/he
 ```
 
 **Si cortaste la restauración (Ctrl+C) o se cayó la conexión.** No se confirmó nada, pero el
-`psql` que corre dentro del contenedor puede quedar con la transacción abierta (`idle in
-transaction`), con el `DROP SCHEMA` tomado: bloquea a `pg_dump` y a cualquier consulta, y no se
-cierra solo (el propio volcado trae `SET idle_in_transaction_session_timeout = 0`). Antes de
-reintentar o de levantar el server, mirá si hay una y cerrala (con el mismo `dc` de cada camino):
+`psql` que corre dentro del contenedor puede quedar vivo con la transacción abierta y el
+`DROP SCHEMA` tomado: bloquea a `pg_dump` y a cualquier consulta, y no se cierra solo (el propio
+volcado trae `SET idle_in_transaction_session_timeout = 0`). Según dónde llegó el corte, la sesión
+figura como `idle in transaction`, como `idle in transaction (aborted)` (si hubo un error antes) o
+como `active` con `wait_event` `ClientRead` (en medio de un `COPY … FROM stdin`, donde se va la
+mayor parte de una restauración). Con el server frenado, antes de reintentar o de levantarlo,
+mirá si hay alguna y cerrala (con el mismo `dc` de cada camino):
 
 ```bash
-dc exec -T postgres psql -U sdlc -d sdlc -c "SELECT pid, state, now() - xact_start AS abierta, left(query, 45) AS ultima FROM pg_stat_activity WHERE datname = 'sdlc' AND state = 'idle in transaction' AND pid <> pg_backend_pid()"
-dc exec -T postgres psql -U sdlc -d sdlc -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'sdlc' AND state = 'idle in transaction' AND pid <> pg_backend_pid()"
+dc exec -T postgres psql -U sdlc -d sdlc -c "SELECT pid, application_name, state, wait_event, now() - xact_start AS abierta, left(query, 45) AS ultima FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"
+dc exec -T postgres psql -U sdlc -d sdlc -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"
 ```
 
-Sólo cierra sesiones inactivas con una transacción abierta, no las del server (que está frenado).
-Al cerrarla, la transacción se deshace y la base queda como estaba. Después reintentá desde el paso
-que cortaste.
+La segunda consulta usa el mismo filtro que la primera: cierra las sesiones de `psql` que no están
+inactivas, en cualquiera de esos tres estados. No toca las del server (`postgres.js`), la de
+`pg_dump` ni la consulta que la cierra; en cambio, si hay otra persona con un `psql` trabajando en
+esa base, también la cierra: la primera consulta te muestra qué va a cerrar la segunda. Al cerrarla,
+la transacción se deshace y la base queda como estaba. Después reintentá desde el paso que cortaste.
 
 Después, en los repos que ya corrieron `sdlc init --workspace equipo`, revertí ese commit y volvé a
 iniciar sesión. La imagen nueva funciona con la base restaurada: las columnas de la migración 0024
