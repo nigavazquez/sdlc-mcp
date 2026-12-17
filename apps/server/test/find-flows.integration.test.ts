@@ -33,7 +33,7 @@ describeIfDb('find_flows (Postgres)', () => {
     return {
       store,
       archive: async (flowId, from, into) => {
-        await sql`INSERT INTO workspaces (workspace_id, name, merged_into) VALUES (${from}, ${from}, ${into}), (${into}, ${into}, NULL)`;
+        await sql`INSERT INTO workspaces (workspace_id, name, merged_into) VALUES (${from}, ${from}, ${into}), (${into}, ${into}, NULL) ON CONFLICT (workspace_id) DO UPDATE SET merged_into = EXCLUDED.merged_into WHERE workspaces.workspace_id = ${from}`;
         await sql`UPDATE flows SET project = ${into}, merged_from = ${from} WHERE flow_id = ${flowId}`;
       },
       setUpdatedAt: async (flowId, iso) => {

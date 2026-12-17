@@ -37,6 +37,26 @@ export function parseQuery(raw: string): QueryParse {
   return { ok: true, words, whole: words.join(' ') };
 }
 
+/**
+ * Palabra con forma de clave de ticket: sólo dígitos (`649`), o una letra seguida de letras, dígitos
+ * o `_`, un guion y dígitos (`prj-12`, `kan-5`, `a1-7`). Ya viene sin mayúsculas ni `#`. Estas palabras no se buscan como subcadena
+ * (`prj-12` no está en `prj-123`, `649` no está en `fix-1649`): coinciden como palabra entera en
+ * el título o el slug, o con una clave de ticket igual.
+ */
+export function isKeyShaped(word: string): boolean {
+  return /^(?:\d+|[a-z][a-z0-9_]*-\d+)$/.test(word);
+}
+
+const isWordChar = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+
+/** ¿`word` aparece en `text` con un borde de palabra de cada lado (inicio, fin o algo que no es letra ni dígito)? */
+export function hasWholeWord(text: string, word: string): boolean {
+  for (let i = text.indexOf(word); i !== -1; i = text.indexOf(word, i + 1)) {
+    if (!isWordChar(text[i - 1]) && !isWordChar(text[i + word.length])) return true;
+  }
+  return false;
+}
+
 /** Arma el resumen con sólo los campos que usa la búsqueda; las claves de ticket salen sin repetir ni vacías. */
 export function toFlowSummary(
   f: Omit<FlowSummary, 'ticket_keys'>,
@@ -44,6 +64,7 @@ export function toFlowSummary(
 ): FlowSummary {
   return {
     flow_id: f.flow_id,
+    tenant_id: f.tenant_id,
     project: f.project,
     slug: f.slug,
     title: f.title,
@@ -60,7 +81,8 @@ export function toFlowSummary(
 
 /**
  * Los resúmenes que cumplen todas las palabras, ordenados. Cada palabra tiene que estar en el
- * título o en el slug, o ser igual (completa) a una clave de ticket. Primero van los de slug o
+ * título o en el slug, o ser igual (completa) a una clave de ticket; las palabras con forma de
+ * clave (`isKeyShaped`) coinciden como palabra entera, no como subcadena. Primero van los de slug o
  * ticket igual a la búsqueda entera; dentro de cada grupo, `updated_at` descendente y `flow_id`.
  * Recibe sólo lo que el token ya puede ver: filtrar es responsabilidad de quien llama.
  */
@@ -71,7 +93,10 @@ export function matchFlows(summaries: readonly FlowSummary[], words: readonly st
     const title = foldText(f.title);
     const slug = foldText(f.slug);
     const keys = f.ticket_keys.map(foldKey);
-    if (!words.every((w) => title.includes(w) || slug.includes(w) || keys.includes(w))) continue;
+    const found = (w: string) =>
+      keys.includes(w) ||
+      (isKeyShaped(w) ? hasWholeWord(title, w) || hasWholeWord(slug, w) : title.includes(w) || slug.includes(w));
+    if (!words.every(found)) continue;
     scored.push({ f, exact: slug === whole || keys.includes(whole) });
   }
   scored.sort((a, b) => {

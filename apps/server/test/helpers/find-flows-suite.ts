@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../src/state/index.js';
 import { makeFindFlowsTool } from '../../src/mcp/tools/find-flows.js';
+import { seedFlowStatus } from './flow-status.js';
 import { testCtx } from './tenant-ctx.js';
 
 /** Lo que cambia entre el store en memoria y Postgres: cómo se arma un flow archivado y se fija la fecha. */
@@ -223,6 +224,169 @@ export function findFlowsSuite(name: string, newEnv: () => Promise<FindFlowsEnv>
       await search(env.store, 'item', ctxOf('a', 'b'));
 
       expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('con workspace, el alias de ese workspace también se consulta una sola vez', async () => {
+      const env = await newEnv();
+      for (let i = 0; i < 12; i++) await mk(env, 'a', `item-${i}`, 'Item');
+      const spy = vi.spyOn(env.store, 'getWorkspaceMergedInto');
+
+      const res = await makeFindFlowsTool(env.store).handler({ query: 'item', workspace: 'a' }, ctxOf('a')) as Out;
+
+      expect(res.data.total).toBe(12);
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+
+    it('sin el claim workspaces rechaza sin consultar el alias', async () => {
+      const env = await newEnv();
+      await mk(env, 'a', 'checkout');
+      const sinClaim = { ...ctxOf('a'), workspaces: undefined } as TenantCtx;
+      const spy = vi.spyOn(env.store, 'getWorkspaceMergedInto');
+
+      const sinWs = await search(env.store, 'checkout', sinClaim);
+      const conWs = await makeFindFlowsTool(env.store).handler({ query: 'checkout', workspace: 'a' }, sinClaim) as Out;
+
+      expect(sinWs.ok).toBe(false);
+      expect(conWs.ok).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it('una palabra con forma de clave coincide como palabra entera: prj-12 no trae "PRJ-123" ni 649 trae fix-1649', async () => {
+      const env = await newEnv();
+      const largo = await mk(env, 'a', 'otro-uno', 'PRJ-123 notificaciones');
+      const sufijo = await mk(env, 'a', 'fix-1649', 'Arreglo');
+      const entero = await mk(env, 'a', 'pr-649-algo', 'Algo del PRJ-12 nuevo');
+      const porTicket = await mk(env, 'a', 'sin-clave', 'Sin clave');
+      await addStory(env, porTicket.flow_id, 'PRJ-12');
+
+      expect(ids(await search(env.store, 'prj-12', ctxOf('a'))).sort()).toEqual([entero.flow_id, porTicket.flow_id].sort());
+      expect(ids(await search(env.store, 'PRJ-123', ctxOf('a')))).toEqual([largo.flow_id]);
+      expect(ids(await search(env.store, '649', ctxOf('a')))).toEqual([entero.flow_id]);
+      // 1649 sí es una palabra entera del slug fix-1649 (separada por el guion).
+      expect(ids(await search(env.store, '#1649', ctxOf('a')))).toEqual([sufijo.flow_id]);
+      // Una palabra común sigue coincidiendo como subcadena.
+      expect(ids(await search(env.store, 'notif', ctxOf('a')))).toEqual([largo.flow_id]);
+      // Combinada con otras palabras, la clave sigue siendo entera.
+      expect(ids(await search(env.store, 'prj-12 notificaciones', ctxOf('a')))).toEqual([]);
+      expect(ids(await search(env.store, 'prj-123 notificaciones', ctxOf('a')))).toEqual([largo.flow_id]);
+    });
+
+    it('workspace acota la búsqueda a uno del token', async () => {
+      const env = await newEnv();
+      const a = await mk(env, 'a', 'pagos-a', 'Pagos A');
+      const b = await mk(env, 'b', 'pagos-b', 'Pagos B');
+      const todos = await search(env.store, 'pagos', ctxOf('a', 'b'));
+      const acotado = await makeFindFlowsTool(env.store).handler({ query: 'pagos', workspace: 'b' }, ctxOf('a', 'b')) as Out;
+
+      expect(ids(todos).sort()).toEqual([a.flow_id, b.flow_id].sort());
+      const soloA = await makeFindFlowsTool(env.store).handler({ query: 'pagos', workspace: 'a' }, ctxOf('a', 'b')) as Out;
+      expect(ids(soloA)).toEqual([a.flow_id]);
+      expect(JSON.stringify(soloA)).not.toContain(b.flow_id);
+      expect(ids(acotado)).toEqual([b.flow_id]);
+      expect(acotado.data).toMatchObject({ searched_workspaces: ['b'], total: 1, has_more: false });
+    });
+
+    it('workspace sin membresía: el mismo rechazo exista o no, sin nombrar flows', async () => {
+      const env = await newEnv();
+      await mk(env, 'ajeno', 'pagos', 'Pagos');
+      const run = (ws: string) => makeFindFlowsTool(env.store).handler({ query: 'pagos', workspace: ws }, ctxOf('a')) as Promise<Out>;
+
+      const existe = await run('ajeno');
+      const noExiste = await run('fantasma');
+
+      expect(existe.ok).toBe(false);
+      expect(existe.error).toContain('No tenés acceso al workspace "ajeno"');
+      expect(JSON.stringify(existe).replaceAll('ajeno', 'X')).toBe(JSON.stringify(noExiste).replaceAll('fantasma', 'X'));
+    });
+
+    it('workspace ya unido: el miembro del destino ve sólo el historial de ese origen; con sólo el origen, el rechazo de siempre', async () => {
+      const env = await newEnv();
+      const hist = await mk(env, 'viejo', 'pagos-viejo', 'Pagos del viejo');
+      await env.archive(hist.flow_id, 'viejo', 'nuevo');
+      const propio = await mk(env, 'nuevo', 'pagos-nuevo', 'Pagos del nuevo');
+      const otroOrigen = await mk(env, 'otro', 'pagos-otro', 'Pagos del otro');
+      await env.archive(otroOrigen.flow_id, 'otro', 'nuevo');
+      const run = (ws: string, ctx: TenantCtx) => makeFindFlowsTool(env.store).handler({ query: 'pagos', workspace: ws }, ctx) as Promise<Out>;
+
+      const delOrigen = await run('viejo', ctxOf('nuevo'));
+      const conAmbos = await run('viejo', ctxOf('nuevo', 'viejo'));
+      const destino = await run('nuevo', ctxOf('nuevo'));
+      const soloViejo = await run('viejo', ctxOf('viejo'));
+
+      expect(ids(delOrigen)).toEqual([hist.flow_id]);
+      expect(delOrigen.data.searched_workspaces).toEqual(['viejo']);
+      expect(ids(conAmbos)).toEqual([hist.flow_id]);
+      expect(ids(destino).sort()).toEqual([hist.flow_id, otroOrigen.flow_id, propio.flow_id].sort());
+      expect(soloViejo.ok).toBe(false);
+      expect(soloViejo.error).toContain('No tenés acceso al workspace "viejo"');
+      expect(JSON.stringify(soloViejo)).not.toContain(hist.flow_id);
+      // Para quien no es miembro del destino, un workspace unido da lo mismo que uno inexistente.
+      const ajeno = await run('viejo', ctxOf('otro-ws'));
+      const fantasma = await run('fantasma', ctxOf('otro-ws'));
+      expect(ajeno.ok).toBe(false);
+      expect(JSON.stringify(ajeno).replaceAll('viejo', 'X')).toBe(JSON.stringify(fantasma).replaceAll('fantasma', 'X'));
+      expect(JSON.stringify(ajeno)).not.toContain('nuevo');
+    });
+
+    it('con SDLC_ALLOW_UNSCOPED_CTX, searched_workspaces sale de los flows visibles del tenant y no cambia con el texto', async () => {
+      const env = await newEnv();
+      await mk(env, 'b', 'checkout-b');
+      await mk(env, 'a', 'pagos-a');
+      await env.store.createFlow({ tenant_id: 'otro', project: 'zeta', slug: 'checkout-z', title: 'x' });
+      const sinClaim = { ...ctxOf('a'), workspaces: undefined } as TenantCtx;
+      vi.stubEnv('SDLC_ALLOW_UNSCOPED_CTX', 'true');
+      try {
+        const coincide = await search(env.store, 'checkout', sinClaim);
+        const noCoincide = await search(env.store, 'inexistente', sinClaim);
+        expect(coincide.data.searched_workspaces).toEqual(['a', 'b']);
+        expect(noCoincide.data.searched_workspaces).toEqual(['a', 'b']);
+        const acotado = await makeFindFlowsTool(env.store).handler({ query: 'checkout', workspace: 'b' }, sinClaim) as Out;
+        expect(acotado.data.searched_workspaces).toEqual(['b']);
+        expect(acotado.data.total).toBe(1);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('cada resumen trae su tenant_id', async () => {
+      const env = await newEnv();
+      await mk(env, 'a', 'uno');
+      await env.store.createFlow({ tenant_id: 'otro', project: 'a', slug: 'dos', title: 'x' });
+      expect((await env.store.listFlowSummaries(T)).map((f) => f.tenant_id)).toEqual([T]);
+      expect((await env.store.listFlowSummaries('otro', ['a'])).map((f) => f.tenant_id)).toEqual(['otro']);
+    });
+
+    it('los flows cerrados (merged y aborted) aparecen con su estado', async () => {
+      const env = await newEnv();
+      const merged = await mk(env, 'a', 'cierre-uno', 'Cierre uno', 3);
+      const aborted = await mk(env, 'a', 'cierre-dos', 'Cierre dos', 2);
+      await seedFlowStatus(env.store, merged.flow_id, { status: 'merged', current_phase: 'done' });
+      await seedFlowStatus(env.store, aborted.flow_id, { status: 'aborted', current_phase: 'implementation' });
+      await env.setUpdatedAt(merged.flow_id, DAY(3));
+      await env.setUpdatedAt(aborted.flow_id, DAY(2));
+
+      const res = await search(env.store, 'cierre', ctxOf('a'));
+
+      expect(res.data.flows.map((f: { flow_id: string; status: string }) => [f.flow_id, f.status])).toEqual([
+        [merged.flow_id, 'merged'],
+        [aborted.flow_id, 'aborted'],
+      ]);
+    });
+
+    it('una respuesta de 10 resultados con textos largos pesa menos de 8 KB', async () => {
+      const env = await newEnv();
+      const largo = 'informe de cobranzas '.repeat(10).trim().slice(0, 190);
+      for (let i = 0; i < 12; i++) {
+        const f = await mk(env, 'a', `informe-${String(i).padStart(2, '0')}-${'x'.repeat(40)}`, `${largo} ${i}`, 1 + i);
+        await env.store.updateFlow(f.flow_id, { prd_ref: { url: `https://docs.example.com/${'p'.repeat(60)}` }, rfc_ref: { url: `https://docs.example.com/${'r'.repeat(60)}` } });
+        await env.setUpdatedAt(f.flow_id, DAY(1 + i));
+      }
+
+      const res = await search(env.store, 'informe cobranzas', ctxOf('a'));
+
+      expect(res.data.flows).toHaveLength(10);
+      expect(res.data).toMatchObject({ total: 12, has_more: true });
+      expect(Buffer.byteLength(JSON.stringify(res), 'utf8')).toBeLessThan(8 * 1024);
     });
 
     it('sin coincidencias: ok, lista vacía, los workspaces donde se buscó y una sugerencia', async () => {

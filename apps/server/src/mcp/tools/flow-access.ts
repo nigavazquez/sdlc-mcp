@@ -118,20 +118,32 @@ export interface ResolveOpts {
  * Si no hay acceso, el mensaje es el de siempre con el nombre que vino en el id. No se
  * encadenan alias (la unión lo impide).
  */
-async function assertWorkspaceAccessWithAlias(
+export async function assertWorkspaceAccessWithAlias(
   store: FlowStore,
   ctx: TenantCtx,
   workspaceId: string,
 ): Promise<string | null> {
+  return (await workspaceAccessWithAlias(store, ctx, workspaceId)).denied;
+}
+
+/** Igual que `assertWorkspaceAccessWithAlias`, y además devuelve el destino de la unión (una sola consulta al alias). */
+export async function workspaceAccessWithAlias(
+  store: FlowStore,
+  ctx: TenantCtx,
+  workspaceId: string,
+  /** El destino ya consultado de este workspace (`into` puede ser undefined si no se unió): evita repetir la consulta. */
+  known?: { into: string | undefined },
+): Promise<{ denied: string | null; into: string | undefined }> {
   const direct = assertWorkspaceAccess(ctx, workspaceId);
-  // Sin claim `workspaces` el alias no ayuda: el mensaje es el de falta de claim (o pasa en dev).
-  if (!ctx.workspaces) return direct;
-  const into = await store.getWorkspaceMergedInto(workspaceId);
-  if (!into) return direct;
-  if (assertWorkspaceAccess(ctx, into) === null) return null;
+  // Sin claim `workspaces` el alias no ayuda y no se consulta: el mensaje es el de falta de claim (o pasa
+  // en dev) y `into` queda sin resolver. Quien lo necesite en dev, lo consulta aparte.
+  if (!ctx.workspaces) return { denied: direct, into: undefined };
+  const into = known ? known.into : await store.getWorkspaceMergedInto(workspaceId);
+  if (!into) return { denied: direct, into };
+  if (assertWorkspaceAccess(ctx, into) === null) return { denied: null, into };
   // El token puede traer el workspace viejo: se arma el denegado sin él, con el mismo texto de siempre.
   const { [workspaceId]: _viejo, ...resto } = ctx.workspaces;
-  return direct ?? assertWorkspaceAccess({ ...ctx, workspaces: resto }, workspaceId);
+  return { denied: direct ?? assertWorkspaceAccess({ ...ctx, workspaces: resto }, workspaceId), into };
 }
 
 /**
@@ -141,16 +153,19 @@ async function assertWorkspaceAccessWithAlias(
  * nombra: quien llama filtra con esto ANTES de comparar, contar u ordenar. Sin el claim `workspaces`
  * falla cerrado (salvo `SDLC_ALLOW_UNSCOPED_CTX`). El alias de cada workspace se consulta una vez.
  */
-export async function filterVisibleFlows<T extends { flow_id: string; project: string; tenant_id?: string }>(
+export async function filterVisibleFlows<T extends { flow_id: string; project: string; tenant_id: string }>(
   store: FlowStore,
   ctx: TenantCtx,
   items: readonly T[],
+  /** El alias de un workspace que quien llama ya consultó, para no repetirlo. */
+  known?: { workspaceId: string; into: string | undefined },
 ): Promise<T[]> {
   const byWorkspace = new Map<string, boolean>();
   const idWorkspaceVisible = async (workspaceId: string): Promise<boolean> => {
     let ok = byWorkspace.get(workspaceId);
     if (ok === undefined) {
-      ok = (await assertWorkspaceAccessWithAlias(store, ctx, workspaceId)) === null;
+      const alias = known && known.workspaceId === workspaceId ? { into: known.into } : undefined;
+      ok = (await workspaceAccessWithAlias(store, ctx, workspaceId, alias)).denied === null;
       byWorkspace.set(workspaceId, ok);
     }
     return ok;
@@ -159,7 +174,7 @@ export async function filterVisibleFlows<T extends { flow_id: string; project: s
   for (const f of items) {
     const idWs = workspaceFromResourceId(ctx, f.flow_id);
     if (idWs.kind !== 'ok') continue;
-    if (assertFlowAccess(ctx, { tenant_id: f.tenant_id ?? ctx.tenantId, project: f.project })) continue;
+    if (assertFlowAccess(ctx, { tenant_id: f.tenant_id, project: f.project })) continue;
     if (!(await idWorkspaceVisible(idWs.workspaceId))) continue;
     visible.push(f);
   }
