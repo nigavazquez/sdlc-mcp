@@ -4,7 +4,7 @@
 
 ### Nuevo
 
-- **`sdlc server workspaces merge`**: une workspaces de una instancia (`--from A,B --into C`, `--copy-members`, `--dry-run`, `--yes`). Muestra el plan, pide escribir el nombre del destino, hace un backup y lo verifica antes de frenar nada, frena el server, corre la unión con la imagen y lo vuelve a levantar siempre; si no queda sano, dice con qué comando levantarlo (sale 3). Al final muestra la ruta del backup y cómo volver atrás. Pide server 0.3.0 o mayor (#633).
+- **`sdlc server workspaces merge`**: une workspaces de una instancia (`--from A,B --into C`, `--copy-members`, `--dry-run`, `--yes`). Muestra el plan, pide escribir el nombre del destino, hace un backup y lo verifica antes de frenar nada, frena el server, corre la unión con la imagen y lo vuelve a levantar siempre; si no queda sano, dice con qué comando levantarlo (sale 3). Al final muestra la ruta del backup y cómo volver atrás: respaldo previo, restauración en una transacción que sólo confirma si el volcado trae su marca de cierre de `pg_dump`, y cómo cerrar el `psql` que queda abierto si se corta con Ctrl+C. Pide server 0.3.0 o mayor (#633).
 - `sdlc doctor` marca el repo cuyo workspace se unió a otro y nombra el destino (`workspace unido`). `sdlc init` avisa si el repo apunta a un workspace unido, y frena si se lo piden con `--workspace`. `sdlc server doctor` no chequea los workspaces unidos (#633).
 
 ## 0.2.1 — 2026-12-15

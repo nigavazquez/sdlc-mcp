@@ -283,14 +283,25 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
     log(`Backup: ${backupPath}`);
     log('Para volver atrás (se pierde lo registrado después de la unión):');
     log(`  1. ${composeBase} stop server`);
+    // Primero se guarda el estado actual, por si hubo trabajo nuevo. Con umask 077: el volcado trae todos los datos.
+    log(
+      `  2. (umask 077; ${composeBase} exec -T postgres pg_dump -U sdlc sdlc | gzip > ${q(join(inst.dir, 'backups', 'antes-de-volver.sql.gz'))})`,
+    );
     // Sin --single-transaction: si el corte llega a mitad (Ctrl+C), psql vería el fin de la entrada y confirmaría
     // lo recibido. Con BEGIN al principio y COMMIT sólo si gunzip terminó bien, sin el volcado completo no hay COMMIT.
-    // `gunzip -t` primero hace que un .gz cortado falle con código de salida distinto de 0 y sin tocar la base.
+    // `gunzip -t` hace que un .gz cortado falle sin tocar la base; la marca de cierre de pg_dump (en las últimas
+    // líneas: pg_dump puede escribir algo después) atrapa un volcado válido pero cortado en un límite de sentencia.
+    // `tail` lee todo el volcado, así que `grep -q` no le corta el pipe a gunzip.
     log(
-      `  2. gunzip -t ${q(backupPath)} && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ${q(backupPath)} && echo 'COMMIT;') | ` +
+      `  3. gunzip -t ${q(backupPath)} && gunzip -c ${q(backupPath)} | tail -n 20 | grep -q 'PostgreSQL database dump complete' && ` +
+        `(echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ${q(backupPath)} && echo 'COMMIT;') | ` +
         `${composeBase} exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q`,
     );
-    log(`  3. (sólo si el 2 terminó bien) ${composeBase} up -d server`);
+    log(`  4. (sólo si el 3 terminó bien) ${composeBase} up -d server`);
+    log(
+      '  Si cortás el paso 3 con Ctrl+C no se confirma nada, pero el psql del contenedor puede seguir con la transacción abierta y trabar todo: ' +
+        `cerralo con ${composeBase} exec -T postgres psql -U sdlc -d sdlc -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'sdlc' AND state = 'idle in transaction' AND pid <> pg_backend_pid()" antes de reintentar o de levantar el server.`,
+    );
     log(
       `  (\`sdlc server rollback --name ${deps.name} --restore-db ${file}\` también lo restaura, pero exige una versión anterior registrada y además cambia la imagen a esa versión.)`,
     );

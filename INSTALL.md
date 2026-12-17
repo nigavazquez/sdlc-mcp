@@ -386,11 +386,16 @@ auth:
     clientSecretRef: aws-sm://sdlc/oidc#client_secret
 
 groups:
-  - { id: product, name: Product }
+  - id: product
+    name: Product
 
 workspaces:
-  - { id: platform, name: Platform, group: product }
-  - { id: growth, name: Growth, group: product }
+  - id: platform
+    name: Platform
+    group: product
+  - id: growth
+    name: Growth
+    group: product
 ```
 
 - Un **workspace** es la unidad de trabajo y de permisos: un backlog (un proyecto de Jira, un
@@ -1103,10 +1108,10 @@ evals ([docs/runbook-evals.md](docs/runbook-evals.md)). Es sólo lectura y se ap
 | `sdlc doctor` marca el hook de git (hook ausente, otro sha, hooks path o git < 2.28) | Cada línea trae el comando: `sdlc init --git-hook <modo>` reinstala el hook (refresca las rutas absolutas de `node` y del bundle, y los wrappers de husky o lefthook); con git < 2.28 actualizá git primero. Si una persona quiere sacar el hook de su repo: `sdlc init --git-hook off`, o `git -c core.hooksPath= commit` desde su terminal. |
 | Un commit de una persona no registra `ref.unattended` o el hook la trata como agente | La persona no tiene que tener `SDLC_AGENT` en su shell ni un agente entre los procesos ancestros (`sdlc gate status` muestra la marca detectada). Sin marca el hook permite y registra en segundo plano; si el server no contesta, la línea queda en `.git/sdlc/ref-check.log`. |
 | `request_code_review` rechaza con "Auditoría de commits" | Con `process.gate.audit: enforce`, el PR tiene commits sin `ref.allowed` de la historia (hooks desactivados, escritura directa en `.git`, sesión sin marca de agente), más de 250 commits, o el provider no pudo listarlos. El mensaje lista sha, autor y committer. Rehacé esos cambios desde una sesión con lease o pedile el bypass a una persona; mientras pasás el workspace a `warn`, que acepta y deja la lista en el PR. Detalle en [docs/runbook-review.md](docs/runbook-review.md#auditoría-de-commits-del-pr). |
-| Una tool responde `El flow "…" es historial de "equipo-a", que se unió a "equipo": se puede leer, no modificar.` (y "Para retomar el trabajo, abrí un flow nuevo en "equipo".") | El flow es de un workspace unido: queda como historial. `get_flow_state`, `export_backlog`, `get_implementation_context`, `verify_artifact`, `get_role_prompt`, `validate_prd` y `validate_rfc` lo leen; el resto lo rechaza, y también `start_flow` con el mismo slug (`Ya existe un flow archivado con ese slug`). Abrí un flow nuevo en el destino, con otro slug. Si trae un link a la tarea, es el issue original. |
+| Una tool responde `El flow "…" es historial de "equipo-a", que se unió a "equipo": se puede leer, no modificar.` (y "Para retomar el trabajo, abrí un flow nuevo en "equipo".") | El flow es de un workspace unido: queda como historial. `get_flow_state`, `export_backlog`, `get_implementation_context`, `verify_artifact`, `get_role_prompt`, `validate_prd` y `validate_rfc` lo leen; el resto lo rechaza. El historial conserva su id (`default:equipo-a:uno`), así que en el destino se puede abrir un flow nuevo con el mismo slug (`default:equipo:uno`): es otro flow. Si trae un link a la tarea, es el issue original. |
 | El link de aprobación de un flow viejo responde 410 `Link no disponible` con "es historial de … que se unió a …: no se aprueba" | Es un flow archivado: no se aprueba. A quien no es miembro del destino le sale el texto genérico `Este link ya no sirve: lo que aprobaba no existe o fue abandonado`. Abrí un flow nuevo en el destino. |
-| `start_flow` responde `El workspace "equipo-a" se unió a "equipo" y ya no recibe trabajo nuevo. Usá "equipo".` | El workspace del repo o del token se unió a otro. Corré `sdlc init --workspace equipo` en el repo y volvé a iniciar sesión (un token puede traer el workspace viejo hasta una hora). El mismo rechazo aplica al alta de miembros y a la edición de integración en el panel: `el workspace "equipo-a" se unió a "equipo" y no admite cambios: hacelos en "equipo"`. |
-| El gate responde: el repo apunta al workspace "equipo-a", que se unió a "equipo": corré sdlc init --workspace equipo en este repo | El repo quedó apuntando al workspace viejo. `sdlc init --workspace equipo` y volver a iniciar sesión. `sdlc doctor` lo marca como `workspace unido` y `sdlc init` avisa lo mismo. |
+| `start_flow` (o el alta de miembros y la edición de integración en el panel) rechaza un workspace unido. Con una sesión que ya es miembro del destino dice `El workspace "equipo-a" se unió a "equipo" y ya no recibe trabajo nuevo. Usá "equipo".` En el panel: `el workspace "equipo-a" se unió a "equipo" y no admite cambios: hacelos en "equipo"`. Con una sesión que sólo trae el workspace viejo (un token anterior a la unión) dice, sin nombrar el destino, `El workspace "equipo-a" se unió a otro workspace y ya no recibe trabajo nuevo. Pedile a un admin el workspace al que te toca pasar y volvé a iniciar sesión.` | El nombre del destino sólo se da a quien ya es miembro de él, a propósito. Con el primer mensaje: `sdlc init --workspace equipo` en el repo. Con el segundo: volvé a iniciar sesión (el token nuevo trae el destino) y pedile el nombre del destino a un admin, que lo avisa antes de la unión. Un token viejo puede traer el workspace anterior hasta una hora. |
+| El gate responde, con una sesión miembro del destino: el repo apunta al workspace "equipo-a", que se unió a "equipo": corré sdlc init --workspace equipo en este repo. Con una sesión que no es miembro del destino: el repo apunta al workspace "equipo-a", que se unió a otro workspace: pedile a un admin el workspace destino y corré sdlc init --workspace <destino> | El repo quedó apuntando al workspace viejo. En el primer caso, `sdlc init --workspace equipo` y volver a iniciar sesión. En el segundo, volvé a iniciar sesión y pedile el destino a un admin. `sdlc doctor` lo marca como `workspace unido` y `sdlc init` avisa lo mismo, con el mismo criterio (nombra el destino sólo a quien es miembro). |
 | El server avisa en el log `workspace "equipo-a" se unió a "equipo"; se ignora lo que dice el YAML` | `sdlc.config.yaml` todavía lista un workspace unido. No lo vuelve a crear ni rompe nada; sacalo del archivo y reiniciá para que deje de avisar. |
 | Una integración falla con `Env var SECRET_… not set` | Falta la variable del secreto en el contenedor. Agregala a `infra/.env.local` y recreá el server (`up -d server`). |
 | Notion: `doctor` marca `notion base` en fallo | 404: la base no está compartida con la integración o `data_source_id` está mal (en la conexión de Notion: *Content access* → *Edit access*; y usá el id de la fuente de datos, *Copy data source ID*, no el de la URL). 403: faltan capabilities en la integración (*Read/Update/Insert content*). 401: el token no vale; corré `sdlc server credentials notion`. |

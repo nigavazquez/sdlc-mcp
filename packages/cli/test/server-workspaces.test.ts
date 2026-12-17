@@ -186,7 +186,16 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
     expect(out()).toContain('Para volver atrás');
     // Sin --single-transaction: sin el volcado completo no hay COMMIT (un corte a mitad no confirma nada).
     expect(out()).toContain('gunzip -t');
+    // Antes de tocar la base: la marca de cierre de pg_dump en las últimas líneas (tail, no grep -q sobre el pipe de gunzip).
+    expect(out()).toContain("| tail -n 20 | grep -q 'PostgreSQL database dump complete' && (echo 'BEGIN;");
     expect(out()).toContain("(echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c ");
+    // Respaldo previo con umask 077, antes de restaurar, y qué hacer con la sesión que queda tras un Ctrl+C.
+    const o = out();
+    expect(o).toContain("(umask 077; ");
+    expect(o).toContain('antes-de-volver.sql.gz');
+    expect(o.indexOf('antes-de-volver.sql.gz')).toBeLessThan(o.indexOf("BEGIN; DROP SCHEMA"));
+    expect(o).toContain('pg_terminate_backend');
+    expect(o).toContain("state = 'idle in transaction'");
     expect(out()).toContain("&& echo 'COMMIT;')");
     expect(out()).not.toContain('--single-transaction');
     expect(out()).toContain('-v ON_ERROR_STOP=1');

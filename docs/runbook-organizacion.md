@@ -62,12 +62,19 @@ auth:
     - empresa.com
 
 groups:
-  - { id: producto, name: Producto }
+  - id: producto
+    name: Producto
 
 workspaces:
-  - { id: backend,  name: Backend,   group: producto }
-  - { id: frontend, name: Frontend,  group: producto }
-  - { id: app,      name: App móvil, group: producto }
+  - id: backend
+    name: Backend
+    group: producto
+  - id: frontend
+    name: Frontend
+    group: producto
+  - id: app
+    name: App móvil
+    group: producto
 ```
 
 Al arrancar con Postgres el server crea los workspaces y el group que falten (no borra
@@ -181,13 +188,19 @@ confirmada no se deshace con un comando: se vuelve al backup (ver
    cierra con [Historia trabada](runbook-review.md#historia-trabada-el-pr-se-mergeó-antes-de-firmar-el-review).
 3. **El destino ya tiene integración.** Sin sistema de tareas configurado el destino usaría el de
    memoria y el plan lo rechaza (`target_without_integration`). Verificalo con
-   `sdlc server integrations export equipo --name mi-org` y `integrations check equipo`. Los
+   `sdlc server integrations export equipo --name mi-org` y
+   `sdlc server integrations check equipo --name mi-org` (camino C: `dc exec -T server node dist/scripts/integrations.js export equipo` y
+   `dc exec -T server node dist/scripts/integrations.js check equipo`). Los
    orígenes pierden su integración al unirse (queda copiada en la auditoría del workspace).
-4. **Sesiones activas.** Avisá a las personas: la unión revoca los leases del gate, los tokens de
-   evals y los refresh tokens de los orígenes, así que cada una tiene que volver a iniciar sesión.
-   Un access token vive hasta una hora y todavía puede traer el workspace viejo: ahí `start_flow`
-   y el gate responden que el workspace se unió y nombran el destino. Nadie debería trabajar
-   durante el corte: el server queda frenado.
+4. **Sesiones activas y aviso previo.** La unión revoca los leases del gate, los tokens de evals y
+   los refresh tokens de los orígenes, así que cada persona tiene que volver a iniciar sesión.
+   Avisales **antes** y decile a cada una a qué workspace le toca pasar: el server sólo nombra el
+   destino a quien ya es miembro de él. Un access token viejo (vive hasta una hora) todavía trae el
+   workspace anterior: ahí `start_flow` responde `El workspace "equipo-a" se unió a otro workspace
+   y ya no recibe trabajo nuevo. Pedile a un admin el workspace al que te toca pasar y volvé a
+   iniciar sesión.` y el gate dice lo mismo para el repo. Con una sesión que ya es miembro del
+   destino, los dos nombran el destino (`Usá "equipo"`). Nadie debería trabajar durante el corte:
+   el server queda frenado.
 5. **Miembros.** Sin `--copy-members` nadie se agrega al destino. Con la bandera, quien tenía un
    rol en un origen lo tiene sobre todos los repos del destino: el plan muestra los roles
    resultantes (con los emails tapados). Revisalos antes de seguir.
@@ -230,13 +243,13 @@ confirmada no se deshace con un comando: se vuelve al backup (ver
    dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
    dc exec -T postgres psql -U sdlc -d sdlc \
      -c "SELECT project, merged_from, count(*) FROM flows GROUP BY 1, 2 ORDER BY 1, 2" \
-     -c "SELECT count(*) AS stories FROM stories"
+     -c "SELECT count(*) AS historias_de_los_origenes FROM stories s JOIN flows f USING (flow_id) WHERE f.merged_from IS NOT NULL"
    curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3100/health        # el puerto de la instancia
    sdlc server doctor --name mi-org
    ```
 
-   Los flows por `merged_from` tienen que sumar los conteos del plan, y las historias, las mismas
-   de antes. Leé un flow de cada origen: desde un repo con la sesión nueva, `get_flow_state` con el
+   Los flows por `merged_from` y las historias de los orígenes tienen que dar los conteos del
+   plan (el destino puede tener flows e historias propios, que no entran en esa cuenta). Leé un flow de cada origen: desde un repo con la sesión nueva, `get_flow_state` con el
    id original, o en el panel el enlace "Ver unidos" y el detalle del flow ("Historial de
    equipo-a"). `sdlc server doctor` no chequea los workspaces unidos: ya no tienen integración.
 5. **`sdlc.config.yaml`.** Sacá los orígenes de `~/.sdlc/servers/mi-org/sdlc.config.yaml`, dejá el
@@ -287,7 +300,7 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
    ```bash
    dc exec -T postgres psql -U sdlc -d sdlc \
      -c "SELECT project, merged_from, count(*) FROM flows GROUP BY 1, 2 ORDER BY 1, 2" \
-     -c "SELECT count(*) AS stories FROM stories"
+     -c "SELECT count(*) AS historias_de_los_origenes FROM stories s JOIN flows f USING (flow_id) WHERE f.merged_from IS NOT NULL"
    curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health        # el SDLC_PORT de infra/.env.local
    ```
 5. **`sdlc.config.yaml`.** Igual que en el camino B: sacá los orígenes después de verificar y
@@ -298,20 +311,30 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
 
 1. Volver a iniciar sesión (los refresh tokens de los orígenes están revocados).
 2. En cada repo, `sdlc init --workspace equipo` y commitear lo que cambie. `sdlc doctor` marca
-   `workspace unido` en los repos que todavía apuntan a un origen y nombra el destino; `sdlc init`
-   avisa lo mismo y, con `--workspace` hacia un origen, se niega.
+   `workspace unido` en los repos que todavía apuntan a un origen, y `sdlc init` avisa lo mismo y,
+   con `--workspace` hacia un origen, se niega. Los dos nombran el destino sólo si la sesión ya es
+   miembro de él; si no, dicen "se unió a otro workspace: pedile a un admin el workspace
+   destino". Con un token anterior a la unión, volvé a iniciar sesión primero.
 3. Los flows viejos se leen, no se modifican: lo que faltó se retoma abriendo un flow nuevo en el
    destino.
 
 ### Volver atrás de una unión
 
 La unión no se deshace con un comando: se vuelve al backup, y se pierde lo registrado después.
-Antes de restaurar, guardá el estado actual por si hubo trabajo nuevo. La restauración va en una
-transacción: `BEGIN` al principio y `COMMIT` sólo si `gunzip` leyó el volcado completo. Si el corte
-llega a mitad (Ctrl+C, un `.gz` cortado, un error de SQL), psql termina con la transacción abierta
-y la base queda como estaba. No uses `--single-transaction`: ante un corte, psql ve el fin de la
-entrada y confirma lo que recibió, que es una restauración a medias. `gunzip -t` frena antes de
-tocar nada si el archivo está cortado, y el último paso va sólo si el anterior terminó bien.
+Antes de restaurar, guardá el estado actual por si hubo trabajo nuevo (con `umask 077`: el volcado
+trae todos los datos). La restauración va en una transacción: `BEGIN` al principio y `COMMIT` sólo
+si el volcado se leyó completo, y antes de tocar la base se comprueban dos cosas:
+
+- `gunzip -t`: el `.gz` no está cortado.
+- La marca `PostgreSQL database dump complete` en las últimas 20 líneas: un `.gz` válido puede
+  contener un volcado cortado justo entre dos sentencias, que `gunzip -t` no ve y que dejaría la
+  base a medias. Se mira con `tail` y no con `grep -q` sobre el pipe de `gunzip`, para no cortarle
+  la salida a `gunzip` (falla con `pipefail`); y en las últimas líneas porque `pg_dump` puede
+  escribir algo después de la marca.
+
+Si algo de eso falla, el comando sale con un código distinto de 0 y no toca nada; el último paso va
+sólo si el anterior terminó bien. No uses `--single-transaction`: ante un corte, psql ve el fin de
+la entrada y confirma lo que recibió, que es una restauración a medias.
 
 **Camino B** (el comando de la unión muestra estas líneas con las rutas reales):
 
@@ -319,8 +342,8 @@ tocar nada si el archivo está cortado, y el último paso va sólo si el anterio
 D=~/.sdlc/servers/mi-org; BK=$D/backups/{archivo}.sql.gz
 dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
 dc stop server
-dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$D/backups/antes-de-volver.sql.gz"
-gunzip -t "$BK" && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
+(umask 077; dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$D/backups/antes-de-volver.sql.gz")
+gunzip -t "$BK" && gunzip -c "$BK" | tail -n 20 | grep -q 'PostgreSQL database dump complete' && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
 # sólo si el paso anterior terminó bien:
 dc up -d server
 ```
@@ -331,12 +354,27 @@ dc up -d server
 B=~/.sdlc/backups/mi-org; BK=$B/sdlc-AAAA-MM-DD-HHMM.sql.gz
 dc stop server
 (umask 077; dc exec -T postgres pg_dump -U sdlc sdlc | gzip > "$B/antes-de-volver.sql.gz")
-gunzip -t "$BK" && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
+gunzip -t "$BK" && gunzip -c "$BK" | tail -n 20 | grep -q 'PostgreSQL database dump complete' && (echo 'BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'; gunzip -c "$BK" && echo 'COMMIT;') | dc exec -T postgres psql -U sdlc -d sdlc -v ON_ERROR_STOP=1 -q
 # sólo si el paso anterior terminó bien:
 cp "$B/sdlc.config.yaml" sdlc.config.yaml; cp "$B/env.local" infra/.env.local   # si los cambiaste
 dc up -d --force-recreate server
 curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health
 ```
+
+**Si cortaste la restauración (Ctrl+C) o se cayó la conexión.** No se confirmó nada, pero el
+`psql` que corre dentro del contenedor puede quedar con la transacción abierta (`idle in
+transaction`), con el `DROP SCHEMA` tomado: bloquea a `pg_dump` y a cualquier consulta, y no se
+cierra solo (el propio volcado trae `SET idle_in_transaction_session_timeout = 0`). Antes de
+reintentar o de levantar el server, mirá si hay una y cerrala (con el mismo `dc` de cada camino):
+
+```bash
+dc exec -T postgres psql -U sdlc -d sdlc -c "SELECT pid, state, now() - xact_start AS abierta, left(query, 45) AS ultima FROM pg_stat_activity WHERE datname = 'sdlc' AND state = 'idle in transaction' AND pid <> pg_backend_pid()"
+dc exec -T postgres psql -U sdlc -d sdlc -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'sdlc' AND state = 'idle in transaction' AND pid <> pg_backend_pid()"
+```
+
+Sólo cierra sesiones inactivas con una transacción abierta, no las del server (que está frenado).
+Al cerrarla, la transacción se deshace y la base queda como estaba. Después reintentá desde el paso
+que cortaste.
 
 Después, en los repos que ya corrieron `sdlc init --workspace equipo`, revertí ese commit y volvé a
 iniciar sesión. La imagen nueva funciona con la base restaurada: las columnas de la migración 0024
