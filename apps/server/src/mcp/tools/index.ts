@@ -15,6 +15,7 @@ import { makeListRolesTool } from './list-roles.js';
 import { makeGetRolePromptTool } from './get-role-prompt.js';
 import { makeStartFlowTool } from './start-flow.js';
 import { makeGetFlowStateTool } from './get-flow-state.js';
+import { makeFindFlowsTool } from './find-flows.js';
 import { makeSubmitPrdTool } from './submit-prd.js';
 import { makeSubmitChangeNoteTool } from './submit-change-note.js';
 import { makeValidatePrdTool } from './validate-prd.js';
@@ -128,6 +129,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeGetRolePromptTool(catalog, store) as unknown as ToolDef,
     makeStartFlowTool(store, deps.integrationConfig, { taskSystemProvider, docStoreProvider, adminStore, approvals, labels }) as unknown as ToolDef,
     makeGetFlowStateTool(store, adminStore, approvals) as unknown as ToolDef,
+    makeFindFlowsTool(store) as unknown as ToolDef,
     makeRequestApprovalTool(store, approvals) as unknown as ToolDef,
     makeRequestReleaseApprovalTool(store, deps.integrationConfig, approvals) as unknown as ToolDef,
     makeSubmitPrdTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,

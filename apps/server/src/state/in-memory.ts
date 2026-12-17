@@ -18,6 +18,7 @@ import type {
   FlowStatusTransition,
   FlowStatusWriteResult,
   FlowStore,
+  FlowSummary,
   FlowWithEvents,
   RecordApprovalInput,
   UpdateFlowInput,
@@ -25,6 +26,7 @@ import type {
 } from './store.js';
 import { AnchorTakenError, ReleaseApprovalConflictError, rejectStatusInFlowPatch } from './store.js';
 import { APPROVAL_LINK_TTL_MS } from './approval-ttl.js';
+import { toFlowSummary } from './flow-search.js';
 
 export class InMemoryFlowStore implements FlowStore {
   private readonly flows = new Map<string, Flow>();
@@ -158,6 +160,36 @@ export class InMemoryFlowStore implements FlowStore {
     return [...this.flows.values()]
       .filter((f) => f.tenant_id === tenantId && f.slug === slug && (!projects || projects.includes(f.project)))
       .sort((a, b) => (a.flow_id < b.flow_id ? -1 : a.flow_id > b.flow_id ? 1 : 0));
+  }
+
+  async listFlowSummaries(tenantId: string, projects?: string[]): Promise<FlowSummary[]> {
+    if (projects && projects.length === 0) return [];
+    const keysByFlow = new Map<string, Set<string>>();
+    for (const st of this.stories.values()) {
+      const keys = keysByFlow.get(st.flow_id) ?? new Set<string>();
+      keys.add(st.external_id);
+      keysByFlow.set(st.flow_id, keys);
+    }
+    return [...this.flows.values()]
+      .filter((f) => f.tenant_id === tenantId && (!projects || projects.includes(f.project)))
+      .map((f) =>
+        toFlowSummary(
+          {
+            flow_id: f.flow_id,
+            project: f.project,
+            slug: f.slug,
+            title: f.title,
+            status: f.status,
+            current_phase: f.current_phase,
+            updated_at: f.updated_at,
+            ...(f.merged_from ? { merged_from: f.merged_from } : {}),
+            ...(f.prd_ref?.url ? { prd_url: f.prd_ref.url } : {}),
+            ...(f.rfc_ref?.url ? { rfc_url: f.rfc_ref.url } : {}),
+            ...(f.change_note_ref?.url ? { change_note_url: f.change_note_ref.url } : {}),
+          },
+          [f.spec_ref?.external_id, f.epic_external_id, ...(keysByFlow.get(f.flow_id) ?? [])],
+        ),
+      );
   }
 
   async countActiveFlowsByProject(tenantId: string): Promise<Map<string, number>> {

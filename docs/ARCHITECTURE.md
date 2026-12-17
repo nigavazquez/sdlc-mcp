@@ -299,6 +299,7 @@ Los mismos pasos aplican para `DocStoreAdapter` (`ConfigBackedDocStoreProvider`)
 |---|---|---|
 | `whoami` | Fase 0 ✅ | Verifica auth y entrega `tenant_id`/`user_id`/`roles` |
 | `list_roles` | Fase 0 ✅ | Lista roles + fases del catálogo |
+| `find_flows` | Lectura ✅ | Busca flows por título, slug o clave de ticket entre los workspaces del token; devuelve hasta 10 con su `flow_id` |
 | `get_role_prompt` | Fase 0 ✅ | Devuelve system prompt + skills + templates para `(role, phase)` |
 | `start_flow` | Fase 1 ✅ | Crea un flow para un proyecto |
 | `submit_prd` / `validate_prd` | Fase 1 ✅ | Registrar y validar PRD |

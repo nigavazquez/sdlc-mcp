@@ -134,6 +134,38 @@ async function assertWorkspaceAccessWithAlias(
   return direct ?? assertWorkspaceAccess({ ...ctx, workspaces: resto }, workspaceId);
 }
 
+/**
+ * La regla de visibilidad de un flow, en un solo lugar: la usan la consulta por slug y `find_flows`.
+ * Un flow cuenta sólo si el ctx tiene acceso al workspace actual del flow (`flow.project`) y al del
+ * id (con alias: en un archivado, el del id es el viejo). Lo que no se puede ver no se cuenta ni se
+ * nombra: quien llama filtra con esto ANTES de comparar, contar u ordenar. Sin el claim `workspaces`
+ * falla cerrado (salvo `SDLC_ALLOW_UNSCOPED_CTX`). El alias de cada workspace se consulta una vez.
+ */
+export async function filterVisibleFlows<T extends { flow_id: string; project: string; tenant_id?: string }>(
+  store: FlowStore,
+  ctx: TenantCtx,
+  items: readonly T[],
+): Promise<T[]> {
+  const byWorkspace = new Map<string, boolean>();
+  const idWorkspaceVisible = async (workspaceId: string): Promise<boolean> => {
+    let ok = byWorkspace.get(workspaceId);
+    if (ok === undefined) {
+      ok = (await assertWorkspaceAccessWithAlias(store, ctx, workspaceId)) === null;
+      byWorkspace.set(workspaceId, ok);
+    }
+    return ok;
+  };
+  const visible: T[] = [];
+  for (const f of items) {
+    const idWs = workspaceFromResourceId(ctx, f.flow_id);
+    if (idWs.kind !== 'ok') continue;
+    if (assertFlowAccess(ctx, { tenant_id: f.tenant_id ?? ctx.tenantId, project: f.project })) continue;
+    if (!(await idWorkspaceVisible(idWs.workspaceId))) continue;
+    visible.push(f);
+  }
+  return visible;
+}
+
 const FLOW_ID_FORMAT = 'tenant:workspace:slug';
 
 /** Error para un id sin ':' que no se pudo resolver: empieza igual que siempre y dice cómo se escribe. */
@@ -168,14 +200,7 @@ async function resolveBySlug(
     };
   }
   const found = await store.listFlowsBySlug(ctx.tenantId, slug, ctx.workspaces ? Object.keys(ctx.workspaces) : undefined);
-  const visible: Flow[] = [];
-  for (const f of found) {
-    const idWs = workspaceFromResourceId(ctx, f.flow_id);
-    if (idWs.kind !== 'ok') continue;
-    if (assertFlowAccess(ctx, f)) continue;
-    if (await assertWorkspaceAccessWithAlias(store, ctx, idWs.workspaceId)) continue;
-    visible.push(f);
-  }
+  const visible = await filterVisibleFlows(store, ctx, found);
   if (visible.length === 0) return notFound;
   if (visible.length > 1) {
     return {
