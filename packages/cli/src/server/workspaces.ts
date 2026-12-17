@@ -287,11 +287,11 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
     // restaura en una transacción que sólo confirma con el volcado completo y encadena todo para que una falla frene
     // lo que sigue. Es el mismo texto que el runbook (restore-script.ts).
     log('  Pegá este bloque entero en una terminal bash o zsh (si algo falla, imprime "NO se restauró" y deja el server frenado):');
-    for (const l of restoreBlockLines(inst.dir, backupPath)) log(`    ${l.replace(/\n/g, '\n    ')}`);
+    for (const l of restoreBlockLines(inst.dir, backupPath, deps.from)) log(`    ${l.replace(/\n/g, '\n    ')}`);
     const sessions = (cols: string) =>
       `${composeBase} exec -T postgres psql -U sdlc -d sdlc </dev/null -c "SELECT ${cols} FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"`;
     log(
-      '  Si cortás la restauración con Ctrl+C lo más probable es que no se confirme nada (comprobalo con el conteo de flows por merged_from), pero el psql del contenedor puede quedar vivo con la transacción abierta ' +
+      '  Si cortás la restauración con Ctrl+C lo más probable es que no se confirme nada (comprobalo con workspaces.merged_into de los orígenes: lleno, sigue unida), pero el psql del contenedor puede quedar vivo con la transacción abierta ' +
         '(idle in transaction, idle in transaction (aborted) o active en un COPY) y trabar todo. Con el server frenado, antes de reintentar:',
     );
     log(`  - ver cuáles: ${sessions('pid, state, wait_event, left(query, 45)')}`);

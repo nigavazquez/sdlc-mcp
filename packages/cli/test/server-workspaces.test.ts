@@ -5,7 +5,7 @@ import { createGzip } from 'node:zlib';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { DockerOps, ServerPrompter } from '../src/server/types.js';
 import type { ServerState } from '../src/server/files.js';
-import { VERIFICAR_FN, RESTAURAR_FN, LEVANTAR_B } from '../src/server/restore-script.js';
+import { VERIFICAR_FN, RESTAURAR_FN, LEVANTAR_FN } from '../src/server/restore-script.js';
 import {
   interpretScript,
   parseWorkspacesArgs,
@@ -197,11 +197,18 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
     expect(o).toContain('(umask 077; dc exec -T postgres pg_dump');
     expect(o).toContain('verificar "$AV"');
     expect(o).toContain('NO se restauró');
-    expect(o.replace(/^ {4}/gm, '')).toContain(LEVANTAR_B);
+    expect(o.replace(/^ {4}/gm, '')).toContain(LEVANTAR_FN);
     expect(o).toContain('restaurar && levantar');
     expect(o).toContain('no llegó la confirmación');
     expect(o).not.toContain('no se confirmó nada, así que la base está como estaba');
     expect(o).toContain("BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
+    // El GRANT va después del volcado: un volcado tomado sin USAGE trae su propio REVOKE y lo pisaría si fuera antes.
+    expect(o).toContain("GRANT USAGE ON SCHEMA public TO PUBLIC; COMMIT; SELECT 'restaurado-ok';");
+    expect(o).toContain('O="\'equipo-a\',\'equipo-b\'"');
+    expect(o).toContain('WHERE workspace_id IN ($O)');
+    expect(o).not.toContain('merged_from, count');
+    expect(o).toContain('up -d --wait --wait-timeout 120 server');
+    expect(o).not.toContain('/health');
     expect(o).toContain("restaurado-ok");
     expect(o).not.toContain('--single-transaction');
     expect(o).not.toMatch(/^\s*#/m);
@@ -574,29 +581,37 @@ describe('el runbook y el CLI usan el mismo bloque de vuelta atrás', () => {
   const runbook = readFileSync(join(__dirname, '../../../docs/runbook-organizacion.md'), 'utf8');
   const blocks = [...runbook.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]!);
 
-  it('los bloques de los caminos B y C traen verificar y restaurar idénticos a los del CLI', () => {
-    const conRestaurar = blocks.filter((b) => b.includes('restaurar() {'));
-    expect(conRestaurar).toHaveLength(2);
-    for (const b of conRestaurar) {
-      expect(b).toContain(VERIFICAR_FN);
-      expect(b).toContain(RESTAURAR_FN);
-    }
+  it('hay un solo bloque común, igual al del CLI, y dos juegos de líneas por camino', () => {
+    const comunes = blocks.filter((b) => b.includes('restaurar() {'));
+    expect(comunes).toHaveLength(1);
+    const c = comunes[0]!;
+    expect(c).toContain(VERIFICAR_FN);
+    expect(c).toContain(RESTAURAR_FN);
+    expect(c).toContain(LEVANTAR_FN);
+    expect(c.trim().endsWith('restaurar && levantar')).toBe(true);
+    // Lo que cambia por camino: BK y O (y D/dc en el B).
+    expect(blocks.filter((b) => b.startsWith('D=~/.sdlc/servers/mi-org\nBK='))).toHaveLength(1);
+    expect(blocks.filter((b) => b.startsWith('BK=~/.sdlc/backups/mi-org/sdlc-'))).toHaveLength(1);
   });
 
-  it('el camino B levanta con el mismo texto que imprime el CLI; el C copia la config sólo si existe y todo falla con rc distinto de 0', () => {
-    const [b, c] = blocks.filter((x) => x.includes('restaurar() {'));
-    expect(b).toContain(LEVANTAR_B);
-    expect(b).toContain('restaurar && levantar');
-    expect(c).toContain('restaurar && levantar');
-    expect(c).toContain('if [ -f "$CP.config.yaml" ] && [ -f "$CP.env.local" ]; then');
-    // Ningún paso posterior a la restauración termina en un mensaje con rc 0.
-    expect(b + c).not.toMatch(/\|\| echo "La base se restauró/);
-    expect(c.match(/La base se restauró[^"]*"; return 1/g)).toHaveLength(2);
+  it('la vuelta atrás no toca la config ni depende del puerto, y los pasos posteriores fallan con rc distinto de 0', () => {
+    const c = blocks.find((x) => x.includes('restaurar() {'))!;
+    expect(c).not.toMatch(/\bcp\b|sdlc\.config\.yaml|env\.local|localhost|curl|force-recreate/);
+    expect(c).not.toMatch(/\|\| echo "La base se restauró/);
+    expect(c).toMatch(/La base se restauró[^"]*"; return 1/);
+  });
+
+  it('unir informa por separado la unión y el estado del server y sale con error si falla cualquiera', () => {
+    const u = blocks.find((x) => x.includes('unir() {'))!;
+    expect(u).toContain('dc up -d --wait --wait-timeout 120 server\n     local up=$?');
+    expect(u).toContain('[ $rc -eq 0 ] && [ $up -eq 0 ]');
+    expect(u).not.toContain('El server se levantó igual');
   });
 
   it('la actualización del camino C usa un tag de la imagen anterior con fecha y segundos', () => {
     expect(runbook).toContain('docker tag sdlc-mcp:local sdlc-mcp:pre-unir-$(date +%F-%H%M%S) &&');
     expect(runbook).not.toMatch(/sdlc-mcp:pre-unir\b(?!-)/);
+    expect(runbook).not.toContain('El server no se reemplazó');
   });
 
   it('ningún bloque de la sección "Unir workspaces" lleva comentarios de shell', () => {

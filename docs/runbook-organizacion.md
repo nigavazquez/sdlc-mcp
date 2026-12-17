@@ -177,7 +177,7 @@ entero en una terminal se comen las líneas que siguen.
      volver atrás" de [INSTALL.md](../INSTALL.md), con el `dc` de ese camino:
 
      ```bash
-     docker tag sdlc-mcp:local sdlc-mcp:pre-unir-$(date +%F-%H%M%S) && git pull && dc build && dc --profile migrate run --rm migrate && dc up -d --no-build server || { echo "NO se actualizó: falló un paso de arriba. El server no se reemplazó."; false; }
+     docker tag sdlc-mcp:local sdlc-mcp:pre-unir-$(date +%F-%H%M%S) && git pull && dc build && dc --profile migrate run --rm migrate && dc up -d --no-build server || { echo "NO se actualizó: falló un paso de arriba. Si fue el build o el migrate, el server sigue con la imagen anterior; si fue el último up, mirá dc ps y dc logs server."; false; }
      ```
 
      Pegado entero, el primer paso que falla corta la cadena y imprime el mensaje (el bloque sale
@@ -281,7 +281,7 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
 2. **Backup verificado.** Este camino no hace backups solo. El volcado trae todos los datos de la
    base y el `.env.local` trae secretos: guardalos **fuera del repo**, en un directorio sólo tuyo
    (700) y con archivos 600. El backup y las copias del YAML y del `.env.local` llevan la misma
-   marca de fecha y hora, y la vuelta atrás usa esas copias. Pegá el bloque entero: si algo falla
+   marca de fecha y hora. Las copias del YAML y del `.env.local` quedan de referencia: la unión no modifica esos archivos y la vuelta atrás tampoco los toca. Pegá el bloque entero: si algo falla
    imprime `NO hay backup verificado` y sale con código distinto de 0; en ese caso no sigas.
 
    ```bash
@@ -296,7 +296,8 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
    `pg_dump` (sin `pipefail`, un `pg_dump | gzip` que falla igual devuelve 0: por eso se mira el
    archivo).
 3. **Unión**, en la misma terminal que el paso 2 (usa `verificar` y `BK`). Sólo une si el backup
-   se verifica, frena el server, une y lo levanta siempre, con el resultado a la vista:
+   se verifica, frena el server, une y lo levanta siempre, y informa por separado el resultado de la
+   unión y el estado del server; sale con código distinto de 0 si cualquiera de los dos falló:
 
    ```bash
    unir() {
@@ -304,9 +305,11 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
      dc stop server || { echo "NO se unió: no pude frenar el server. No se tocó la base."; return 1; }
      dc run --rm --no-deps -T server node dist/scripts/workspaces.js merge --from equipo-a,equipo-b --into equipo --copy-members --yes </dev/null
      local rc=$?
-     dc up -d server
-     if [ $rc -eq 0 ]; then echo "Unión confirmada."; else echo "La unión NO se confirmó (código $rc). Si el script dijo que la rechazó o la revirtió, la base está como estaba; si se cortó sin un mensaje claro, verificalo con el plan del paso 1. El server se levantó igual."; fi
-     return $rc
+     dc up -d --wait --wait-timeout 120 server
+     local up=$?
+     if [ $rc -eq 0 ]; then echo "Unión confirmada."; else echo "La unión NO se confirmó (código $rc). Si el script dijo que la rechazó o la revirtió, la base está como estaba; si se cortó sin un mensaje claro, verificalo con el plan del paso 1."; fi
+     if [ $up -eq 0 ]; then echo "El server está levantado y sano."; else echo "El server no levantó o no quedó sano: mirá dc logs server."; fi
+     [ $rc -eq 0 ] && [ $up -eq 0 ]
    }
    unir
    ```
@@ -315,15 +318,16 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
    huellas difiere, hace rollback y la base queda como estaba. Si se cortó sin decir "Unión
    confirmada" ni rechazarla, no se sabe si se confirmó: verificalo con el `plan` del paso 1
    (con `already_merged`, se confirmó).
-4. **Verificación**, con los mismos conteos y la misma lectura que en el camino B (`3000` es el
-   `SDLC_PORT` de `infra/.env.local`):
+4. **Verificación**, con los mismos conteos y la misma lectura que en el camino B:
 
    ```bash
    dc exec -T postgres psql -U sdlc -d sdlc </dev/null \
      -c "SELECT project, merged_from, count(*) FROM flows GROUP BY 1, 2 ORDER BY 1, 2" \
      -c "SELECT count(*) AS historias_de_los_origenes FROM stories s JOIN flows f USING (flow_id) WHERE f.merged_from IS NOT NULL"
-   curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health
+   dc ps server
    ```
+
+   `dc ps` tiene que mostrar el server `healthy`.
 5. **`sdlc.config.yaml`.** Igual que en el camino B: sacá los orígenes después de verificar y
    reiniciá con `dc restart server` (el archivo se monta, no hace falta recrear). Con los orígenes
    en el archivo el server arranca igual, no los recrea y avisa en el log.
@@ -342,7 +346,7 @@ imagen en 0.3.0 o mayor. El script es el mismo que usa el CLI.
 ### Volver atrás de una unión
 
 La unión no se deshace con un comando: se vuelve al backup, y se pierde lo registrado después.
-Pegá el bloque entero de tu camino, en una terminal bash o zsh (sin `exit` ni `set -e`: no te
+Pegá las líneas de tu camino y después el bloque común, en la misma terminal bash o zsh (sin `exit` ni `set -e`: no te
 cierran la terminal). Define `verificar` y `restaurar` y las corre encadenadas, de modo que cualquier
 falla frena lo que sigue, imprime `NO se restauró: …` y deja un código distinto de 0:
 
@@ -359,53 +363,56 @@ falla frena lo que sigue, imprime `NO se restauró: …` y deja un código disti
 3. Restaura en una transacción: `BEGIN` al principio y `COMMIT` sólo si `gunzip` leyó el volcado
    completo, y da la restauración por buena sólo si psql imprime la marca final. Con un lock
    trabado espera 30 s y falla; un corte a mitad (Ctrl+C, un error de SQL) no confirma nada.
-   No uses `--single-transaction`: ante un corte, psql ve el fin de la entrada y confirma lo que
+   Antes del `COMMIT` repone `USAGE` del schema `public` para `PUBLIC`: el `DROP SCHEMA … CASCADE`
+   lo deja sin ese permiso, y va después del volcado porque uno tomado sin él trae su propio
+   `REVOKE`. No uses `--single-transaction`: ante un corte, psql ve el fin de la entrada y confirma lo que
    recibió, que es una restauración a medias.
 
 Si falla antes de restaurar (el backup no sirve, no se pudo guardar el estado actual), el server
 queda **frenado** y la base como estaba: el mensaje lo dice. Si falla la restauración misma y no
 llega la marca final, el mensaje no puede afirmarlo: lo más probable es que la base esté como
 estaba, pero una conexión que se cae justo después del `COMMIT` dejaría la restauración hecha sin
-que llegue la confirmación. Se comprueba con el conteo por `merged_from`: con filas marcadas
-sigue unida, sin marcas se restauró.
+que llegue la confirmación. Se comprueba con la marca de los orígenes de esta unión
+(`workspaces.merged_into`, que no depende de que haya habido otra unión antes ni de que los
+orígenes tuvieran flows): con `merged_into` lleno sigue unida, vacío se restauró. Si el backup
+que usaste es posterior a una unión, se lee al revés.
 
 ```bash
-dc exec -T postgres psql -U sdlc -d sdlc </dev/null -c "SELECT merged_from, count(*) FROM flows GROUP BY 1"
+dc exec -T postgres psql -U sdlc -d sdlc </dev/null -c "SELECT workspace_id, merged_into FROM workspaces WHERE workspace_id IN ($O)"
 ```
 
 Con el resultado a la vista, se levanta el server con `dc up -d server` o se reintenta el bloque.
-Si la base sí se restauró pero falla un paso de después (levantar el server, copiar la config, el
-health), el bloque lo dice, deja la base restaurada y sale con código distinto de 0.
+Si la base sí se restauró pero el server no levanta o no queda sano, el bloque lo dice, deja la
+base restaurada y sale con código distinto de 0. `levantar` espera el healthcheck del servicio
+(`up --wait`), así que no depende del puerto publicado.
 
-**Camino B** (el comando de la unión imprime este mismo bloque con las rutas reales):
+El bloque no toca `sdlc.config.yaml` ni `.env.local`: la unión no los modifica, así que no hay
+nada que restaurar de ellos. Un secreto agregado al `.env.local` después de la unión sigue ahí
+después de volver atrás.
+
+Las líneas de tu camino (`BK` es la ruta del backup; `O` son los orígenes de la unión, para la
+comprobación):
+
+**Camino B** (el comando de la unión imprime todo, con las rutas reales):
 
 ```bash
 D=~/.sdlc/servers/mi-org
 BK=$D/backups/{archivo}.sql.gz
+O="'equipo-a','equipo-b'"
 dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }
-verificar() { gunzip -t "$1" && gunzip -c "$1" | tail -n 20 | grep -q 'PostgreSQL database dump complete'; }
-restaurar() {
-  verificar "$BK" || { echo "NO se restauró: $BK está cortado o incompleto. No se tocó nada."; return 1; }
-  dc stop server || { echo "NO se restauró: no pude frenar el server. No se tocó la base."; return 1; }
-  AV=$(dirname "$BK")/antes-de-volver-$(date +%F-%H%M%S).sql.gz
-  (umask 077; dc exec -T postgres pg_dump -U sdlc --lock-wait-timeout=30s sdlc </dev/null | gzip > "$AV")
-  verificar "$AV" || { rm -f "$AV"; echo "NO se restauró: no pude guardar el estado actual en $AV (¿hay una sesión trabada?). La base está como estaba y el server frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
-  (echo "SET lock_timeout = '30s'; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"; gunzip -c "$BK" && echo "COMMIT; SELECT 'restaurado-ok';") | dc exec -T postgres psql -U sdlc -d sdlc -tA -v ON_ERROR_STOP=1 -q | grep -qx restaurado-ok || { echo "NO se restauró: no llegó la confirmación de la restauración (falló, se cortó o se cayó la conexión). Lo más probable es que la base esté como estaba, pero comprobalo: dc exec -T postgres psql -U sdlc -d sdlc -c 'SELECT merged_from, count(*) FROM flows GROUP BY 1'; con filas marcadas sigue unida, sin marcas se restauró. El server sigue frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
-  echo "Base restaurada. El estado anterior quedó en $AV."
-}
-levantar() {
-  dc up -d server || { echo "La base se restauró, pero el server no levantó: mirá dc logs server."; return 1; }
-  echo "Server levantado."
-}
-restaurar && levantar
 ```
 
-**Camino C**, con el `dc` de INSTALL y `BK` apuntando al backup del paso 2 (`sdlc-{fecha-hora}.sql.gz`
-en `~/.sdlc/backups/mi-org`); restaura también las copias del YAML y del `.env.local` que tienen la
-misma marca:
+**Camino C** (con el `dc` de INSTALL; `BK` apunta al backup del paso 2, `sdlc-{fecha-hora}.sql.gz`
+en `~/.sdlc/backups/mi-org`):
 
 ```bash
 BK=~/.sdlc/backups/mi-org/sdlc-{fecha-hora}.sql.gz
+O="'equipo-a','equipo-b'"
+```
+
+**El bloque común** (igual para los dos caminos):
+
+```bash
 verificar() { gunzip -t "$1" && gunzip -c "$1" | tail -n 20 | grep -q 'PostgreSQL database dump complete'; }
 restaurar() {
   verificar "$BK" || { echo "NO se restauró: $BK está cortado o incompleto. No se tocó nada."; return 1; }
@@ -413,25 +420,33 @@ restaurar() {
   AV=$(dirname "$BK")/antes-de-volver-$(date +%F-%H%M%S).sql.gz
   (umask 077; dc exec -T postgres pg_dump -U sdlc --lock-wait-timeout=30s sdlc </dev/null | gzip > "$AV")
   verificar "$AV" || { rm -f "$AV"; echo "NO se restauró: no pude guardar el estado actual en $AV (¿hay una sesión trabada?). La base está como estaba y el server frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
-  (echo "SET lock_timeout = '30s'; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"; gunzip -c "$BK" && echo "COMMIT; SELECT 'restaurado-ok';") | dc exec -T postgres psql -U sdlc -d sdlc -tA -v ON_ERROR_STOP=1 -q | grep -qx restaurado-ok || { echo "NO se restauró: no llegó la confirmación de la restauración (falló, se cortó o se cayó la conexión). Lo más probable es que la base esté como estaba, pero comprobalo: dc exec -T postgres psql -U sdlc -d sdlc -c 'SELECT merged_from, count(*) FROM flows GROUP BY 1'; con filas marcadas sigue unida, sin marcas se restauró. El server sigue frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
+  (echo "SET lock_timeout = '30s'; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"; gunzip -c "$BK" && echo "GRANT USAGE ON SCHEMA public TO PUBLIC; COMMIT; SELECT 'restaurado-ok';") | dc exec -T postgres psql -U sdlc -d sdlc -tA -v ON_ERROR_STOP=1 -q | grep -qx restaurado-ok || { echo "NO se restauró: no llegó la confirmación de la restauración (falló, se cortó o se cayó la conexión). Lo más probable es que la base esté como estaba, pero comprobalo: dc exec -T postgres psql -U sdlc -d sdlc -c 'SELECT workspace_id, merged_into FROM workspaces WHERE workspace_id IN ($O)' </dev/null; con merged_into lleno en los orígenes sigue unida, vacío se restauró (si el backup que usaste es posterior a una unión, es al revés). El server sigue frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
   echo "Base restaurada. El estado anterior quedó en $AV."
 }
 levantar() {
-  CP=${BK%.sql.gz}
-  if [ -f "$CP.config.yaml" ] && [ -f "$CP.env.local" ]; then
-    cp "$CP.config.yaml" sdlc.config.yaml && cp "$CP.env.local" infra/.env.local && echo "Se restauraron sdlc.config.yaml e infra/.env.local de esa marca." || { echo "La base se restauró, pero no pude copiar la config: copiala a mano y levantá el server."; return 1; }
-  else
-    echo "No hay copias de la config junto a $BK: sdlc.config.yaml e infra/.env.local quedan como están."
-  fi
-  dc up -d --force-recreate server && curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://localhost:3000/health || { echo "La base se restauró, pero el server no levantó o no responde: mirá dc logs server."; return 1; }
+  dc up -d --wait --wait-timeout 120 server || { echo "La base se restauró, pero el server no levantó o no quedó sano: mirá dc logs server."; return 1; }
+  echo "Server levantado y sano."
 }
 restaurar && levantar
 ```
 
 **Si te arrepentís de la vuelta atrás.** El `antes-de-volver-{fecha-hora}.sql.gz` es un volcado
-completo del estado previo: se restaura con el mismo bloque, apuntando `BK` a ese archivo. En el
-camino C, ese archivo no tiene copias de la config: el bloque lo detecta, lo dice y deja
-`sdlc.config.yaml` e `infra/.env.local` como están (si querés las de la unión, copialas a mano). El CLI, en cambio, conserva sólo los
+completo del estado previo: se restaura con el mismo bloque, apuntando `BK` a ese archivo (en el
+camino C no hay nada más que hacer: el bloque no toca la config). En la comprobación del mensaje
+de falla, `merged_into` lleno quiere decir que se restauró.
+
+**Qué pasa si el YAML no coincide con la base.** Lo comprobé en los dos sentidos con un server 0.3.0:
+- Volviste atrás (base sin unir) y ya habías sacado los orígenes de `sdlc.config.yaml` (paso 5):
+  el server arranca igual y no borra nada. Los orígenes siguen en la base, con sus flows y sus
+  miembros; en el log sólo avisa `drift detected — workspace "equipo-a" exists in store but not in
+  config`. No hace falta tocar el archivo. Si querés que lo declare otra vez, comparalo con la
+  copia del paso 2 (`diff ~/.sdlc/backups/mi-org/sdlc-{fecha-hora}.config.yaml sdlc.config.yaml`)
+  y repone los orígenes que sacaste; después `dc restart server`.
+- Te arrepentiste (base unida) con los orígenes todavía en el YAML: el server los ve con la marca de
+  unidos, no los recrea y avisa en el log.
+
+El `.env.local` no cambia con la unión ni con la vuelta atrás (en el camino B, tampoco el `.env`
+de la instancia). El CLI, en cambio, conserva sólo los
 últimos 5 backups que hace (`sdlc server upgrade` y `workspaces merge` cuentan juntos) y borra los
 más viejos del disco: puede borrar el backup de la unión después de cinco operaciones más. Los
 `antes-de-volver-*` y los archivos del camino C no están en esa lista y no se borran solos. Si
