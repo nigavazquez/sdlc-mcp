@@ -5,7 +5,7 @@ import { createGzip } from 'node:zlib';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { DockerOps, ServerPrompter } from '../src/server/types.js';
 import type { ServerState } from '../src/server/files.js';
-import { VERIFICAR_FN, RESTAURAR_FN } from '../src/server/restore-script.js';
+import { VERIFICAR_FN, RESTAURAR_FN, LEVANTAR_B } from '../src/server/restore-script.js';
 import {
   interpretScript,
   parseWorkspacesArgs,
@@ -197,6 +197,10 @@ describe('criterio 2: confirmación, después backup antes de unir', () => {
     expect(o).toContain('(umask 077; dc exec -T postgres pg_dump');
     expect(o).toContain('verificar "$AV"');
     expect(o).toContain('NO se restauró');
+    expect(o.replace(/^ {4}/gm, '')).toContain(LEVANTAR_B);
+    expect(o).toContain('restaurar && levantar');
+    expect(o).toContain('no llegó la confirmación');
+    expect(o).not.toContain('no se confirmó nada, así que la base está como estaba');
     expect(o).toContain("BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
     expect(o).toContain("restaurado-ok");
     expect(o).not.toContain('--single-transaction');
@@ -577,6 +581,22 @@ describe('el runbook y el CLI usan el mismo bloque de vuelta atrás', () => {
       expect(b).toContain(VERIFICAR_FN);
       expect(b).toContain(RESTAURAR_FN);
     }
+  });
+
+  it('el camino B levanta con el mismo texto que imprime el CLI; el C copia la config sólo si existe y todo falla con rc distinto de 0', () => {
+    const [b, c] = blocks.filter((x) => x.includes('restaurar() {'));
+    expect(b).toContain(LEVANTAR_B);
+    expect(b).toContain('restaurar && levantar');
+    expect(c).toContain('restaurar && levantar');
+    expect(c).toContain('if [ -f "$CP.config.yaml" ] && [ -f "$CP.env.local" ]; then');
+    // Ningún paso posterior a la restauración termina en un mensaje con rc 0.
+    expect(b + c).not.toMatch(/\|\| echo "La base se restauró/);
+    expect(c.match(/La base se restauró[^"]*"; return 1/g)).toHaveLength(2);
+  });
+
+  it('la actualización del camino C usa un tag de la imagen anterior con fecha y segundos', () => {
+    expect(runbook).toContain('docker tag sdlc-mcp:local sdlc-mcp:pre-unir-$(date +%F-%H%M%S) &&');
+    expect(runbook).not.toMatch(/sdlc-mcp:pre-unir\b(?!-)/);
   });
 
   it('ningún bloque de la sección "Unir workspaces" lleva comentarios de shell', () => {

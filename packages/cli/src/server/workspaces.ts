@@ -291,7 +291,7 @@ export async function runServerWorkspacesMerge(deps: WorkspacesMergeDeps): Promi
     const sessions = (cols: string) =>
       `${composeBase} exec -T postgres psql -U sdlc -d sdlc </dev/null -c "SELECT ${cols} FROM pg_stat_activity WHERE datname = 'sdlc' AND application_name = 'psql' AND state <> 'idle' AND pid <> pg_backend_pid()"`;
     log(
-      '  Si cortás la restauración con Ctrl+C no se confirma nada, pero el psql del contenedor puede quedar vivo con la transacción abierta ' +
+      '  Si cortás la restauración con Ctrl+C lo más probable es que no se confirme nada (comprobalo con el conteo de flows por merged_from), pero el psql del contenedor puede quedar vivo con la transacción abierta ' +
         '(idle in transaction, idle in transaction (aborted) o active en un COPY) y trabar todo. Con el server frenado, antes de reintentar:',
     );
     log(`  - ver cuáles: ${sessions('pid, state, wait_event, left(query, 45)')}`);

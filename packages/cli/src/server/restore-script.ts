@@ -13,8 +13,13 @@ export const RESTAURAR_FN = `restaurar() {
   AV=$(dirname "$BK")/antes-de-volver-$(date +%F-%H%M%S).sql.gz
   (umask 077; dc exec -T postgres pg_dump -U sdlc --lock-wait-timeout=30s sdlc </dev/null | gzip > "$AV")
   verificar "$AV" || { rm -f "$AV"; echo "NO se restauró: no pude guardar el estado actual en $AV (¿hay una sesión trabada?). La base está como estaba y el server frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
-  (echo "SET lock_timeout = '30s'; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"; gunzip -c "$BK" && echo "COMMIT; SELECT 'restaurado-ok';") | dc exec -T postgres psql -U sdlc -d sdlc -tA -v ON_ERROR_STOP=1 -q | grep -qx restaurado-ok || { echo "NO se restauró: la restauración falló o se cortó y no se confirmó nada, así que la base está como estaba. El server sigue frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
+  (echo "SET lock_timeout = '30s'; BEGIN; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"; gunzip -c "$BK" && echo "COMMIT; SELECT 'restaurado-ok';") | dc exec -T postgres psql -U sdlc -d sdlc -tA -v ON_ERROR_STOP=1 -q | grep -qx restaurado-ok || { echo "NO se restauró: no llegó la confirmación de la restauración (falló, se cortó o se cayó la conexión). Lo más probable es que la base esté como estaba, pero comprobalo: dc exec -T postgres psql -U sdlc -d sdlc -c 'SELECT merged_from, count(*) FROM flows GROUP BY 1'; con filas marcadas sigue unida, sin marcas se restauró. El server sigue frenado: levantalo con dc up -d server, o cerrá la sesión trabada y reintentá."; return 1; }
   echo "Base restaurada. El estado anterior quedó en $AV."
+}`;
+
+export const LEVANTAR_B = `levantar() {
+  dc up -d server || { echo "La base se restauró, pero el server no levantó: mirá dc logs server."; return 1; }
+  echo "Server levantado."
 }`;
 
 const q = (p: string): string => `'${p.replace(/'/g, `'\\''`)}'`;
@@ -27,6 +32,7 @@ export function restoreBlockLines(dir: string, backupPath: string): string[] {
     'dc() { docker compose --project-directory "$D" -f "$D/compose.yml" "$@"; }',
     VERIFICAR_FN,
     RESTAURAR_FN,
-    'restaurar && { dc up -d server && echo "Server levantado." || echo "La base se restauró, pero el server no levantó: mirá dc logs server."; }',
+    LEVANTAR_B,
+    'restaurar && levantar',
   ];
 }
