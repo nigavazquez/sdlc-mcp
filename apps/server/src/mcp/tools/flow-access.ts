@@ -139,10 +139,9 @@ const FLOW_ID_FORMAT = 'tenant:workspace:slug';
 /** Error para un id sin ':' que no se pudo resolver: empieza igual que siempre y dice cómo se escribe. */
 function bareFlowIdError(id: string, searched: boolean): string {
   return searched
-    ? `Unknown flow: ${id}. No hay un flow con ese slug en tus workspaces. Formato del id completo: ${FLOW_ID_FORMAT}; ` +
-        `los ids están en get_flow_state.`
+    ? `Unknown flow: ${id}. No hay un flow con ese slug en tus workspaces. Formato del id completo: ${FLOW_ID_FORMAT}.`
     : `Unknown flow: ${id}. Esta tool necesita el id completo (${FLOW_ID_FORMAT}), no el slug solo. ` +
-        `Con el slug podés consultar el flow en get_flow_state o verify_artifact y ahí ver su id.`;
+        `get_flow_state devuelve el id completo si le pasás el slug.`;
 }
 
 /**
@@ -159,7 +158,15 @@ async function resolveBySlug(
 ): Promise<FlowResolution> {
   const notFound: FlowResolution = { ok: false, error: bareFlowIdError(slug, true) };
   // Sin el claim `workspaces` no hay con qué acotar la búsqueda: sólo se abre en dev/tests.
-  if (!ctx.workspaces && !allowsUnscopedCtx()) return notFound;
+  // El mensaje no depende de si el flow existe: sólo dice cómo volver a tener el claim.
+  if (!ctx.workspaces && !allowsUnscopedCtx()) {
+    return {
+      ok: false,
+      error:
+        `${bareFlowIdError(slug, true)} Tu token no trae el claim "workspaces", así que no se puede buscar por slug: ` +
+        `volvé a autenticarte contra el MCP (borrá el token cacheado del cliente y repetí el login OAuth) o usá el id completo.`,
+    };
+  }
   const found = await store.listFlowsBySlug(ctx.tenantId, slug, ctx.workspaces ? Object.keys(ctx.workspaces) : undefined);
   const visible: Flow[] = [];
   for (const f of found) {
@@ -174,7 +181,7 @@ async function resolveBySlug(
     return {
       ok: false,
       error:
-        `El slug "${slug}" existe en ${visible.length} workspaces tuyos: ${visible.map((f) => f.flow_id).join(', ')}. ` +
+        `En tus workspaces hay ${visible.length} flows con el slug "${slug}": ${visible.map((f) => f.flow_id).join(', ')}. ` +
         `Usá el id completo (${FLOW_ID_FORMAT}).`,
     };
   }

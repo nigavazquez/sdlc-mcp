@@ -220,12 +220,12 @@ function docRefOf(v: unknown): Data | undefined {
 
 /**
  * `get_flow_state` compacto (historia #609). Del flow salen lo que se deriva del flow_id
- * (`tenant_id`, `project`, `slug`, y `flow_id`, que es el input) y lo que no guía ninguna decisión (`doc_folder_path`,
+ * (`tenant_id`, `project`, `slug`, y `flow_id`, que es el input salvo que se haya consultado con el slug solo) y lo que no guía ninguna decisión (`doc_folder_path`,
  * `adr_count`, `created_at`, `updated_at`); las refs de documento quedan como `{url, repo_path}`; los
  * `approvals` sin `doc_status` salvo que su `status` no sea `updated`; y no viajan los null ni los arrays u objetos vacíos.
  * `workspace` queda: `workspaceOf` lee `flow.project` del resultado antes de proyectar.
  */
-function compactFlowState(data: Data): Data {
+function compactFlowState(data: Data, input: Data = {}): Data {
   const events = Array.isArray(data.recent_events) ? data.recent_events : [];
   const flow = asRecord(data.flow);
   let compactFlow: Data | undefined;
@@ -235,6 +235,8 @@ function compactFlowState(data: Data): Data {
       flow_id: _f, updated_at: _u,
       ...rest
     } = asRecord(summarizeBacklogDraft(flow)) ?? {};
+    // El flow_id sólo se omite cuando es el input. Con el slug solo la persona no lo tiene: se devuelve (#649).
+    if (typeof flow.flow_id === 'string' && input.flow_id !== flow.flow_id) rest.flow_id = flow.flow_id;
     for (const k of ['prd_ref', 'rfc_ref', 'change_note_ref'] as const) {
       if (rest[k] !== undefined && rest[k] !== null) rest[k] = docRefOf(rest[k]);
     }
@@ -437,7 +439,9 @@ export function responseIds(result: unknown, input: unknown): { flow_id?: string
   const s = story(data);
   const str = (...vs: unknown[]) => vs.find((v): v is string => typeof v === 'string' && v.length > 0);
   const story_id = str(fields.story_id, s.story_id, data.story_id);
-  const flow_id = str(fields.flow_id, s.flow_id, asRecord(data.flow)?.flow_id, data.flow_id);
+  // Con el slug solo como input se prefiere el id completo que resolvió el handler (#649).
+  const inputFlow = typeof fields.flow_id === 'string' && fields.flow_id.includes(':') ? fields.flow_id : undefined;
+  const flow_id = str(inputFlow, s.flow_id, asRecord(data.flow)?.flow_id, data.flow_id, fields.flow_id);
   return pick({ flow_id, story_id }) as { flow_id?: string; story_id?: string };
 }
 

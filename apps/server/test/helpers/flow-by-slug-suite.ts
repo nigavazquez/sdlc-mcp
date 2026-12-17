@@ -3,7 +3,11 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import type { FlowStore } from '../../src/state/index.js';
 import { makeGetFlowStateTool } from '../../src/mcp/tools/get-flow-state.js';
 import { makeVerifyArtifactTool } from '../../src/mcp/tools/verify-artifact.js';
-import { makeAbortFlowTool } from '../../src/mcp/tools/abort-flow.js';
+import { Catalog } from '@sdlc/catalog';
+import { buildToolRegistry } from '../../src/mcp/tools/index.js';
+import { InMemoryTaskSystemAdapter } from '../../src/adapters/in-memory-task-system.js';
+import { ConfigBackedTaskSystemProvider } from '../../src/adapters/task-system-provider.js';
+import { InMemoryIntegrationConfigStore } from '../../src/integrations/in-memory.js';
 import { singleDocStore } from '../../src/adapters/doc-store-provider.js';
 import type { DocStoreProvider } from '../../src/adapters/doc-store-provider.js';
 import { testCtx } from './tenant-ctx.js';
@@ -16,6 +20,17 @@ export interface SlugSuiteEnv {
 }
 
 type Out = { ok: boolean; error?: string; data?: unknown };
+
+/** Input mínimo para cualquier tool con flow_id: el slug y un valor de relleno para los demás campos requeridos. */
+function inputFor(shape: Record<string, { _def: { typeName: string; values?: unknown[]; innerType?: unknown }; isOptional(): boolean }>): never {
+  const out: Record<string, unknown> = { flow_id: 'checkout' };
+  for (const [k, f] of Object.entries(shape)) {
+    if (k === 'flow_id' || f.isOptional()) continue;
+    const t = f._def.typeName;
+    out[k] = t === 'ZodArray' ? [] : t === 'ZodEnum' ? f._def.values![0] : t === 'ZodNumber' ? 1 : t === 'ZodBoolean' ? false : t === 'ZodObject' ? {} : 'x';
+  }
+  return out as never;
+}
 
 const provider = { resolve: vi.fn().mockResolvedValue(singleDocStore({ kind: 'google-drive', publish: vi.fn(), fetch: vi.fn() })) } as unknown as DocStoreProvider;
 
@@ -43,7 +58,9 @@ export function flowBySlugSuite(name: string, newEnv: () => Promise<SlugSuiteEnv
       const porSlug = await t({ flow_id: 'checkout' }, ctxOf('a'));
       const porId = await t({ flow_id: flow.flow_id }, ctxOf('a'));
 
-      expect(porSlug).toEqual(porId);
+      // Con el slug la respuesta suma el id completo en data.flow_id (verify_artifact); el resto es igual.
+      const sinId = (r: Out) => ({ ...r, data: r.data && { ...(r.data as object), flow_id: undefined } });
+      expect(sinId(porSlug)).toEqual(sinId(porId));
       expect(JSON.stringify(porSlug)).toContain(flow.flow_id);
     });
 
@@ -142,15 +159,62 @@ export function flowBySlugSuite(name: string, newEnv: () => Promise<SlugSuiteEnv
       expect(soloViejo.error!.startsWith('Unknown flow: historial')).toBe(true);
     });
 
-    it('las demás tools rechazan un slug suelto, aunque el flow exista, sin efectos', async () => {
+    it('todas las demás tools con flow_id rechazan un slug suelto, aunque el flow exista, sin efectos', async () => {
       const env = await newEnv();
       const flow = await mk(env, 'a', 'checkout');
+      const registry = buildToolRegistry({
+        catalog: await Catalog.load(),
+        store: env.store,
+        taskSystemProvider: new ConfigBackedTaskSystemProvider({
+          configStore: new InMemoryIntegrationConfigStore(),
+          inMemory: new InMemoryTaskSystemAdapter(),
+        }),
+      });
+      // Salen del registry: una tool nueva con flow_id queda incluida sin tocar este test.
+      const otras = registry.list().filter((t) => 'flow_id' in t.inputSchema.shape && !both.includes(t.name as never));
+      expect(otras.length).toBeGreaterThan(10);
+      const snap = async () => JSON.stringify([
+        await env.store.getFlow(flow.flow_id),
+        await env.store.listEvents(flow.flow_id),
+        await env.store.listStoriesByFlow(flow.flow_id),
+      ]);
+      const antes = await snap();
 
-      const res = (await makeAbortFlowTool(env.store).handler({ flow_id: 'checkout', reason: 'x' } as never, ctxOf('a'))) as Out;
+      for (const tool of otras) {
+        const res = (await tool.handler(inputFor(tool.inputSchema.shape), ctxOf('a'))) as Out;
+        expect(res.ok, tool.name).toBe(false);
+        expect(res.error, tool.name).toContain('tenant:workspace:slug');
+        expect(res.error, tool.name).toContain('get_flow_state devuelve');
+        expect(res.error, tool.name).not.toContain('verify_artifact');
+      }
+      expect(await snap()).toBe(antes);
+    });
 
-      expect(res.ok).toBe(false);
-      expect(res.error).toContain('tenant:workspace:slug');
-      expect((await env.store.getFlow(flow.flow_id))?.status).toBe('draft');
+    it('get_flow_state sin coincidencias no se manda a sí mismo', async () => {
+      const env = await newEnv();
+      const res = await tools(env.store).get_flow_state({ flow_id: 'nada' }, ctxOf('a'));
+      expect(res.error).not.toContain('get_flow_state');
+    });
+
+    it('sin el claim workspaces el mensaje dice que hay que volver a loguearse, exista o no el flow', async () => {
+      const env = await newEnv();
+      await mk(env, 'a', 'checkout');
+      const sinClaim = { ...ctxOf('a'), workspaces: undefined } as TenantCtx;
+      const t = tools(env.store).get_flow_state;
+      const existe = await t({ flow_id: 'checkout' }, sinClaim);
+      const noExiste = await t({ flow_id: 'inexistente' }, sinClaim);
+      expect(existe.error).toContain('volvé a autenticarte');
+      expect(existe.error!.replace('checkout', 'X')).toBe(noExiste.error!.replace('inexistente', 'X'));
+    });
+
+    it('el mensaje de ambiguo cuenta flows, no workspaces', async () => {
+      const env = await newEnv();
+      const viejo = await mk(env, 'viejo', 'checkout');
+      await env.archive(viejo.flow_id, 'viejo', 'nuevo');
+      await mk(env, 'nuevo', 'checkout');
+      const res = await tools(env.store).get_flow_state({ flow_id: 'checkout' }, ctxOf('nuevo'));
+      expect(res.error).toContain('2 flows');
+      expect(res.error).not.toContain('workspaces tuyos');
     });
 
     it.each(both)('%s: con el id completo los errores de acceso y de inexistencia no cambian', async (tool) => {
