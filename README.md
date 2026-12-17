@@ -127,6 +127,8 @@ respuesta contra el documento original. Uno escribe la memoria con disciplina, e
 hace consultable. Y para una auditoría, la respuesta a "quién aprobó esto y con qué
 evidencia" ya está escrita.
 
+Si no tenés el id de un flow, `find_flows` lo busca por palabras del título, por el slug o por la clave de un ticket.
+
 ## Qué es y qué no es
 
 - **No ejecuta agentes ni es un modelo.** Los agentes corren en la máquina de cada persona;
