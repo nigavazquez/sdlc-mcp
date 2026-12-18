@@ -1,16 +1,22 @@
 {
   "version": 1,
   "server_url": "http://localhost:3100",
-  "workspace": "sdlc-mcp",
+  "workspace": "nigav",
   "default_branch": "main",
   "protected_branches": [
     "main"
   ],
   "exclude": [],
+  "release": {
+    "tag_patterns": [
+      "cli-v*",
+      "server-v*"
+    ]
+  },
   "installed_from": "288b14aac55870ae3b2c008987467d84c50520d8",
   "installed_with": {
-    "version": "0.2.0",
-    "origin": "monorepo"
+    "version": "0.2.1",
+    "origin": "npm"
   },
   "mcp_name": "sdlc-local",
   "git_hook": "observe",

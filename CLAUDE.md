@@ -1,7 +1,7 @@
 <!-- sdlc:begin -->
 ## Flujo SDLC
 
-Este repo tiene el SDLC obligatorio activado (workspace `sdlc-mcp`). Un gate en los hooks de Claude Code
+Este repo tiene el SDLC obligatorio activado (workspace `nigav`). Un gate en los hooks de Claude Code
 deniega ediciones y commits que no pertenezcan a una historia reclamada.
 
 1. Al empezar la sesión corré `sdlc doctor`.
