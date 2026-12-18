@@ -40,7 +40,7 @@ async function setup() {
     const res = await client.callTool({ name: 'find_flows', arguments: args });
     return JSON.parse((res.content as Array<{ text: string }>)[0]!.text) as Record<string, any>;
   };
-  return { call, client, flow, logs };
+  return { call, client, flow, logs, store };
 }
 
 describe('find_flows por MCP', () => {
@@ -129,5 +129,19 @@ describe('find_flows por MCP', () => {
     const r = await client.callTool({ name: 'find_flows', arguments: { query: 'x'.repeat(201) } });
     expect(r.isError).toBe(true);
     expect((await call({ query: `  ${'x'.repeat(200)}  ` })).ok).toBe(true);
+  });
+
+  it('10 flows con títulos de 200 caracteres: la respuesta compacta por MCP pesa menos de 8 KB', async () => {
+    const { client, store } = await setup();
+    for (let i = 0; i < 10; i++) {
+      const title = `Masivo ${i} ${'x'.repeat(200)}`.slice(0, 200);
+      await store.createFlow({ tenant_id: 't1', project: 'demo', slug: `masivo-${i}`, title });
+    }
+    const res = await client.callTool({ name: 'find_flows', arguments: { query: 'masivo' } });
+    const text = (res.content as Array<{ text: string }>)[0]!.text;
+    const body = JSON.parse(text);
+    expect(body.data.flows).toHaveLength(10);
+    expect(body.data.flows[0].title).toHaveLength(200);
+    expect(Buffer.byteLength(text, 'utf8')).toBeLessThan(8 * 1024);
   });
 });

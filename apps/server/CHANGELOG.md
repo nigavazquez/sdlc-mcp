@@ -4,6 +4,10 @@ Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye 
 
 ## Sin publicar
 
+### Cambios
+
+- **`start_flow` tope de 200 caracteres en el título**: un título más largo se rechaza con un error que nombra el tope; con 200 exactos crea el flow. Vale también para el origen ticket, que usa el mismo input. Así la respuesta de `find_flows` (hasta 10 flows) queda acotada en tamaño (#665).
+
 ## 0.3.0 — 2026-12-18
 
 ### Al actualizar
