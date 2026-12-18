@@ -33,7 +33,7 @@ export interface StartFlowTicketDeps {
 
 export const StartFlowInput = z.object({
   project: z.string().min(1),
-  title: z.string().min(3),
+  title: z.string().min(3).max(200, 'El título no puede pasar de 200 caracteres: acortalo (el detalle va en description).'),
   /** Tipo de iniciativa del proyecto: improvement | feature | refactor | fix. Obligatorio salvo con `external_ref`. */
   initiative_type: InitiativeType.optional(),
   description: z.string().optional(),

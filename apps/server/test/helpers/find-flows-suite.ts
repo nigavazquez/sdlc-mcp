@@ -348,6 +348,24 @@ export function findFlowsSuite(name: string, newEnv: () => Promise<FindFlowsEnv>
       }
     });
 
+    it('rama dev (sin claim workspaces): workspace igual a un origen unido devuelve el historial con merged_from y searched_workspaces igual al pedido', async () => {
+      const env = await newEnv();
+      const f = await mk(env, 'viejo', 'historial', 'Historial de pagos');
+      await env.archive(f.flow_id, 'viejo', 'nuevo');
+      await mk(env, 'nuevo', 'actual', 'Historial actual');
+      const sinClaim = { ...ctxOf('nuevo'), workspaces: undefined } as TenantCtx;
+      vi.stubEnv('SDLC_ALLOW_UNSCOPED_CTX', 'true');
+      try {
+        const res = (await makeFindFlowsTool(env.store).handler({ query: 'historial', workspace: 'viejo' }, sinClaim)) as Out;
+        expect(res.ok).toBe(true);
+        expect(res.data.searched_workspaces).toEqual(['viejo']);
+        expect(res.data.flows).toEqual([expect.objectContaining({ flow_id: f.flow_id, workspace: 'nuevo', merged_from: 'viejo' })]);
+        expect(res.data.total).toBe(1);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('cada resumen trae su tenant_id', async () => {
       const env = await newEnv();
       await mk(env, 'a', 'uno');
