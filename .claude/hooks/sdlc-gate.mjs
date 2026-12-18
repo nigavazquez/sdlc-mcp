@@ -1848,13 +1848,14 @@ function tagMatches(pattern, tag) {
   const re = pattern.split("").map((c) => c === "*" ? ".*" : c === "?" ? "." : c.replace(/[.+^${}()|[\]\\/-]/g, "\\$&")).join("");
   return new RegExp(`^${re}$`).test(tag);
 }
-function git2(cwd, args, timeout) {
+function git2(cwd, args, timeout, env) {
   try {
     return execFileSync5("git", args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-      ...timeout ? { timeout } : {}
+      ...timeout ? { timeout } : {},
+      ...env ? { env } : {}
     }).trim();
   } catch {
     return void 0;
@@ -1864,7 +1865,54 @@ function localMatchingTags(cwd, patterns) {
   const out = git2(cwd, ["tag", "--list"]);
   return out === void 0 ? void 0 : out.split("\n").filter((t) => t && matchesAnyTag(patterns, t));
 }
-function followTags(cwd, patterns) {
+function pushRemote(cwd, cmd, remoteName) {
+  if (cmd.config.some(([k]) => /pushdefault|pushremote|pushurl|pushinsteadof|\.url$/.test(k))) return void 0;
+  if (remoteName) return remoteName;
+  const repo = optValue(cmd.args, "--repo");
+  if (repo) return repo;
+  const branch = git2(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]);
+  const cfg = (k) => git2(cwd, ["config", "--get", k]) || void 0;
+  const remote = branch && cfg(`branch.${branch}.pushRemote`) || cfg("remote.pushDefault") || branch && cfg(`branch.${branch}.remote`) || "origin";
+  if (git2(cwd, ["config", "--get", `remote.${remote}.pushurl`])) return void 0;
+  if (git2(cwd, ["config", "--get-regexp", "^url\\..*\\.pushinsteadof$"])) return void 0;
+  return remote;
+}
+function annotatedMerged(cwd, patterns, notIn) {
+  const out = git2(cwd, [
+    "for-each-ref",
+    "--merged",
+    "HEAD",
+    ...notIn ? ["--no-merged", notIn] : [],
+    "--format=%(objecttype) %(refname)",
+    "refs/tags"
+  ]);
+  if (out === void 0) return void 0;
+  const tags = [];
+  for (const line of out.split("\n")) {
+    const [type, ref] = line.split(" ");
+    const t = ref?.replace(/^refs\/tags\//, "");
+    if (type === "tag" && t && matchesAnyTag(patterns, t)) tags.push(t);
+  }
+  return tags;
+}
+function lsRemoteEnv(cwd, base2 = process.env) {
+  const env = { ...base2, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  const ssh = base2.GIT_SSH_COMMAND || git2(cwd, ["config", "--get", "core.sshCommand"]);
+  if (ssh) env.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes`;
+  else if (!base2.GIT_SSH) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+  return env;
+}
+function missingInRemote(cwd, remote, names) {
+  if (!remote) return names;
+  const env = lsRemoteEnv(cwd);
+  const listed = git2(cwd, ["ls-remote", "--tags", remote, ...names.map((t) => `refs/tags/${t}`)], 8e3, env);
+  if (listed === void 0) return names;
+  const there = new Set(
+    listed.split("\n").map((l) => l.split("	")[1]?.replace(/^refs\/tags\//, "").replace(/\^\{\}$/, ""))
+  );
+  return names.filter((t) => !there.has(t));
+}
+function followTags(cwd, patterns, remote) {
   const found = /* @__PURE__ */ new Set();
   if (git2(cwd, ["rev-parse", "--verify", "-q", "@{u}"]) !== void 0) {
     const range = git2(cwd, ["rev-list", "--max-count=200", "@{u}..HEAD"]);
@@ -1874,21 +1922,15 @@ function followTags(cwd, patterns) {
         if (t && matchesAnyTag(patterns, t)) found.add(t);
       }
     }
-    const extra = git2(cwd, ["tag", "--merged", "HEAD", "--no-merged", "@{u}"]);
-    if (extra === void 0) return void 0;
-    for (const t of extra.split("\n")) {
-      if (t && matchesAnyTag(patterns, t) && git2(cwd, ["cat-file", "-t", `refs/tags/${t}`]) === "tag")
-        found.add(t);
-    }
+    const extra = annotatedMerged(cwd, patterns, "@{u}");
+    const all = annotatedMerged(cwd, patterns);
+    if (!extra || !all) return void 0;
+    for (const t of extra) found.add(t);
+    const old = all.filter((t) => !found.has(t));
+    if (old.length) for (const t of missingInRemote(cwd, remote, old)) found.add(t);
     return [...found];
   }
-  const merged = git2(cwd, ["tag", "--merged", "HEAD"]);
-  if (merged === void 0) return void 0;
-  for (const t of merged.split("\n")) {
-    if (t && matchesAnyTag(patterns, t) && git2(cwd, ["cat-file", "-t", `refs/tags/${t}`]) === "tag")
-      found.add(t);
-  }
-  return [...found];
+  return annotatedMerged(cwd, patterns);
 }
 function positionals2(args, valueOpts, shortValue = "") {
   const out = [];
@@ -1899,6 +1941,17 @@ function positionals2(args, valueOpts, shortValue = "") {
     else if (!a.startsWith("-")) out.push(a);
   }
   return out;
+}
+function ghRepo(args) {
+  let repo;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-R" || a === "--repo") repo = args[++i];
+    else if (GH_VALUE_OPTS.has(a)) i += 1;
+    else if (a.startsWith("--repo=")) repo = a.slice("--repo=".length);
+    else if (a.startsWith("-R") && !a.startsWith("--")) repo = a.slice(2);
+  }
+  return repo;
 }
 function optValue(args, name) {
   for (let i = 0; i < args.length; i++) {
@@ -1960,7 +2013,7 @@ function scan(command, cwd, patterns, depth) {
         const rest = c.args.slice(2);
         const [name] = positionals2(rest, GH_VALUE_OPTS);
         const target = optValue(rest, "--target");
-        const repo = optValue(rest, "-R") ?? optValue(rest, "--repo");
+        const repo = ghRepo(rest) ?? c.env.GH_REPO;
         if (name && matchesAnyTag(patterns, name))
           out.ops.push({ tag: name, via: "gh", ...target ? { target } : {}, ...repo ? { repo } : {} });
       }
@@ -1996,9 +2049,15 @@ function scan(command, cwd, patterns, depth) {
 }
 function commandOf(seg) {
   let i = 0;
-  while (i < seg.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i]) || WRAPPERS3.has(seg[i]) || seg[i].startsWith("-") || /^\d+$/.test(seg[i])))
+  const env = {};
+  while (i < seg.length) {
+    const a = seg[i];
+    const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(a);
+    if (assign) env[assign[1]] = assign[2];
+    else if (!(WRAPPERS3.has(a) || a.startsWith("-") || /^\d+$/.test(a))) break;
     i++;
-  return i < seg.length ? { name: seg[i], args: seg.slice(i + 1) } : void 0;
+  }
+  return i < seg.length ? { name: seg[i], args: seg.slice(i + 1), env } : void 0;
 }
 function dedupe(ops) {
   const seen = /* @__PURE__ */ new Set();
@@ -2040,6 +2099,23 @@ function pushConfig(cwd, cmd) {
   }
   return { followTags: followTags2, remotePush, mirrorRemotes };
 }
+function isMirror(mirrorRemotes, remoteName) {
+  return remoteName ? mirrorRemotes.get(remoteName.toLowerCase()) === true : [...mirrorRemotes.values()].some(Boolean);
+}
+function hasDelete(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--delete") return true;
+    if (PUSH_VALUE_OPTS.has(a)) i += 1;
+    else if (/^-[A-Za-z]+$/.test(a)) {
+      for (const c of a.slice(1)) {
+        if (c === "d") return true;
+        if (c === "o") break;
+      }
+    }
+  }
+  return false;
+}
 function scanPush(cmd, cwd, patterns) {
   const args = cmd.args;
   const ops = [];
@@ -2047,8 +2123,7 @@ function scanPush(cmd, cwd, patterns) {
   const cfg = pushConfig(cwd, cmd);
   const tagsFlag = args.includes("--tags");
   const [remoteName, ...explicit] = positionals2(args, PUSH_VALUE_OPTS);
-  const cfgMirror = remoteName ? cfg.mirrorRemotes.get(remoteName.toLowerCase()) === true || [...cfg.mirrorRemotes].some(([n, v]) => v && n === remoteName.toLowerCase()) : [...cfg.mirrorRemotes.values()].some(Boolean);
-  const mirror = args.includes("--mirror") || cfgMirror;
+  const mirror = args.includes("--mirror") || isMirror(cfg.mirrorRemotes, remoteName);
   const follow = args.includes("--follow-tags") || cfg.followTags && !args.includes("--no-follow-tags");
   const refspecs = explicit.length === 0 && !tagsFlag && !mirror ? cfg.remotePush : explicit;
   let branchPush = false;
@@ -2063,13 +2138,19 @@ function scanPush(cmd, cwd, patterns) {
   if (tagsFlag || mirror) for (const t of local()) add(t);
   if (mirror) branchPush = true;
   if (follow) {
-    const t = followTags(cwd, patterns);
+    const t = followTags(cwd, patterns, pushRemote(cwd, cmd, remoteName));
     if (t === void 0) unresolved ??= "git no pudo calcular los tags de --follow-tags";
     for (const x of t ?? []) add(x);
     branchPush = true;
   }
+  const deleting = hasDelete(args);
   for (let i = 0; i < refspecs.length; i++) {
     const spec = refspecs[i].replace(/^\+/, "");
+    if (deleting) {
+      const name = spec.replace(/^refs\/(?:tags|heads)\//, "");
+      if (!spec.startsWith("refs/tags/") && !matchesAnyTag(patterns, name)) branchPush = true;
+      continue;
+    }
     if (spec === "tag" && refspecs[i + 1]) {
       add(refspecs[++i]);
       continue;
@@ -3152,7 +3233,7 @@ var SDLC_VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    SDLC_VERSION = true ? "0.2.0" : "dev";
+    SDLC_VERSION = true ? "0.2.1" : "dev";
   }
 });
 
