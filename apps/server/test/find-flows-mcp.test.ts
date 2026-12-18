@@ -137,7 +137,9 @@ describe('find_flows por MCP', () => {
   it('10 flows de peor caso realista (título al tope del schema, slug de 60, 3 links): el mensaje JSON-RPC pesa menos de 8 KB', async () => {
     const { client, store, ct } = await setup();
     const maxTitle = StartFlowInput.shape.title.maxLength;
-    expect(maxTitle).toBeDefined();
+    // Sin tope, zod deja maxLength en null: tiene que ser un número positivo.
+    expect(typeof maxTitle).toBe('number');
+    expect(maxTitle!).toBeGreaterThan(0);
     const wire: string[] = [];
     const onmessage = ct.onmessage!;
     ct.onmessage = (m, e) => {
