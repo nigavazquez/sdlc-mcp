@@ -1016,7 +1016,7 @@ export function makeSubmitReviewOutcomeTool(
       };
       const persistedEnvelope = (): StoryReviewEnvelopeAny => {
         if (!v2Env) {
-          const r = input.review as ReviewEnvelopeInput;
+          const r = (v1Red?.value ?? input.review) as ReviewEnvelopeInput;
           return {
             schema: REVIEW_ENVELOPE_SCHEMA,
             standards: r.standards,
@@ -1117,8 +1117,8 @@ export function makeSubmitReviewOutcomeTool(
           review: v2Env
             ? v2Env
             : {
-                standards: (input.review as ReviewEnvelopeInput).standards,
-                spec: (input.review as ReviewEnvelopeInput).spec,
+                standards: ((v1Red?.value ?? input.review) as ReviewEnvelopeInput).standards,
+                spec: ((v1Red?.value ?? input.review) as ReviewEnvelopeInput).spec,
               },
           ...(isV2
             ? {
