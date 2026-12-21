@@ -29,6 +29,47 @@ const CONFIG_KEYS = ['tenantId', 'labels', 'adminEmails', 'auth', 'groups', 'wor
 export type ConfigInspection = { ok: true; workspaces: number } | { ok: false; error: string };
 
 /**
+ * Claves de primer nivel de un mapping flow en una línea (`{ id: demo, name: "A, B" }`). Respeta
+ * comillas y anidado (`{}`/`[]`): las comas y llaves dentro de un valor no cortan. No es un parser YAML.
+ */
+function flowMappingKeys(src: string): string[] {
+  const keys: string[] = [];
+  let depth = 0;
+  let quote: string | undefined;
+  let entry = '';
+  const flush = () => {
+    const k = /^\s*(?:["']?)([A-Za-z][\w-]*)(?:["']?)\s*:/.exec(entry);
+    if (k) keys.push(k[1]!);
+    entry = '';
+  };
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]!;
+    if (quote) {
+      if (c === '\\' && quote === '"') entry += c + (src[++i] ?? '');
+      else {
+        if (c === quote) quote = undefined;
+        entry += c;
+      }
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === '{' || c === '[') {
+      depth++;
+      if (depth === 1) continue;
+    } else if (c === '}' || c === ']') {
+      depth--;
+      if (depth === 0) break;
+    } else if (c === ',' && depth === 1) {
+      flush();
+      continue;
+    } else if (c === '#' && /\s/.test(src[i - 1] ?? ' ')) break;
+    entry += c;
+  }
+  flush();
+  return keys;
+}
+
+/**
  * Validación liviana de un `sdlc.config.yaml` (el CLI no trae parser de YAML): claves de
  * primer nivel conocidas y sin repetir (el server ignora en silencio una clave mal
  * escrita), sin tabs, y cada workspace con `id` y `name`. Cuenta los workspaces. La
@@ -71,8 +112,12 @@ export function inspectConfigYaml(text: string): ConfigInspection {
     if (dash && (!item || indent <= item.indent)) {
       item = { n: ++count, keys: new Set(), indent };
       items.push(item);
-      const k = /^([A-Za-z][\w-]*):/.exec(dash[2]!);
-      if (k) item.keys.add(k[1]!);
+      if (dash[2]!.startsWith('{')) {
+        for (const key of flowMappingKeys(dash[2]!)) item.keys.add(key);
+      } else {
+        const k = /^([A-Za-z][\w-]*):/.exec(dash[2]!);
+        if (k) item.keys.add(k[1]!);
+      }
     } else if (item) {
       const k = /^([A-Za-z][\w-]*):/.exec(raw.trim());
       if (k && indent === item.indent + 2) item.keys.add(k[1]!);

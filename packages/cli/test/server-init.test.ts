@@ -482,6 +482,18 @@ describe('inspectConfigYaml', () => {
     expect(inspectConfigYaml('workspaces: [{id: a, name: A}, {id: b, name: B}]\n')).toEqual({ ok: true, workspaces: 2 });
     expect(inspectConfigYaml('# comentario\n---\ntenantId: acme\n')).toEqual({ ok: true, workspaces: 0 });
   });
+  it('acepta ítems de workspaces como mapping flow en una línea', () => {
+    const err = (t: string) => {
+      const r = inspectConfigYaml(t);
+      return r.ok ? '' : r.error;
+    };
+    expect(inspectConfigYaml('workspaces:\n  - { id: demo, name: Demo }\n')).toEqual({ ok: true, workspaces: 1 });
+    expect(inspectConfigYaml('workspaces:\n  - {id: a, name: "A, B"}\n  - { id: b, name: \'}{\' }\n')).toEqual({ ok: true, workspaces: 2 });
+    expect(err('workspaces:\n  - { id: demo }\n')).toContain('"name"');
+    expect(err('workspaces:\n  - { name: "id: x, y" }\n')).toContain('"id"');
+    expect(inspectConfigYaml('workspaces:\n  - id: a\n    name: A\n  - { id: b, name: B }\n  - id: c\n    name: C\n')).toEqual({ ok: true, workspaces: 3 });
+    expect(err('workspaces:\n  - id: a\n    name: A\n  - { id: b }\n')).toContain('#2');
+  });
   it('rechaza vacío, tabs, claves desconocidas o repetidas y workspaces sin id o name', () => {
     const err = (t: string) => {
       const r = inspectConfigYaml(t);
