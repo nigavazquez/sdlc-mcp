@@ -8,7 +8,7 @@ name: Evals
 #                      el destino se saltea con aviso. El token sale de `claude setup-token` y usa la cuota
 #                      del plan de suscripción (no se factura aparte).
 #   SDLC_EVAL_TOKEN    token de reporte (`sdlc server eval-token create`). Sin él no se reporta.
-#   SDLC_EVAL_WORKSPACE (variable, opcional) workspace al que se reporta; default sdlc-mcp.
+#   SDLC_EVAL_WORKSPACE (variable, opcional) workspace al que se reporta; default nigav.
 #   SDLC_SERVER_URL    (variable) URL del server al que se reporta.
 # El destino `opencode` usa un modelo gratuito y no necesita secret.
 
@@ -95,7 +95,7 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.target == 'claude' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           SDLC_EVAL_TOKEN: ${{ secrets.SDLC_EVAL_TOKEN }}
           SDLC_SERVER_URL: ${{ vars.SDLC_SERVER_URL }}
-          WORKSPACE: ${{ vars.SDLC_EVAL_WORKSPACE || 'sdlc-mcp' }}
+          WORKSPACE: ${{ vars.SDLC_EVAL_WORKSPACE || 'nigav' }}
         run: |
           args=(--dir evals --target "$TARGET" --max-budget-usd 0.5)
           # Server en memoria con las confirmaciones apagadas: los casos crean épicas e historias directo.
