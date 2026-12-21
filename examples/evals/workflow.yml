@@ -23,14 +23,20 @@ on:
       - 'evals/**'
   schedule:
     - cron: '0 6 * * 1' # lunes, set completo
+  workflow_dispatch: # a mano, set completo
 
 permissions:
   contents: read
 
+# Una corrida por tipo de disparo: la manual no cancela a la semanal.
+concurrency:
+  group: evals-${{ github.event_name }}-${{ github.event.pull_request.number || 'run' }}
+  cancel-in-progress: true
+
 jobs:
   evals:
     # PRs desde forks: no corre ni lee secrets.
-    if: github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -91,6 +97,8 @@ jobs:
           if [ "$EVENT" = "pull_request" ]; then
             args+=(--changed-since "origin/$BASE_REF")
             trigger=pr
+          elif [ "$EVENT" = "workflow_dispatch" ]; then
+            trigger=manual
           else
             trigger=schedule
           fi
