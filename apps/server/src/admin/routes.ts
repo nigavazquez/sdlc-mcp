@@ -369,7 +369,8 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     if (!guard(req, reply)) return;
     const { flowId } = req.params as { flowId: string };
     const flow = await deps.flowStore.getFlow(flowId);
-    if (!flow) return reply.code(404).send({ error: `unknown flow: ${flowId}` });
+    // Un flow de otro tenant responde igual que uno inexistente: no filtra su existencia.
+    if (!flow || flow.tenant_id !== tenantId) return reply.code(404).send({ error: `unknown flow: ${flowId}` });
     const [stories, events] = await Promise.all([
       deps.flowStore.listStoriesByFlow(flowId),
       deps.flowStore.listEvents(flowId),

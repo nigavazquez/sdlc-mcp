@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { registerAdminRoutes } from '../src/admin/routes.js';
 import { InMemoryAdminStore } from '../src/admin/in-memory.js';
@@ -243,6 +243,26 @@ describe('admin routes (sesión Google)', () => {
     expect(detail.json().events).toHaveLength(1);
     const missing = await app.inject({ method: 'GET', url: '/admin/api/flows/nope', headers: { cookie } });
     expect(missing.statusCode).toBe(404);
+  });
+
+  it('flow detail: un flow de otro tenant da el mismo 404 que uno inexistente, sin stories ni events', async () => {
+    const { app, flowStore } = await makeApp();
+    const foreign = await flowStore.createFlow({ tenant_id: 'otro', project: 'platform', slug: 'x', title: 'Ajeno' });
+    await flowStore.appendEvent({ flow_id: foreign.flow_id, type: 'flow.started', actor: 'pam', payload: {} });
+    const own = await flowStore.createFlow({ tenant_id: TENANT, project: 'platform', slug: 'y', title: 'Propio' });
+    const storiesSpy = vi.spyOn(flowStore, 'listStoriesByFlow');
+    const eventsSpy = vi.spyOn(flowStore, 'listEvents');
+    const res = await app.inject({ method: 'GET', url: `/admin/api/flows/${foreign.flow_id}`, headers: { cookie } });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: `unknown flow: ${foreign.flow_id}` });
+    const missing = await app.inject({ method: 'GET', url: `/admin/api/flows/${foreign.flow_id}x`, headers: { cookie } });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toEqual({ error: `unknown flow: ${foreign.flow_id}x` });
+    expect(storiesSpy).not.toHaveBeenCalled();
+    expect(eventsSpy).not.toHaveBeenCalled();
+    const ok = await app.inject({ method: 'GET', url: `/admin/api/flows/${own.flow_id}`, headers: { cookie } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().flow.flow_id).toBe(own.flow_id);
   });
 
   it('workspaces unidos: la lista los oculta, ?merged=only los lista con destino y fecha; el destino ve los flows archivados', async () => {
