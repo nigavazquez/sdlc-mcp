@@ -86,6 +86,19 @@ export function makeCreateStoriesTool(
       const abortedDenied = assertFlowNotAborted(flow, 'create_stories');
       if (abortedDenied) return { ok: false, error: abortedDenied };
 
+      // Un flow cerrado no acepta backlog nuevo: quedaría con trabajo pendiente después de darse
+      // por terminado. Los re-registros `reopen_of` de un QA funcional fallido no chocan con esto:
+      // ese veredicto devuelve el flow a `impl_in_review` antes de pedir la reapertura.
+      if (flow.status === 'merged') {
+        return {
+          ok: false,
+          error:
+            `create_stories: el flow "${flow.flow_id}" ya cerró (status "merged") y no acepta historias nuevas. ` +
+            'No se creó ninguna story. El trabajo nuevo va en un flow nuevo: abrilo con start_flow.',
+          next_actions: ['start_flow'],
+        };
+      }
+
       if (!flow.epic_external_id) {
         return { ok: false, error: 'Cannot create stories: no epic exists yet. Call create_epic first.' };
       }

@@ -95,11 +95,82 @@ describe('create_stories — flow del track liviano con aprobaciones prendidas',
     const res = (await registry.get('create_stories')!.handler(
       { flow_id: flow.flow_id, stories: [OTRA] } as never,
       PMO,
-    )) as Resultado;
+    )) as Resultado & { next_actions?: string[] };
 
     expect(res.ok).toBe(false);
     expect(res.error).toContain('El RFC de este flow no tiene una aprobación vigente');
+    expect(res.error).toMatch(/^No se creó ninguna story\. /);
+    expect(res.next_actions).toEqual(['get_flow_state']);
     expect(await store.listStoriesByFlow(flow.flow_id)).toHaveLength(0);
+  });
+
+  it('un fix que fue por PRD y RFC, sin nota de cambio, sigue exigiendo el RFC aprobado', async () => {
+    const { store, registry } = await armar();
+    const flow = await store.createFlow({
+      tenant_id: 'default',
+      project: 'platform',
+      slug: 'fix-rfc',
+      title: 'Fix con RFC',
+      initiative_type: 'fix',
+    });
+    await seedFlowStatus(store, flow.flow_id, {
+      status: 'rfc_ready',
+      current_phase: 'shaping',
+      epic_external_id: 'EPIC-1',
+      codebase_status: 'existing',
+      existing_repo: 'acme/sdlc-mcp',
+    });
+
+    const res = (await registry.get('create_stories')!.handler(
+      { flow_id: flow.flow_id, stories: [OTRA] } as never,
+      PMO,
+    )) as Resultado & { next_actions?: string[] };
+
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('El RFC de este flow no tiene una aprobación vigente');
+    expect(res.next_actions).toEqual(['get_flow_state']);
+    expect(await store.listStoriesByFlow(flow.flow_id)).toHaveLength(0);
+  });
+
+  it('en un flow merged rechaza sin crear nada y manda a start_flow', async () => {
+    const { store, registry } = await armar();
+    const flow = await flowLiviano(store, registry);
+    await seedFlowStatus(store, flow.flow_id, { status: 'merged' });
+
+    const res = (await registry.get('create_stories')!.handler(
+      { flow_id: flow.flow_id, stories: [OTRA] } as never,
+      PMO,
+    )) as Resultado & { next_actions?: string[] };
+
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('ya cerró');
+    expect(res.error).toContain('No se creó ninguna story.');
+    expect(res.error).toContain('start_flow');
+    expect(res.next_actions).toEqual(['start_flow']);
+    expect(await store.listStoriesByFlow(flow.flow_id)).toHaveLength(1);
+  });
+
+  it('el re-registro reopen_of de un QA funcional fallido (flow en impl_in_review) sigue pasando', async () => {
+    const { store, registry } = await armar();
+    const flow = await flowLiviano(store, registry);
+    const [vieja] = await store.listStoriesByFlow(flow.flow_id);
+    await store.updateStory(vieja!.story_id, { status: 'merged' });
+    await seedFlowStatus(store, flow.flow_id, { status: 'impl_in_review' });
+    await store.updateFlow(flow.flow_id, {
+      functional_qa: { required: false, verdict: 'failed', reopen: [vieja!.external_id] },
+    });
+
+    const res = (await registry.get('create_stories')!.handler(
+      {
+        flow_id: flow.flow_id,
+        stories: [{ title: 'Corrección', description: 'd', acceptance_criteria: vieja!.acceptance_criteria, reopen_of: vieja!.external_id }],
+      } as never,
+      PMO,
+    )) as Resultado;
+
+    expect(res.error).toBeUndefined();
+    expect(res.ok).toBe(true);
+    expect((await store.listStoriesByFlow(flow.flow_id)).some((s) => s.story_id.endsWith('~2'))).toBe(true);
   });
 
   it('la historia creada se reclama con claim_story y avanza con report_progress', async () => {
