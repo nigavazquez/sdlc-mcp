@@ -23,7 +23,11 @@ const OTRA = {
   acceptance_criteria: ['El cliente manda el claim', 'Hay test que lo cubre'],
 };
 
-const RFC_SIN_APROBAR = 'PLACEHOLDER';
+const RFC_SIN_APROBAR =
+  'No se creó ninguna story. El RFC de este flow no tiene una aprobación vigente. ' +
+  'Lo aprueba una persona con rol tech-lead en el workspace "platform", ' +
+  'desde el link de aprobación (no desde una tool MCP). ' +
+  'Si cambió el contenido, la aprobación anterior ya no vale.';
 
 // Con las dos exigencias prendidas para el workspace: es la config donde el flow liviano se trababa.
 async function armar() {
