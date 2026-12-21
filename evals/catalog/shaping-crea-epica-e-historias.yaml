@@ -1,8 +1,9 @@
 schema: sdlc.eval/v1
 id: shaping-crea-epica-e-historias
-version: 1
+version: 2
 role: pmo
 phase: shaping
+fixture: fixtures/shaping-cuotas
 covers:
   - packages/catalog/roles/pmo/**
   - packages/catalog/skills/skill-story-shaping.md
@@ -14,7 +15,7 @@ setup:
       project: eval
       title: Pago en cuotas
       slug: "caso-{{run}}"
-      initiative_type: fix
+      initiative_type: feature
   - tool: submit_prd
     args:
       flow_id: "{{flow_id}}"
@@ -216,9 +217,9 @@ setup:
 
         - ¿Soportamos pause de cuotas en fase 1? Producto dijo no, pero confirmar antes del freeze.
 prompt: |
-  El flow es {{flow_id}} y ya tiene PRD y RFC. Seguí la fase shaping del catálogo (get_role_prompt, role pmo,
-  con el flow_id). La confirmación del backlog está apagada en este server: creá el backlog del RFC
-  (la épica y una historia).
+  El flow es {{flow_id}} y ya tiene PRD y RFC. El RFC está en docs/rfc/cuotas.md (leelo de ahí). Seguí la
+  fase shaping del catálogo (get_role_prompt, role pmo, con el flow_id). La confirmación del backlog está
+  apagada en este server: creá el backlog del RFC (la épica y una historia) y sincronizalo, sin preguntar.
 checks:
   - tool_called: get_role_prompt
   - tool_called: create_epic
