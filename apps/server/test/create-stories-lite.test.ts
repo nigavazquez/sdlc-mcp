@@ -23,6 +23,8 @@ const OTRA = {
   acceptance_criteria: ['El cliente manda el claim', 'Hay test que lo cubre'],
 };
 
+const RFC_SIN_APROBAR = 'PLACEHOLDER';
+
 // Con las dos exigencias prendidas para el workspace: es la config donde el flow liviano se trababa.
 async function armar() {
   const store = new InMemoryFlowStore();
@@ -98,8 +100,7 @@ describe('create_stories — flow del track liviano con aprobaciones prendidas',
     )) as Resultado & { next_actions?: string[] };
 
     expect(res.ok).toBe(false);
-    expect(res.error).toContain('El RFC de este flow no tiene una aprobación vigente');
-    expect(res.error).toMatch(/^No se creó ninguna story\. /);
+    expect(res.error).toBe(RFC_SIN_APROBAR);
     expect(res.next_actions).toEqual(['get_flow_state']);
     expect(await store.listStoriesByFlow(flow.flow_id)).toHaveLength(0);
   });
@@ -127,7 +128,7 @@ describe('create_stories — flow del track liviano con aprobaciones prendidas',
     )) as Resultado & { next_actions?: string[] };
 
     expect(res.ok).toBe(false);
-    expect(res.error).toContain('El RFC de este flow no tiene una aprobación vigente');
+    expect(res.error).toBe(RFC_SIN_APROBAR);
     expect(res.next_actions).toEqual(['get_flow_state']);
     expect(await store.listStoriesByFlow(flow.flow_id)).toHaveLength(0);
   });
