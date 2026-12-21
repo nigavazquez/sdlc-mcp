@@ -2,11 +2,17 @@
 
 Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye el panel admin y el catálogo de prompts.
 
-## Sin publicar
+## 0.3.1 — 2026-12-21
+
+### Seguridad
+
+- **Panel admin: el detalle de un flow de otro tenant responde 404**: `GET /admin/api/flows/:flowId` responde igual que con un flow inexistente si el flow es de otro tenant, sin leer sus historias ni sus eventos. Antes devolvía el detalle (#501).
+- **Review v1 guarda el envelope redactado**: con review v1, el evento `review.outcome.submitted` y el `review_envelope` de la historia guardan el envelope redactado y no el texto original de la entrada (#532).
 
 ### Cambios
 
 - **`start_flow` tope de 200 caracteres en el título**: un título más largo se rechaza con un error que nombra el tope; con 200 exactos crea el flow. Vale también para el origen ticket, que usa el mismo input. Así la respuesta de `find_flows` (hasta 10 flows) queda acotada en tamaño (#665).
+- **`create_stories` rechaza un flow `merged`**: si el flow ya cerró, devuelve un error que lo dice, no crea ninguna historia y manda a abrir un flow nuevo con `start_flow`. Los re-registros `reopen_of` de un QA funcional fallido no se ven afectados (#612).
 
 ## 0.3.0 — 2026-12-18
 
