@@ -461,6 +461,34 @@ describe('submit_review_outcome', () => {
     expect((out.data as { stories_pending?: number }).stories_pending).toBe(1);
   });
 
+  it('review v1: un token en un hallazgo no llega al evento ni al review_envelope', async () => {
+    const { store, taskSystem, registry } = await makeRegistry();
+    const { flow, story } = await seedQaPassed(store, taskSystem, { reviewRequested: true });
+    await seedFlowStatus(store, flow.flow_id, { current_phase: 'review', status: 'impl_in_review' });
+    const token = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
+    const review = reviewConHallazgos();
+    review.standards.findings = [
+      { file: 'src/checkout/pay.ts', line: 42, why: `Clave filtrada: ${token}` },
+    ];
+
+    const out = (await registry.get('submit_review_outcome')!.handler(
+      { story_id: story.story_id, outcome: 'changes_requested', comment: 'arreglar', review },
+      reviewerCtx(),
+    )) as ToolOut;
+    expect(out.ok).toBe(true);
+
+    const events = await store.listEvents(flow.flow_id);
+    const ev = events.find((e) => e.type === 'review.outcome.submitted')!;
+    const evJson = JSON.stringify(ev.payload);
+    expect(evJson).not.toContain(token);
+    expect(evJson).toMatch(/redact/i);
+
+    const saved = await store.getStory(story.story_id);
+    const envJson = JSON.stringify(saved?.review_envelope);
+    expect(envJson).not.toContain(token);
+    expect(envJson).toMatch(/redact/i);
+  });
+
   it('rejects changes_requested without comment', async () => {
     const { store, taskSystem, registry } = await makeRegistry();
     const { story } = await seedQaPassed(store, taskSystem);
