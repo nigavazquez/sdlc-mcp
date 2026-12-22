@@ -90,3 +90,18 @@ export function extractStoryId(toolResponse: unknown): string | undefined {
     return undefined;
   }
 }
+
+/** `data.gate_lease.branch` de la respuesta de `claim_story`: la rama que el server asoció al lease (o null). */
+export function extractLeaseBranch(toolResponse: unknown): string | undefined {
+  if (!extractGateLease(toolResponse)) return undefined;
+  const block = (toolResponse as { type?: unknown; text?: unknown }[]).find(
+    (b) => typeof b === 'object' && b !== null && b.type === 'text' && typeof b.text === 'string',
+  );
+  try {
+    const body = JSON.parse(String(block?.text)) as { data?: { gate_lease?: { branch?: unknown } } };
+    const branch = body.data?.gate_lease?.branch;
+    return typeof branch === 'string' && branch ? branch : undefined;
+  } catch {
+    return undefined;
+  }
+}

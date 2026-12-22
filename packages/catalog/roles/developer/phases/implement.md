@@ -1,6 +1,6 @@
 ---
 id: roles.developer.phases.implement
-version: 0.6.2
+version: 0.6.3
 role: developer
 phase: implement
 delegate:
@@ -37,7 +37,7 @@ Si el repo tiene el subagente `sdlc-story-dev` (`.claude/agents/sdlc-story-dev.m
 ## Procedimiento (en la sesión o dentro del subagente)
 
 0. *(opcional)* Llamá `get_flow_state({flow_id})` para ver el resto del backlog y elegir una historia coherente con el resto del trabajo.
-1. Llamá `claim_story({story_id, developer_id})`. Si no tenés el `developer_id`, sacalo de `whoami` (el email del usuario, `user_id`). La respuesta es compacta y trae lo que necesitás para arrancar:
+1. Llamá `claim_story({story_id, developer_id, branch})`, con `branch` igual a la rama de trabajo (creala antes, desde la default: nunca la default ni una protegida; un subagente pasa la de su worktree). El lease se guarda por rama en el índice del repo: sin `branch` queda sin rama y no sirve para commitear. Si no tenés el `developer_id`, sacalo de `whoami` (el email del usuario, `user_id`). La respuesta es compacta y trae lo que necesitás para arrancar:
    - `story_id` y `status` (`claimed`).
    - `target_repo` y `component_kind` — el repo y el tipo de componente que toca **esta** historia. Una historia apunta a exactamente un repo/componente (1 historia = 1 repo = 1 PR). Cloná `target_repo`, no asumas que es el mismo repo que otras historias de la épica.
    - `skills`: `skill-implementation-checklist` + skills extra resueltas por scenario (ej: `skill-reuse-implementation`, `skill-existing-codebase-conventions`, y `skill-terraform-implementation` cuando `component_kind=infra`), como refs a tu catálogo local o con su `markdown`. Leelas todas antes de empezar; cómo leer una ref está en `skill-catalogo-local`.
