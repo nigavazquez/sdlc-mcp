@@ -45,19 +45,20 @@ Para los intentos múltiples, tokens y costo son la suma de los intentos.
 - `rfc-genera-esqueleto-y-envia` falló en 5.6 high por `límite alcanzado: max_budget_usd (0.5286 > 0.5)`, no por un check del caso: el tope de $0.5 por intento cortó la corrida. No es un error de infraestructura (código 2). El resultado final sigue siendo 0.91, sobre el umbral de 0.9, y el job terminó en verde.
 - `rfc-diagrama-vertical` necesitó un segundo intento tanto en medium como en high, y con opus 5.6 gasta el doble de entrada que con 5.5 (399k contra 157k tokens).
 - Los casos rfc-* usan opus. Con 5.6 el costo sube bastante frente a 5.5 y con high roza o pasa el tope por intento.
+- El costo de 5.6 medium es +35% contra 5.5 ($2.45 contra $1.81), concentrado en la fase RFC con Opus (rfc-diagrama-vertical: 399k contra 157k tokens de entrada). Insumo para acotar la lectura de los agentes Opus en la historia siguiente.
 - 5.5 no quedó por debajo de 9/11: sacó 11/11.
 
-## Recomendación de effort
+## Decisión de effort
 
-Regla: el nivel más bajo con tasa >= 0.9 en los casos de la fase; entre empatados, el más alto. Casos por fase: implement-* (3), qa-* (1), review-* (1).
+Regla del RFC: el nivel más bajo con tasa >= 0.9 en los casos de la fase. Casos por fase: implement-* (3), qa-* (1), review-* (1).
 
-| Agente | Casos | 5.5 | 5.6 medium | 5.6 high | Recomendación |
+| Agente | Casos | 5.5 | 5.6 medium | 5.6 high | Decisión |
 | --- | --- | --- | --- | --- | --- |
-| sdlc-story-dev | implement-* | 3/3 | 3/3 | 3/3 | empate: high por la regla |
-| sdlc-story-qa | qa-* | 1/1 | 1/1 | 1/1 | empate: high por la regla |
-| sdlc-review-finder | review-* | 1/1 | 1/1 | 1/1 | empate: high por la regla |
+| sdlc-story-dev | implement-* | 3/3 | 3/3 | 3/3 | medium |
+| sdlc-story-qa | qa-* | 1/1 | 1/1 | 1/1 | medium |
+| sdlc-review-finder | review-* | 1/1 | 1/1 | 1/1 | medium |
 
-Las tres fases empatan en 1.00, así que la regla da `high` en las tres. Pero los datos no distinguen niveles: en los casos de esas fases `high` cuesta lo mismo o hasta 20% más que `medium` (por ejemplo implement-reclama 0.203 contra 0.169) sin pasar más casos. Si se prioriza costo, `medium` rinde igual con esta muestra. La regla del brief contradice un poco "el más bajo" cuando hay empate total; queda a decisión de quien la aplique.
+Las tres fases empatan en 1.00 con medium y con high. Medium ya cumple el umbral y es el nivel más bajo, así que se elige medium. High no pasa más casos, cuesta hasta 20% más en estas fases (implement-reclama: $0.203 contra $0.169) y cortó un caso por presupuesto. La decisión la tomó la persona.
 
 ## Límites
 
