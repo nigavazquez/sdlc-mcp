@@ -360,12 +360,46 @@ describe('lo que sigue negado o pidiendo lease', () => {
     "echo *(e:'git commit -qam x':)",
     "echo *(e:'git push origin main':)",
     'echo *(+hacer) git tag v1',
+    // ronda 9: `#q` pegado y cualquier orden de calificadores
+    "echo *(#qe:'git tag v9':)",
+    "echo (#q e:'git tag v9.9.9':)*",
+    "echo *(#qe:'gh release create v9':)",
+    "echo *(#qe:'git commit -qam x':)",
+    "echo *(#qe'git tag v9')",
+    "echo *(#qe#git tag v9#)",
+    "echo *(#qNe:'git tag v9':)",
+    "echo *(#q.e:'git tag v9':)",
+    "echo **/*(#qe:'git tag v9':)",
+    "ls *(#qe:'git tag v9':)",
+    "for f in *(#qe:'git tag v9':); do :; done",
+    "echo *(#qom[1]e:'git tag v9':)",
+    "echo (*|x)(#qe:'git tag v9':)",
+    "echo *(N.e:'git tag v9':)",
+    "echo *(om[1]e:'git tag v9':)",
+    "echo *(^@e:'git tag v9':)",
+    "echo *(-.e|git tag v9|)",
+    "echo *(.+hacer) git tag v1",
   ])('glob qualifier con código y mención: %s', (c) => {
     expect(denied(bash(c))).toBe(true);
   });
 
   it('glob qualifiers sin código siguen permitidos', () => {
-    for (const c of ['ls *(.)', 'ls **/*.ts(.N)', 'echo *(om[1])', 'echo *(.)  # git commit', 'ls *.md(On[1,3])']) {
+    for (const c of [
+      'ls *(.)',
+      'ls **/*.ts(.N)',
+      'echo *(om[1])',
+      'echo *(.)  # git commit',
+      'ls *.md(On[1,3])',
+      'ls *(#q.)',
+      'ls *(#qN)',
+      'ls *(/)',
+      'ls *(@)',
+      'ls *(L+10)',
+      'ls *(Lk+10)',
+      'ls *(m-1)',
+      'ls *(#qN.om[1,3])',
+      "echo *(.) 'git tag v1 no se ejecuta'",
+    ]) {
       expect(bash(c)).toEqual({ decision: 'allow' });
     }
   });

@@ -316,7 +316,8 @@ interface Ctx {
    * (el lector sigue bash 3.2; el Bash del harness corre en zsh, de ahí que cualquier `${` que no sea una variable
    * simple cuente como superficie de evaluación; lo mismo un calificador de glob con código, `*(e:…:)`).
    * Residuos de zsh que se aceptan: un comando partido en variables dentro de `${(e)…}` (`x='$(git'; y=' commit…)';
-   * echo ${(e)x$y}`) y `${(e)x}` sin texto reconocible.
+   * echo ${(e)x$y}`) y `${(e)x}` sin texto reconocible; un alias de git (`git ci`) dentro del calificador y `*(#q+f)`
+   * sin la función en la misma línea.
    */
   surface: boolean;
   /** El comando simple que se está leyendo (para la regla de texto de un subcomando que no se entiende). */
@@ -934,9 +935,11 @@ export function stripQuotedHeredocs(text: string): string {
 
 /**
  * Un calificador de glob de zsh con código: `*(e:'cmd':)`, `*(e'cmd')`, `*(e#cmd#)`, `*(e[cmd])`, `*(+func)`, también
- * `(#q e…)`. La `e` sólo cuenta como calificador si no la antecede una letra (`om[1]`, `.N` y `(.)` no llevan código).
+ * `(#q e…)`, `(#qe:…:)`, `(#qNe:…:)`. En cualquier posición del grupo que cierra una palabra: una `e` seguida de un
+ * delimitador (un carácter no alfanumérico) o un `+` seguido de un nombre (`L+10` es un tamaño: un dígito no cuenta).
+ * Los calificadores sin código (`.`, `.N`, `om[1]`, `On[1,3]`, `#q.`, `/`, `@`) no tienen una `e` con delimitador.
  */
-const GLOB_CODE = /[^\s$(|&;<>)]\((?:#q\s*)?[^()\s]*?(?:(?<![A-Za-z])e[^A-Za-z0-9]|\+[A-Za-z_])/;
+const GLOB_CODE = /(?:[^\s$(|&;<>]\((?:#q\s*)?|\(#q\s*)[^()\s]*?(?:e[^A-Za-z0-9]|\+[A-Za-z_])/;
 
 /** `${NOMBRE}` y `${NOMBRE:-palabra}` con una palabra literal: las únicas expansiones `${` que no evalúan nada. */
 const SIMPLE_EXPANSION = /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-[^$`'"\\{}()]*)?\}/;
