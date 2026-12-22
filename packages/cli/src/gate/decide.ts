@@ -106,7 +106,11 @@ const PROTECTED_IN_COMMANDS = [
  */
 /** El bypass, `init` y `uninstall` son para personas en una terminal: el agente no puede pedirlos (RFC § Security). */
 const BYPASS_COMMAND =
-  /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b|\b(?:sdlc|cli\.mjs)\s+(?:-\S+\s+)*(?:init|uninstall)\b/;
+  /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b|\b(?:sdlc|cli\.mjs)(?:@\S+)?\s+(?:-\S+\s+)*(?:init|uninstall)\b/;
+
+/** El texto sin comillas ni barras (`sdlc "init"`, `s\\dlc init`): lo que el shell le pasa al comando. */
+const unquoted = (s: string): string => s.replace(/["'\\]/g, '');
+const isBypassCommand = (s: string): boolean => BYPASS_COMMAND.test(s) || BYPASS_COMMAND.test(unquoted(s));
 
 const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
@@ -147,11 +151,11 @@ function decideBash(
       textEvent(project, command, (s) => PROTECTED_IN_COMMANDS.some((p) => s.includes(p))),
     );
   }
-  if (BYPASS_COMMAND.test(command)) {
+  if (isBypassCommand(command)) {
     return deny(
       'el bypass, `sdlc init` y `sdlc uninstall` no se pueden correr desde el agente',
       'si hace falta un bypass, un init o un uninstall, pedile a la persona que lo corra en su terminal',
-      textEvent(project, command, (s) => BYPASS_COMMAND.test(s)),
+      textEvent(project, command, (s) => isBypassCommand(s)),
     );
   }
   // 2a. La capa de git (RFC gate-valida-desde-git, capa 2): escribir bajo `.git/` en cualquier modo; con el

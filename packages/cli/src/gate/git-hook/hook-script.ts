@@ -42,6 +42,12 @@ export function shQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * Marca de los hooks cuyo bundle lee el modo de `<git dir común>/sdlc/mode`. El harness sólo confía en un hook con
+ * esta marca: uno anterior (que lee `git_hook` de la config) puede dejar pasar un commit que el harness ya no lee.
+ */
+export const HOOK_MODE_MARK = '# sdlc gate: modo en sdlc/mode (v2)';
+
 export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
   const agents = opts.agents ?? DEFAULT_AGENTS;
   for (const a of agents) {
@@ -59,6 +65,7 @@ export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
 
   return `#!/bin/sh
 # sdlc gate: hook reference-transaction. Lo escribe \`sdlc init\`; no se edita a mano.
+${HOOK_MODE_MARK}
 state=$1
 # Las utilidades del sistema ganan sobre un PATH que armó quien corre git (ps, tr, mktemp, cat).
 PATH=/usr/bin:/bin:$PATH

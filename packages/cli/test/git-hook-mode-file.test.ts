@@ -176,7 +176,8 @@ describe('criterio 2: archivo de modo borrado o ilegible', () => {
     tamper();
     const r = agentCommit(repo);
     expect(r.ok).toBe(false);
-    expect(harnessTrustsGitHook(readConfig(repo), repo, realpathSync(join(repo, '.git')))).toBe(true);
+    // El harness no confía en un modo que no puede leer: aplica su propio chequeo de lease.
+    expect(harnessTrustsGitHook(readConfig(repo), repo, realpathSync(join(repo, '.git')))).toBe(false);
   });
 });
 
@@ -192,6 +193,23 @@ describe('criterio 3: bajar el modo pide una terminal', () => {
     await expect(runUninstall({ cwd: repo, confirm: async () => true, log: () => undefined, isTTY: false })).rejects.toThrow(
       /terminal interactiva/,
     );
+  });
+
+  it('un git que no es de fiar (versión que no se lee) baja el modo resuelto a off: sin TTY se niega y no toca nada', async () => {
+    await init({ gitHook: 'observe' });
+    const fake = join(base, 'fake-git-bin');
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(fake, 'git'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "git version 2.10.0"; exit 0; fi\nexec /usr/bin/git "$@"\n', { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${fake}:${path}`;
+    try {
+      // Pedir enforce "sube", pero con git < 2.28 el modo resuelto es off: baja y pide terminal.
+      await expect(init({ gitHook: 'enforce' }, false)).rejects.toThrow(/terminal interactiva/);
+    } finally {
+      process.env.PATH = path;
+    }
+    expect(readFileSync(modeFile(), 'utf8')).toBe('observe\n');
+    expect(git(repo, 'config', '--local', '--get', 'core.hooksPath')).toContain('sdlc/hooks');
   });
 
   it('sin TTY: subir el modo funciona; con TTY bajar también', async () => {

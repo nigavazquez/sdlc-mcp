@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GateConfig } from './config.js';
-import { modeOrEnforce, readModeFile } from './git-hook/mode-file.js';
+import { HOOK_MODE_MARK } from './git-hook/hook-script.js';
+import { readModeFile } from './git-hook/mode-file.js';
 
 /** La marca que `referenceTransactionHook` (hook-script.ts) escribe en la segunda línea del hook. */
 export const HOOK_MARK = '# sdlc gate: hook reference-transaction';
@@ -11,7 +12,8 @@ export const HOOK_MARK = '# sdlc gate: hook reference-transaction';
  * El harness deja de leer `commit` sólo si el hook de git está de verdad:
  *
  * - el modo local (`<git dir común>/sdlc/mode`, fuera del árbol de trabajo) es `enforce`; un archivo faltante o
- *   ilegible con el hook instalado vale `enforce`. El `git_hook` de la config versionada ya no cuenta;
+ *   ilegible, o un hook sin la marca de versión (`HOOK_MODE_MARK`), hacen que el harness NO confíe y aplique su
+ *   propio chequeo de lease (migración a medias). El `git_hook` de la config versionada ya no cuenta;
  * - el `core.hooksPath` de la config LOCAL del repo (`git config --local`: ni la global, ni la del
  *   sistema, ni includes que el agente pueda armar) apunta al `sdlc/hooks` del git dir común, que el
  *   agente no escribe (el gate niega escribir bajo `.git/`);
@@ -34,13 +36,19 @@ export function harnessTrustsGitHook(_config: GateConfig, projectTop: string, co
     const file = join(dir, 'reference-transaction');
     if ((statSync(file).mode & 0o111) === 0) return false;
     const script = readFileSync(file, 'utf8');
-    if (!script.split('\n').slice(0, 4).some((l) => l.startsWith(HOOK_MARK))) return false;
+    const head = script.split('\n').slice(0, 5);
+    if (!head.some((l) => l.startsWith(HOOK_MARK))) return false;
+    // Un hook de una versión anterior lee el modo de la config versionada: el harness no confía en él.
+    if (!head.some((l) => l.startsWith(HOOK_MODE_MARK))) return false;
     // El hook corre la copia del bundle que `init --git-hook` deja en `<git dir común>/sdlc/gate-hook.mjs` (el sha
     // lo verifica `doctor`): un hook que corre otro archivo (uno que el agente pueda escribir) no es el nuestro.
     const m = /^'(?:[^']|'\\'')*' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
     if (!m) return false;
     if (realpathSync(m[1]!.replace(/'\\''/g, "'")) !== realpathSync(join(commonDir, 'sdlc', 'gate-hook.mjs'))) return false;
-    return modeOrEnforce(readModeFile(commonDir)) === 'enforce';
+    // Sin archivo de modo (repo migrado a medias: el harness nuevo llegó por pull y `init` no corrió) o ilegible, el
+    // harness no confía en el hook y aplica su propio chequeo de lease. Con el archivo, sólo `enforce` confía.
+    const mode = readModeFile(commonDir);
+    return mode.kind === 'ok' && mode.mode === 'enforce';
   } catch {
     return false;
   }

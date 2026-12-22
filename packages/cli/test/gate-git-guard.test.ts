@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
@@ -568,6 +568,8 @@ describe('decidePre', () => {
     writeFileSync(entry, '// bundle');
     writeFileSync(join(hooks, 'reference-transaction'), referenceTransactionHook({ entry }), { mode: 0o755 });
     git(repo, 'config', 'core.hooksPath', hooks);
+    // Lo que deja `sdlc init --git-hook enforce`: el harness sólo confía en un hook con el archivo de modo.
+    writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'enforce\n');
   };
   const uninstall = () => {
     try {
@@ -654,7 +656,17 @@ describe('decidePre', () => {
       },
     );
 
-    it.each(['sdlc init --git-hook off', 'sdlc uninstall --yes', 'node cli.mjs init --git-hook observe', 'sdlc -v init'])(
+    it.each([
+      'sdlc init --git-hook off',
+      'sdlc uninstall --yes',
+      'node cli.mjs init --git-hook observe',
+      'sdlc -v init',
+      'npx @nigav/sdlc@0.3.1 init --git-hook off',
+      'npx -y @nigav/sdlc@latest uninstall',
+      'sdlc "init" --git-hook off',
+      "sdlc 'uninstall'",
+      'sdl\\c init',
+    ])(
       'el agente no corre: %s',
       (cmd) => {
         expect(bash(cmd, config('enforce'), worktree)).toMatchObject({ decision: 'deny' });
@@ -680,29 +692,45 @@ describe('decidePre', () => {
       }
     });
 
-    it('la config versionada en observe no baja el modo: manda el archivo (o enforce si falta)', () => {
+    it('la config versionada no baja el modo: con archivo enforce el harness confía, con observe rige el texto', () => {
       install();
-      // Sin archivo de modo con el hook instalado: enforce (el harness confía en el hook y no lee `commit`),
-      // aunque la config diga observe, off o nada.
-      for (const mode of [undefined, 'off', 'observe'] as const) {
-        expect(bash('git commit --allow-empty -m x', config(mode), worktree).decision).toBe('allow');
-      }
-      writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'observe\n');
+      writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'enforce\n');
       try {
-        // Con el archivo en observe rige el texto, aunque la config diga enforce.
+        for (const mode of [undefined, 'off', 'observe'] as const) {
+          expect(bash('git commit --allow-empty -m x', config(mode), worktree).decision).toBe('allow');
+        }
+        writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'observe\n');
         expect(bash('git commit --allow-empty -m x', config('enforce'), worktree)).toMatchObject({ decision: 'needs_lease' });
       } finally {
         rmSync(join(repo, '.git', 'sdlc', 'mode'), { force: true });
       }
     });
 
-    it('un archivo de modo ilegible vale enforce', () => {
+    it('migración a medias: sin archivo de modo (o ilegible) el harness no confía en el hook y pide lease', () => {
       install();
-      writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'observe\nbasura\n');
+      rmSync(join(repo, '.git', 'sdlc', 'mode'), { force: true });
+      for (const text of [undefined, 'observe\nbasura\n', '']) {
+        if (text !== undefined) writeFileSync(join(repo, '.git', 'sdlc', 'mode'), text);
+        try {
+          expect(bash('git commit --allow-empty -m x', config('enforce'), worktree)).toMatchObject({ decision: 'needs_lease' });
+          expect(bash('git commit --allow-empty -m x', config('enforce')).decision).toBe('deny');
+        } finally {
+          rmSync(join(repo, '.git', 'sdlc', 'mode'), { force: true });
+        }
+      }
+    });
+
+    it('migración a medias: archivo enforce pero un hook de una versión anterior (sin la marca) tampoco es de fiar', () => {
+      install();
+      const file = join(hooks, 'reference-transaction');
+      const old = readFileSync(file, 'utf8').split('\n').filter((l) => !l.includes('modo en sdlc/mode')).join('\n');
+      writeFileSync(file, old, { mode: 0o755 });
+      writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'enforce\n');
       try {
-        expect(bash('git commit --allow-empty -m x', config('observe'), worktree).decision).toBe('allow');
+        expect(bash('git commit --allow-empty -m x', config('enforce'), worktree)).toMatchObject({ decision: 'needs_lease' });
       } finally {
         rmSync(join(repo, '.git', 'sdlc', 'mode'), { force: true });
+        install();
       }
     });
 

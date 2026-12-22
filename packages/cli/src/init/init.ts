@@ -150,7 +150,9 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     return applyChanges(deps, root, plan.changes, plan.warnings, flags);
   }
   const previous = readPrevious(root);
-  requireTtyToLower(deps, root, flags.gitHook ?? previous?.git_hook, previous);
+  // El modo RESUELTO (git viejo o ausente lo baja a off) es el que se compara con el vigente, antes de escribir nada.
+  const gitHook = resolveGitHookMode(deps, flags, previous);
+  requireTtyToLower(deps, root, gitHook, previous);
   const previousMcpName = previous?.mcp_name ?? DEFAULT_MCP_NAME;
   const mcpName = (flags.mcpName ?? previousMcpName).trim();
   if (!MCP_NAME_PATTERN.test(mcpName))
@@ -205,7 +207,6 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     flags.exclude ??
     (await askExclude(deps, previous && previous.workspace === workspace ? previous.exclude : []));
 
-  const gitHook = resolveGitHookMode(deps, flags, previous);
   const agentMarks = flags.agents ?? previous?.agent_marks ?? (['claude'] as AgentMark[]);
   for (const a of agentMarks) {
     if (!AGENT_MARKS.includes(a)) throw new Error(`--agent "${a}" no es un agente conocido (${AGENT_MARKS.join(', ')})`);
