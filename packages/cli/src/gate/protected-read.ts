@@ -12,8 +12,10 @@ import { scanShell, type Simple } from './shell-scan.js';
  */
 export function mentionsProtected(command: string, paths: readonly string[]): boolean {
   const has = (s: string) => paths.some((p) => s.includes(p));
-  if (!has(command)) return false;
   const scan = scanShell(command);
+  // Palabras ya sin comillas ni barras (`.mcp''.json`): también cuentan.
+  const decodedHit = scan.commands.some((c) => has(textOf(c, { kind: 'other' })));
+  if (!has(command) && !decodedHit) return false;
   // Lo que el lector no cierra no se interpreta: regla de texto.
   if (scan.errors.length > 0) return true;
 
@@ -33,14 +35,16 @@ export function mentionsProtected(command: string, paths: readonly string[]): bo
 type Class =
   | { kind: 'safe' }
   | { kind: 'other' }
-  | { kind: 'free'; values: string[]; stdinFree: boolean };
+  | { kind: 'free'; values: Set<number>; stdinFree: boolean };
 
 /** Texto de un comando simple que cuenta para la regla: palabras, asignaciones, redirecciones y heredocs. */
 function textOf(cmd: Simple, cls: Class): string {
-  const free = cls.kind === 'free' ? new Set(cls.values) : new Set<string>();
+  const free = cls.kind === 'free' ? cls.values : new Set<number>();
   const parts: string[] = [];
   for (const a of cmd.assigns) parts.push(a.value.text);
-  for (const w of cmd.words) if (!free.has(w.text)) parts.push(w.text);
+  cmd.words.forEach((w, i) => {
+    if (!free.has(i)) parts.push(w.text);
+  });
   for (const r of cmd.redirects) if (r.target) parts.push(r.target.text);
   if (!(cls.kind === 'free' && cls.stdinFree)) for (const h of cmd.heredocs) parts.push(h.body);
   return parts.join('\n');
@@ -180,12 +184,9 @@ function flagsOk(args: string[], spec: FlagSpec): boolean {
       return false;
     }
     if (spec.numeric && /^-\d+$/.test(a)) continue;
-    // `-xvalor` pegado y `-x valor`.
-    if (bool.has(a)) continue;
-    if (a.length === 2 && value.has(a)) {
-      i++; // `-e patrón`: el valor es el que sigue (puede empezar con `-`).
-      continue;
-    }
+    // `-xvalor` pegado. Nunca se saltea el argumento siguiente: git sólo toma pegado el valor de algunos
+    // flags (`-U`), así que `-U --output=x` tiene que verse como flag. Un valor suelto que empiece con `-` se niega.
+    if (bool.has(a) || (a.length <= 2 && value.has(a))) continue;
     if (a.length > 2 && value.has(a.slice(0, 2))) continue;
     if (spec.cluster && /^-[A-Za-z]+$/.test(a) && [...a.slice(1)].every((c) => spec.cluster!.includes(c))) continue;
     return false;
@@ -226,8 +227,7 @@ function isSafeGh(args: string[]): boolean {
 }
 
 function isSafeGhApi(args: string[]): boolean {
-  const flags: string[] = [];
-  const pos: string[] = [];
+  const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     // Método: `-X GET`, `-XGET`, `--method GET`, `--method=GET`; cualquier otro (o ausente) no es una lectura.
@@ -242,12 +242,12 @@ function isSafeGhApi(args: string[]): boolean {
     // Cualquier forma de header (`-H x`, `-Hx`, `--header x`, `--header=x`) o un `--` saca la exención:
     // un header puede cambiar el método (`X-HTTP-Method-Override`) y tras `--` los flags no se leen igual.
     if (a === '--' || a.startsWith('--header') || (a.startsWith('-H') && !a.startsWith('--'))) return false;
-    if (a.startsWith('-')) flags.push(a);
-    else pos.push(a);
+    rest.push(a);
   }
   // `graphql` es POST aunque no se diga.
-  if (pos[0] === 'graphql') return false;
-  return flagsOk(flags, GH_API);
+  if (rest.includes('graphql')) return false;
+  // Los flags se validan en orden y sin separar: el valor de `-q`/`-t` no se saltea.
+  return flagsOk(rest, GH_API);
 }
 
 /** Comandos con texto libre: `git commit|tag` y `gh pr|issue|release create|edit|comment`. */
@@ -255,7 +255,7 @@ function freeText(cmd: Simple): Class | undefined {
   if (cmd.assigns.length > 0 || cmd.words.length === 0) return undefined;
   const w = cmd.words.map((x) => x.text);
   if (cmd.words[0]!.dynamic) return undefined;
-  const values: string[] = [];
+  const values = new Set<number>();
   let stdinFree = false;
   if (w[0] === 'git') {
     let i = 1;
@@ -268,10 +268,14 @@ function freeText(cmd: Simple): Class | undefined {
     for (let k = i + 1; k < w.length; k++) {
       const a = w[k]!;
       if (a === '--') break;
-      if (/^-[A-Za-z]*m$/.test(a) || a === '--message') {
-        if (w[k + 1] !== undefined) values.push(w[++k]!);
-      } else if (a.startsWith('--message=')) values.push(a);
-      else if (/^-m./.test(a)) values.push(a);
+      // `-m` solo o tras flags booleanos de commit/tag (`-am`); en `-Cm` o `-um` la `m` es el valor de otro flag.
+      const short = /^-[asvneqf]*m(.*)$/.exec(a);
+      if (short) {
+        if (short[1]) values.add(k);
+        else if (w[k + 1] !== undefined) values.add(++k);
+      } else if (a === '--message') {
+        if (w[k + 1] !== undefined) values.add(++k);
+      } else if (a.startsWith('--message=')) values.add(k);
       else if ((a === '-F' && w[k + 1] === '-') || a === '-F-' || (a === '--file' && w[k + 1] === '-') || a === '--file=-') {
         stdinFree = true;
         if (a === '-F' || a === '--file') k++;
@@ -286,9 +290,9 @@ function freeText(cmd: Simple): Class | undefined {
     for (let k = 3; k < w.length; k++) {
       const a = w[k]!;
       if (['--title', '--body', '--notes', '-t', '-b', '-n'].includes(a)) {
-        if (w[k + 1] !== undefined) values.push(w[++k]!);
-      } else if (/^--(title|body|notes)=/.test(a)) values.push(a);
-      else if (/^-[tbn]./.test(a)) values.push(a);
+        if (w[k + 1] !== undefined) values.add(++k);
+      } else if (/^--(title|body|notes)=/.test(a)) values.add(k);
+      else if (/^-[tbn]./.test(a)) values.add(k);
       else if (['--body-file', '-F', '--notes-file'].includes(a) && w[k + 1] === '-') {
         stdinFree = true;
         k++;
