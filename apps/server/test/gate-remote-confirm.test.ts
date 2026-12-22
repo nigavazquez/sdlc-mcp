@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
 import { ProcessConfig, type IntegrationConfig } from '../src/integrations/types.js';
+import { remoteBranch } from '../src/gate/ref-check.js';
 import { createRemoteConfirm } from '../src/gate/remote-confirm.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -138,5 +139,38 @@ describe('createRemoteConfirm', () => {
     await ask(c);
     await ask(c);
     expect(calls).toHaveLength(2);
+  });
+
+  it('regresión: ramas con `:` o `...` (compare de un fork) no llegan al proveedor', async () => {
+    for (const bad of ['attacker:feat', 'owner:main', 'a...b']) {
+      const calls: Array<{ url: string; auth: string }> = [];
+      const c = await setup(REGISTERED, fakeFetch('ahead', calls));
+      // Aunque el cliente las respalde en remote_refs, y aunque se llame directo con esa rama.
+      expect((await ask(c, { branch: bad, remote_refs: refs(bad) })).confirmed).toBe(false);
+      expect((await ask(c, { branch: bad, remote_refs: refs(bad) })).failure).toBe('invalid_branch');
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('remoteBranch ignora refs inválidos o sin prefijo refs/remotes/<remoto>/', () => {
+    expect(remoteBranch('refs/remotes/origin/feat/x')).toBe('feat/x');
+    for (const bad of [
+      'refs/remotes/origin/attacker:feat',
+      'refs/remotes/origin/owner:main',
+      'refs/remotes/origin/a...b',
+      'refs/remotes/origin/a..b',
+      'refs/remotes/origin/a~1',
+      'refs/remotes/origin/a^',
+      'refs/remotes/origin/a?',
+      'refs/remotes/origin/a*',
+      'refs/remotes/origin/a[b',
+      'refs/remotes/origin/a\\b',
+      'refs/remotes/origin/a b',
+      'refs/remotes/origin/a@{1}',
+      'refs/remotes/origin/HEAD',
+      'refs/heads/main',
+      'origin/main',
+    ])
+      expect(remoteBranch(bad), bad).toBeUndefined();
   });
 });

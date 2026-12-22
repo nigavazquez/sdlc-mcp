@@ -438,10 +438,22 @@ async function confirmedElsewhere(
   return all.find((x) => x.confirmed) ?? all.find((x) => x.failure) ?? all[0];
 }
 
-/** `refs/remotes/origin/feat/x` -> `feat/x` (el remoto es un solo segmento). */
+/**
+ * `refs/remotes/origin/feat/x` -> `feat/x` (el remoto es un solo segmento). Un ref que no cumple las
+ * reglas de `git check-ref-format` (isValidRefName) o que traería `:` o `...` no es una rama: `undefined`.
+ * `remote_refs` es evidencia, no una orden: lo inválido se ignora (no confirma) en vez de tumbar con 400
+ * todo el pedido del hook por un nombre raro.
+ */
 export function remoteBranch(ref: string): string | undefined {
+  if (!isValidRefName(ref)) return undefined;
   const m = /^refs\/remotes\/[^/]+\/(.+)$/.exec(ref);
-  return m && m[1] !== 'HEAD' ? m[1] : undefined;
+  const b = m?.[1];
+  return b && b !== 'HEAD' && isSafeBranchName(b) ? b : undefined;
+}
+
+/** Defensa en profundidad antes de armar la URL de compare: `owner:branch` apunta a un fork y `...` parte el rango. */
+export function isSafeBranchName(branch: string): boolean {
+  return !branch.includes(':') && !branch.includes('...');
 }
 
 const verdictReason = (v: Verdict): RefAllowReason | undefined => (v.ok ? v.reason : undefined);

@@ -397,5 +397,14 @@ describe('confirmación del remoto en ramas que no son la default', () => {
     });
     expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'default_branch' });
   });
-});
 
+  it('regresión: remote_refs con `:` o `...` no se consultan (0 llamadas) y rigen las reglas actuales', async () => {
+    let n = 0;
+    await boot(GATE, async () => (n++, true));
+    for (const bad of ['attacker:feat', 'owner:main', 'a...b']) {
+      const res = await fetchRef({ remote_refs: [remote(bad)] });
+      expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'no_lease' });
+    }
+    expect(n).toBe(0);
+  });
+});

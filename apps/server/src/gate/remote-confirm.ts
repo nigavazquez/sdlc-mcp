@@ -1,6 +1,6 @@
 import type { IntegrationConfigStore } from '../integrations/types.js';
 import { githubRepoIdentity, sameRepo } from '../repos/identity.js';
-import { remoteBranch, type ConfirmRemote, type RemoteConfirmation } from './ref-check.js';
+import { isSafeBranchName, remoteBranch, type ConfirmRemote, type RemoteConfirmation } from './ref-check.js';
 
 /**
  * Confirmación en el proveedor (RFC gate-observe-a-enforce, Cambio 1): ¿`new_sha` está en la rama `branch`
@@ -47,6 +47,7 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
     const { ctx, workspace, repo, branch, new_sha } = input;
     const no = (failure?: string): RemoteConfirmation => ({ confirmed: false, branch, ...(failure ? { failure } : {}) });
     try {
+      if (!isSafeBranchName(branch)) return no('invalid_branch');
       // El cliente dice en qué ramas remotas vio el sha; sin esa rama no hay nada que preguntar.
       const claimed = input.remote_refs.some(
         (r) => r.sha === new_sha && remoteBranch(r.ref)?.toLowerCase() === branch.toLowerCase(),
