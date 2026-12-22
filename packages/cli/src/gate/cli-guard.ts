@@ -40,8 +40,8 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  * publicado antes no.
  */
 
-const CLI_NAME = /(^|\/)(?:sdlc|sdlc\.mjs|cli\.mjs)$/;
-const CLI_PACKAGE = /^(?:@nigav\/sdlc|sdlc)(?:@[^/\s]*)?$/;
+const CLI_NAME = /(^|\/)(?:sdlc|sdlc\.mjs|cli\.mjs)$/i;
+const CLI_PACKAGE = /^(?:@nigav\/sdlc|sdlc)(?:@[^/\s]*)?$/i;
 const RUNNERS = new Set(['node', 'nodejs', 'deno', 'tsx', 'bun']);
 const WRAPPERS = new Set(['env', 'timeout', 'sudo', 'nohup', 'nice', 'command', 'exec', 'time', 'doas', 'stdbuf', 'setsid', 'caffeinate']);
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
@@ -89,7 +89,7 @@ function unwrap(words: Word[]): Word[] {
 const PACKAGE_RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
 const PM_RUNNERS = new Set(['pnpm', 'yarn', 'npm', 'bun', 'corepack', 'volta']);
 const PM_EXEC = new Set(['dlx', 'exec', 'x']);
-const ANY_POSITION = /^@nigav\/sdlc(?:@[^/\s]*)?$/;
+const ANY_POSITION = /^@nigav\/sdlc(?:@[^/\s]*)?$/i;
 
 /** Índice de la palabra que es el CLI dentro de un comando ya sin envoltorios, o -1 si el comando no lo invoca. */
 function cliIndex(words: Word[]): number {
@@ -133,18 +133,19 @@ function check(words: Word[]): CliDenial | undefined {
   if (sub.dynamic) {
     return { reason: `el subcomando del CLI de sdlc no se puede resolver a un literal (${shown})`, next: NEXT };
   }
-  if (ALLOWED.has(sub.text)) return undefined;
-  const second = ALLOWED_SECOND[sub.text];
+  const subLower = sub.text.toLowerCase();
+  if (ALLOWED.has(subLower)) return undefined;
+  const second = ALLOWED_SECOND[subLower];
   if (second) {
     const after = rest.slice(rest.indexOf(sub) + 1).find((w) => !w.text.startsWith('-') || w.dynamic);
-    if (after && !after.dynamic && second.has(after.text)) return undefined;
+    if (after && !after.dynamic && second.has(after.text.toLowerCase())) return undefined;
     if (!after) return { reason: `\`sdlc ${sub.text}\` sin un subcomando de sólo lectura no se puede correr desde el agente`, next: NEXT };
   }
   return { reason: `\`sdlc ${shown}\` no se puede correr desde el agente`, next: NEXT };
 }
 
 /** Lo que nombra al CLI en un texto ya sin comillas. `sdlc-mcp` (el nombre del repo) no cuenta. */
-const CLI_MENTION = /(?<![A-Za-z0-9_-])sdlc(?![A-Za-z0-9_-])|@nigav\/|(?<![A-Za-z0-9_-])cli\.(?:mjs|ts)(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_-])gate(?:-hook)?\.mjs(?![A-Za-z0-9_-])/;
+const CLI_MENTION = /(?<![A-Za-z0-9_-])sdlc(?![A-Za-z0-9_-])|@nigav\/|(?<![A-Za-z0-9_-])cli\.(?:mjs|ts)(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_-])gate(?:-hook)?\.mjs(?![A-Za-z0-9_-])/i;
 
 /**
  * Resuelve los escapes que un `printf`, `echo -e`, `$'…'` o un JSON dejan en el texto (`\n \t \r \\ \" \' \xNN \NNN`)
@@ -167,7 +168,7 @@ const mentionsCli = (text: string): boolean => CLI_MENTION.test(text) || CLI_MEN
 const VERB_TOKENS = new Set(['uninstall', 'init', 'bypass']);
 
 const hasVerbRaw = (text: string): boolean =>
-  text.split(/[\s'"`;,()&|<>{}=\\]+/).some((t) => VERB_TOKENS.has(t) || t.startsWith('--git-hook'));
+  text.split(/[\s'"`;,()&|<>{}=\\]+/).some((t) => VERB_TOKENS.has(t.toLowerCase()) || t.toLowerCase().startsWith('--git-hook'));
 const hasVerb = (text: string): boolean => hasVerbRaw(text) || hasVerbRaw(decodeEscapes(text));
 
 /**
@@ -273,7 +274,7 @@ function readOnlyLiteral(c: Simple): boolean {
   if (at === -1 || check(c.words) !== undefined) return false;
   const rest = args.slice(at + 1);
   const sub = rest.find((w) => !w.text.startsWith('-'));
-  return sub !== undefined && (sub.text === 'doctor' || sub.text === 'gate');
+  return sub !== undefined && (sub.text.toLowerCase() === 'doctor' || sub.text.toLowerCase() === 'gate');
 }
 
 const CODE_INTERPRETERS = /^(?:awk|gawk|mawk|nawk|perl|ruby|python[\d.]*|node|nodejs|deno|bun|php|lua|tclsh|osascript)$/;

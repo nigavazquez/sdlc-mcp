@@ -108,7 +108,7 @@ const PROTECTED_IN_COMMANDS = [
  */
 /** El bypass, `init` y `uninstall` son para personas en una terminal: el agente no puede pedirlos (RFC § Security). */
 const BYPASS_COMMAND =
-  /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b|\b(?:sdlc|cli\.mjs)(?:@\S+)?\s+(?:-\S+\s+)*(?:init|uninstall)\b/;
+  /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b|\b(?:sdlc|cli\.mjs)(?:@\S+)?\s+(?:-\S+\s+)*(?:init|uninstall)\b/i;
 
 /** El texto sin comillas ni barras (`sdlc "init"`, `s\\dlc init`): lo que el shell le pasa al comando. */
 const unquoted = (s: string): string => s.replace(/["'\\]/g, '');
