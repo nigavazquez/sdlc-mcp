@@ -11,21 +11,30 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  * sus palabras. El subcomando es la primera palabra que no es una opción después del CLI: `--server X init` o
  * `-C dir init` no la dejan pasar porque `X` o `dir` no son un subcomando permitido.
  *
- * Además hay una regla de texto, conservadora como la de los intérpretes del RFC (`textRule`): si el comando entero
- * menciona el CLI (`sdlc`, `@nigav/`, `cli.mjs`, `cli.ts`, `gate.mjs`, `gate-hook.mjs`) y alguna palabra suelta
- * `uninstall`, `init`, `bypass` o `--git-hook`, se niega; salvo que todo el comando sean lecturas seguras (protected-read),
- * texto libre (`git commit -m`, `gh pr create --body`) o invocaciones literales del CLI ya analizadas y permitidas.
- * Cubre las indirecciones (variables, backticks, `xargs`, copiar y ejecutar, alias, `node -e`, `pnpm <bin> …`). Si el
- * comando menciona el CLI y además tiene alguna palabra dinámica (variable, `${…}`, `$(…)`, backticks) que no es una
- * lectura segura ni texto libre, también se niega: el verbo puede estar armado por variable detrás de un prefijo que
- * no se reconoce (`arch -arm64 npx @nigav/sdlc@x ${X}install`).
+ * Además hay una regla de texto (`textRule`) para lo que la lista de permitidos no ve. Si el comando entero menciona el
+ * CLI (`sdlc`, `@nigav/`, `cli.mjs`, `cli.ts`, `gate.mjs`, `gate-hook.mjs`):
+ * 1. Cada comando de la línea tiene que ser de un conjunto conocido (`knownCommand`): lectura segura (protected-read),
+ *    texto libre (`git commit -m`, `gh --body`), consumidor seguro de un pipe (grep, head, tail, wc, sort sin
+ *    `--compress-program`, jq, tee…), package script (`pnpm|npm|yarn test|run|build|lint|typecheck`, `exec` sólo con
+ *    vitest, jest, tsc, eslint, prettier, biome, playwright), invocación literal permitida del CLI, o navegación
+ *    inocua (`cd`, `true`, `:`, `echo`). Con cualquier otro comando (`sh`, una función, un archivo que se ejecuta, un
+ *    compuesto con comandos raros) cuenta el texto de TODOS los comandos, lecturas seguras incluidas.
+ * 2. Si algo que recibe entrada de otro comando (el que sigue a `|`, `<`, `<<<`, heredoc, o todos si hay `| {`, `>(`,
+ *    `<(`, `coproc`) no es un consumidor seguro, se niega sin buscar el verbo: lo que recibe es código y el verbo se
+ *    puede fragmentar con sintaxis de shell. Lo mismo con `sh -c`/`eval` cuyo cuerpo menciona el CLI y tiene `\`, `$`,
+ *    comillas vacías o `%s`.
+ * 3. Si en el texto contado hay una palabra suelta `uninstall`, `init`, `bypass` o `--git-hook`, se niega.
+ * 4. Una palabra dinámica (variable, `$(…)`, backticks) en el mismo comando que el CLI, que no sea la opción de un
+ *    subcomando de sólo lectura (`doctor`, `gate status|report|repros`), también se niega.
  *
  * Residuo aceptado (el gate es una baranda, no un sandbox; va al runbook): (1) un ataque en dos pasos sin mencionar el
  * CLI en el mismo comando (copiar el binario en un comando y ejecutarlo con otro nombre en otro); (2) el verbo
- * fragmentado dentro de un intérprete (`node -e "'unin'+'stall'"`, `python3 -c`, `perl -e`) o armado por un archivo, que
- * ninguna regla de texto ve; (3) código arbitrario que edita `.git` o el harness sin nombrar el CLI. La mitigación de
- * fondo es que, tras el rollout, el CLI publicado exija TTY y niegue estos subcomandos en sesión de agente (esta versión
- * lo hace): un CLI publicado antes no.
+ * fragmentado dentro de un intérprete (`node -e "'unin'+'stall'"`, `python3 -c`, `perl -e`), o dentro de un argumento de
+ * una lectura segura cuando la línea sólo tiene comandos conocidos; (3) código arbitrario que edita `.git` o el harness
+ * sin nombrar el CLI; (4) lo que ejecutan las herramientas de la lista blanca por su configuración (`--config` o plugins
+ * de vitest, jest, eslint, prettier…); (5) los filtros y `textconv` de git. La mitigación de fondo es que, tras el
+ * rollout, el CLI publicado exija TTY y niegue estos subcomandos en sesión de agente (esta versión lo hace): un CLI
+ * publicado antes no.
  */
 
 const CLI_NAME = /(^|\/)(?:sdlc|sdlc\.mjs|cli\.mjs)$/;
@@ -50,7 +59,7 @@ export interface CliDenial {
 }
 
 const NEXT =
-  'el agente sólo corre `sdlc doctor`, `sdlc gate status|repros`, `sdlc eval`, `sdlc catalog`, `sdlc login`, `sdlc server doctor` y `--version`; ' +
+  'el agente sólo corre `sdlc doctor`, `sdlc gate status|repros|report`, `sdlc eval`, `sdlc catalog`, `sdlc login`, `sdlc server doctor` y `--version`; ' +
   '`init`, `uninstall`, `bypass` y el resto los corre una persona desde una terminal fuera de la sesión del agente';
 
 const base = (w: Word) => w.text.split('/').pop() ?? w.text;
@@ -170,11 +179,31 @@ function safeConsumer(c: Simple): boolean {
   const words = unwrap(c.words);
   const first = words[0];
   if (!first) return true;
+  // Que un consumidor escriba un archivo (`tee f`, `> f`, `sort -o f`) no lo hace inseguro por sí: para ejecutarlo la línea
+  // necesita otro comando (`sh f`, `./f`) y ése no está en la lista blanca (`knownCommand`).
   if (['pnpm', 'npm', 'yarn'].includes(base(first))) return packageScriptOnly(words.slice(1));
-  if (!SAFE_CONSUMERS.has(base(first))) return false;
-  if (words.some((w) => /^--(pre|compress-program)(=|$)/.test(w.text))) return false;
-  // `tee >(sh)`: el destino es una sustitución de proceso, que es otro comando de la línea (se mira aparte).
+  const name = base(first);
+  if (!SAFE_CONSUMERS.has(name)) return false;
+  const args = words.slice(1);
+  if (args.some((w) => /^--pre(=|$)/.test(w.text))) return false;
+  // `sort --compress-program=sh` y sus abreviaturas getopt (`--co`, `--compress=…`).
+  if (args.some((w) => w.text.startsWith('--co') && '--compress-program'.startsWith(w.text.split('=')[0]!))) return false;
   return true;
+}
+
+/** Navegación y comandos inocuos que no ejecutan ni escriben nada. */
+const HARMLESS = new Set(['cd', 'pushd', 'popd', 'true', ':', 'false', 'echo']);
+
+/** ¿El comando está en la lista blanca de la línea? Todo lo demás cuenta como desconocido. */
+function knownCommand(k: { c: Simple; cls: { kind: string } }): boolean {
+  if (k.cls.kind !== 'other') return true;
+  const c = k.c;
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first) return c.redirects.every((r) => !r.writes);
+  if (HARMLESS.has(base(first))) return !c.redirects.some((r) => r.writes);
+  if (cliIndex(words) !== -1 && check(c.words) === undefined && !c.redirects.some((r) => r.writes)) return true;
+  return safeConsumer(c);
 }
 
 /**
@@ -240,6 +269,9 @@ function textRule(command: string): CliDenial | undefined {
   // Si la línea alimenta (pipe, `<(…)`, here-string, heredoc) a algún comando que no es un consumidor seguro conocido, la salida de
   // una lectura segura de la misma línea puede ser el verbo: el texto de TODOS los comandos cuenta (menos el texto libre).
   const readsStdin = feedsUnsafeConsumer(command, all);
+  // Lista blanca a nivel de línea: si hay un comando que no es de un conjunto conocido (`sh`, una función, un archivo que se
+  // ejecuta, un compuesto con comandos raros), la salida de una lectura segura puede llegar a él por un camino que no se sigue.
+  const hasUnknown = all.some((k) => !knownCommand(k));
   // Lo que recibe un consumidor no seguro es código: el verbo se puede armar con sintaxis de shell (`un\\install`,
   // `$(echo un)install`, `%s`). Si además la línea menciona el CLI, se niega sin buscar el verbo.
   if (!unreadable && ((readsStdin && CLI_MENTION.test(whole)) || fragmentedBody(command, all))) {
@@ -248,7 +280,7 @@ function textRule(command: string): CliDenial | undefined {
       next: NEXT,
     };
   }
-  const text = unreadable ? whole : (readsStdin ? all : cands).map((k) => textOf(k.c, k.cls)).join('\n');
+  const text = unreadable ? whole : (readsStdin || hasUnknown ? all : cands).map((k) => textOf(k.c, k.cls)).join('\n');
   if (hasVerb(text)) {
     return {
       reason: 'el comando menciona el CLI de sdlc junto con init, uninstall, bypass o --git-hook: no se puede leer qué hace',

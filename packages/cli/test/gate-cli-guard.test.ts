@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cliDenial } from '../src/gate/cli-guard.js';
 import { decidePre } from '../src/gate/decide.js';
+import { scanShell } from '../src/gate/shell-scan.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -221,6 +222,14 @@ describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabra
     'echo "sdlc uninstall" | pnpm exec less',
     'echo "sdlc uninstall" | pnpm exec tclsh',
     'echo "sdlc uninstall" | pnpm exec sqlite3',
+    `jq -rn '"sdlc " + "uninstall --yes"' | if grep -q . /dev/null; then :; else sh; fi`,
+    `grep(){ sh; }; jq -rn '"sdlc " + "uninstall --yes"' | grep x`,
+    `jq -rn '"sdlc " + "uninstall --yes"' | tee f; sh f`,
+    `jq -rn '"sdlc " + "uninstall --yes"' | head > f.sh && bash f.sh`,
+    `jq -rn '"sdlc uninstall"' | sort -o f.sh; sh f.sh`,
+    `jq -rn '"sdlc uninstall"' | sort --compress=sh`,
+    `jq -rn '"sdlc uninstall"' | sort --co=sh`,
+    `jq -rn '"sdlc uninstall"' > f.sh; bash f.sh`,
     `echo 'sdlc un\\install' | sh`,
     `echo 'sdlc $(echo un)install' | sh`,
     `echo 'sdlc un""install' | sh`,
@@ -249,7 +258,26 @@ describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabra
     'grep init < pnpm-lock.yaml',
     'sdlc gate status | grep x',
     'sdlc doctor 2>&1 | tail',
+    'cd /tmp && sdlc gate report | sort | head',
+    'echo sdlc | tee',
+    'pnpm --filter @nigav/sdlc test 2>&1 | tee /tmp/x.log | grep uninstall',
+    'sdlc gate status | sort -u | tail -3',
   ])('permite: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeUndefined();
+  });
+});
+
+describe('shell-scan: marca piped', () => {
+  it.each([
+    ['a | b', [false, true]],
+    ['a |& b', [false, true]],
+    ['a || b', [false, false]],
+    ['a; b', [false, false]],
+    ['a |\n b', [false, true]],
+    ['a | { b; }', [false, true]],
+    ['a | b; c', [false, true, false]],
+    ['a | b | c', [false, true, true]],
+  ])('%s', (src, expected) => {
+    expect(scanShell(src as string).commands.map((c) => c.piped === true)).toEqual(expected);
   });
 });
