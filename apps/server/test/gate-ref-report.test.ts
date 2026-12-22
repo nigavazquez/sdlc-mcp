@@ -147,3 +147,35 @@ describe('allow_reason en el detail', () => {
     expect(last.detail).toMatchObject({ allow_reason: 'no_new_work', mode: 'enforce' });
   });
 });
+
+describe('observe local del hook y commits intermedios', () => {
+  beforeEach(() => boot({ git_hook: 'observe' }));
+  const ev = (kind: 'ref.unattended' | 'ref.allowed', reason: string | null, detail: Record<string, unknown>) => ({
+    tenant_id: 't1', workspace_id: 'prj', user_id: 'ana', repo: REPO, branch: 'feat/x', kind,
+    lease_kind: null, story_id: null, reason,
+    detail: { op: 'commit', ref: 'refs/heads/feat/x', old_sha: A, new_sha: B, ...detail },
+    created_at: now.toISOString(),
+  });
+
+  it('ref.unattended con observed cuenta como would_deny con su motivo; sin observed no entra', async () => {
+    await gateStore.insertEvents([
+      ev('ref.unattended', 'no_lease', { mode: 'observe', observed: true }),
+      ev('ref.unattended', 'no_lease', { mode: 'observe', observed: true }),
+      ev('ref.unattended', null, {}), // sesión de persona: no es un bloqueo
+    ]);
+    expect((await summary()).json().data.ref_report).toEqual([
+      { repo: REPO, reason: 'no_lease', mode: 'observe', allowed: 0, would_deny: 2, denied: 0 },
+    ]);
+  });
+
+  it('los commits intermedios (detail.tip) no inflan allowed', async () => {
+    await gateStore.insertEvents([
+      ev('ref.allowed', null, { mode: 'observe' }),
+      ev('ref.allowed', null, { mode: 'observe', tip: B }),
+      ev('ref.allowed', null, { mode: 'observe', tip: B }),
+    ]);
+    expect((await summary()).json().data.ref_report).toEqual([
+      { repo: REPO, reason: '', mode: 'observe', allowed: 1, would_deny: 0, denied: 0 },
+    ]);
+  });
+});

@@ -50,7 +50,7 @@ function run(args: string[], payload: unknown = { ok: true, data: { ref_report: 
     urls.push(`${u.pathname}${u.search}|${(init.headers as Record<string, string>).authorization}`);
     return new Response(JSON.stringify(payload), { status });
   }) as unknown as typeof fetch;
-  return runGateReport({ cwd: repo, args, log: (l) => lines.push(l), env, doFetch }).then((code) => ({
+  return runGateReport({ cwd: repo, args, log: (l) => lines.push(l), env, doFetch, now: () => new Date('2026-12-15T12:00:00Z') }).then((code) => ({
     code,
     lines,
     urls,
@@ -62,7 +62,7 @@ describe('sdlc gate report', () => {
     const r = await run(['--repo', 'acme/app']);
     expect(r.code).toBe(0);
     expect(r.urls[0]).toBe(
-      '/gate/v1/workspaces/demo/summary?since=14d&repo=github.com%2Facme%2Fapp|Bearer tok',
+      '/gate/v1/workspaces/demo/summary?since=2026-12-01T12%3A00%3A00.000Z&repo=github.com%2Facme%2Fapp|Bearer tok',
     );
     expect(r.lines[0]).toMatch(/^repo\s+motivo\s+modo\s+permitidas\s+se habrian negado\s+negadas$/);
     expect(r.lines).toHaveLength(4);
@@ -72,12 +72,15 @@ describe('sdlc gate report', () => {
 
   it('--json imprime las mismas filas', async () => {
     const r = await run(['--since', '7d', '--json']);
-    expect(r.urls[0]).toContain('since=7d');
+    expect(r.urls[0]).toContain('since=2026-12-08T12%3A00%3A00.000Z');
     expect(JSON.parse(r.lines.join('\n'))).toEqual(ROWS);
   });
 
   it('since inválido sale 2; server sin ref_report o con error sale 1', async () => {
     expect((await run(['--since', 'ayer'])).code).toBe(2);
+    expect((await run(['--repo', '--json'])).code).toBe(2);
+    expect((await run(['--foo'])).code).toBe(2);
+    expect((await run(['--since'])).code).toBe(2);
     expect((await run([], { ok: true, data: {} })).code).toBe(1);
     expect((await run([], { ok: false, error: 'nope' }, 403)).code).toBe(1);
   });
@@ -86,5 +89,7 @@ describe('sdlc gate report', () => {
     expect(renderReport([])).toEqual(['Sin eventos de refs en el período.']);
     expect(repoFilter('acme/app')).toBe('github.com/acme/app');
     expect(repoFilter('git.example.org/acme/app')).toBe('git.example.org/acme/app');
+    expect(repoFilter('https://github.com/acme/app.git')).toBe('github.com/acme/app');
+    expect(repoFilter('git@github.com:acme/app.git')).toBe('github.com/acme/app');
   });
 });

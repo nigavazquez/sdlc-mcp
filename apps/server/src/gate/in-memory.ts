@@ -184,7 +184,10 @@ export class InMemoryGateStore implements GateStore {
     for (const e of this.events) {
       if (e.tenant_id !== tenantId || e.workspace_id !== workspaceId) continue;
       if (Date.parse(e.created_at) < from) continue;
-      if (e.kind !== 'ref.allowed' && e.kind !== 'ref.blocked') continue;
+      const observedLocal = e.kind === 'ref.unattended' && e.detail['observed'] === true;
+      // Los commits intermedios (detail.tip) no cuentan como permitidas.
+      if (e.kind === 'ref.allowed' && e.detail['tip'] !== undefined) continue;
+      if (e.kind !== 'ref.allowed' && e.kind !== 'ref.blocked' && !observedLocal) continue;
       if (q.repo && e.repo !== q.repo) continue;
       const reason = e.reason ?? '';
       const mode = typeof e.detail['mode'] === 'string' ? (e.detail['mode'] as string) : 'unknown';
@@ -195,7 +198,7 @@ export class InMemoryGateStore implements GateStore {
         rows.set(key, r);
       }
       if (e.kind === 'ref.allowed') r.allowed += 1;
-      else if (mode === 'observe') r.would_deny += 1;
+      else if (observedLocal || mode === 'observe') r.would_deny += 1;
       else if (mode === 'enforce') r.denied += 1;
     }
     const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);

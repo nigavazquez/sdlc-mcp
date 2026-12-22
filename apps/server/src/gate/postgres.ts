@@ -265,16 +265,21 @@ export class PostgresGateStore implements GateStore {
   ): Promise<RefReportRow[]> {
     const mode = sql<string>`coalesce(${gate_events.detail}->>'mode', ${sql.raw("'unknown'")})`;
     const reason = sql<string>`coalesce(${gate_events.reason}, ${sql.raw("''")})`;
-    const n = (kind: string, m?: string) =>
-      sql<number>`count(*) filter (where ${gate_events.kind} = ${kind}${m ? sql` and ${mode} = ${m}` : sql``})::int`;
+    const tip = sql`${gate_events.detail}->>'tip' is null`;
+    // would_deny: lo que el server niega en observe (ref.blocked) y lo que el hook decide local en
+    // observe (ref.unattended con detail.observed). Los commits intermedios (detail.tip) no cuentan.
+    const observedLocal = sql`${gate_events.kind} = 'ref.unattended' and ${gate_events.detail}->>'observed' = 'true'`;
+    const count = (cond: ReturnType<typeof sql>) => sql<number>`count(*) filter (where ${cond})::int`;
     return this.db
       .select({
         repo: gate_events.repo,
         reason,
         mode,
-        allowed: n('ref.allowed'),
-        would_deny: n('ref.blocked', 'observe'),
-        denied: n('ref.blocked', 'enforce'),
+        allowed: count(sql`${gate_events.kind} = 'ref.allowed'`),
+        would_deny: count(
+          sql`(${gate_events.kind} = 'ref.blocked' and ${mode} = 'observe') or (${observedLocal})`,
+        ),
+        denied: count(sql`${gate_events.kind} = 'ref.blocked' and ${mode} = 'enforce'`),
       })
       .from(gate_events)
       .where(
@@ -282,7 +287,7 @@ export class PostgresGateStore implements GateStore {
           eq(gate_events.tenant_id, tenantId),
           eq(gate_events.workspace_id, workspaceId),
           gte(gate_events.created_at, new Date(q.since)),
-          sql`${gate_events.kind} in ('ref.allowed', 'ref.blocked')`,
+          sql`((${gate_events.kind} = 'ref.allowed' and ${tip}) or ${gate_events.kind} = 'ref.blocked' or (${observedLocal}))`,
           ...(q.repo ? [eq(gate_events.repo, q.repo)] : []),
         ),
       )

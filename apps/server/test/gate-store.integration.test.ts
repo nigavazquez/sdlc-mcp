@@ -200,4 +200,30 @@ maybe('PostgresGateStore', () => {
     expect(plan).toContain('gate_events_ref_allowed_sha_idx');
     expect(plan).not.toMatch(/Seq Scan on gate_events/);
   });
+
+  it('refReport: would_deny suma ref.blocked en observe y ref.unattended observed; sin tip en allowed', async () => {
+    await client`DELETE FROM gate_events WHERE tenant_id = 'it-report-tenant'`;
+    const base = {
+      tenant_id: 'it-report-tenant', workspace_id: 'it-report-ws', user_id: 'alice', repo: 'github.com/acme/app', branch: 'feat/x',
+      lease_kind: null, story_id: null, created_at: new Date().toISOString(),
+    } as const;
+    const d = (extra: Record<string, unknown>) => ({ op: 'commit', ref: 'refs/heads/feat/x', old_sha: 'a', new_sha: 'b', ...extra });
+    await store.insertEvents([
+      { ...base, kind: 'ref.allowed', reason: null, detail: d({ mode: 'observe' }) },
+      { ...base, kind: 'ref.allowed', reason: null, detail: d({ mode: 'observe', tip: 'b' }) },
+      { ...base, kind: 'ref.blocked', reason: 'default_branch', detail: d({ mode: 'observe' }) },
+      { ...base, kind: 'ref.blocked', reason: 'default_branch', detail: d({ mode: 'enforce' }) },
+      { ...base, kind: 'ref.unattended', reason: 'no_lease', detail: d({ mode: 'observe', observed: true }) },
+      { ...base, kind: 'ref.unattended', reason: null, detail: d({}) },
+    ]);
+    const since = new Date(Date.now() - 60_000).toISOString();
+    expect(await store.refReport('it-report-tenant', 'it-report-ws', { since })).toEqual([
+      { repo: 'github.com/acme/app', reason: '', mode: 'observe', allowed: 1, would_deny: 0, denied: 0 },
+      { repo: 'github.com/acme/app', reason: 'default_branch', mode: 'enforce', allowed: 0, would_deny: 0, denied: 1 },
+      { repo: 'github.com/acme/app', reason: 'default_branch', mode: 'observe', allowed: 0, would_deny: 1, denied: 0 },
+      { repo: 'github.com/acme/app', reason: 'no_lease', mode: 'observe', allowed: 0, would_deny: 1, denied: 0 },
+    ]);
+    expect(await store.refReport('it-report-tenant', 'it-report-ws', { since, repo: 'github.com/otro/x' })).toEqual([]);
+    await client`DELETE FROM gate_events WHERE tenant_id = 'it-report-tenant'`;
+  });
 });
