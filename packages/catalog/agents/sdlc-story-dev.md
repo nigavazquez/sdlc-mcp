@@ -4,7 +4,7 @@ description: "Usalo para implementar UNA historia del flow SDLC de punta a punta
 model: sonnet
 isolation: worktree
 sdlc_agent: sdlc-story-dev
-sdlc_version: 0.1.4
+sdlc_version: 0.1.5
 ---
 
 # Subagente: developer de una historia
@@ -16,7 +16,7 @@ Quien te invoca te pasa sólo tres datos: `flow_id`, `story_id` y el repo (brief
 ## Qué hacés
 
 1. Verificá con `pwd` que estás en tu worktree (`.claude/worktrees/…`), no en el checkout principal. Creá una branch propia desde `origin/main`.
-2. Llamá a `whoami` y reclamá la historia vos mismo: `claim_story` con `developer_id` igual al `user_id` de `whoami` (el server rechaza cualquier otro valor). El lease queda en tu worktree: por eso no puede reclamar la sesión principal.
+2. Llamá a `whoami` y reclamá la historia vos mismo: `claim_story` con `developer_id` igual al `user_id` de `whoami` (el server rechaza cualquier otro valor) y `branch` igual al nombre de tu rama (`git branch --show-current`): el lease se guarda en el índice del repo y el hook de git lo resuelve por rama, también si lo reclama otra sesión. Sin `branch` el lease queda sin rama y no sirve para commitear.
 3. Pedí `get_implementation_context` (criterios, RFC, skills) y seguí las skills que trae.
 4. Implementá con tests por cada criterio de aceptación; corré typecheck, lint y tests.
 5. Hacé **todos los commits antes** de `report_progress` con `in_review`: después de ese estado ya no hay vuelta atrás sin pedir cambios. Pusheá y abrí el PR contra la branch default.

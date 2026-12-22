@@ -9,3 +9,4 @@ export * from './bypass.js';
 export * from './repo-config.js';
 export * from './ref-check.js';
 export * from './audit.js';
+export * from './remote-confirm.js';

@@ -1,7 +1,14 @@
 import { branchKeyWarning } from './branch-key.js';
-import { extractBranchName, extractGateLease, extractReproFiles, extractStoryId } from './claim-response.js';
+import {
+  extractBranchName,
+  extractGateLease,
+  extractLeaseBranch,
+  extractReproFiles,
+  extractStoryId,
+} from './claim-response.js';
 import { gitTree, nearestExistingDir } from './git.js';
-import { clearSession, readLease, writeLease } from './session-files.js';
+import { entryBranch, pruneExpired, readIndex, removeIndexEntry, writeIndexEntry } from './lease-index.js';
+import { clearSession } from './session-files.js';
 
 export interface PostToolUseEvent {
   tool_name?: unknown;
@@ -12,11 +19,18 @@ export interface PostToolUseEvent {
 }
 
 /**
- * PostToolUse de `claim_story` (historia #11): si el server aceptó el claim y devolvió
- * un `gate_lease`, se guarda en la raíz de la sesión. Un `ok:false` o una respuesta sin
- * lease no escriben nada. Devuelve dónde quedó, o `undefined`.
+ * PostToolUse de `claim_story` (historia #11): si el server aceptó el claim y devolvió un
+ * `gate_lease`, se guarda en el índice de leases del repo (`<git-common-dir>/sdlc/leases/`, ver
+ * `lease-index.ts`), visible desde el checkout principal y todos sus worktrees. Un `ok:false` o una
+ * respuesta sin lease no escriben nada. Devuelve la raíz de la sesión que reclamó, o `undefined`.
+ * `config` (default y ramas protegidas) decide si la rama del árbol sirve de `branch`.
  */
-export function handlePost(event: PostToolUseEvent, projectDir: string): string | undefined {
+export function handlePost(
+  event: PostToolUseEvent,
+  projectDir: string,
+  config?: { default_branch?: string; protected_branches?: string[] },
+  now: Date = new Date(),
+): string | undefined {
   if (typeof event.tool_name !== 'string' || !/(?:^|__)claim_story$/.test(event.tool_name))
     return undefined;
   const lease = extractGateLease(event.tool_response);
@@ -35,8 +49,16 @@ export function handlePost(event: PostToolUseEvent, projectDir: string): string 
   const storyId = extractStoryId(event.tool_response) ?? (typeof input.story_id === 'string' ? input.story_id : undefined);
   const branchName = extractBranchName(event.tool_response);
   const reproFiles = extractReproFiles(event.tool_response);
+  // `branch` sale de la respuesta del server; si no vino, de la rama del árbol (salvo default o protegida).
+  const branch = entryBranch(extractLeaseBranch(event.tool_response), tree.branch, config);
+  pruneExpired(tree.commonDir, now);
+  // Un re-claim de la misma historia en la misma rama reemplaza al anterior; los de otras ramas quedan.
+  for (const e of readIndex(tree.commonDir)) {
+    if (storyId && e.story_id === storyId && e.branch === branch) removeIndexEntry(tree.commonDir, e.lease_id);
+  }
+  // El `lease.json` de la versión anterior ya no se escribe; el que haya se retira para que no haga de fallback viejo.
   clearSession(tree.top);
-  writeLease(tree.top, {
+  writeIndexEntry(tree.commonDir, {
     lease_id: lease.lease_id,
     kind: 'story',
     ...(storyId ? { story_id: storyId } : {}),
@@ -47,6 +69,8 @@ export function handlePost(event: PostToolUseEvent, projectDir: string): string 
     ...(typeof event.session_id === 'string' && event.session_id
       ? { session_id: event.session_id }
       : {}),
+    branch,
+    claimed_at: now.toISOString(),
   });
   return tree.top;
 }
@@ -57,6 +81,10 @@ export function handlePost(event: PostToolUseEvent, projectDir: string): string 
  */
 export function postWarning(root: string): string | undefined {
   const tree = gitTree(root);
-  const lease = readLease(root);
+  const lease = tree
+    ? readIndex(tree.commonDir)
+        .filter((e) => e.tree === tree.top)
+        .sort((a, b) => (a.claimed_at < b.claimed_at ? 1 : -1))[0]
+    : undefined;
   return tree && lease ? branchKeyWarning(tree.branch, lease.branch_name) : undefined;
 }

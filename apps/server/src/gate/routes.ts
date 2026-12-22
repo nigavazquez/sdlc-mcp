@@ -8,7 +8,7 @@ import {
   recordEvents,
   type GateCheckDeps,
 } from './check.js';
-import { RefCheckRequest, checkRef } from './ref-check.js';
+import { RefCheckRequest, checkRef, type ConfirmRemote } from './ref-check.js';
 import { RepoConfigQuery, repoConfig, type RepoConfigDeps } from './repo-config.js';
 import { ReleaseCheckRequest, releaseCheck } from './release-check.js';
 import { lazyCounter } from '../telemetry/meter.js';
@@ -21,6 +21,8 @@ const releaseChecks = lazyCounter('sdlc.release.checks_total', {
 export interface GateRoutesDeps extends GateCheckDeps, RepoConfigDeps {
   authenticate: (req: AuthRequestLike) => Promise<TenantCtx>;
   logger?: FastifyBaseLogger;
+  /** Confirmación en el proveedor de los shas que llegan del remoto (ver `createRemoteConfirm`). */
+  confirmRemote?: ConfirmRemote;
 }
 
 /**

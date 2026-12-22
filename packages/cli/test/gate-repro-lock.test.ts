@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { clearIndex, indexedLease } from './helpers/lease-index.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -64,6 +65,7 @@ beforeEach(() => {
   git(wt, 'reset', '-q', '--hard', 'main');
   rmSync(join(wt, 'test'), { recursive: true, force: true });
   rmSync(leasePath(wt), { force: true });
+  clearIndex(wt);
 });
 
 function commitRepro() {
@@ -222,11 +224,11 @@ describe('PostToolUse de claim_story guarda repro_files', () => {
 
   it('con repro_files en la respuesta quedan en lease.json', () => {
     post({ gate_lease: { lease_id: 'gl_r', expires_at: '2099-01-01T00:00:00Z' }, repro_files: [REPRO] });
-    expect(JSON.parse(readFileSync(leasePath(wt), 'utf8')).repro_files).toEqual([REPRO]);
+    expect(indexedLease(wt)?.repro_files).toEqual([REPRO]);
   });
 
   it('sin repro_files el lease queda como hoy', () => {
     post({ gate_lease: { lease_id: 'gl_r', expires_at: '2099-01-01T00:00:00Z' } });
-    expect(JSON.parse(readFileSync(leasePath(wt), 'utf8'))).not.toHaveProperty('repro_files');
+    expect(indexedLease(wt)).not.toHaveProperty('repro_files');
   });
 });
