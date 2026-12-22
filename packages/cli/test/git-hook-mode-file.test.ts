@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGateHook } from '../scripts/build.mjs';
@@ -358,6 +358,17 @@ describe('sesión de agente: bajar el modo se niega aunque haya TTY', () => {
     await expect(
       runUninstall({ cwd: repo, only: 'agents', confirm: async () => true, log: () => undefined, isTTY: true, agentSession: 'claude-code' }),
     ).resolves.toBeDefined();
+  });
+
+  it('uninstall completo borra el modo y la identidad; un init posterior sin flag no hereda el modo viejo', async () => {
+    await init({ gitHook: 'enforce' });
+    expect(existsSync(modeFile())).toBe(true);
+    await runUninstall({ cwd: repo, confirm: async () => true, log: () => undefined, isTTY: true });
+    expect(existsSync(modeFile())).toBe(false);
+    expect(existsSync(join(common(), 'repo'))).toBe(false);
+    await init({});
+    const after = existsSync(modeFile()) ? readFileSync(modeFile(), 'utf8').trim() : 'sin archivo';
+    expect(after).not.toBe('enforce');
   });
 
   it('sin agente y con TTY, bajar pasa', async () => {

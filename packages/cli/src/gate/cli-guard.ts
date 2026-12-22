@@ -1,5 +1,5 @@
 import { classify, textOf } from './protected-read.js';
-import { scanShell, type Word } from './shell-scan.js';
+import { scanShell, type Simple, type Word } from './shell-scan.js';
 
 /**
  * El agente sólo corre con el CLI de sdlc los subcomandos de la lista de permitidos. El CLI publicado antes de
@@ -138,6 +138,34 @@ const VERB_TOKENS = new Set(['uninstall', 'init', 'bypass']);
 const hasVerb = (text: string): boolean =>
   text.split(/[\s'"`;,()&|<>{}=]+/).some((t) => VERB_TOKENS.has(t) || t.startsWith('--git-hook'));
 
+/** Intérpretes que leen su script de stdin cuando no se les da `-c`/`-e`. */
+const INTERPRETERS = new Set(['node', 'nodejs', 'python', 'python3', 'perl', 'ruby', 'php', 'deno', 'bun', 'tsx', 'lua']);
+
+/** ¿El comando simple ejecuta lo que le llega por stdin? */
+function executesStdin(c: Simple): boolean {
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first) return false;
+  const name = base(first);
+  if (name === 'xargs' || name === 'parallel' || name === 'source' || first.text === '.') return true;
+  const hasCode = words.some((w) => /^-[a-zA-Z]*[ceE]$/.test(w.text) || w.text === '--eval' || w.text === '--command');
+  if (SHELLS.has(name) || INTERPRETERS.has(name)) {
+    // Con `-c`/`-e` el código es el argumento; sin eso, o con un archivo que no se ve, lee stdin (o un archivo).
+    return !hasCode && !words.slice(1).some((w) => !w.text.startsWith('-'));
+  }
+  return false;
+}
+
+/** Invocación literal de un subcomando de sólo lectura del CLI: sus opciones no llevan otro comando. */
+function readOnlyLiteral(c: Simple): boolean {
+  const args = unwrap(c.words);
+  const at = cliIndex(args);
+  if (at === -1 || check(c.words) !== undefined) return false;
+  const rest = args.slice(at + 1);
+  const sub = rest.find((w) => !w.text.startsWith('-'));
+  return sub !== undefined && (sub.text === 'doctor' || sub.text === 'gate');
+}
+
 /** La regla de texto: ver el comentario de arriba. */
 function textRule(command: string): CliDenial | undefined {
   const scan = scanShell(command);
@@ -147,17 +175,27 @@ function textRule(command: string): CliDenial | undefined {
   if (!CLI_MENTION.test(whole)) return undefined;
   // Los comandos que no son lecturas seguras ni texto libre cuentan enteros, también las invocaciones permitidas del CLI:
   // sus argumentos pueden llevar otro comando (`eval --server-cmd "…"`).
-  const cands = scan.commands.map((c) => ({ c, cls: classify(c) })).filter((k) => k.cls.kind === 'other');
+  const all = scan.commands.map((c) => ({ c, cls: classify(c) }));
+  const cands = all.filter((k) => k.cls.kind === 'other');
   const unreadable = scan.errors.length > 0 || scan.loopVars.length > 0;
   if (cands.length === 0 && !unreadable) return undefined;
-  const text = unreadable ? whole : cands.map((k) => textOf(k.c, k.cls)).join('\n');
+  // Si algún comando ejecuta lo que le llega por stdin (`xargs`, un shell o intérprete sin -c/-e, `source`), la salida de
+  // una lectura segura de la misma línea puede ser el verbo: el texto de TODOS los comandos cuenta (menos el texto libre).
+  const readsStdin = scan.commands.some(executesStdin);
+  const text = unreadable ? whole : (readsStdin ? all : cands).map((k) => textOf(k.c, k.cls)).join('\n');
   if (hasVerb(text)) {
     return {
       reason: 'el comando menciona el CLI de sdlc junto con init, uninstall, bypass o --git-hook: no se puede leer qué hace',
       next: NEXT,
     };
   }
-  const dynamic = cands.some((k) => k.c.words.some((w) => w.dynamic) || k.c.assigns.some((a) => a.value.dynamic));
+  // Una palabra dinámica cuenta si está en el mismo comando simple que el CLI (o si el nombre del comando es dinámico), y
+  // no es el valor de una opción de un subcomando de sólo lectura (`gate status|report|repros`, `doctor`).
+  const dynamic = cands.some((k) => {
+    if (!(k.c.words.some((w) => w.dynamic) || k.c.assigns.some((a) => a.value.dynamic))) return false;
+    if (readOnlyLiteral(k.c)) return false;
+    return CLI_MENTION.test(textOf(k.c, { kind: 'other' })) || Boolean(k.c.words[0]?.dynamic);
+  });
   if (dynamic) {
     return {
       reason: 'el comando menciona el CLI de sdlc y arma palabras con variables o sustituciones: no se puede leer qué subcomando corre',

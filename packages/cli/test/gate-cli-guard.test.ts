@@ -181,3 +181,26 @@ describe('decidePre con el CLI publicado', () => {
     expect(run('npx @nigav/sdlc@0.2.1 doctor').decision).not.toBe('deny');
   });
 });
+
+describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabras dinámicas', () => {
+  it.each([
+    `cat <<< 'uninstall --yes' | xargs npx @nigav/sdlc@0.2.1`,
+    `jq -rn '"uninstall --yes"' | xargs npx @nigav/sdlc@0.2.1`,
+    'git log -1 --format=bypass | xargs sdlc',
+    `cat <<< 'sdlc uninstall' | sh`,
+    `cat <<< 'sdlc init --git-hook off' | bash`,
+    'cd $X && sdlc $V',
+    'npx @nigav/sdlc ${X}install',
+  ])('niega: %s', (cmd) => {
+    expect(cliDenial(cmd)).toBeDefined();
+  });
+
+  it.each([
+    'cat f | grep uninstall',
+    'git log --grep uninstall | head',
+    'cd $HOME/x && sdlc doctor',
+    'sdlc gate report --since "$S"',
+  ])('permite: %s', (cmd) => {
+    expect(cliDenial(cmd)).toBeUndefined();
+  });
+});

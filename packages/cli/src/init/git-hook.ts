@@ -358,6 +358,10 @@ export function uninstallGitHook(root: string): UninstallResult {
     removed = true;
   }
   rmSync(join(dirname(state.hooksDir), 'gate-hook.mjs'), { force: true });
+  // Sin gate no hay modo ni identidad: un `init` posterior arranca de la config versionada, como en la migración.
+  const sdlcDir = join(commonDirOf(root), 'sdlc');
+  rmSync(join(sdlcDir, 'mode'), { force: true });
+  rmSync(join(sdlcDir, 'repo'), { force: true });
   return { restored, removed };
 }
 
