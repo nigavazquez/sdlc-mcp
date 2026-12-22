@@ -171,12 +171,32 @@ export function decodeEscapes(text: string): string {
 }
 
 /** ¿El texto nombra al CLI, tal cual o con los escapes resueltos? */
-const mentionsCli = (text: string): boolean => CLI_MENTION.test(text) || CLI_MENTION.test(decodeEscapes(text));
+/** `${X:-sdlc}` pasa a `sdlc` (el valor por defecto de cada expansión `${NOMBRE<op>palabra}`, también anidadas). */
+function expandDefaults(text: string): string {
+  let t = text;
+  for (let i = 0; i < 6; i++) {
+    const next = t.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=+?]([^{}]*)\}/g, '$1');
+    if (next === t) break;
+    t = next;
+  }
+  return t;
+}
+
+/** Las expansiones `${…}` quitadas del todo: `${X}install` pasa a `install`. */
+const stripExpansions = (text: string): string => text.replace(/\$\{[^{}]*\}/g, '');
+
+/** Las lecturas del texto sobre las que se busca el CLI y el verbo: crudo, con escapes resueltos y con las expansiones resueltas. */
+export function textViews(text: string): string[] {
+  const decoded = decodeEscapes(text);
+  return [text, decoded, expandDefaults(text), expandDefaults(decoded), stripExpansions(text), stripExpansions(decoded)];
+}
+
+const mentionsCli = (text: string): boolean => textViews(text).some((t) => CLI_MENTION.test(t));
 const VERB_TOKENS = new Set(['uninstall', 'init', 'bypass']);
 
 const hasVerbRaw = (text: string): boolean =>
   text.split(/[\s'"`;,()&|<>{}=\\]+/).some((t) => VERB_TOKENS.has(t.toLowerCase()) || t.toLowerCase().startsWith('--git-hook'));
-const hasVerb = (text: string): boolean => hasVerbRaw(text) || hasVerbRaw(decodeEscapes(text));
+const hasVerb = (text: string): boolean => textViews(text).some(hasVerbRaw);
 
 /**
  * Consumidores seguros de un pipe: no ejecutan lo que leen. La lista es de permitidos (un ejecutor de stdin nuevo

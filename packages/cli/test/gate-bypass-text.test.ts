@@ -39,6 +39,10 @@ describe('decidePre: nombrar los comandos sin correrlos', () => {
     'sdlc "init"',
     'SDLC INIT',
     'echo x | sdlc uninstall',
+    '${X:-sdlc} init',
+    '${X:-sdlc} uninstall',
+    'env ${X:-sdlc} init',
+    's${X:-d}lc init',
   ])('niega: %s', (cmd) => {
     expect(run(cmd).decision).toBe('deny');
   });

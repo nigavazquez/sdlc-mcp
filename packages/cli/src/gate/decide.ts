@@ -5,7 +5,7 @@ import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
 import { scanBash } from './git-guard.js';
-import { cliDenial } from './cli-guard.js';
+import { cliDenial, textViews } from './cli-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
@@ -113,7 +113,7 @@ const BYPASS_COMMAND =
 
 /** El texto sin comillas ni barras (`sdlc "init"`, `s\\dlc init`): lo que el shell le pasa al comando. */
 const unquoted = (s: string): string => s.replace(/["'\\]/g, '');
-const bypassText = (s: string): boolean => BYPASS_COMMAND.test(s) || BYPASS_COMMAND.test(unquoted(s));
+const bypassText = (s: string): boolean => textViews(s).some((v) => BYPASS_COMMAND.test(v) || BYPASS_COMMAND.test(unquoted(v)));
 
 /**
  * Como en `cli-guard`: el texto libre (`git commit -m`, `gh --body`) y las lecturas seguras (`grep -rn "sdlc uninstall" docs/`)
