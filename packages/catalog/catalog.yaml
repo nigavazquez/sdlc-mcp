@@ -6,7 +6,7 @@ catalog_version: 0.28.6
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
   sealed_version: 0.28.6
-  digest: sha256:b5b67438408b5aa2cbacf5c5de691ce11026a11969a524849e8d90fd67fa4b95
+  digest: sha256:269c29bede61e4fb2791d7bb69524bb068edf5839f3736df0802756937163cba
 
 roles:
   product-manager:
