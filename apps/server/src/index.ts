@@ -31,6 +31,7 @@ import { registerRateLimit, resolveRateLimitConfig } from './http/rate-limit.js'
 import { registerDebugToolRoute, registerMcpTransport } from './http/mcp-transport.js';
 import { registerCatalogRoutes } from './http/catalog-routes.js';
 import { registerGateRoutes } from './gate/routes.js';
+import { createRemoteConfirm } from './gate/remote-confirm.js';
 import { createEvalStore, registerEvalRoutes } from './evals/index.js';
 import { instrumentCycleMetrics } from './metrics/cycle-otel.js';
 import { instrumentRegistry, resolveTelemetryConfig, startTelemetry } from './telemetry/tracing.js';
@@ -318,7 +319,13 @@ async function main() {
   // API del gate de repos habilitados (RFC sdlc-repo-onboarding). Con GATE_API_ENABLED=false
   // no se registran las rutas: claim_story tampoco emite leases, así que no hay nada que validar.
   if (config.gateApiEnabled) {
-    registerGateRoutes(app, { authenticate, gateStore: gateStoreHandle.store, flowStore, integrations: integrationConfig.store });
+    registerGateRoutes(app, {
+      authenticate,
+      gateStore: gateStoreHandle.store,
+      flowStore,
+      integrations: integrationConfig.store,
+      confirmRemote: createRemoteConfirm({ integrations: integrationConfig.store }),
+    });
   }
 
   // Superficie de debug: un tool call con curl (resultado crudo del handler).

@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNotNull, isNull, lt, ne, notLike, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, ne, notLike, or, sql } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 import { gate_events, gate_leases } from '../state/schema.js';
@@ -133,12 +133,31 @@ export class PostgresGateStore implements GateStore {
   }
 
   async findKnownRefShas(tenantId: string, workspaceId: string, shas: string[]): Promise<Set<string>> {
-    const known = new Set<string>();
-    if (shas.length === 0) return known;
-    for (const r of await this.refEventsQuery(tenantId, workspaceId, 'ref.allowed', shas)) {
-      if (r.lease_kind === 'story' || r.lease_kind === 'bypass') known.add(r.sha);
-    }
-    return known;
+    if (shas.length === 0) return new Set();
+    return new Set((await this.knownRefShasQuery(tenantId, workspaceId, shas)).map((r) => r.sha));
+  }
+
+  /**
+   * Shas de `ref.allowed` con lease de historia o bypass, sin repetir (un sha tiene una fila por evento).
+   * Mismo filtro que `refEventsQuery`, más `lease_kind`: el índice parcial sigue sirviendo la búsqueda.
+   */
+  knownRefShasQuery(tenantId: string, workspaceId: string, shas: string[]) {
+    const sha = sql<string>`lower(${gate_events.detail}->>'new_sha')`;
+    return this.db
+      .selectDistinct({ sha })
+      .from(gate_events)
+      .where(
+        and(
+          eq(gate_events.tenant_id, tenantId),
+          eq(gate_events.workspace_id, workspaceId),
+          eq(gate_events.kind, 'ref.allowed'),
+          inArray(gate_events.lease_kind, ['story', 'bypass']),
+          sql`${gate_events.detail}->>'new_sha' in (${sql.join(
+            shas.flatMap((s) => [sql`${s}`, sql`${s.toUpperCase()}`]),
+            sql`, `,
+          )})`,
+        ),
+      );
   }
 
   private refEventRows(tenantId: string, workspaceId: string, kind: 'ref.allowed' | 'ref.unattended', shas: string[]) {

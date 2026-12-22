@@ -331,3 +331,95 @@ describe('criterio 4: local_mode y contrato con el CLI viejo', () => {
     expect((await refCheck({ lease_id: leaseId, refs: [plain] })).json().data).toEqual({ decision: 'allow', mode: 'enforce' });
   });
 });
+
+describe('confirmación del remoto en ramas que no son la default', () => {
+  const remote = (branch: string, sha = B) => ({ ref: `refs/remotes/origin/${branch}`, sha });
+  const fetchRef = (extra: Record<string, unknown> = {}) =>
+    refCheck({ refs: [{ ref: 'refs/heads/feat/x', old_sha: A, new_sha: B, op: 'receive', remote_refs: [remote('feat/x')], ...extra }] });
+
+  it('sha desconocido que el proveedor confirma -> no_new_work sin lease, y consulta cada rama distinta', async () => {
+    const asked: string[] = [];
+    await boot(GATE, async (i) => {
+      asked.push(i.branch);
+      return { confirmed: i.branch === 'main', branch: i.branch };
+    });
+    const res = await fetchRef({ remote_refs: [remote('feat/x'), remote('main'), remote('main')] });
+    expect(res.json().data).toEqual({ decision: 'allow', mode: 'enforce', reason: 'no_new_work' });
+    expect([...asked].sort()).toEqual(['feat/x', 'main']);
+    expect(gateStore.dumpEvents()[0]).toMatchObject({
+      story_id: null,
+      lease_kind: null,
+      reason: 'no_new_work',
+      detail: { remote_confirm: { confirmed: true, branch: 'main' } },
+    });
+  });
+
+  it('sha conocido por eventos no consulta al proveedor', async () => {
+    let n = 0;
+    await boot(GATE, async () => (n++, true));
+    await commitWithStory(B);
+    const res = await fetchRef();
+    expect(res.json().data).toMatchObject({ decision: 'allow', reason: 'no_new_work' });
+    expect(n).toBe(0);
+  });
+
+  it('sin confirmar aplican las reglas actuales (no_lease) y la falla queda en el evento', async () => {
+    await boot(GATE, async (i) => ({ confirmed: false, branch: i.branch, failure: 'timeout' }));
+    const res = await fetchRef();
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'no_lease' });
+    expect(gateStore.dumpEvents()[0]).toMatchObject({
+      reason: 'no_lease',
+      detail: { remote_confirm: { confirmed: false, branch: 'feat/x', failure: 'timeout' } },
+    });
+  });
+
+  it('un confirmRemote que lanza cuenta como no confirmado, con la falla en el evento', async () => {
+    await boot(GATE, async () => {
+      throw new Error('x');
+    });
+    const res = await fetchRef();
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'no_lease' });
+    expect(gateStore.dumpEvents()[0]).toMatchObject({ detail: { remote_confirm: { failure: 'error' } } });
+  });
+
+  it('remote_refs de otro sha, HEAD o sin remote_refs no consultan', async () => {
+    let n = 0;
+    await boot(GATE, async () => (n++, true));
+    await fetchRef({ remote_refs: [remote('feat/x', C), { ref: 'refs/remotes/origin/HEAD', sha: B }] });
+    await fetchRef({ remote_refs: undefined });
+    expect(n).toBe(0);
+  });
+
+  it('en la default, una confirmación en otra rama no vale', async () => {
+    await boot(GATE, async (i) => ({ confirmed: i.branch !== 'main', branch: i.branch }));
+    const res = await refCheck({
+      refs: [{ ref: 'refs/heads/main', old_sha: A, new_sha: B, op: 'merge', remote_refs: [remote('feat/x')] }],
+    });
+    expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'default_branch' });
+  });
+
+  it('regresión: remote_refs con `:` o `...` no se consultan (0 llamadas) y rigen las reglas actuales', async () => {
+    let n = 0;
+    await boot(GATE, async () => (n++, true));
+    for (const bad of ['attacker:feat', 'owner:main', 'a...b']) {
+      const res = await fetchRef({ remote_refs: [remote(bad)] });
+      expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'no_lease' });
+    }
+    expect(n).toBe(0);
+  });
+
+  it('un solo presupuesto por pedido: todas las consultas de todas las refs reciben el mismo objeto', async () => {
+    const seen = new Set<unknown>();
+    let n = 0;
+    await boot(GATE, async (i) => (seen.add(i.budget), n++, false));
+    await refCheck({
+      refs: [
+        { ref: 'refs/heads/feat/x', old_sha: A, new_sha: B, op: 'receive', remote_refs: [remote('feat/x'), remote('main')] },
+        { ref: 'refs/heads/feat/y', old_sha: A, new_sha: C, op: 'receive', remote_refs: [remote('feat/y', C)] },
+      ],
+    });
+    expect(n).toBe(3);
+    expect(seen.size).toBe(1);
+    expect([...seen][0]).toBeDefined();
+  });
+});
