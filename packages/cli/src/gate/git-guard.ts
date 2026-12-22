@@ -137,9 +137,10 @@ const KNOWN_SUBS = new Set([
 /** `git … tag|push` o `gh … release` en un mismo comando. Lineal (la primera aparición alcanza). */
 export function mentionsRelease(text: string): boolean {
   for (const seg of text.split(/[;&|\n]+/)) {
-    const g = /\bgit\b/.exec(seg);
+    // Sin `\b` delante: un delimitador alfanumérico de zsh pega la palabra (`*(eZgit tag v1Z)`).
+    const g = /git\b/.exec(seg);
     if (g && /\b(?:tag|push)\b/.test(seg.slice(g.index + 3))) return true;
-    const h = /\bgh\b/.exec(seg);
+    const h = /gh\b/.exec(seg);
     if (h && /\brelease\b/.test(seg.slice(h.index + 2))) return true;
   }
   return false;
@@ -467,8 +468,10 @@ function scanInto(command: string, ctx: Ctx): void {
   // Una expansión que no es una variable simple (`${(e)…}`, `${~x}`, `${=x}`, `${^x}`, `${!x}`, anidadas, con `$` en el
   // patrón) o un `$'…'`/`$"…"`: zsh y bash pueden evaluar lo que hay adentro. Un heredoc con delimitador entre comillas
   // no se expande y no cuenta.
-  const plain = stripQuotedHeredocs(command);
-  if (evaluatingExpansion(plain) || GLOB_CODE.test(plain)) ctx.surface = true;
+  const plain = plainText(stripHeredocBodies(command, scan, 'all'));
+  if (plain.ansi || evaluatingExpansion(plain.noSingle) || GLOB_CODE.test(plain.bare)) ctx.surface = true;
+  // El cuerpo de un heredoc sin comillas sí se expande (`${(e)…}`); no tiene comillas que quitar.
+  if (scan.commands.some((c) => c.heredocs.some((h) => !h.quoted && evaluatingExpansion(h.body)))) ctx.surface = true;
   processScan(scan, ctx, 0);
   if (ctx.surface) {
     ctx.nonInert = true;
@@ -916,36 +919,94 @@ function copyTargets(args: Word[]): Word[] {
 }
 
 /**
- * Quita los cuerpos de los heredocs con delimitador entre comillas (no se expanden). Lineal: una pasada por líneas.
+ * Quita del texto los cuerpos de heredoc que el lector de shell (`shell-scan`) marcó: `quoted` (delimitador entre
+ * comillas: no se expanden) o todos. No se adivina con una regex: un `<<'X'` dentro de un string, un comentario o el
+ * cuerpo de otro heredoc no abre nada. Se quita la última aparición del cuerpo (viene después del comando).
  */
-export function stripQuotedHeredocs(text: string): string {
-  const out: string[] = [];
-  let end: string | undefined;
-  for (const line of text.split('\n')) {
-    if (end !== undefined) {
-      if (line.trim() === end || line.trim().startsWith(`${end})`)) end = undefined;
-      continue;
+export function stripHeredocBodies(text: string, scan: Scan = scanShell(text), which: 'quoted' | 'all' = 'quoted'): string {
+  let out = text;
+  for (const c of scan.commands) {
+    for (const h of c.heredocs) {
+      if (!h.body || (which === 'quoted' && !h.quoted)) continue;
+      const at = out.lastIndexOf(h.body);
+      if (at >= 0) out = out.slice(0, at) + out.slice(at + h.body.length);
     }
-    out.push(line);
-    const m = /<<-?\s*(['"])([A-Za-z0-9_]+)\1/.exec(line);
-    if (m) end = m[2];
   }
-  return out.join('\n');
+  return out;
 }
 
 /**
- * Un calificador de glob de zsh con código: `*(e:'cmd':)`, `*(e'cmd')`, `*(e#cmd#)`, `*(e[cmd])`, `*(+func)`, también
- * `(#q e…)`, `(#qe:…:)`, `(#qNe:…:)`. En cualquier posición del grupo que cierra una palabra: una `e` seguida de un
- * delimitador (un carácter no alfanumérico) o un `+` seguido de un nombre (`L+10` es un tamaño: un dígito no cuenta).
- * Los calificadores sin código (`.`, `.N`, `om[1]`, `On[1,3]`, `#q.`, `/`, `@`) no tienen una `e` con delimitador.
+ * El texto sin lo que está entre comillas, en una pasada. `noSingle` quita sólo las comillas simples (las dobles se
+ * expanden: `"${(e)x}"` evalúa); `bare` quita las dos (un glob no se expande entre comillas). Dentro de comillas dobles
+ * se conserva un `$(…)`, que ejecuta. `ansi`: un `$'…'` o `$"…"` fuera de comillas (no el `$` al final de `'git push$'`).
  */
-const GLOB_CODE = /(?:[^\s$(|&;<>]\((?:#q\s*)?|\(#q\s*)[^()\s]*?(?:e[^A-Za-z0-9]|\+[A-Za-z_])/;
+export function plainText(s: string): { noSingle: string; bare: string; ansi: boolean } {
+  let noSingle = '';
+  let bare = '';
+  let ansi = false;
+  const n = s.length;
+  for (let i = 0; i < n; ) {
+    const c = s[i]!;
+    if (c === '\\') {
+      noSingle += ' ';
+      bare += ' ';
+      i += 2;
+    } else if (c === "'") {
+      const j = s.indexOf("'", i + 1);
+      noSingle += ' ';
+      bare += ' ';
+      i = j < 0 ? n : j + 1;
+    } else if (c === '"') {
+      noSingle += '"';
+      bare += ' ';
+      i++;
+      while (i < n && s[i] !== '"') {
+        if (s[i] === '\\') {
+          noSingle += ' ';
+          i += 2;
+        } else if (s[i] === '$' && s[i + 1] === '(') {
+          let depth = 0;
+          do {
+            if (s[i] === '(') depth++;
+            else if (s[i] === ')') depth--;
+            noSingle += s[i];
+            bare += s[i];
+            i++;
+          } while (i < n && depth > 0);
+        } else {
+          noSingle += s[i];
+          i++;
+        }
+      }
+      noSingle += '"';
+      i++;
+    } else {
+      if (c === '$' && (s[i + 1] === "'" || s[i + 1] === '"')) ansi = true;
+      noSingle += c;
+      bare += c;
+      i++;
+    }
+  }
+  return { noSingle, bare, ansi };
+}
+
+/**
+ * Un calificador de glob de zsh con código: `*(e:'cmd':)`, `*(eZcmdZ)`, `*(e'cmd')`, `*(e#cmd#)`, `*(e[cmd])`, `*(+func)`,
+ * también `(#q e…)`, `(#qe:…:)`, `(#qNe:…:)`. En cualquier posición del grupo que cierra una palabra: una `e` seguida de
+ * cualquier carácter que no sea `)` (zsh acepta hasta una letra o un dígito como delimitador) o un `+` seguido de un
+ * nombre (`L+10` es un tamaño: un dígito no cuenta). Los calificadores sin código (`.`, `.N`, `om[1]`, `On[1,3]`,
+ * `#q.`, `/`, `@`) no tienen una `e`. Se mira el texto sin comillas.
+ */
+const GLOB_CODE = /(?:[^\s$(|&;<>]\((?:#q\s*)?|\(#q\s*)[^()\s]*?(?:e[^)]|\+[A-Za-z_])/;
 
 /** `${NOMBRE}` y `${NOMBRE:-palabra}` con una palabra literal: las únicas expansiones `${` que no evalúan nada. */
 const SIMPLE_EXPANSION = /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-[^$`'"\\{}()]*)?\}/;
 
+/** `$~x`, `$=x`, `$^x` (zsh): el valor se trata como glob, se parte o se expande en llaves; un calificador ejecuta. */
+const ZSH_FLAGGED_PARAM = /\$[~=^][A-Za-z_{]/;
+
 function evaluatingExpansion(text: string): boolean {
-  if (/\$['"]/.test(text)) return true;
+  if (ZSH_FLAGGED_PARAM.test(text)) return true;
   let i = text.indexOf('${');
   while (i >= 0) {
     if (!SIMPLE_EXPANSION.test(text.slice(i, i + 200))) return true;

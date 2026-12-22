@@ -4,7 +4,7 @@ import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
-import { mentionsCommitOrPush, mentionsRelease, scanBash, stripQuotedHeredocs } from './git-guard.js';
+import { mentionsCommitOrPush, mentionsRelease, scanBash, stripHeredocBodies } from './git-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
@@ -243,7 +243,7 @@ function sharesRefsWithProject(dir: string, cwd: string, project: GitTree): bool
 const SUBSTITUTION = /\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`/g;
 
 function substitutionMentionsRelease(command: string): boolean {
-  for (const m of stripQuotedHeredocs(command).matchAll(SUBSTITUTION)) {
+  for (const m of stripHeredocBodies(command).matchAll(SUBSTITUTION)) {
     if (mentionsRelease(m[1] ?? m[2] ?? '')) return true;
   }
   return false;
