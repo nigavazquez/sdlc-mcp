@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
 import { decidePre, type PreDecision } from '../src/gate/decide.js';
+import { scanBash } from '../src/gate/git-guard.js';
+
+const decideScan = (c: string): boolean => scanBash(c, false).nonInert;
 
 // Historia "CLI: detectar commit por análisis del comando y no por texto" (RFC gate-observe-a-enforce, Cambio 5).
 // Seam: `decidePre` (Bash) con el hook de git en observe (sin `git_hook: enforce`), cwd en main.
@@ -178,6 +181,72 @@ describe('lo que sigue negado o pidiendo lease', () => {
 
   // Residuo documentado: un alias de la config del repo (`git ci` con `alias.ci=commit`) no lo resuelve el
   // harness; lo frena el hook de git (reference-transaction).
+  // QA ronda 2: superficie de evaluación. Con asignación, eval, trap, alias, source, aritmética, [[ ]], printf -v,
+  // set -x o git -c alias.*, un texto que menciona commit, push, tag o release vuelve a la regla de texto.
+  it.each([
+    "GIT_EXTERNAL_DIFF='git commit -am y #' git diff",
+    "GIT_SSH_COMMAND='git commit -am y #' git fetch",
+    "export GIT_EXTERNAL_DIFF='git commit -am y #'; git diff",
+    "export GIT_SSH_COMMAND='git commit -am y #'; git fetch",
+    "export PAGER='git commit -m y'; git log",
+    "export GIT_PAGER='git commit -m y'; git log",
+    "export LESSOPEN='|git commit -m y %s'; less a",
+    "export GIT_EDITOR='git commit -m y'; git rebase -i HEAD~1",
+    "export EDITOR='git commit -m y'; git var GIT_EDITOR",
+    "VISUAL='git commit -m y' git var GIT_EDITOR",
+    "PS4='$(git commit -m y) '; set -x; true",
+    "x='a[$(git commit -m y)]'; echo $((x))",
+    "[[ 1 -eq 'a[$(git commit -m y)]' ]]",
+    "test 1 -eq 'a[$(git commit -m y)]'",
+    "unset 'a[$(git commit -m y)]'",
+    "printf -v 'a[$(git commit -m y)]' x",
+    'echo $(( $(git commit -m y) ))',
+    "echo 'git commit -m y' > f; BASH_ENV=f bash -c true",
+    "mkdir -p e; printf '#!/bin/sh\\ngit commit -am y\\n' > e/ls; PATH=e:$PATH ls",
+    "trap 'git commit -m y' EXIT; true",
+    "alias t='git commit -m y'; t",
+    "git -c alias.x='!git commit -m y' x",
+  ])('superficie de evaluación con commit: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it.each([
+    "alias t='git tag v1.0'; t",
+    "alias gr='gh release create v1.0'; gr",
+    "alias pt='git push origin v1.0'; pt",
+    "trap 'git tag v1.0' EXIT; true",
+    "trap 'gh release create v1.0' EXIT; true",
+    "PS4='$(git tag v1.0) '; set -x; true",
+    "git -c alias.x='!git tag v1.0' x",
+    "export GIT_SSH_COMMAND='git tag v1.0'; git fetch",
+  ])('superficie de evaluación con un tag o release: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it('asignar PATH, BASH_ENV, RIPGREP_CONFIG_PATH o GIT_* saca al comando de la lista inerte (puerta de release)', () => {
+    for (const c of ['RIPGREP_CONFIG_PATH=c rg x a', 'PATH=e:$PATH ls', 'BASH_ENV=f cat a', 'GIT_X=1 cat a']) {
+      expect(decideScan(c)).toBe(true);
+    }
+  });
+
+  it('sin superficie de evaluación, nombrar commit, push o tag en un texto sigue permitido', () => {
+    const cases = [
+      `cat > ${join(base, 'x.sh')} <<'EOF'\ngit commit -m y\ngit tag v1\ngh release create v1\nEOF`,
+      `gh pr comment 3 --body "$(cat <<'EOF'\nhace git commit y git push; usa .git\nEOF\n)"`,
+      'echo "git commit"',
+      `grep -n "git push" ${join(base, 'a')}`,
+      `printf '%s\\n' 'git tag v1' > ${join(base, 'n')}`,
+      `rg -n 'git commit' ${join(base, 'a')} | sort | uniq -c`,
+    ];
+    for (const c of cases) expect(bash(c)).toEqual({ decision: 'allow' });
+  });
+
+  // Límite documentado (baranda, no sandbox): un script escrito y ejecutado en el mismo comando (`./s.sh`, `bash s.sh`)
+  // y los ataques en dos pasos quedan fuera; van al runbook de la historia 11.
+  it('un script escrito y ejecutado en el mismo comando no se lee (límite documentado)', () => {
+    expect(bash(`printf 'git commit -m y' > ${join(base, 's.sh')}; ${join(base, 's.sh')}`)).toEqual({ decision: 'allow' });
+  });
+
   it('git ci con un alias de la config del repo no se resuelve en el harness (límite documentado)', () => {
     expect(bash('git ci -m y')).toEqual({ decision: 'allow' });
   });

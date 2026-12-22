@@ -176,8 +176,8 @@ function decideBash(
       // `echo v1 | xargs git tag`, `echo '…' | sh`: lo que se ejecuta llega por stdin y el gate no lo lee.
       const unresolved =
         scan.unresolved ??
-        (gitScan.stdinExec && scan.ops.length === 0 && RELEASE_STDIN.test(command)
-          ? 'un shell, intérprete o `xargs` recibe el comando por stdin'
+        ((gitScan.stdinExec || gitScan.evalSurface) && scan.ops.length === 0 && RELEASE_STDIN.test(command)
+          ? 'el comando recibe por stdin, o evalúa después, un texto con un tag o un release'
           : undefined);
       if (unresolved) {
         return deny(

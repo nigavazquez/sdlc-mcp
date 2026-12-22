@@ -46,6 +46,8 @@ export interface BashScan {
   unreadable: boolean;
   /** Un shell, intérprete, `xargs` o `source` recibe lo que ejecuta por stdin: su texto no está en el comando. */
   stdinExec: boolean;
+  /** El comando tiene una superficie de evaluación (ver `Ctx.surface`): su texto puede acabar ejecutándose. */
+  evalSurface: boolean;
 }
 
 /**
@@ -82,6 +84,14 @@ function isInert(name: string, args: readonly Word[]): boolean {
   if (name === 'sort') return !sortExecutes(t);
   return INERT.has(name);
 }
+
+/** Como `COMMIT_OR_PUSH` pero sin `\b` antes de `git`: un `printf '...\ngit commit'` escribe `git commit` tras un salto. */
+const SURFACE_COMMIT = /git[^;&|\n]*\b(?:commit|push)\b/;
+
+/** Comandos que ejecutan o difieren texto: tenerlos en el comando es una superficie de evaluación. */
+const SURFACE_NAMES = new Set(['eval', 'trap', 'alias', 'source', '.', 'let', '[[']);
+/** Builtins que evalúan sus argumentos como aritmética o como nombre de variable con subíndice. */
+const EVAL_BUILTINS = new Set(['unset', 'test', '[', 'let', 'printf', 'read', 'declare', 'typeset', 'local', 'export']);
 
 /** Palabra que en un comando de git es un subcomando de los que el gate vigila. */
 const GATED_SUB = /^(?:commit|push|tag)$/;
@@ -239,6 +249,15 @@ interface Ctx {
   stdinExec: boolean;
   /** El comando define un alias (`alias g=git`): un nombre que no es git puede serlo. */
   aliasSeen: boolean;
+  /**
+   * Superficie de evaluación: algo por lo que un texto que el comando sólo nombra puede acabar ejecutándose
+   * (asignación de variable, `eval`, `trap`, `alias`, `source`, aritmética, `[[ ]]`, `printf -v`, `set -x`, una
+   * sustitución entre comillas simples en un builtin que evalúa, `git -c alias.*`). Con superficie, un texto que
+   * menciona commit, push, tag o release vuelve a la regla de texto conservadora sobre el comando entero.
+   * Es una baranda, no un sandbox: un script escrito y ejecutado en el mismo comando, o un ataque en dos pasos,
+   * queda fuera (límite documentado; va al runbook de la historia 11).
+   */
+  surface: boolean;
   homeAssigned: boolean;
   /** Directorio de trabajo (sigue los `cd` del comando) y los árboles del repo: lo que una escritura recursiva no puede cubrir. */
   cwd: string;
@@ -270,6 +289,7 @@ export function scanBash(command: string, enforce: boolean, where: Where = {}): 
     unreadable: false,
     stdinExec: false,
     aliasSeen: false,
+    surface: false,
     homeAssigned: false,
     cwd: where.cwd ?? UNKNOWN_ROOT,
     tops: where.tops && where.tops.length > 0 ? where.tops : [UNKNOWN_ROOT],
@@ -295,6 +315,7 @@ export function scanBash(command: string, enforce: boolean, where: Where = {}): 
     nonInert: ctx.nonInert || ctx.unreadable,
     unreadable: ctx.unreadable,
     stdinExec: ctx.stdinExec,
+    evalSurface: ctx.surface,
   };
 }
 
@@ -370,7 +391,14 @@ function scanInto(command: string, ctx: Ctx): void {
   }
   const scan = scanShell(command);
   if (scan.errors.length > 0) ctx.unreadable = true;
+  // Aritmética (`$(( ))`, `(( ))`): el shell evalúa lo que hay adentro, incluidas sustituciones.
+  if (/\$\(\(|(?:^|[;&|(\s])\(\(/.test(command)) ctx.surface = true;
   processScan(scan, ctx, 0);
+  if (ctx.surface) {
+    ctx.nonInert = true;
+    const decoded = scan.commands.map(simpleText).join('\n');
+    if (SURFACE_COMMIT.test(command) || SURFACE_COMMIT.test(decoded)) ctx.textual = true;
+  }
   for (const v of scan.loopVars) hazardAssign(v, ctx);
   if (!ctx.denial && enforce && ctx.homeAssigned && ctx.sawGit) {
     deny(ctx, 'el comando cambia HOME o XDG_CONFIG_HOME y corre git: git leería otra config (con otro core.hooksPath)', HOOK_NEXT);
@@ -507,6 +535,11 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
     return;
   }
   if (name === 'alias' && args.some((a) => a.text.includes('='))) ctx.aliasSeen = true;
+  // Builtins que evalúan o difieren lo que reciben.
+  if (SURFACE_NAMES.has(name) || (name === 'set' && args.some((a) => /^-[A-Za-z]*x|^xtrace$/.test(a.text)))) ctx.surface = true;
+  if (name === 'printf' && args.some((a) => a.text === '-v')) ctx.surface = true;
+  // Una sustitución entre comillas simples (texto literal) que un builtin evalúa después (`unset 'a[$(…)]'`, `test`, `[ -v ]`).
+  if (EVAL_BUILTINS.has(name) && args.some((a) => !a.dynamic && /\$\(|`/.test(a.text))) ctx.surface = true;
   if (name === 'alias' && ctx.enforce && args.some((a) => a.text.includes('='))) {
     deny(ctx, 'el comando define un alias: puede hacer que otro nombre corra git con otras opciones', AMBIGUOUS_NEXT);
     return;
@@ -788,7 +821,12 @@ function copyTargets(args: Word[]): Word[] {
   return out;
 }
 
+/** Variables que cambian qué ejecuta otro comando o qué lee: asignarlas saca al comando de la lista inerte. */
+const EXEC_ENV = /^(?:RIPGREP_CONFIG_PATH|PATH|BASH_ENV|ENV|ZDOTDIR|GIT_[A-Z0-9_]+)$/;
+
 function hazardAssign(name: string, ctx: Ctx): void {
+  ctx.surface = true;
+  if (EXEC_ENV.test(name)) ctx.nonInert = true;
   if (!ctx.enforce) return;
   if (HOME_ENV.has(name)) ctx.homeAssigned = true;
   else if (HAZARD_ENV.test(name)) {
@@ -926,6 +964,8 @@ function configPair(w: Word | undefined, ctx: Ctx, depth: number, fromEnv = fals
       return;
     }
   }
+  // Un alias de git, o un valor `!cmd`, es texto que git ejecuta después.
+  if (key.startsWith('alias.') || value.trimStart().startsWith('!')) ctx.surface = true;
   if (fromEnv) return;
   if (key.startsWith('alias.')) {
     const v = value.trim();
