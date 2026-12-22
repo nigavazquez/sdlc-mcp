@@ -16,6 +16,8 @@ export function hashLeaseId(leaseId: string): string {
 export interface GateLeaseGrant {
   lease_id: string;
   expires_at: string;
+  /** Sólo si el claim fijó la rama de trabajo. */
+  branch?: string;
 }
 
 export interface StoryLeaseRequest {
@@ -24,6 +26,8 @@ export interface StoryLeaseRequest {
   storyId: string;
   flowId: string;
   userId: string;
+  /** Rama de trabajo; el lease nace atado a ella (sin TOFU). */
+  branch?: string;
 }
 
 /** Emite un lease de story: devuelve el secreto una sola vez y persiste sólo el hash. */
@@ -41,8 +45,9 @@ export async function issueStoryLease(
     story_id: req.storyId,
     flow_id: req.flowId,
     user_id: req.userId,
+    ...(req.branch ? { branch: req.branch } : {}),
     created_at: now.toISOString(),
     expires_at: expiresAt,
   });
-  return { lease_id: leaseId, expires_at: expiresAt };
+  return { lease_id: leaseId, expires_at: expiresAt, ...(req.branch ? { branch: req.branch } : {}) };
 }

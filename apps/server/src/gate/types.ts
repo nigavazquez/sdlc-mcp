@@ -32,6 +32,8 @@ export interface IssueStoryLeaseInput {
   story_id: string;
   flow_id: string;
   user_id: string;
+  /** Rama de trabajo fijada al emitir (claim_story con `branch`); sin ella se ata en el primer check (TOFU). */
+  branch?: string | null;
   created_at: string;
   expires_at: string;
 }
