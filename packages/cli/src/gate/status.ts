@@ -3,7 +3,7 @@ import { readConfig } from './config.js';
 import { DEFAULT_AGENTS, detectAgent, lookupProc } from './git-hook/agent.js';
 import { readGitHookState } from '../init/git-hook.js';
 import { modeReport } from './git-hook/mode-report.js';
-import { readLease } from './session-files.js';
+import { readIndex, resolveSessionLease } from './lease-index.js';
 
 export interface GateStatusDeps {
   cwd: string;
@@ -67,11 +67,24 @@ export function runGateStatus(deps: GateStatusDeps): number {
 
   let lease;
   try {
-    lease = readLease(tree.top);
+    lease = resolveSessionLease(tree);
   } catch (err) {
     deps.log(`Lease ilegible (${err instanceof Error ? err.message : String(err)}).`);
     deps.log('Próximo paso: reclamá la historia de nuevo con claim_story.');
     return 1;
+  }
+
+  const now0 = (deps.now ?? (() => new Date()))();
+  const entries = readIndex(tree.commonDir);
+  if (entries.length > 0) {
+    deps.log(`Índice de leases (${entries.length}):`);
+    for (const e of entries) {
+      const live = Date.parse(e.expires_at) > now0.getTime();
+      deps.log(
+        `  - ${e.story_id ?? '(sin id)'} · rama ${e.branch ?? '(ninguna)'} · vence ${e.expires_at}${live ? '' : ' (vencido)'}` +
+          (lease && e.lease_id === lease.lease_id ? ' ← el de este worktree' : ''),
+      );
+    }
   }
 
   if (!lease) {

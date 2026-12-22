@@ -24,6 +24,13 @@ on:
   schedule:
     - cron: '0 6 * * 1' # lunes, set completo
   workflow_dispatch: # a mano, set completo
+    inputs:
+      config:
+        description: 'Config de evals (--config). Con evals/config.claude-*.yaml corre sólo el destino claude'
+        default: evals/config.yaml
+      effort:
+        description: 'Effort de Claude Code (--effort low|medium|high|xhigh|max); vacío = sin flag'
+        default: ''
 
 permissions:
   contents: read
@@ -36,6 +43,7 @@ jobs:
   evals:
     # PRs desde forks: el job no corre, así que tampoco lee ningún secret.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Con un config claude-* a mano, la matriz de opencode no aplica.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -55,9 +63,13 @@ jobs:
           TARGET: ${{ matrix.target }}
           SECRET_NAME: ${{ matrix.secret }}
           ALT_SECRET_NAME: ${{ matrix.alt_secret }}
+          ONLY_CLAUDE: ${{ github.event_name == 'workflow_dispatch' && contains(inputs.config, 'config.claude-') }}
           HAS_SECRET: ${{ matrix.secret == '' || secrets[matrix.secret] != '' || (matrix.alt_secret != '' && secrets[matrix.alt_secret] != '') }}
         run: |
-          if [ "$HAS_SECRET" = "true" ]; then
+          if [ "$ONLY_CLAUDE" = "true" ] && [ "$TARGET" != "claude" ]; then
+            echo "::notice title=Destino $TARGET salteado::el config elegido es sólo del destino claude."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_SECRET" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=Destino $TARGET salteado::falta el secret $SECRET_NAME${ALT_SECRET_NAME:+ o $ALT_SECRET_NAME} en el repo; el destino no corre."
@@ -81,7 +93,7 @@ jobs:
       - if: steps.gate.outputs.run == 'true'
         run: pnpm turbo run build --filter=@sdlc/server --filter=@nigav/sdlc
       - if: steps.gate.outputs.run == 'true' && matrix.target == 'claude'
-        run: npm i -g @anthropic-ai/claude-code@2.1.347
+        run: npm i -g @anthropic-ai/claude-code@2.1.355 && claude --version
       - if: steps.gate.outputs.run == 'true' && matrix.target == 'opencode'
         run: npm i -g opencode-ai@1.19.6
       - name: Correr las evals
@@ -96,6 +108,8 @@ jobs:
           SDLC_EVAL_TOKEN: ${{ secrets.SDLC_EVAL_TOKEN }}
           SDLC_SERVER_URL: ${{ vars.SDLC_SERVER_URL }}
           WORKSPACE: ${{ vars.SDLC_EVAL_WORKSPACE || 'nigav' }}
+          EVAL_CONFIG: ${{ github.event_name == 'workflow_dispatch' && inputs.config || '' }}
+          EVAL_EFFORT: ${{ github.event_name == 'workflow_dispatch' && inputs.effort || '' }}
         run: |
           args=(--dir evals --target "$TARGET" --max-budget-usd 0.5)
           # Server en memoria con las confirmaciones apagadas: los casos crean épicas e historias directo.
@@ -108,9 +122,31 @@ jobs:
           else
             trigger=schedule
           fi
+          if [ -n "$EVAL_CONFIG" ]; then args+=(--config "$EVAL_CONFIG"); fi
+          if [ -n "$EVAL_EFFORT" ]; then args+=(--effort "$EVAL_EFFORT"); fi
           if [ -n "$SDLC_EVAL_TOKEN" ]; then
             args+=(--report --trigger "$trigger" --workspace "$WORKSPACE")
           else
             echo "::warning title=Sin reporte::falta el secret SDLC_EVAL_TOKEN; las evals corren pero no se reportan."
           fi
-          node packages/cli/dist/cli.mjs eval "${args[@]}"
+          [ "$TARGET" = "claude" ] && claude --version
+          # --json deja el reporte completo (resultado, tokens de entrada/salida y cost_usd por caso) en un artifact.
+          set +e
+          node packages/cli/dist/cli.mjs eval "${args[@]}" --json > eval-report.json
+          code=$?
+          set -e
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("eval-report.json", "utf8"));
+            for (const t of r.targets) {
+              console.log(`${t.target}: ${t.passed}/${t.total} (${t.pass_rate}) infra=${t.infra_errors}`);
+              for (const c of t.cases) console.log([c.id, c.outcome, c.model, `in=${c.input_tokens}`, `out=${c.output_tokens}`, `cost_usd=${c.cost_usd}`, `attempts=${c.attempts}`].join(" | "));
+            }
+          ' || cat eval-report.json
+          exit $code
+      - name: Reporte de evals
+        if: always() && steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eval-report-${{ matrix.target }}
+          path: eval-report.json
+          if-no-files-found: ignore

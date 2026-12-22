@@ -87,7 +87,7 @@ export interface RefCheckDeps {
   commits: (top: string, oldSha: string, newSha: string) => string[];
   /** ¿El sha es un commit recién creado (ninguna rama, tag ni remote lo alcanza)? */
   isNewCommit: (top: string, sha: string) => boolean;
-  readLease: (top: string) => LeaseFile | undefined;
+  readLease: (tree: HookTree) => LeaseFile | undefined;
   makeServer: (serverUrl: string) => GateServer;
   background: (job: BackgroundJob) => Promise<void>;
 }
@@ -188,7 +188,7 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
 
   let lease: LeaseFile | undefined;
   try {
-    lease = deps.readLease(tree.top);
+    lease = deps.readLease(tree);
   } catch {
     return await decideFailure(
       ctx,

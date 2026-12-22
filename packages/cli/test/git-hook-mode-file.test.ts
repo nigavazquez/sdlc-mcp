@@ -290,3 +290,29 @@ describe('criterio 5: gate status y doctor', () => {
     expect(out.join('\n')).toContain('sin archivo sdlc/mode con el hook instalado: se aplica enforce');
   });
 });
+
+describe('gate status lista el índice de leases', () => {
+  it('muestra historia, rama y vencimiento de cada entrada y marca la que resuelve para este worktree', async () => {
+    const { writeIndexEntry } = await import('../src/gate/lease-index.js');
+    const dir = realpathSync(join(repo, '.git'));
+    git(repo, 'switch', '-q', '-c', 'feat/a');
+    const entry = (id: string, story: string, branch: string | null, expires: string) => ({
+      lease_id: id,
+      kind: 'story' as const,
+      story_id: story,
+      expires_at: expires,
+      branch,
+      claimed_at: '2026-12-22T10:00:00Z',
+    });
+    writeIndexEntry(dir, entry('gl_a', 'flow::a', 'feat/a', '2099-01-01T00:00:00Z'));
+    writeIndexEntry(dir, entry('gl_b', 'flow::b', 'feat/b', '2099-01-01T00:00:00Z'));
+    writeIndexEntry(dir, entry('gl_c', 'flow::c', null, '2000-01-01T00:00:00Z'));
+    const out: string[] = [];
+    runGateStatus({ cwd: repo, log: (l) => out.push(l), env: {}, pid: 1 });
+    const text = out.join('\n');
+    expect(text).toContain('Índice de leases (3):');
+    expect(text).toMatch(/flow::a · rama feat\/a · vence 2099-01-01T00:00:00Z ← el de este worktree/);
+    expect(text).toMatch(/flow::b · rama feat\/b · vence 2099-01-01T00:00:00Z$/m);
+    expect(text).toMatch(/flow::c · rama \(ninguna\) · vence 2000-01-01T00:00:00Z \(vencido\)/);
+  });
+});

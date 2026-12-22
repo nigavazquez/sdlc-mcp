@@ -9,7 +9,7 @@ import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
 import { scanRelease, type ReleaseOp } from './release-cmd.js';
-import { readLease } from './session-files.js';
+import { resolveSessionLease } from './lease-index.js';
 import { triggerSegment } from './trigger.js';
 
 /**
@@ -269,7 +269,7 @@ function commitDecision(
     ? location(tree, config, { action: 'commit' })
     : { decision: 'needs_lease', action: 'commit', root: tree.top, branch: tree.branch };
   const none: PreDecision = leaseRules ? base : { decision: 'allow' };
-  const lease = config.lock_repro_tests === true ? readLease(tree.top) : undefined;
+  const lease = config.lock_repro_tests === true ? resolveSessionLease(tree) : undefined;
   const reproFiles = reproFilesOf(lease);
   const hasProtected = !!config.protected_paths?.length;
   // Sin repro_files ni reglas de rutas no hay nada que mirar: ni se corre git.
@@ -329,7 +329,7 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
 
   // 4a. Puerta opcional: los tests del repro, ya commiteados, no se tocan.
   if (config.lock_repro_tests === true) {
-    const lease = readLease(tree.top);
+    const lease = resolveSessionLease(tree);
     const locked = reproLock(tree, config, 'edit', [rel], reproFilesOf(lease), lease?.lease_id);
     if (locked) return locked;
   }
@@ -345,7 +345,7 @@ function decideEdit(raw: string, cwd: string, project: GitTree, config: GateConf
 }
 
 /** `repro_files` del lease de story (normalizados como los ve git: `/`, sin `./` ni `//`). */
-function reproFilesOf(lease: ReturnType<typeof readLease>): string[] {
+function reproFilesOf(lease: ReturnType<typeof resolveSessionLease>): string[] {
   const files = lease?.kind === 'story' ? lease.repro_files : undefined;
   if (!Array.isArray(files)) return [];
   return files.filter((f): f is string => typeof f === 'string' && f !== '').map((f) => posix.normalize(f));
@@ -388,7 +388,7 @@ function reproLock(
  */
 function withProtected(base: PreDecision, tree: GitTree, hit: ProtectedHit): PreDecision {
   if (base.decision !== 'needs_lease') return base;
-  if (readLease(tree.top)?.kind === 'bypass') return { ...base, protected: hit };
+  if (resolveSessionLease(tree)?.kind === 'bypass') return { ...base, protected: hit };
   return {
     decision: 'deny',
     reason: `ruta protegida: ${hit.path} (${hit.reason})`,
