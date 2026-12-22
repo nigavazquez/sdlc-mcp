@@ -2,9 +2,10 @@
 name: sdlc-story-qa
 description: "Usalo para hacer el QA de UNA historia del flow SDLC que está in_review: genera el plan desde los criterios, prueba el PR y envía los resultados con evidencia. Arranca con contexto limpio, nunca lo reutilices del que implementó. Uno por historia."
 model: sonnet
+effort: medium
 isolation: worktree
 sdlc_agent: sdlc-story-qa
-sdlc_version: 0.1.4
+sdlc_version: 0.1.5
 ---
 
 # Subagente: QA de una historia

@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.28.5
+catalog_version: 0.28.6
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.28.5
-  digest: sha256:42426d779b8bbbb96e58f793913fd66f93c1f88c8079b2ca5366906adac845a4
+  sealed_version: 0.28.6
+  digest: sha256:269c29bede61e4fb2791d7bb69524bb068edf5839f3736df0802756937163cba
 
 roles:
   product-manager:
@@ -229,23 +229,23 @@ templates:
 agents:
   sdlc-story-dev:
     path: agents/sdlc-story-dev.md
-    version: 0.1.5
+    version: 0.1.6
     summary: Subagente developer de una historia — claim en su worktree, implementación, commits, PR e in_review
   sdlc-story-qa:
     path: agents/sdlc-story-qa.md
-    version: 0.1.4
+    version: 0.1.5
     summary: Subagente de QA de una historia — plan desde los criterios, prueba del PR y submit_qa_results
   sdlc-story-review:
     path: agents/sdlc-story-review.md
-    version: 0.2.0
+    version: 0.2.1
     summary: Subagente de review de una historia — Opus, sólo lectura, consolida candidatos, verifica y firma (v1 o v2)
   sdlc-review-finder:
     path: agents/sdlc-review-finder.md
-    version: 0.1.0
+    version: 0.1.1
     summary: Subagente finder de una pasada del review — Sonnet, sólo lectura, manda candidatos con submit_review_candidates
   sdlc-validator:
     path: agents/sdlc-validator.md
-    version: 0.1.1
+    version: 0.1.2
     summary: Subagente validador de PRD, RFC y ADR — Opus, sólo lectura, mirada independiente
   sdlc-explorer:
     path: agents/sdlc-explorer.md

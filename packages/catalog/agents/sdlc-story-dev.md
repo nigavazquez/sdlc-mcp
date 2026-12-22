@@ -2,9 +2,10 @@
 name: sdlc-story-dev
 description: "Usalo para implementar UNA historia del flow SDLC de punta a punta (claim, código, tests, commits, PR e in_review) en su propio contexto y worktree. Uno por historia; las historias sin dependencias entre sí pueden correr en paralelo. No lo uses para QA ni review."
 model: sonnet
+effort: medium
 isolation: worktree
 sdlc_agent: sdlc-story-dev
-sdlc_version: 0.1.5
+sdlc_version: 0.1.6
 ---
 
 # Subagente: developer de una historia
