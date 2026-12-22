@@ -24,6 +24,7 @@ describe('decidePre: nombrar los comandos sin correrlos', () => {
     'grep -rn "sdlc uninstall" docs/',
     'git log --grep "sdlc init"',
     'cat docs/runbook.md',
+    'git commit -m "${MSG:-init}"',
     'git commit -F - <<EOF\nfix: sdlc init y sdlc uninstall\nEOF',
   ])('permite: %s', (cmd) => {
     expect(denied(cmd)).toBe(false);

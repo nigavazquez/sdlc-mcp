@@ -175,7 +175,7 @@ export function decodeEscapes(text: string): string {
 function expandDefaults(text: string): string {
   let t = text;
   for (let i = 0; i < 6; i++) {
-    const next = t.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=+?]([^{}]*)\}/g, '$1');
+    const next = t.replace(/\$\{(?:\([^)]*\))*[=~^#!+@]*(?:[A-Za-z_][A-Za-z0-9_]*|\d+|[@*#?$!-])(?:\[[^\]]*\])?:?[-=+?]([^{}]*)\}/g, '$1');
     if (next === t) break;
     t = next;
   }
