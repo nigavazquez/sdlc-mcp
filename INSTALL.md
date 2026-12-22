@@ -729,6 +729,8 @@ transacción y aborta si el CLI niega. El CLI decide así:
   login, sin config del gate, lease ilegible o un error inesperado: niega. Con `git_hook: observe` en la
   config, un server caído permite y lo deja en `.git/sdlc/ref-check.log`. Si el CLI no está o se rompe, el sh
   decide con su propia detección: agente niega, persona permite.
+- **Confirmación en el proveedor.** Sólo para ramas: un tag que no es de release no usa la confirmación remota
+  (falla del lado seguro) y cae al lease. El server no sigue redirects del proveedor: un 3xx es falla.
 - **Salida del CLI.** `0` permite y `3` niega (el sh lo traduce a `1` para git); cualquier otra salida es "el CLI se rompió".
 - **El hook del harness con `git_hook: enforce`** (historia #548). Cuando `.claude/sdlc/config.json` dice
   `git_hook: enforce` y el `core.hooksPath` LOCAL del repo (`git config --local`; ni la global ni la del sistema
