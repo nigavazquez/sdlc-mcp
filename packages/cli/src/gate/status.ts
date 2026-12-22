@@ -2,7 +2,7 @@ import { gitTree } from './git.js';
 import { readConfig } from './config.js';
 import { DEFAULT_AGENTS, detectAgent, lookupProc } from './git-hook/agent.js';
 import { readGitHookState } from '../init/git-hook.js';
-import { readLease } from './session-files.js';
+import { resolveSessionLease } from './lease-index.js';
 
 export interface GateStatusDeps {
   cwd: string;
@@ -64,7 +64,7 @@ export function runGateStatus(deps: GateStatusDeps): number {
 
   let lease;
   try {
-    lease = readLease(tree.top);
+    lease = resolveSessionLease(tree);
   } catch (err) {
     deps.log(`Lease ilegible (${err instanceof Error ? err.message : String(err)}).`);
     deps.log('Próximo paso: reclamá la historia de nuevo con claim_story.');

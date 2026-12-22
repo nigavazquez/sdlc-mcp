@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { CONFIG_PATH, readConfig } from '../config.js';
-import { readLease } from '../session-files.js';
+import { resolveSessionLease } from '../lease-index.js';
 import { httpGateServer } from '../server.js';
 import { DEFAULT_AGENTS, detectAgent, fileVerdictCache, lookupProc } from './agent.js';
 import {
@@ -225,7 +225,7 @@ function realDeps(): RefCheckDeps {
     peel: peelCommit,
     commits: newCommits,
     isNewCommit,
-    readLease,
+    readLease: resolveSessionLease,
     makeServer: (url) => httpGateServer(url),
     background: (job: BackgroundJob) => spawnSelf(['gate', 'ref-check', '--record'], job),
   };

@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
-import { readConfig } from './config.js';
+import { readConfig, type GateConfig } from './config.js';
 import { decidePre, type DenyEvent, type PreToolUseEvent } from './decide.js';
 import { gitTree } from './git.js';
 import { branchKeyWarning } from './branch-key.js';
 import { resolveLease } from './lease.js';
 import { resolveRelease } from './release.js';
-import { readLease } from './session-files.js';
+import { resolveSessionLease } from './lease-index.js';
 import { denyOutput, warnOutput } from './output.js';
 import { handlePost, postWarning, type PostToolUseEvent } from './post.js';
 import { repoId } from './remote.js';
@@ -41,7 +41,13 @@ async function main(): Promise<string> {
   if (!projectDir) throw new Error('falta CLAUDE_PROJECT_DIR');
 
   if (mode === 'post') {
-    const root = handlePost(event as PostToolUseEvent, projectDir);
+    let cfg: GateConfig | undefined;
+    try {
+      cfg = readConfig(projectDir);
+    } catch {
+      // Sin config legible igual se guarda el lease; sólo se pierde el filtro de ramas default/protegidas.
+    }
+    const root = handlePost(event as PostToolUseEvent, projectDir, cfg);
     const warning = root ? postWarning(root) : undefined;
     return warning ? warnOutput('PostToolUse', warning) : '';
   }
@@ -84,7 +90,7 @@ async function main(): Promise<string> {
   if (!outcome.allow) return denyOutput(outcome.reason, outcome.next);
   // Un commit con lease de Jira en una rama sin la clave del ticket: avisa, no niega.
   if (decision.action !== 'commit') return '';
-  const warning = branchKeyWarning(decision.branch, readLease(decision.root)?.branch_name);
+  const warning = branchKeyWarning(decision.branch, sessionLease(decision.root)?.branch_name);
   return warning ? warnOutput('PreToolUse', warning) : '';
 }
 
@@ -105,3 +111,9 @@ async function sessionStart(): Promise<string> {
       return denyOutput('error interno del gate', 'corré `sdlc doctor`');
     })
 ).then((out) => process.stdout.write(out));
+
+/** El lease con el que commitea `root` (índice del repo o `lease.json` legado). */
+function sessionLease(root: string) {
+  const tree = gitTree(root);
+  return tree ? resolveSessionLease(tree) : undefined;
+}

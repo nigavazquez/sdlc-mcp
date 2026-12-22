@@ -8,7 +8,7 @@ import { branchHasTicketKey, branchKeyWarning } from '../src/gate/branch-key.js'
 import { readConfig, type GateConfig } from '../src/gate/config.js';
 import { decidePre } from '../src/gate/decide.js';
 import { handlePost, postWarning } from '../src/gate/post.js';
-import { leasePath } from '../src/gate/session-files.js';
+import { clearIndex, indexedLease } from './helpers/lease-index.js';
 
 // Historia #276 (épica jira-y-flujo-configurable). Seams: `decidePre` con
 // `protected_branches`, el aviso de la clave del ticket en la rama, y el bundle del gate.
@@ -134,13 +134,14 @@ describe('la rama lleva la clave del ticket', () => {
 
   it('claim_story guarda branch_name en el lease y avisa sin negar si la rama no lleva la clave', () => {
     expect(handlePost(claim('PRJ-1-algo'), repo)).toBe(wt);
-    expect(JSON.parse(readFileSync(leasePath(wt), 'utf8')).branch_name).toBe('PRJ-1-algo');
+    expect(indexedLease(wt)?.branch_name).toBe('PRJ-1-algo');
     expect(postWarning(wt)).toMatch(/no empieza con la clave del ticket \(PRJ-1\).*No bloquea/);
   });
 
   it('con la rama correcta o sin branch_name no avisa', () => {
+    clearIndex(wt);
     handlePost(claim(), repo);
-    expect(JSON.parse(readFileSync(leasePath(wt), 'utf8')).branch_name).toBeUndefined();
+    expect(indexedLease(wt)?.branch_name).toBeUndefined();
     expect(postWarning(wt)).toBeUndefined();
     git(wt, 'branch', '-m', 'PRJ-1-algo');
     handlePost(claim('PRJ-1-algo'), repo);
