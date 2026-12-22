@@ -319,6 +319,9 @@ function textRule(command: string): CliDenial | undefined {
   // Lista blanca a nivel de línea: si hay un comando que no es de un conjunto conocido (`sh`, una función, un archivo que se
   // ejecuta, un compuesto con comandos raros), la salida de una lectura segura puede llegar a él por un camino que no se sigue.
   const hasUnknown = all.some((k) => !knownCommand(k));
+  if (opaqueExecution(all)) {
+    return { reason: 'el comando menciona el CLI de sdlc y ejecuta un archivo o un texto que no se ve (eval, source, sh <archivo>)', next: NEXT };
+  }
   // Lo que recibe un consumidor no seguro es código: el verbo se puede armar con sintaxis de shell (`un\\install`,
   // `$(echo un)install`, `%s`). Si además la línea menciona el CLI, se niega sin buscar el verbo.
   if (!unreadable && ((readsStdin && CLI_MENTION.test(whole)) || fragmentedBody(command, all))) {
@@ -350,6 +353,51 @@ function textRule(command: string): CliDenial | undefined {
   return undefined;
 }
 
+/**
+ * `xargs`, `parallel` y `find -exec` con el CLI como comando: sus argumentos vienen de stdin o de un archivo y no se
+ * pueden leer. Sólo pasa si lleva un subcomando literal permitido (`xargs sdlc doctor`).
+ */
+function fedCli(words: Word[]): CliDenial | undefined {
+  const first = words[0];
+  if (!first) return undefined;
+  const name = base(first);
+  let args: Word[] | undefined;
+  if (name === 'xargs' || name === 'parallel') args = words.slice(1);
+  else if (name === 'find') {
+    const k = words.findIndex((w) => ['-exec', '-execdir', '-ok', '-okdir'].includes(w.text));
+    if (k !== -1) args = words.slice(k + 1);
+  }
+  if (!args) return undefined;
+  for (let i = 0; i < args.length; i++) {
+    const rest = args.slice(i);
+    const at = cliIndex(rest);
+    if (at === -1) continue;
+    const sub = rest.slice(at + 1).find((w) => !w.text.startsWith('-') || w.dynamic);
+    if (!sub || sub.dynamic || check(rest) !== undefined) {
+      return { reason: `\`${name}\` ejecuta el CLI de sdlc con argumentos que no se pueden leer (vienen de stdin o de un archivo)`, next: NEXT };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/** `eval`, `source`, `.` y `sh <archivo>`: ejecutan texto que no se ve. */
+function opaqueExecution(commands: Array<{ c: Simple; cls: { kind: string } }>): boolean {
+  return commands.some((k) => {
+    const words = unwrap(k.c.words);
+    const first = words[0];
+    if (!first) return false;
+    const name = base(first);
+    if (name === 'source' || first.text === '.') return true;
+    if (name === 'eval') return words.slice(1).some((w) => w.dynamic);
+    if (SHELLS.has(name)) {
+      if (words.some((w) => /^-[a-zA-Z]*c$/.test(w.text))) return false;
+      return words.slice(1).some((w) => !w.text.startsWith('-'));
+    }
+    return false;
+  });
+}
+
 /** Primer problema de una invocación del CLI en el comando, o `undefined`. `depth` acota los `sh -c` anidados. */
 export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   const scan = scanShell(command);
@@ -373,6 +421,8 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
       const d = cliDenial(words.slice(1).map((w) => w.text).join(' '), depth + 1);
       if (d) return d;
     }
+    const lit = fedCli(words);
+    if (lit) return lit;
     if (classify(c).kind !== 'other') continue;
     const d = check(c.words);
     if (d) return d;
