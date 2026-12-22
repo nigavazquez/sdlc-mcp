@@ -200,4 +200,55 @@ maybe('PostgresGateStore', () => {
     expect(plan).toContain('gate_events_ref_allowed_sha_idx');
     expect(plan).not.toMatch(/Seq Scan on gate_events/);
   });
+  it('findKnownRefShas: sólo ref.allowed con lease story o bypass, sin repetir, por workspace y en minúsculas', async () => {
+    const sha = (n: number) => (n + 200).toString(16).padStart(40, '0');
+    const row = (kind: string, n: number, o: Record<string, unknown> = {}) => ({
+      tenant_id: 'it-tenant', workspace_id: 'it-ws', user_id: 'alice', repo: 'r', branch: 'f',
+      kind: kind as never, lease_kind: 'story' as const, story_id: 'it-story', reason: null,
+      detail: { op: 'commit', ref: 'refs/heads/f', old_sha: sha(0), new_sha: sha(n) },
+      created_at: new Date().toISOString(), ...o,
+    });
+    await store.insertEvents([
+      row('ref.allowed', 1),
+      row('ref.allowed', 1),
+      row('ref.allowed', 1, { lease_kind: 'bypass', story_id: null }),
+      row('ref.allowed', 2, { lease_kind: null, story_id: null, reason: 'no_new_work' }),
+      row('ref.blocked', 3, { lease_kind: null, story_id: null, reason: 'no_lease' }),
+      row('ref.unattended', 4, { lease_kind: null, story_id: null }),
+      row('ref.allowed', 5, { workspace_id: 'otro-ws' }),
+      row('ref.allowed', 6, { detail: { op: 'commit', ref: 'refs/heads/f', old_sha: sha(0), new_sha: sha(6).toUpperCase() } }),
+    ]);
+    const shas = [1, 2, 3, 4, 5, 6, 7].map(sha);
+    const known = await store.findKnownRefShas('it-tenant', 'it-ws', shas);
+    expect([...known].sort()).toEqual([sha(1), sha(6)]);
+    expect((await store.knownRefShasQuery('it-tenant', 'it-ws', shas)).length).toBe(2);
+    expect((await store.findKnownRefShas('it-tenant', 'it-ws', [])).size).toBe(0);
+  });
+  it('la búsqueda de shas conocidos también usa el índice parcial de ref.allowed', async () => {
+    await client`ANALYZE gate_events`;
+    const q = store.knownRefShasQuery('it-tenant', 'it-ws', ['a'.repeat(40), 'b'.repeat(40)]).toSQL();
+    const plan = await client.begin(async (tx) => {
+      await tx`SET LOCAL enable_seqscan = off`;
+      const rows = await tx.unsafe(`EXPLAIN ${q.sql}`, q.params as never[]);
+      return rows.map((r) => String(r['QUERY PLAN'])).join('\n');
+    });
+    expect(plan).toContain('gate_events_ref_allowed_sha_idx');
+  });
+  it('aggregateEvents: by_reason no cuenta el reason de los ref.allowed (no_new_work, release_approved) pero sí los bloqueos', async () => {
+    const base = {
+      tenant_id: 'it-tenant', workspace_id: 'it-ws-reason', user_id: 'alice', repo: 'r', branch: 'f',
+      lease_kind: null, story_id: null, detail: {}, created_at: new Date().toISOString(),
+    };
+    await store.insertEvents([
+      { ...base, kind: 'ref.allowed', reason: 'no_new_work' },
+      { ...base, kind: 'ref.allowed', reason: 'release_approved' },
+      { ...base, kind: 'ref.blocked', reason: 'default_branch' },
+    ]);
+    const agg = await store.aggregateEvents('it-tenant', 'it-ws-reason', {
+      from: '1970-01-01T00:00:00Z',
+      to: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(agg.by_reason).toEqual([{ reason: 'default_branch', n: 1 }]);
+    expect(agg.by_repo[0]).toMatchObject({ ref_allowed: 2, ref_blocked: 1 });
+  });
 });

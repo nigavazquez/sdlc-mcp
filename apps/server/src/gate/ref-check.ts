@@ -137,8 +137,9 @@ export interface RefCheckDeps extends GateCheckDeps, RepoConfigDeps {
 }
 
 /**
- * Confirmación por el remoto (RFC gate-observe-a-enforce, Cambio 1): `true` si `new_sha` está en la rama del
- * remoto que se indica. La consulta al proveedor es otra historia: hoy nunca confirma (falla cerrado).
+ * Confirmación por el remoto (RFC gate-observe-a-enforce, Cambio 1): si `new_sha` está en la rama del
+ * remoto que se indica. La implementación real es `createRemoteConfirm` (remote-confirm.ts); este default
+ * nunca confirma (falla cerrado). Puede devolver sólo el booleano o, con la falla, un `RemoteConfirmation`.
  */
 export type ConfirmRemote = (input: {
   ctx: TenantCtx;
@@ -148,7 +149,14 @@ export type ConfirmRemote = (input: {
   branch: string;
   new_sha: string;
   remote_refs: Array<{ ref: string; sha: string }>;
-}) => Promise<boolean>;
+}) => Promise<boolean | RemoteConfirmation>;
+
+/** Resultado de una consulta al remoto; `failure` es un código corto (timeout, no_provider, http_500…). */
+export interface RemoteConfirmation {
+  confirmed: boolean;
+  branch: string;
+  failure?: string;
+}
 
 export const confirmRemote: ConfirmRemote = async () => false;
 
@@ -223,7 +231,6 @@ export async function checkRef(
     protectedBranches.add('main');
     protectedBranches.add('master');
   }
-  const hasTagGate = !!releaseConfigOf(process?.gate, req.repo);
 
   const lease = req.lease_id ? await deps.gateStore.getLease(hashLeaseId(req.lease_id)) : undefined;
   const ownLease = ownLeaseOf(lease, ctx, req.workspace);
@@ -240,10 +247,28 @@ export async function checkRef(
   // Primero se decide cada ref; el lease se ata (o no) recién con la transacción completa decidida.
   // Orden por ref: merged/invalid_ref, release, borrar rama, default o protegida, sha conocido, lease.
   const verdicts: Verdict[] = [];
+  // Lo que se consultó al remoto por cada ref (queda en el detail del evento, con la falla si la hubo).
+  const remoteInfo: Array<RemoteConfirmation | undefined> = [];
+  const ask = async (r: RefCheckRequest['refs'][number], branch: string): Promise<RemoteConfirmation> => {
+    try {
+      const out = await confirm({
+        ctx,
+        workspace: req.workspace,
+        repo: req.repo,
+        branch,
+        new_sha: r.new_sha,
+        remote_refs: r.remote_refs ?? [],
+      });
+      return typeof out === 'boolean' ? { confirmed: out, branch } : out;
+    } catch {
+      return { confirmed: false, branch, failure: 'error' }; // falla cerrado: aplican las reglas actuales
+    }
+  };
   for (const r of req.refs) {
     const branch = headsBranch(r.ref);
     const tag = tagName(r.ref);
     const isProtected = branch !== undefined && protectedBranches.has(foldRef(branch));
+    let found: RemoteConfirmation | undefined;
     if (merged) {
       verdicts.push({
         ok: false,
@@ -257,24 +282,17 @@ export async function checkRef(
         next_step:
           'la ref no tiene la forma canónica refs/heads/<rama> o refs/tags/<tag> (minúsculas ASCII en el prefijo): usá el nombre exacto de la rama o del tag',
       });
-    } else if (tag !== undefined && hasTagGate && isReleaseTag(process, req.repo, tag)) {
+    } else if (tag !== undefined && isReleaseTag(process, req.repo, tag)) {
       // Un tag de release lo decide sólo la aprobación: ni el lease ni la procedencia cuentan.
       verdicts.push(await releaseVerdict(deps, ctx, req, process, tag, r.new_sha));
     } else if (branch !== undefined && !isProtected && r.new_sha === ZERO_SHA) {
       verdicts.push({ ok: true, reason: 'no_new_work' });
     } else if (isProtected) {
-      const confirmed =
-        r.new_sha !== ZERO_SHA &&
-        (await confirm({
-          ctx,
-          workspace: req.workspace,
-          repo: req.repo,
-          branch: branch!,
-          new_sha: r.new_sha,
-          remote_refs: r.remote_refs ?? [],
-        }));
+      // En la default o protegida sólo vale la rama del remoto con el mismo nombre.
+      const found = r.new_sha !== ZERO_SHA ? await ask(r, branch!) : undefined;
+      remoteInfo[verdicts.length] = found;
       verdicts.push(
-        confirmed
+        found?.confirmed
           ? { ok: true, reason: 'no_new_work' }
           : {
               ok: false,
@@ -284,9 +302,15 @@ export async function checkRef(
       );
     } else if (knownShas.has(r.new_sha)) {
       verdicts.push({ ok: true, reason: 'no_new_work' });
+    } else if (branch !== undefined && (found = await confirmedElsewhere(r, ask))?.confirmed) {
+      // Sha que llegó del remoto (fetch/pull/checkout) y que el proveedor confirma en alguna de sus ramas.
+      remoteInfo[verdicts.length] = found;
+      verdicts.push({ ok: true, reason: 'no_new_work' });
     } else if (!leaseVerdict.ok) {
+      remoteInfo[verdicts.length] = found;
       verdicts.push(leaseVerdict);
     } else {
+      remoteInfo[verdicts.length] = found;
       verdicts.push({ ok: true });
     }
   }
@@ -320,7 +344,7 @@ export async function checkRef(
     // Una transacción de git es atómica: si una ref se niega, ninguna se registra como permitida.
     if (v.ok && anyDeny) return;
     decided.push({ op: r.op, decision: v.ok ? 'allow' : 'deny' });
-    const detail: RefEventDetail & { mode: RefCheckMode; at: string } = {
+    const detail: RefEventDetail & { mode: RefCheckMode; at: string; remote_confirm?: RemoteConfirmation } = {
       op: r.op,
       ref: r.ref,
       old_sha: r.old_sha,
@@ -330,6 +354,7 @@ export async function checkRef(
       ...(req.agent_source ? { agent_source: req.agent_source } : {}),
       mode,
       at: now.toISOString(),
+      ...(remoteInfo[i] ? { remote_confirm: remoteInfo[i] } : {}),
     };
     rows.push({
       tenant_id: ctx.tenantId,
@@ -394,6 +419,29 @@ export async function checkRef(
     'gate ref check',
   );
   return { result };
+}
+
+/**
+ * Ramas del remoto donde el cliente vio el sha (distintas, hasta 5): se consultan en paralelo y alcanza una.
+ * Devuelve la que confirmó o, si ninguna, la primera con su falla (para el detail del evento).
+ */
+async function confirmedElsewhere(
+  r: RefCheckRequest['refs'][number],
+  ask: (r: RefCheckRequest['refs'][number], branch: string) => Promise<RemoteConfirmation>,
+): Promise<RemoteConfirmation | undefined> {
+  if (r.new_sha === ZERO_SHA) return undefined;
+  const branches = [
+    ...new Set((r.remote_refs ?? []).filter((x) => x.sha === r.new_sha).map((x) => remoteBranch(x.ref))),
+  ].filter((b): b is string => b !== undefined);
+  if (branches.length === 0) return undefined;
+  const all = await Promise.all(branches.map((b) => ask(r, b)));
+  return all.find((x) => x.confirmed) ?? all.find((x) => x.failure) ?? all[0];
+}
+
+/** `refs/remotes/origin/feat/x` -> `feat/x` (el remoto es un solo segmento). */
+export function remoteBranch(ref: string): string | undefined {
+  const m = /^refs\/remotes\/[^/]+\/(.+)$/.exec(ref);
+  return m && m[1] !== 'HEAD' ? m[1] : undefined;
 }
 
 const verdictReason = (v: Verdict): RefAllowReason | undefined => (v.ok ? v.reason : undefined);
