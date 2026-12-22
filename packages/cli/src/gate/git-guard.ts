@@ -823,8 +823,8 @@ function remoteCommand(args: Word[], ctx: Ctx): void {
   if (!ctx.enforce) return;
   const verb = args.find((a) => !a.text.startsWith('-'));
   if (!verb) return;
-  if (verb.dynamic || ['set-url', 'add', 'rename'].includes(verb.text)) {
-    deny(ctx, `git remote ${clip(verb.text)} cambia el remote del repo (repo_mismatch en el hook de git)`, REMOTE_NEXT);
+  if (verb.dynamic || ['set-url', 'add', 'rename', 'remove', 'rm'].includes(verb.text)) {
+    deny(ctx, `git remote ${clip(verb.text)} cambia o quita el remote del repo (repo_mismatch en el hook de git)`, REMOTE_NEXT);
   }
 }
 
@@ -868,7 +868,7 @@ function configCommand(args: Word[], ctx: Ctx, depth: number): void {
     deny(ctx, `git config ${clip(keyWord.text)} cambia el hook de git o la config que se incluye`, HOOK_NEXT);
     return;
   }
-  if (/^remote\..+\.(?:push)?url$/.test(key)) {
+  if (/^remote\..+\.(?:push)?url$/.test(key) || /^url\..+\.(?:push)?insteadof$/.test(key)) {
     deny(ctx, `git config ${clip(keyWord.text)} cambia el remote del repo (repo_mismatch en el hook de git)`, REMOTE_NEXT);
     return;
   }

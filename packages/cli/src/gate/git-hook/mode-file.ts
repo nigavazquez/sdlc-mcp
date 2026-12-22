@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -70,4 +70,5 @@ export function writeModeFiles(commonDir: string, mode: GitHookMode, repo: strin
   mkdirSync(dir, { recursive: true });
   writeAtomic(dir, MODE_FILE, `${mode}\n`);
   if (repo !== undefined && !repo.startsWith('local:')) writeAtomic(dir, REPO_FILE, `${repo}\n`);
+  else rmSync(join(dir, REPO_FILE), { force: true });
 }

@@ -225,6 +225,31 @@ describe('criterio 4: identidad del repo', () => {
     });
   });
 
+  it('un url.<base>.insteadOf legítimo no da repo_mismatch: init y el hook leen el origin crudo', async () => {
+    git(repo, 'config', 'url.git@work-alias:.insteadOf', 'git@example.org:');
+    await init({ gitHook: 'enforce' });
+    expect(readFileSync(join(common(), 'repo'), 'utf8')).toBe('example.org/acme/widgets\n');
+    expect(agentCommit(repo).stderr).not.toContain('repo_mismatch');
+    const out: string[] = [];
+    runGateStatus({ cwd: repo, log: (l) => out.push(l), env: {}, pid: 1 });
+    expect(out.join('\n')).toContain('identidad del repo (sdlc/repo): example.org/acme/widgets');
+  });
+
+  it('un pushurl distinto no cambia la identidad', async () => {
+    git(repo, 'config', 'remote.origin.pushurl', 'git@mirror.example.net:otro/espejo.git');
+    await init({ gitHook: 'observe' });
+    expect(readFileSync(join(common(), 'repo'), 'utf8')).toBe('example.org/acme/widgets\n');
+    expect(agentCommit(repo).stderr).not.toContain('repo_mismatch');
+  });
+
+  it('status avisa si el origin no coincide con la identidad fijada', async () => {
+    await init({ gitHook: 'observe' });
+    git(repo, 'remote', 'set-url', 'origin', 'git@example.org:evil/other.git');
+    const out: string[] = [];
+    runGateStatus({ cwd: repo, log: (l) => out.push(l), env: {}, pid: 1 });
+    expect(out.join('\n')).toContain('no coincide con la identidad fijada por init');
+  });
+
   it('la misma identidad por otra URL (https) no es un mismatch', async () => {
     await init({ gitHook: 'observe' });
     git(repo, 'remote', 'set-url', 'origin', 'https://token@example.org/acme/widgets.git');

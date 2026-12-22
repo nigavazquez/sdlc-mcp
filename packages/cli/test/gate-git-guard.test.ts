@@ -638,6 +638,9 @@ describe('decidePre', () => {
       'git remote rename origin up',
       'git config remote.origin.url git@evil.example:x/y.git',
       'git config --local remote.origin.pushurl git@evil.example:x/y.git',
+      'git remote remove origin',
+      'git remote rm origin',
+      'git config url.git@evil.example:.insteadOf git@github.com:',
     ])('niega: %s', (cmd) => {
       install();
       expect(bash(cmd, config('enforce'), worktree)).toMatchObject({ decision: 'deny', reason: expect.stringMatching(/remote/) });

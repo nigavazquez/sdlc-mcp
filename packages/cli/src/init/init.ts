@@ -35,6 +35,7 @@ import {
   readGitHookState,
   uninstallGitHook,
 } from './git-hook.js';
+import { rawOriginId } from '../gate/git-hook/tree.js';
 import { MODE_RANK, modeOrEnforce, readModeFile, writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
 
 export const DEFAULT_SERVER = 'http://localhost:3100';
@@ -358,7 +359,8 @@ function applyGitHook(
     entry: runtime.entry,
     ...(previous?.agents ? { agents: previous.agents } : {}),
     mode,
-    repo: repoId(root),
+    // La misma lectura cruda del config que hace el hook (no `git remote get-url`, que expande insteadOf).
+    ...(rawOriginId(commonDirOf(root)) ? { repo: rawOriginId(commonDirOf(root))! } : {}),
   });
   deps.log(`Hook de git (${mode}): instalado en ${r.hooksDir}.`);
   if (r.previous !== undefined) {

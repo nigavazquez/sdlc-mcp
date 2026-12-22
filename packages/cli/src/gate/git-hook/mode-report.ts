@@ -1,6 +1,7 @@
 import { commonDirOf, readGitHookState } from '../../init/git-hook.js';
 import type { GateConfig } from '../config.js';
-import { modeOrEnforce, readModeFile, type GitHookMode } from './mode-file.js';
+import { modeOrEnforce, readModeFile, readRepoFile, type GitHookMode } from './mode-file.js';
+import { rawOriginId } from './tree.js';
 
 export interface ModeReport {
   /** Líneas para `sdlc gate status` y `sdlc doctor`. */
@@ -54,6 +55,16 @@ export function modeReport(root: string, config: GateConfig | undefined): ModeRe
       `  Atención: sdlc/mode (${read.kind === 'ok' ? read.mode : 'enforce por falta de archivo'}) difiere del git_hook de la config (${want}): manda el archivo. ` +
         `Para alinearlos corré \`sdlc init --git-hook ${read.kind === 'ok' ? read.mode : 'enforce'}\` (bajar el modo pide una terminal)`,
     );
+  }
+  // Identidad: la misma lectura cruda que hace el hook.
+  const pinned = commonDir ? readRepoFile(commonDir) : undefined;
+  if (pinned !== undefined) {
+    const origin = commonDir ? rawOriginId(commonDir) : undefined;
+    if (origin !== pinned) {
+      lines.push(
+        `  Atención: el origin (${origin ?? 'sin origin'}) no coincide con la identidad fijada por init (${pinned}): el hook niega con repo_mismatch en sesiones de agente. Una persona lo corrige o corre \`sdlc init\``,
+      );
+    } else lines.push(`  identidad del repo (sdlc/repo): ${pinned}`);
   }
   return { lines, differs, effective };
 }
