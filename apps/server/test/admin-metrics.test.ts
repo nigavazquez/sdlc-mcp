@@ -159,6 +159,18 @@ describe('GET /admin/api/workspaces/:id/metrics', () => {
     expect(body.evals).toEqual([]);
   });
 
+  it('by_reason no cuenta los motivos de los allow (ref.allowed con no_new_work o release_approved)', async () => {
+    const { app, gateStore } = await makeApp();
+    await gateStore.insertEvents([
+      gateRow({ kind: 'ref.allowed', lease_kind: null, story_id: null, reason: 'no_new_work' }),
+      gateRow({ kind: 'ref.allowed', lease_kind: null, story_id: null, reason: 'release_approved' }),
+      gateRow({ kind: 'ref.blocked', lease_kind: null, reason: 'default_branch' }),
+    ]);
+    const body = (await get(app, '/admin/api/workspaces/ws-a/metrics?from=2026-11-10&to=2026-12-10')).json();
+    expect(body.gate.by_reason).toEqual([{ reason: 'default_branch', n: 1 }]);
+    expect(body.gate.by_repo[0]).toMatchObject({ ref_allowed: 2, ref_blocked: 1 });
+  });
+
   it('el default de from es hoy-30d y initiative_type filtra', async () => {
     const { app, flowStore } = await makeApp();
     await seedFlow(flowStore, 'ws-a', '2026-12-01T10:00:00Z', { initiative_type: 'fix' });

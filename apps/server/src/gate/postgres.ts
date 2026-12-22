@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, isNotNull, isNull, lt, ne, notLike, or, sql } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 import { gate_events, gate_leases } from '../state/schema.js';
@@ -230,6 +230,8 @@ export class PostgresGateStore implements GateStore {
             isNotNull(gate_events.reason),
             ne(gate_events.reason, ''),
             ne(gate_events.kind, 'bypass.created'),
+            // Sólo motivos de bloqueo: los `ref.allowed` llevan reason (no_new_work, release_approved).
+            notLike(gate_events.kind, '%.allowed'),
           ))
         .groupBy(gate_events.reason)
         .orderBy(sql`count(*) desc`, gate_events.reason),
