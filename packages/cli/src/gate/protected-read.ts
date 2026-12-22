@@ -209,7 +209,7 @@ function isSafeGit(args: string[]): boolean {
 
 const GH_API: FlagSpec = {
   bool: ['--paginate', '--slurp', '-i', '--include', '--silent', '--verbose', '--cache'],
-  value: ['-H', '--header', '-q', '--jq', '-t', '--template', '--hostname', '--cache'],
+  value: ['-q', '--jq', '-t', '--template', '--hostname', '--cache'],
 };
 const GH_VIEW: FlagSpec = {
   bool: ['--comments', '-c', '--patch', '--name-only', '--color'],
@@ -239,15 +239,9 @@ function isSafeGhApi(args: string[]): boolean {
       if (m === undefined || m.toUpperCase() !== 'GET') return false;
       continue;
     }
-    if (a === '-H' || a === '--header') {
-      const h = args[++i];
-      if (h === undefined || /method-override/i.test(h)) return false;
-      continue;
-    }
-    if (a.startsWith('-H') && a.length > 2 && !a.startsWith('--')) {
-      if (/method-override/i.test(a)) return false;
-      continue;
-    }
+    // Cualquier forma de header (`-H x`, `-Hx`, `--header x`, `--header=x`) o un `--` saca la exención:
+    // un header puede cambiar el método (`X-HTTP-Method-Override`) y tras `--` los flags no se leen igual.
+    if (a === '--' || a.startsWith('--header') || (a.startsWith('-H') && !a.startsWith('--'))) return false;
     if (a.startsWith('-')) flags.push(a);
     else pos.push(a);
   }
