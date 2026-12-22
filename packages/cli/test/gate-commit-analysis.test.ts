@@ -283,6 +283,31 @@ describe('lo que sigue negado o pidiendo lease', () => {
     expect(denied(bash(c))).toBe(true);
   });
 
+  // QA ronda 4: lista cerrada de subcomandos. Uno que el análisis no entiende, con commit, push, tag o release en el
+  // texto, vuelve a la regla de texto conservadora y a la puerta de release.
+  it.each([
+    "git fetch-pack --upload-pack='git commit -qam x;:' ../a",
+    "git send-pack --receive-pack='git commit -qam x;:' ../a",
+    "git send-pack --exec='git commit -qam x;:' ../a",
+    'git for-each-repo --config=r commit -qam x',
+    'git for-each-repo --config r commit -am x',
+    'git for-each-repo --config=r tag v1',
+    'git for-each-repo --config=r push origin v1',
+    "git frobnicate --x='git commit'",
+    "git upload-archive 'git commit -qam x'",
+    "git daemon --init-timeout='git push'",
+    'git commit-tree HEAD^{tree} -m x',
+    "git send-email --bcc-cmd='git commit -qam x;:' f",
+  ])('subcomando fuera de la lista cerrada con mención: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it('subcomandos fuera de la lista pero sin mención siguen permitidos', () => {
+    for (const c of ['git ls-files', 'git rev-parse HEAD', 'git for-each-ref', 'git frobnicate --x=1', 'git for-each-repo --config=r status']) {
+      expect(bash(c)).toEqual({ decision: 'allow' });
+    }
+  });
+
   it('git grep con el texto, git difftool sin -x y fetch común siguen permitidos', () => {
     for (const c of [
       "git grep -n 'git commit' README.md",

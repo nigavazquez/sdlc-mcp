@@ -107,6 +107,28 @@ const SURFACE_NAMES = new Set(['eval', 'trap', 'alias', 'source', '.', 'let', '[
 /** Builtins que evalúan sus argumentos como aritmética o como nombre de variable con subíndice. */
 const EVAL_BUILTINS = new Set(['unset', 'test', '[', 'let', 'printf', 'read', 'declare', 'typeset', 'local', 'export']);
 
+/** Subcomandos de git que el análisis entiende (sus opciones que ejecutan texto se leen en `execOptions` y `gitCommand`). */
+const KNOWN_SUBS = new Set([
+  'commit', 'push', 'tag', 'add', 'status', 'diff', 'log', 'show', 'fetch', 'pull', 'clone', 'checkout', 'switch',
+  'branch', 'merge', 'rebase', 'reset', 'restore', 'stash', 'grep', 'difftool', 'ls-remote', 'archive', 'remote',
+  'config', 'rev-parse', 'worktree', 'submodule', 'bisect', 'cherry-pick', 'revert', 'mv', 'rm', 'blame', 'describe',
+  'init', 'filter-branch', 'ls-files', 'for-each-ref', 'cat-file', 'rev-list', 'show-ref', 'symbolic-ref',
+  'update-ref', 'apply', 'am', 'format-patch', 'clean', 'gc', 'reflog', 'shortlog', 'notes', 'diff-tree',
+  'diff-index', 'diff-files', 'hash-object', 'count-objects', 'ls-tree', 'name-rev', 'merge-base', 'var', 'send-email',
+  'instaweb', 'fetch-pack', 'send-pack', 'help', 'version', 'whatchanged', 'range-diff', 'check-ignore', 'fsck',
+]);
+
+/** `git … tag|push` o `gh … release` en un mismo comando. Lineal (la primera aparición alcanza). */
+export function mentionsRelease(text: string): boolean {
+  for (const seg of text.split(/[;&|\n]+/)) {
+    const g = /\bgit\b/.exec(seg);
+    if (g && /\b(?:tag|push)\b/.test(seg.slice(g.index + 3))) return true;
+    const h = /\bgh\b/.exec(seg);
+    if (h && /\brelease\b/.test(seg.slice(h.index + 2))) return true;
+  }
+  return false;
+}
+
 /** Palabra que en un comando de git es un subcomando de los que el gate vigila. */
 const GATED_SUB = /^(?:commit|push|tag)$/;
 
@@ -270,11 +292,13 @@ interface Ctx {
    * menciona commit, push, tag o release vuelve a la regla de texto conservadora sobre el comando entero.
    * Es una baranda, no un sandbox. Límites aceptados (van al runbook de la historia 11): un script escrito y ejecutado
    * en el mismo comando o un ataque en dos pasos; `RIPGREP_CONFIG_PATH` o `LD_PRELOAD` sin texto de commit en el
-   * comando; `git commit-tree`; un verbo fragmentado dentro de un intérprete (`python -c "'com'+'mit'"`); un falso
+   * comando; un verbo fragmentado dentro de un intérprete (`python -c "'com'+'mit'"`); un falso
    * positivo de asignación con mención (`FOO=1 echo "git commit"` se niega); y la aritmética dentro de un heredoc con
    * delimitador entre comillas, que se niega (fail-closed). Un alias de la config del repo (`git ci`) lo frena el hook.
    */
   surface: boolean;
+  /** El comando simple que se está leyendo (para la regla de texto de un subcomando que no se entiende). */
+  cur?: Simple;
   /** Profundidad de textos que git ejecuta (opciones, alias, config) en los que se está leyendo. */
   opaque: number;
   /** Un release (`git tag`, `git push`, `gh release`) dentro de un texto que git ejecuta. */
@@ -565,6 +589,7 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   if (name === 'gh' && args[0]?.text === 'release' && ctx.opaque > 0) ctx.relNested = true;
   if (name === 'git') {
     ctx.sawGit = true;
+    ctx.cur = sc;
     gitCommand(args, ctx, depth);
     return;
   }
@@ -940,6 +965,14 @@ function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
   // Límite documentado: un alias definido en la config del repo (`git ci`, con `alias.ci=commit`) no se resuelve
   // acá (el lector no lee la config); lo frena el hook de git (reference-transaction), no el harness.
   execOptions(sub.text, rest, ctx, depth);
+  // Lista cerrada: un subcomando que el análisis no entiende (`fetch-pack`, `for-each-repo`, `daemon`, uno inventado o
+  // un alias) puede ejecutar el texto que recibe. Si el comando menciona commit, push, tag o gh release, vale la regla
+  // de texto conservadora y la puerta de release.
+  if (!KNOWN_SUBS.has(sub.text) && ctx.cur) {
+    const text = simpleText(ctx.cur);
+    if (mentionsCommitOrPush(text)) ctx.textual = true;
+    if (mentionsRelease(text)) ctx.relNested = true;
+  }
   switch (sub.text) {
     case 'push':
       if (ctx.opaque > 0) ctx.relNested = true;
@@ -999,9 +1032,11 @@ const EXEC_OPTIONS: Record<string, ExecOpt[]> = {
   pull: REMOTE_EXEC,
   'ls-remote': REMOTE_EXEC,
   push: REMOTE_EXEC,
+  'fetch-pack': REMOTE_EXEC,
+  'send-pack': REMOTE_EXEC,
   clone: [{ long: ['--upload-pack'], short: 'u' }, { long: ['--config'], short: 'c', config: true }],
   archive: [{ long: ['--exec'] }],
-  'send-email': [{ long: ['--sendmail-cmd', '--to-cmd', '--cc-cmd', '--header-cmd'] }],
+  'send-email': [{ long: ['--sendmail-cmd', '--to-cmd', '--cc-cmd', '--bcc-cmd', '--header-cmd', '--smtp-server-option'] }],
   instaweb: [{ long: ['--httpd', '--browser'], short: 'b' }, { long: [], short: 'd' }],
 };
 

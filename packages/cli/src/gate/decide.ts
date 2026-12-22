@@ -4,7 +4,7 @@ import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
-import { mentionsCommitOrPush, scanBash } from './git-guard.js';
+import { mentionsCommitOrPush, mentionsRelease, scanBash } from './git-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
@@ -239,20 +239,6 @@ function sharesRefsWithProject(dir: string, cwd: string, project: GitTree): bool
 }
 
 /** Texto de release en un comando cuyo código llega por stdin (conservador: cualquier push, tag o `gh release`). */
-const GIT_WORD = /\bgit\b/;
-const GH_WORD = /\bgh\b/;
-
-/** `git ... tag|push` o `gh ... release` en un mismo comando. Lineal (la primera aparición alcanza). */
-function mentionsRelease(text: string): boolean {
-  for (const seg of text.split(/[;&|\n]+/)) {
-    const g = GIT_WORD.exec(seg);
-    if (g && /\b(?:tag|push)\b/.test(seg.slice(g.index + 3))) return true;
-    const h = GH_WORD.exec(seg);
-    if (h && /\brelease\b/.test(seg.slice(h.index + 2))) return true;
-  }
-  return false;
-}
-
 /** Cuerpos de `$(…)` y de backticks, un nivel de paréntesis. */
 const SUBSTITUTION = /\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`/g;
 
