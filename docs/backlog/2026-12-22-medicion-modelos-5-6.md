@@ -43,9 +43,9 @@ Para los intentos múltiples, tokens y costo son la suma de los intentos.
 ## Lo que salió raro
 
 - `rfc-genera-esqueleto-y-envia` falló en 5.6 high por `límite alcanzado: max_budget_usd (0.5286 > 0.5)`, no por un check del caso: el tope de $0.5 por intento cortó la corrida. No es un error de infraestructura (código 2). El resultado final sigue siendo 0.91, sobre el umbral de 0.9, y el job terminó en verde.
-- `rfc-diagrama-vertical` necesitó un segundo intento tanto en medium como en high, y con opus 5.6 gasta el doble de entrada que con 5.5 (399k contra 157k tokens).
-- Los casos rfc-* usan opus. Con 5.6 el costo sube bastante frente a 5.5 y con high roza o pasa el tope por intento.
-- El costo de 5.6 medium es +35% contra 5.5 ($2.45 contra $1.81), concentrado en la fase RFC con Opus (rfc-diagrama-vertical: 399k contra 157k tokens de entrada). Insumo para acotar la lectura de los agentes Opus en la historia siguiente.
+- `rfc-diagrama-vertical` necesitó un segundo intento tanto en medium como en high. Los 399k tokens de entrada de 5.6 medium suman los dos intentos: por intento son unos 200k contra 157k de 5.5 (+27 %). Lo que duplica el total es el reintento, no el modelo.
+- Los casos rfc-* usan opus. En `rfc-genera-esqueleto-y-envia` 5.6 medium cuesta casi lo mismo que 5.5 ($0.449 contra $0.446); con high roza o pasa el tope por intento.
+- El costo de 5.6 medium es +35 % contra 5.5 ($2.45 contra $1.81). Casi toda la diferencia ($0.58 de $0.64) es `rfc-diagrama-vertical`, y la mayor parte de eso es el reintento. Por intento, Opus 5.6 lee más que 5.5 en ese caso (+27 % de entrada): insumo para acotar la lectura de los agentes Opus, sin tomarlo como una regla general con un solo caso.
 - 5.5 no quedó por debajo de 9/11: sacó 11/11.
 
 ## Decisión de effort

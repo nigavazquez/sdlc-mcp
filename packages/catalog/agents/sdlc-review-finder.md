@@ -2,9 +2,10 @@
 name: sdlc-review-finder
 description: "Usalo para UNA pasada de búsqueda del review de una historia (workspace con review v2): lee el diff y su material, y manda sus candidatos al server con submit_review_candidates. Sólo lectura. Uno por pasada del plan."
 model: sonnet
+effort: medium
 disallowedTools: Edit, Write, NotebookEdit
 sdlc_agent: sdlc-review-finder
-sdlc_version: 0.1.0
+sdlc_version: 0.1.1
 ---
 
 # Subagente: finder de una pasada del review
