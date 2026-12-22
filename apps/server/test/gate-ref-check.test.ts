@@ -50,7 +50,7 @@ async function boot(gate: Record<string, unknown> | undefined) {
   await app.ready();
 }
 
-async function seedLease(status: 'claimed' | 'merged' = 'claimed') {
+async function seedLease(status: 'claimed' | 'merged' = 'claimed', branch?: string) {
   const flow = await flows.createFlow({ tenant_id: 't1', project: 'prj', slug: `f${Math.random()}`, title: 'F' });
   await seedFlowStatus(flows, flow.flow_id, { status: 'backlog_ready', current_phase: 'implementation' });
   const story = await flows.createStory({
@@ -63,7 +63,7 @@ async function seedLease(status: 'claimed' | 'merged' = 'claimed') {
   await flows.updateStory(story.story_id, { status, assignee: 'ana' });
   const grant = await issueStoryLease(
     gateStore,
-    { tenantId: 't1', workspaceId: 'prj', storyId: story.story_id, flowId: flow.flow_id, userId: 'ana' },
+    { tenantId: 't1', workspaceId: 'prj', storyId: story.story_id, flowId: flow.flow_id, userId: 'ana', ...(branch ? { branch } : {}) },
     now,
   );
   return { story, leaseId: grant.lease_id };
@@ -180,6 +180,18 @@ describe('POST /gate/v1/check op:ref', () => {
     });
     expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'branch_mismatch' });
     expect(kinds()).toEqual(['ref.allowed', 'ref.blocked']);
+  });
+
+  it('un lease emitido con branch niega otra rama en el primer check y permite la suya', async () => {
+    const { leaseId } = await seedLease('claimed', 'feat/x');
+    const other = await refCheck({
+      lease_id: leaseId,
+      refs: [{ ref: 'refs/heads/feat/otra', old_sha: A, new_sha: B, op: 'commit' }],
+    });
+    expect(other.json().data).toMatchObject({ decision: 'deny', reason: 'branch_mismatch' });
+    const own = await refCheck({ lease_id: leaseId });
+    expect(own.json().data).toMatchObject({ decision: 'allow' });
+    expect(gateStore.dump()[0]).toMatchObject({ branch: 'feat/x', repo: REPO });
   });
 
   it('crear una branch nueva desde el checkout sobre main esta permitido (git switch -c)', async () => {

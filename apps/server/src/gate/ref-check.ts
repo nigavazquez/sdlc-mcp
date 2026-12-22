@@ -124,7 +124,7 @@ const ZERO_SHA = '0'.repeat(40);
  * Subconjunto estricto de `git check-ref-format`: lo que no cumple se rechaza (400) y el hook niega.
  * Evita formas que git normaliza o resuelve a otra ref (`refs/heads//main`, `refs/heads/./main`).
  */
-function isValidRefName(ref: string): boolean {
+export function isValidRefName(ref: string): boolean {
   if (/[\u0000-\u0020\u007f~^:?*[\\]/.test(ref)) return false;
   // HFS+ ignora ciertos invisibles (U+200C–200F, U+202A–202E, U+206A–206F, U+FEFF): `ma\u200Cin` mueve `main`.
   if (/[\p{Default_Ignorable_Code_Point}\p{Cf}]/u.test(ref)) return false;

@@ -11,7 +11,7 @@ import { canTransition } from '../../stories/index.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { SkillsHaveInput } from '../shape/skills-have.js';
-import { issueStoryLease, type GateStore } from '../../gate/index.js';
+import { isValidRefName, issueStoryLease, type GateStore } from '../../gate/index.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import { checkTicketClaim, readTicketSpecBundle, restampConfirmation } from '../../shaping/ticket-claim.js';
 
@@ -33,6 +33,15 @@ export interface ClaimStoryGate {
 export const ClaimStoryInput = z.object({
   story_id: z.string().min(1),
   developer_id: z.string().min(1),
+  branch: z
+    .string()
+    .min(1)
+    .max(250)
+    .refine(isValidRefName, { message: 'nombre de rama inválido (git check-ref-format)' })
+    .refine((b) => !b.startsWith('refs/') && !b.startsWith('-'), {
+      message: 'pasá el nombre corto de la rama (feat/x), no la ref completa',
+    })
+    .optional(),
   ...SkillsHaveInput,
 });
 export type ClaimStoryInput = z.infer<typeof ClaimStoryInput>;
@@ -49,7 +58,7 @@ export function makeClaimStoryTool(
   const tool = {
     name: 'claim_story',
     description:
-      'Marks a story as claimed by the given developer. Idempotent if the same developer re-claims while the story is claimed, in_progress or blocked: returns the bundle with idempotent=true and a fresh gate_lease, without changing the status or emitting story.claimed (use it to recover the lease in a new session; for blocked, the next step is report_progress in_progress). Also re-claimable by the assignee in in_review without QA result (back to in_progress, fresh lease). Others, qa_passed and merged are rejected. Otherwise transitions the external work item to Active and emits story.claimed. In a flow with ticket origin, a story in created first re-reads the anchor and its ticket (one batch) and is rejected, changing nothing, if the description changed since the confirmation (the approval is invalidated: run sync_ticket_spec), the anchor has PROPUESTO points, the ticket has an open "is blocked by", or Jira does not answer; on success it returns ticket_spec (the anchor and ticket description in markdown, never stored).',
+      'Marks a story as claimed by the given developer. Idempotent if the same developer re-claims while the story is claimed, in_progress or blocked: returns the bundle with idempotent=true and a fresh gate_lease, without changing the status or emitting story.claimed (use it to recover the lease in a new session; for blocked, the next step is report_progress in_progress). Also re-claimable by the assignee in in_review without QA result (back to in_progress, fresh lease). Others, qa_passed and merged are rejected. Optional `branch` (short git branch name, e.g. feat/x): with the gate enabled the lease is issued already bound to that branch and gate_lease.branch echoes it; a lease bound to another branch denies writes there (branch_mismatch). Without it the lease binds to the branch of the first gate check. Invalid ref names are rejected. Otherwise transitions the external work item to Active and emits story.claimed. In a flow with ticket origin, a story in created first re-reads the anchor and its ticket (one batch) and is rejected, changing nothing, if the description changed since the confirmation (the approval is invalidated: run sync_ticket_spec), the anchor has PROPUESTO points, the ticket has an open "is blocked by", or Jira does not answer; on success it returns ticket_spec (the anchor and ticket description in markdown, never stored).',
     inputSchema: ClaimStoryInput,
     handler: async (input: ClaimStoryInput, ctx: TenantCtx) => {
       // Una clave sola (KAN-5, 380) se acepta si es única en los workspaces del usuario.
@@ -139,6 +148,7 @@ export function makeClaimStoryTool(
                 storyId: s.story_id,
                 flowId: flow.flow_id,
                 userId: ctx.userId,
+                ...(input.branch ? { branch: input.branch } : {}),
               }),
             }
           : {};
