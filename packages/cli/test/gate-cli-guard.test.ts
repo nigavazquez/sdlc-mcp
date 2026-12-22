@@ -209,6 +209,16 @@ describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabra
     'echo uninstall | gxargs sdlc',
     'echo "sdlc uninstall" | tclsh',
     'echo "sdlc uninstall" | osascript',
+    `echo 'sdlc un\\install' | sh`,
+    `echo 'sdlc $(echo un)install' | sh`,
+    `echo 'sdlc un""install' | sh`,
+    `printf 'sdlc %sinstall' un | sh`,
+    `echo 'sdlc \${X}install' | X=un sh`,
+    'export X=un; sh <<EOF\nsdlc ${X}install\nEOF',
+    `sh -c 'sdlc un\\install'`,
+    `bash -c "sdlc $(echo un)install"`,
+    `eval 'sdlc un""install'`,
+    'echo x |& sh -c "sdlc doctor"; echo y | { cat; sh; }',
   ])('niega: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeDefined();
   });
@@ -220,6 +230,13 @@ describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabra
     'sdlc gate report --since "$S"',
     'grep -rn init packages | wc -l',
     'pnpm --filter @nigav/sdlc test 2>&1 | tail -20',
+    'pnpm --filter @nigav/sdlc test 2>&1 | grep init',
+    'pnpm --filter @nigav/sdlc test 2>&1 | grep -n uninstall',
+    'pnpm --filter @nigav/sdlc test 2>&1 | grep -c "init"',
+    'cat f | pnpm --filter @nigav/sdlc exec x | grep init',
+    'grep init < pnpm-lock.yaml',
+    'sdlc gate status | grep x',
+    'sdlc doctor 2>&1 | tail',
   ])('permite: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeUndefined();
   });

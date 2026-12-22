@@ -39,6 +39,8 @@ export interface Simple {
   words: Word[];
   redirects: Redirect[];
   heredocs: Heredoc[];
+  /** Sigue a un `|` o `|&`: recibe como entrada la salida del comando anterior. */
+  piped?: boolean;
 }
 
 export interface Scan {
@@ -103,8 +105,13 @@ class Scanner {
         while (this.i < s.length && s[this.i] !== '\n') this.i++;
       } else if (c === ';' || c === '|' || c === '(' || c === ')') {
         this.i++;
-        if ((c === ';' || c === '|') && (s[this.i] === c || s[this.i] === '&')) this.i++;
+        let pipe = c === '|';
+        if ((c === ';' || c === '|') && (s[this.i] === c || s[this.i] === '&')) {
+          if (c === '|' && s[this.i] === '|') pipe = false;
+          this.i++;
+        }
         this.flush();
+        if (pipe) this.cur.piped = true;
       } else if (c === '&') {
         if (s[this.i + 1] === '>') this.redirect();
         else {
@@ -132,6 +139,8 @@ class Scanner {
   private flush(): void {
     if (this.header === 'for') this.header = undefined;
     const c = this.cur;
+    // Un `|` seguido de salto de línea o de `(`: el próximo comando sigue siendo el que recibe la entrada.
+    if (c.piped && c.words.length === 0 && c.assigns.length === 0 && c.redirects.length === 0) return;
     this.cur = emptySimple();
     if (c.words.length === 0 && c.assigns.length === 0 && c.redirects.length === 0) return;
     this.out.commands.push(c);

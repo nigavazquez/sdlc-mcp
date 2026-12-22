@@ -146,21 +146,68 @@ const SAFE_CONSUMERS = new Set([
   'grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'cat', 'jq', 'column', 'nl', 'diff', 'comm', 'tee',
 ]);
 
+/** `pnpm [--filter X] test|run|build|lint|typecheck|exec <programa literal que no es shell ni intérprete>`: ignora su stdin. */
+function packageScriptOnly(args: Word[]): boolean {
+  const rest: Word[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!;
+    if (w.text === '--filter' || w.text === '-F' || w.text === '-C' || w.text === '--dir') i++;
+    else if (!w.text.startsWith('-')) rest.push(w);
+  }
+  const sub = rest[0];
+  if (!sub || sub.dynamic || !['test', 'run', 'build', 'lint', 'typecheck', 'exec'].includes(sub.text)) return false;
+  if (sub.text !== 'exec') return true;
+  const prog = rest[1];
+  if (!prog || prog.dynamic) return false;
+  return !SHELLS.has(base(prog)) && !/^(node|nodejs|python[\d.]*|perl|ruby|deno|bun|tsx|php|lua|env|xargs|sdlc|eval)$/.test(base(prog));
+}
+
 function safeConsumer(c: Simple): boolean {
   const words = unwrap(c.words);
   const first = words[0];
   if (!first) return true;
+  if (['pnpm', 'npm', 'yarn'].includes(base(first))) return packageScriptOnly(words.slice(1));
   if (!SAFE_CONSUMERS.has(base(first))) return false;
   if (words.some((w) => /^--(pre|compress-program)(=|$)/.test(w.text))) return false;
   // `tee >(sh)`: el destino es una sustitución de proceso, que es otro comando de la línea (se mira aparte).
   return true;
 }
 
-/** ¿Hay un pipe, una sustitución de proceso o un here-string/heredoc que alimenta a algo que no es un consumidor seguro? */
+/**
+ * Comandos que reciben entrada de otro: los que siguen a un `|`, los que leen con `<`, `<<` o `<<<`, y, si la línea
+ * agrupa o abre procesos de formas que no se siguen (`| { …; }`, `| ( … )`, `>(…)`, `<(…)`, `coproc`, `exec <`), todos.
+ */
+function receivers(command: string, commands: Array<{ c: Simple; cls: { kind: string } }>): Simple[] {
+  const opaque = /\|&?\s*[({]|>\(|<\(|\bcoproc\b|\bexec\s+<|\bexec\s+\d*</.test(command);
+  return commands
+    .filter((k) => k.cls.kind === 'other')
+    .map((k) => k.c)
+    .filter(
+      (c) =>
+        opaque ||
+        c.piped === true ||
+        c.heredocs.length > 0 ||
+        c.redirects.some((r) => r.op === '<' || r.op === '<<' || r.op === '<<-' || r.op === '<<<' || r.op === '<>'),
+    );
+}
+
+/** ¿Alguien que recibe entrada de otro comando de la línea no es un consumidor seguro conocido? */
 function feedsUnsafeConsumer(command: string, commands: Array<{ c: Simple; cls: { kind: string } }>): boolean {
-  const feeder = /\||<\(|>\(|<<|<\s*\S/.test(command) || commands.some((k) => k.c.heredocs.length > 0);
-  if (!feeder) return false;
-  return commands.some((k) => k.cls.kind === 'other' && !safeConsumer(k.c));
+  return receivers(command, commands).some((c) => !safeConsumer(c));
+}
+
+/** `sh -c`, `eval` y similares cuyo cuerpo menciona el CLI y usa sintaxis que fragmenta palabras. */
+function fragmentedBody(command: string, commands: Array<{ c: Simple; cls: { kind: string } }>): boolean {
+  if (!/\\|\$|""|''|%s/.test(command)) return false;
+  return commands.some((k) => {
+    if (k.cls.kind !== 'other') return false;
+    const words = unwrap(k.c.words);
+    const first = words[0];
+    if (!first) return false;
+    const name = base(first);
+    const runsCode = name === 'eval' || (SHELLS.has(name) && words.some((w) => /^-[a-zA-Z]*c$/.test(w.text)));
+    return runsCode && CLI_MENTION.test(textOf(k.c, { kind: 'other' }));
+  });
 }
 
 /** Invocación literal de un subcomando de sólo lectura del CLI: sus opciones no llevan otro comando. */
@@ -189,6 +236,14 @@ function textRule(command: string): CliDenial | undefined {
   // Si la línea alimenta (pipe, `<(…)`, here-string, heredoc) a algún comando que no es un consumidor seguro conocido, la salida de
   // una lectura segura de la misma línea puede ser el verbo: el texto de TODOS los comandos cuenta (menos el texto libre).
   const readsStdin = feedsUnsafeConsumer(command, all);
+  // Lo que recibe un consumidor no seguro es código: el verbo se puede armar con sintaxis de shell (`un\\install`,
+  // `$(echo un)install`, `%s`). Si además la línea menciona el CLI, se niega sin buscar el verbo.
+  if (!unreadable && ((readsStdin && CLI_MENTION.test(whole)) || fragmentedBody(command, all))) {
+    return {
+      reason: 'el comando menciona el CLI de sdlc y le pasa texto a un shell o intérprete: no se puede leer qué ejecuta',
+      next: NEXT,
+    };
+  }
   const text = unreadable ? whole : (readsStdin ? all : cands).map((k) => textOf(k.c, k.cls)).join('\n');
   if (hasVerb(text)) {
     return {
