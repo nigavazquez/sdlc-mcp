@@ -3,6 +3,7 @@ import type {
   GateEventCounts,
   GateEventRow,
   GateLease,
+  RefReportRow,
   GateStore,
   IssueBypassLeaseInput,
   IssueStoryLeaseInput,
@@ -171,6 +172,39 @@ export class InMemoryGateStore implements GateStore {
         .sort((a, b) => b.n - a.n || a.reason.localeCompare(b.reason)),
       bypasses: bypasses.sort((a, b) => a.created_at.localeCompare(b.created_at)),
     };
+  }
+
+  async refReport(
+    tenantId: string,
+    workspaceId: string,
+    q: { since: string; repo?: string },
+  ): Promise<RefReportRow[]> {
+    const from = Date.parse(q.since);
+    const rows = new Map<string, RefReportRow>();
+    for (const e of this.events) {
+      if (e.tenant_id !== tenantId || e.workspace_id !== workspaceId) continue;
+      if (Date.parse(e.created_at) < from) continue;
+      const observedLocal = e.kind === 'ref.unattended' && e.detail['observed'] === true;
+      // Los commits intermedios (detail.tip) no cuentan como permitidas.
+      if (e.kind === 'ref.allowed' && e.detail['tip'] !== undefined) continue;
+      if (e.kind !== 'ref.allowed' && e.kind !== 'ref.blocked' && !observedLocal) continue;
+      if (q.repo && e.repo !== q.repo) continue;
+      const reason = e.reason ?? '';
+      const mode = typeof e.detail['mode'] === 'string' ? (e.detail['mode'] as string) : 'unknown';
+      const key = JSON.stringify([e.repo, reason, mode]);
+      let r = rows.get(key);
+      if (!r) {
+        r = { repo: e.repo, reason, mode, allowed: 0, would_deny: 0, denied: 0 };
+        rows.set(key, r);
+      }
+      if (e.kind === 'ref.allowed') r.allowed += 1;
+      else if (observedLocal || mode === 'observe') r.would_deny += 1;
+      else if (mode === 'enforce') r.denied += 1;
+    }
+    const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    return [...rows.values()].sort(
+      (a, b) => cmp(a.repo, b.repo) || cmp(a.reason, b.reason) || cmp(a.mode, b.mode),
+    );
   }
 
   async countEvents(

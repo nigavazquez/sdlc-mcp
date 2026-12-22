@@ -60,6 +60,21 @@ export interface GateEventCounts {
   bypasses: number;
 }
 
+/**
+ * Fila del reporte de refs (`ref_report` del summary): eventos `ref.allowed` y `ref.blocked` por
+ * repo, motivo y modo efectivo. `reason` es el del allow (`no_new_work`, `release_approved`; vacío
+ * si pasó por lease) o el del bloqueo. En observe un `ref.blocked` es lo que se habría negado.
+ */
+export interface RefReportRow {
+  repo: string;
+  reason: string;
+  /** Modo efectivo del evento (`observe` o `enforce`); `unknown` si el evento no lo guardó. */
+  mode: string;
+  allowed: number;
+  would_deny: number;
+  denied: number;
+}
+
 /** Agregados de `gate_events` de un workspace en [from, to), para el panel de métricas. */
 export interface GateAggregates {
   by_repo: Array<{
@@ -113,6 +128,10 @@ export interface RefEventDetail {
   /** Valor de SDLC_AGENT o binario ancestro. */
   agent?: string;
   agent_source?: 'env' | 'ancestry';
+  /** Modo que mandó el CLI (`local_mode`); el efectivo va en `mode` del evento. */
+  local_mode?: 'off' | 'observe' | 'enforce';
+  /** Motivo del allow (`no_new_work`, `release_approved`); ausente si pasó por lease. */
+  allow_reason?: string;
 }
 
 /** Detalle de `audit.unrecorded`: commits de un PR sin `ref.allowed`. */
@@ -174,6 +193,12 @@ export interface GateStore {
   /** Guarda el lease de bypass y su evento `bypass.created` en la misma operación. */
   issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease>;
   countEvents(tenantId: string, workspaceId: string, since: string): Promise<GateEventCounts>;
+  /** Reporte de refs desde `since`, por repo × motivo × modo; `repo` lo acota a un repo. */
+  refReport(
+    tenantId: string,
+    workspaceId: string,
+    q: { since: string; repo?: string },
+  ): Promise<RefReportRow[]>;
   /** Agregados del workspace en [from, to): por repo, por motivo y bypasses. Una pasada. */
   aggregateEvents(
     tenantId: string,

@@ -365,6 +365,8 @@ export async function checkRef(
       ...(req.agent ? { agent: req.agent } : {}),
       ...(req.agent_source ? { agent_source: req.agent_source } : {}),
       mode,
+      ...(req.local_mode ? { local_mode: req.local_mode } : {}),
+      ...(v.ok && v.reason ? { allow_reason: v.reason } : {}),
       at: now.toISOString(),
       ...(remoteInfo[i] ? { remote_confirm: remoteInfo[i] } : {}),
     };
@@ -423,7 +425,8 @@ export async function checkRef(
       op: [...new Set(req.refs.map((r) => r.op))].join(','),
       decision: result.decision,
       mode,
-      ...(first ? { reason: first.reason } : {}),
+      ...(req.local_mode ? { local_mode: req.local_mode } : {}),
+      ...(first ? { reason: first.reason } : allowReason ? { allow_reason: allowReason } : {}),
       ...(req.agent ? { agent: req.agent } : {}),
       ...(req.agent_source ? { agent_source: req.agent_source } : {}),
       duration_ms: Math.round(duration),
