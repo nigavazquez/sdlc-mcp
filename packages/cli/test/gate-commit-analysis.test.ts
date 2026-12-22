@@ -302,6 +302,51 @@ describe('lo que sigue negado o pidiendo lease', () => {
     expect(denied(bash(c))).toBe(true);
   });
 
+  // QA ronda 5: lista cerrada de claves de config inofensivas, y `ext::` como texto ejecutable.
+  it.each([
+    "git -c protocol.ext.allow=always ls-remote 'ext::git commit -qam x;:'",
+    "git -c protocol.ext.allow=always fetch 'ext::sh -c \"git commit -qam x\" %S'",
+    "git -c protocol.ext.allow=always clone 'ext::git commit -qam x;:' b",
+    "git remote add -f x 'ext::git commit -qam x;:'",
+    "git remote add x 'ext::git commit -qam x;:' && git -c protocol.ext.allow=always fetch x",
+    "git -c remote.origin.uploadpack='git commit -qam x;git-upload-pack' fetch origin",
+    "git -c remote.origin.uploadpack='git commit -qam x;git-upload-pack' ls-remote origin",
+    "git -c remote.origin.receivepack='git push;x' push origin",
+    "git config remote.o.uploadpack 'git commit -qam x;git-upload-pack' && git fetch o",
+    "git -c man.x.cmd='git commit -qam x;:' -c man.viewer=x help -m log",
+    "git -c core.pager='git commit -qam x;:' log",
+    "git -c credential.helper='!git commit -qam x;:' fetch https://h/x",
+    "git clone -c remote.origin.uploadpack='git commit -qam x' u d",
+  ])('clave de config que ejecuta o transporte con commit en el texto: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it.each([
+    "git -c protocol.ext.allow=always ls-remote 'ext::git tag v1'",
+    "git -c protocol.ext.allow=always fetch 'ext::git push origin v1'",
+    "git -c protocol.ext.allow=always fetch 'ext::gh release create v1'",
+    "git -c remote.origin.uploadpack='git tag v1;x' fetch origin",
+  ])('un release en una clave de transporte pasa por la puerta de release: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it('claves inofensivas y lecturas siguen permitidas; commit con -c inofensivo sigue pidiendo lease', () => {
+    for (const c of [
+      'git -c color.ui=never log --grep commit',
+      'git -c core.pager=cat log',
+      'git -c user.name=x -c user.email=y log',
+      'git -c remote.origin.uploadpack=x fetch origin',
+      'git config user.name x',
+      'git commit-graph write',
+      'git verify-commit HEAD',
+      'git verify-tag v1',
+      'git maintenance run --task=commit-graph',
+    ]) {
+      expect(bash(c)).toEqual({ decision: 'allow' });
+    }
+    expect(denied(bash('git -c user.name=x -c user.email=y commit -m z'))).toBe(true);
+  });
+
   it('subcomandos fuera de la lista pero sin mención siguen permitidos', () => {
     for (const c of ['git ls-files', 'git rev-parse HEAD', 'git for-each-ref', 'git frobnicate --x=1', 'git for-each-repo --config=r status']) {
       expect(bash(c)).toEqual({ decision: 'allow' });

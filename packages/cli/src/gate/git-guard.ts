@@ -107,6 +107,21 @@ const SURFACE_NAMES = new Set(['eval', 'trap', 'alias', 'source', '.', 'let', '[
 /** Builtins que evalúan sus argumentos como aritmética o como nombre de variable con subíndice. */
 const EVAL_BUILTINS = new Set(['unset', 'test', '[', 'let', 'printf', 'read', 'declare', 'typeset', 'local', 'export']);
 
+/** Regla de texto conservadora sobre el comando simple de git que se está leyendo. */
+function textRule(ctx: Ctx, text?: string): void {
+  const t = text ?? (ctx.cur ? simpleText(ctx.cur) : '');
+  if (mentionsCommitOrPush(t)) ctx.textual = true;
+  if (mentionsRelease(t)) ctx.relNested = true;
+}
+
+/**
+ * Claves de config que no ejecutan nada ni cambian el transporte. Lista cerrada: una clave fuera de ella (`-c`,
+ * `--config-env`, `clone -c`, `git config <clave> <valor>`) con commit, push, tag o release en el texto del comando vuelve
+ * a la regla de texto (`remote.*.uploadpack`, `protocol.ext.allow`, `man.*.cmd`, `core.pager`, `credential.helper`...).
+ */
+const HARMLESS_KEY =
+  /^(?:user\.(?:name|email|signingkey)|color\.[a-z.-]+|core\.(?:quotepath|autocrlf|safecrlf|filemode|ignorecase|whitespace|abbrev|precomposeunicode|longpaths|commentchar)|advice\.[a-z.-]+|init\.defaultbranch|pull\.(?:rebase|ff)|push\.(?:default|followtags|autosetupremote)|log\.[a-z.-]+|format\.(?:pretty|numbered)|diff\.(?:renames|algorithm|colormoved|context)|merge\.(?:conflictstyle|ff)|status\.[a-z.-]+|branch\.(?:autosetuprebase|sort)|fetch\.(?:prune|prunetags)|commit\.(?:gpgsign|verbose|cleanup)|tag\.(?:sort|gpgsign)|rebase\.(?:autosquash|autostash)|http\.sslverify|submodule\.recurse|grep\.(?:linenumber|extendedregexp)|column\.[a-z.-]+|help\.autocorrect)$/;
+
 /** Subcomandos de git que el análisis entiende (sus opciones que ejecutan texto se leen en `execOptions` y `gitCommand`). */
 const KNOWN_SUBS = new Set([
   'commit', 'push', 'tag', 'add', 'status', 'diff', 'log', 'show', 'fetch', 'pull', 'clone', 'checkout', 'switch',
@@ -116,6 +131,7 @@ const KNOWN_SUBS = new Set([
   'update-ref', 'apply', 'am', 'format-patch', 'clean', 'gc', 'reflog', 'shortlog', 'notes', 'diff-tree',
   'diff-index', 'diff-files', 'hash-object', 'count-objects', 'ls-tree', 'name-rev', 'merge-base', 'var', 'send-email',
   'instaweb', 'fetch-pack', 'send-pack', 'help', 'version', 'whatchanged', 'range-diff', 'check-ignore', 'fsck',
+  'commit-graph', 'verify-commit', 'verify-tag', 'maintenance',
 ]);
 
 /** `git … tag|push` o `gh … release` en un mismo comando. Lineal (la primera aparición alcanza). */
@@ -590,6 +606,8 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   if (name === 'git') {
     ctx.sawGit = true;
     ctx.cur = sc;
+    // `ext::<comando>` como remoto (o `git remote add x ext::…`) hace que git ejecute el comando.
+    if (args.some((a) => a.text.startsWith('ext::'))) textRule(ctx);
     gitCommand(args, ctx, depth);
     return;
   }
@@ -968,11 +986,7 @@ function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
   // Lista cerrada: un subcomando que el análisis no entiende (`fetch-pack`, `for-each-repo`, `daemon`, uno inventado o
   // un alias) puede ejecutar el texto que recibe. Si el comando menciona commit, push, tag o gh release, vale la regla
   // de texto conservadora y la puerta de release.
-  if (!KNOWN_SUBS.has(sub.text) && ctx.cur) {
-    const text = simpleText(ctx.cur);
-    if (mentionsCommitOrPush(text)) ctx.textual = true;
-    if (mentionsRelease(text)) ctx.relNested = true;
-  }
+  if (!KNOWN_SUBS.has(sub.text)) textRule(ctx);
   switch (sub.text) {
     case 'push':
       if (ctx.opaque > 0) ctx.relNested = true;
@@ -1091,6 +1105,8 @@ function configPair(w: Word | undefined, ctx: Ctx, depth: number, fromEnv = fals
       return;
     }
   }
+  // El valor es el que se ejecuta: sólo su texto cuenta (`-c remote.o.push=…` con `git push` en el comando no es un release).
+  if (!HARMLESS_KEY.test(key)) textRule(ctx, value);
   // Un alias de git, o un valor `!cmd`, es texto que git ejecuta después.
   if (key.startsWith('alias.') || value.trimStart().startsWith('!')) ctx.surface = true;
   if (fromEnv) return;
@@ -1110,6 +1126,19 @@ const CONFIG_FLAGS_WITH_ARG = new Set(['--file', '-f', '--blob', '--type', '-t',
 
 /** `git config`: leer pasa; escribir una clave que cambia hooks, o un alias de shell, o un comando, se niega. */
 function configCommand(args: Word[], ctx: Ctx, depth: number): void {
+  if (!args.some((t) => SUB_READ_VERBS.has(t.text))) {
+    // Escribir una clave fuera de la lista inofensiva (`remote.o.uploadpack`...): regla de texto sobre el comando.
+    const flagsWithArg = new Set(['--file', '-f', '--blob', '--type', '-t', '--default', '--comment']);
+    const pos: string[] = [];
+    for (let k = 0; k < args.length; k++) {
+      const t = args[k]!.text;
+      if (flagsWithArg.has(t)) k++;
+      else if (!t.startsWith('-')) pos.push(t);
+    }
+    if (pos[0] === 'set' || pos[0] === 'unset') pos.shift();
+    const key = pos[0]?.toLowerCase();
+    if (key && !['get', 'list', 'edit'].includes(key) && !HARMLESS_KEY.test(key)) textRule(ctx, pos.slice(1).join(' '));
+  }
   if (!ctx.enforce) return;
   if (args.some((t) => SUB_READ_VERBS.has(t.text))) return;
   const positional: Word[] = [];
