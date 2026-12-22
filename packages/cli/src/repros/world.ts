@@ -293,6 +293,8 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
       referenceTransactionHook({ entry, node: process.execPath }),
       { mode: 0o755 },
     );
+    // Como `init --git-hook enforce`: el modo vive en el git dir, no en la config versionada.
+    writeFileSync(join(a, '.git', 'sdlc', 'mode'), 'enforce\n');
     await git(a, 'config', 'core.hooksPath', hooksDir);
   }
 
