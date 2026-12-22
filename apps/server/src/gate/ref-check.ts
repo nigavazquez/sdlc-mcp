@@ -157,6 +157,8 @@ export type ConfirmRemote = (input: {
 export interface RemoteBudget {
   deadline?: number;
   used: number;
+  /** ¿El repo del pedido está registrado en el workspace? Se resuelve una sola vez por pedido. */
+  registered?: Promise<boolean>;
 }
 
 /** Resultado de una consulta al remoto; `failure` es un código corto (timeout, no_provider, http_500…). */

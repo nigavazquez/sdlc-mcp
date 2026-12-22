@@ -51,7 +51,7 @@ const ask = (c: ReturnType<typeof createRemoteConfirm>, over: Record<string, unk
   c({ ctx, workspace: 'prj', repo: REPO, branch: 'main', new_sha: SHA, remote_refs: refs(), ...over } as never);
 
 describe('createRemoteConfirm', () => {
-  it('confirma con compare sha...rama (ahead o identical) usando el token del pr_provider', async () => {
+  it('confirma con branches/{rama} y compare sha...tip (ahead o identical) usando el token del pr_provider', async () => {
     for (const status of ['ahead', 'identical']) {
       const calls: Array<{ url: string; auth: string }> = [];
       const c = await setup(REGISTERED, fakeFetch(status, calls));
@@ -239,5 +239,121 @@ describe('createRemoteConfirm', () => {
     }
     expect(calls).toHaveLength(MAX_QUERIES_PER_REQUEST);
     expect(res.at(-1)!.failure).toBe('budget_exhausted');
+  });
+
+  it('muchas refs con un store de registro lento: una sola consulta de registro y dentro del presupuesto', async () => {
+    const integrations = new InMemoryIntegrationConfigStore();
+    await integrations.upsertIntegration({ tenant_id: 't1', project: 'prj', config: REGISTERED as IntegrationConfig });
+    let reads = 0;
+    const slowStore = {
+      getProcessConfig: async (...a: Parameters<typeof integrations.getProcessConfig>) => {
+        reads++;
+        await new Promise((r) => setTimeout(r, 30));
+        return integrations.getProcessConfig(...a);
+      },
+      getTaskSystemConfig: async (...a: Parameters<typeof integrations.getTaskSystemConfig>) => {
+        reads++;
+        await new Promise((r) => setTimeout(r, 30));
+        return integrations.getTaskSystemConfig(...a);
+      },
+      getPrProviderConfig: (...a: Parameters<typeof integrations.getPrProviderConfig>) => integrations.getPrProviderConfig(...a),
+    };
+    const c = createRemoteConfirm({ integrations: slowStore, fetch: fakeFetch('ahead'), timeoutMs: 500 });
+    const budget = { used: 0 };
+    const started = Date.now();
+    for (let i = 0; i < 30; i++) await ask(c, { branch: `b${i}`, remote_refs: refs(`b${i}`), budget });
+    expect(reads).toBeLessThanOrEqual(2); // process + task system, una vez por pedido
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('el presupuesto agotado corta antes de consultar el registro', async () => {
+    let reads = 0;
+    const integrations = {
+      getProcessConfig: async () => (reads++, undefined),
+      getTaskSystemConfig: async () => (reads++, undefined),
+      getPrProviderConfig: async () => undefined,
+    };
+    const c = createRemoteConfirm({ integrations: integrations as never, fetch: fakeFetch('ahead') });
+    const out = await ask(c, { budget: { used: MAX_QUERIES_PER_REQUEST } });
+    expect(out.failure).toBe('budget_exhausted');
+    expect(reads).toBe(0);
+  });
+
+  it('el tiempo restante se calcula justo antes del fetch (después del proveedor y el secreto)', async () => {
+    let t = 0;
+    let signal: AbortSignal | undefined;
+    const f = (async (_u: string, init: RequestInit) => {
+      signal = init.signal!;
+      return new Response(JSON.stringify({ commit: { sha: TIP }, status: 'ahead' }));
+    }) as unknown as typeof fetch;
+    const integrations = new InMemoryIntegrationConfigStore();
+    await integrations.upsertIntegration({ tenant_id: 't1', project: 'prj', config: REGISTERED as IntegrationConfig });
+    const slowSecret: TenantCtx = testCtx({
+      tenantId: 't1',
+      workspaces: ['prj'],
+      resolveSecret: async () => ((t += 1990), 'tok'),
+    });
+    const c = createRemoteConfirm({ integrations, fetch: f, now: () => t });
+    const out = await c({ ctx: slowSecret, workspace: 'prj', repo: REPO, branch: 'main', new_sha: SHA, remote_refs: refs() } as never);
+    expect(out.confirmed).toBe(true);
+    expect(signal).toBeDefined(); // quedaban 10 ms, no 2000
+  });
+
+  it('un 301 es failure redirect y no se sigue (un solo fetch, redirect manual)', async () => {
+    const seen: Array<string | undefined> = [];
+    let n = 0;
+    const f = (async (_u: string, init: RequestInit) => {
+      n++;
+      seen.push(init.redirect);
+      return new Response(null, { status: 301, headers: { location: 'https://evil.example/x' } });
+    }) as unknown as typeof fetch;
+    const out = await ask(await setup(REGISTERED, f));
+    expect(out).toEqual({ confirmed: false, branch: 'main', failure: 'redirect' });
+    expect(n).toBe(1);
+    expect(seen).toEqual(['manual']);
+  });
+
+  it('404 y 500 cancelan el body', async () => {
+    for (const status of [404, 500]) {
+      let cancelled = 0;
+      const f = (async () => {
+        const body = new ReadableStream({ cancel: () => void cancelled++ });
+        return new Response(body, { status });
+      }) as unknown as typeof fetch;
+      await ask(await setup(REGISTERED, f));
+      expect(cancelled, String(status)).toBe(1);
+    }
+  });
+
+  it('un store de registro más lento que el presupuesto no estira el pedido (ramas en paralelo, una consulta)', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let reads = 0;
+      const calls: Array<{ url: string; auth: string }> = [];
+      const integrations = {
+        getProcessConfig: async () => {
+          reads++;
+          await new Promise((r) => setTimeout(r, 1000));
+          throw new Error('tarde');
+        },
+        getTaskSystemConfig: async () => undefined,
+        getPrProviderConfig: async () => undefined,
+      };
+      const c = createRemoteConfirm({ integrations: integrations as never, fetch: fakeFetch('ahead', calls), timeoutMs: 100 });
+      const budget = { used: 0 };
+      const started = Date.now();
+      const out = await Promise.all(['a', 'b'].map((b) => ask(c, { branch: b, remote_refs: refs(b), budget })));
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(out.map((o) => o.confirmed)).toEqual([false, false]);
+      expect(out.map((o) => o.failure)).toEqual(['budget_exhausted', 'budget_exhausted']);
+      expect(reads).toBe(1);
+      expect(calls).toEqual([]);
+      await new Promise((r) => setTimeout(r, 1100)); // la promesa del registro termina (rechaza) después
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
