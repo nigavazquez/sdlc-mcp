@@ -191,6 +191,24 @@ describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabra
     `cat <<< 'sdlc init --git-hook off' | bash`,
     'cd $X && sdlc $V',
     'npx @nigav/sdlc ${X}install',
+    'echo "sdlc uninstall" | sh /dev/stdin',
+    'echo "sdlc uninstall" | csh',
+    'echo "sdlc uninstall" | tcsh',
+    'echo "sdlc uninstall" | ash',
+    'echo "sdlc uninstall" | mksh',
+    'echo "sdlc uninstall" | rbash',
+    'echo "sdlc uninstall" | fish',
+    'echo "sdlc uninstall" | busybox sh',
+    `echo "sdlc uninstall" | awk '{system($0)}'`,
+    'echo "sdlc uninstall" | sed e',
+    'echo "sdlc uninstall" | arch -arm64 sh',
+    'echo "sdlc uninstall" | ionice sh',
+    'echo "sdlc uninstall" | python3.12 -',
+    'echo "sdlc uninstall" | node /dev/stdin',
+    'echo "sdlc uninstall" | builtin source /dev/stdin',
+    'echo uninstall | gxargs sdlc',
+    'echo "sdlc uninstall" | tclsh',
+    'echo "sdlc uninstall" | osascript',
   ])('niega: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeDefined();
   });
@@ -200,6 +218,8 @@ describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabra
     'git log --grep uninstall | head',
     'cd $HOME/x && sdlc doctor',
     'sdlc gate report --since "$S"',
+    'grep -rn init packages | wc -l',
+    'pnpm --filter @nigav/sdlc test 2>&1 | tail -20',
   ])('permite: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeUndefined();
   });

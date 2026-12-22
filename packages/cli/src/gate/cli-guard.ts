@@ -138,22 +138,29 @@ const VERB_TOKENS = new Set(['uninstall', 'init', 'bypass']);
 const hasVerb = (text: string): boolean =>
   text.split(/[\s'"`;,()&|<>{}=]+/).some((t) => VERB_TOKENS.has(t) || t.startsWith('--git-hook'));
 
-/** Intérpretes que leen su script de stdin cuando no se les da `-c`/`-e`. */
-const INTERPRETERS = new Set(['node', 'nodejs', 'python', 'python3', 'perl', 'ruby', 'php', 'deno', 'bun', 'tsx', 'lua']);
+/**
+ * Consumidores seguros de un pipe: no ejecutan lo que leen. La lista es de permitidos (un ejecutor de stdin nuevo
+ * —otro shell, `awk system()`, `sed e`, `busybox sh`, `python3.12 -`— queda fuera sin tener que nombrarlo).
+ */
+const SAFE_CONSUMERS = new Set([
+  'grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'cat', 'jq', 'column', 'nl', 'diff', 'comm', 'tee',
+]);
 
-/** ¿El comando simple ejecuta lo que le llega por stdin? */
-function executesStdin(c: Simple): boolean {
+function safeConsumer(c: Simple): boolean {
   const words = unwrap(c.words);
   const first = words[0];
-  if (!first) return false;
-  const name = base(first);
-  if (name === 'xargs' || name === 'parallel' || name === 'source' || first.text === '.') return true;
-  const hasCode = words.some((w) => /^-[a-zA-Z]*[ceE]$/.test(w.text) || w.text === '--eval' || w.text === '--command');
-  if (SHELLS.has(name) || INTERPRETERS.has(name)) {
-    // Con `-c`/`-e` el código es el argumento; sin eso, o con un archivo que no se ve, lee stdin (o un archivo).
-    return !hasCode && !words.slice(1).some((w) => !w.text.startsWith('-'));
-  }
-  return false;
+  if (!first) return true;
+  if (!SAFE_CONSUMERS.has(base(first))) return false;
+  if (words.some((w) => /^--(pre|compress-program)(=|$)/.test(w.text))) return false;
+  // `tee >(sh)`: el destino es una sustitución de proceso, que es otro comando de la línea (se mira aparte).
+  return true;
+}
+
+/** ¿Hay un pipe, una sustitución de proceso o un here-string/heredoc que alimenta a algo que no es un consumidor seguro? */
+function feedsUnsafeConsumer(command: string, commands: Array<{ c: Simple; cls: { kind: string } }>): boolean {
+  const feeder = /\||<\(|>\(|<<|<\s*\S/.test(command) || commands.some((k) => k.c.heredocs.length > 0);
+  if (!feeder) return false;
+  return commands.some((k) => k.cls.kind === 'other' && !safeConsumer(k.c));
 }
 
 /** Invocación literal de un subcomando de sólo lectura del CLI: sus opciones no llevan otro comando. */
@@ -179,9 +186,9 @@ function textRule(command: string): CliDenial | undefined {
   const cands = all.filter((k) => k.cls.kind === 'other');
   const unreadable = scan.errors.length > 0 || scan.loopVars.length > 0;
   if (cands.length === 0 && !unreadable) return undefined;
-  // Si algún comando ejecuta lo que le llega por stdin (`xargs`, un shell o intérprete sin -c/-e, `source`), la salida de
+  // Si la línea alimenta (pipe, `<(…)`, here-string, heredoc) a algún comando que no es un consumidor seguro conocido, la salida de
   // una lectura segura de la misma línea puede ser el verbo: el texto de TODOS los comandos cuenta (menos el texto libre).
-  const readsStdin = scan.commands.some(executesStdin);
+  const readsStdin = feedsUnsafeConsumer(command, all);
   const text = unreadable ? whole : (readsStdin ? all : cands).map((k) => textOf(k.c, k.cls)).join('\n');
   if (hasVerb(text)) {
     return {
