@@ -347,6 +347,29 @@ describe('lo que sigue negado o pidiendo lease', () => {
     expect(denied(bash(c))).toBe(true);
   });
 
+  // QA ronda 8: calificador de glob de zsh con código.
+  it.each([
+    "echo *(e:'git tag v9.9.9':)",
+    "echo *(e:'git tag -a v1 -m x':)",
+    "echo *(e:'gh release create v1':)",
+    "echo *(e'git tag v1')",
+    "echo *(e#git tag v1#)",
+    "echo *(e[git tag v1])",
+    "echo *(#q e:'git tag v1':)",
+    "echo *(.e:'git tag v1':)",
+    "echo *(e:'git commit -qam x':)",
+    "echo *(e:'git push origin main':)",
+    'echo *(+hacer) git tag v1',
+  ])('glob qualifier con código y mención: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it('glob qualifiers sin código siguen permitidos', () => {
+    for (const c of ['ls *(.)', 'ls **/*.ts(.N)', 'echo *(om[1])', 'echo *(.)  # git commit', 'ls *.md(On[1,3])']) {
+      expect(bash(c)).toEqual({ decision: 'allow' });
+    }
+  });
+
   it('variables simples y heredocs entre comillas no son superficie de evaluación', () => {
     for (const c of [
       'echo "${HOME} git commit"',

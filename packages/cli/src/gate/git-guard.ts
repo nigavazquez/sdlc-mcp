@@ -314,7 +314,9 @@ interface Ctx {
    * También: los hooks de plantilla (`init.templateDir`, `git init --template`), la config del repo escrita en un
    * paso y usada en otro, `help.autocorrect` (git ejecuta el subcomando corregido) y las diferencias entre bash y zsh
    * (el lector sigue bash 3.2; el Bash del harness corre en zsh, de ahí que cualquier `${` que no sea una variable
-   * simple cuente como superficie de evaluación).
+   * simple cuente como superficie de evaluación; lo mismo un calificador de glob con código, `*(e:…:)`).
+   * Residuos de zsh que se aceptan: un comando partido en variables dentro de `${(e)…}` (`x='$(git'; y=' commit…)';
+   * echo ${(e)x$y}`) y `${(e)x}` sin texto reconocible.
    */
   surface: boolean;
   /** El comando simple que se está leyendo (para la regla de texto de un subcomando que no se entiende). */
@@ -464,7 +466,8 @@ function scanInto(command: string, ctx: Ctx): void {
   // Una expansión que no es una variable simple (`${(e)…}`, `${~x}`, `${=x}`, `${^x}`, `${!x}`, anidadas, con `$` en el
   // patrón) o un `$'…'`/`$"…"`: zsh y bash pueden evaluar lo que hay adentro. Un heredoc con delimitador entre comillas
   // no se expande y no cuenta.
-  if (evaluatingExpansion(stripQuotedHeredocs(command))) ctx.surface = true;
+  const plain = stripQuotedHeredocs(command);
+  if (evaluatingExpansion(plain) || GLOB_CODE.test(plain)) ctx.surface = true;
   processScan(scan, ctx, 0);
   if (ctx.surface) {
     ctx.nonInert = true;
@@ -625,7 +628,8 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   }
   if (name === 'alias' && args.some((a) => a.text.includes('='))) ctx.aliasSeen = true;
   // Builtins que evalúan o difieren lo que reciben.
-  if (SURFACE_NAMES.has(name) || (name === 'set' && args.some((a) => /^-[A-Za-z]*x|^xtrace$/.test(a.text)))) ctx.surface = true;
+  // Un `.` suelto, sin argumentos, es el final de un calificador de glob (`*(.)`), no un `source`.
+  if ((SURFACE_NAMES.has(name) && !(name === '.' && args.length === 0)) || (name === 'set' && args.some((a) => /^-[A-Za-z]*x|^xtrace$/.test(a.text)))) ctx.surface = true;
   if (name === 'printf' && args.some((a) => a.text === '-v')) ctx.surface = true;
   // Una sustitución entre comillas simples (texto literal) que un builtin evalúa después (`unset 'a[$(…)]'`, `test`, `[ -v ]`).
   if (EVAL_BUILTINS.has(name) && args.some((a) => !a.dynamic && /\$\(|`/.test(a.text))) ctx.surface = true;
@@ -635,7 +639,7 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   }
   if (name === 'source' || name === '.') {
     const target = args[0];
-    if (!target || target.dynamic || /^[<>]\(|^\/dev\/(?:stdin|fd)/.test(target.text)) ctx.stdinExec = true;
+    if ((!target && name === 'source') || (target && target.dynamic) || (target && /^[<>]\(|^\/dev\/(?:stdin|fd)/.test(target.text))) ctx.stdinExec = true;
     if (ctx.enforce && target && (target.dynamic || /^[<>]\(/.test(target.text))) {
       deny(ctx, `source lee un script que el gate no puede resolver (${clip(target.text)})`, SHELL_NEXT);
       return;
@@ -927,6 +931,12 @@ export function stripQuotedHeredocs(text: string): string {
   }
   return out.join('\n');
 }
+
+/**
+ * Un calificador de glob de zsh con código: `*(e:'cmd':)`, `*(e'cmd')`, `*(e#cmd#)`, `*(e[cmd])`, `*(+func)`, también
+ * `(#q e…)`. La `e` sólo cuenta como calificador si no la antecede una letra (`om[1]`, `.N` y `(.)` no llevan código).
+ */
+const GLOB_CODE = /[^\s$(|&;<>)]\((?:#q\s*)?[^()\s]*?(?:(?<![A-Za-z])e[^A-Za-z0-9]|\+[A-Za-z_])/;
 
 /** `${NOMBRE}` y `${NOMBRE:-palabra}` con una palabra literal: las únicas expansiones `${` que no evalúan nada. */
 const SIMPLE_EXPANSION = /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-[^$`'"\\{}()]*)?\}/;
