@@ -32,7 +32,10 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  * fragmentado dentro de un intérprete (`node -e "'unin'+'stall'"`, `python3 -c`, `perl -e`), o dentro de un argumento de
  * una lectura segura cuando la línea sólo tiene comandos conocidos; (3) código arbitrario que edita `.git` o el harness
  * sin nombrar el CLI; (4) lo que ejecutan las herramientas de la lista blanca por su configuración (`--config` o plugins
- * de vitest, jest, eslint, prettier…); (5) los filtros y `textconv` de git. La mitigación de fondo es que, tras el
+ * de vitest, jest, eslint, prettier…); (5) los filtros y `textconv` de git; (6) escrituras que no se reconocen sin el verbo
+ * en la línea (`curl -o`, `wget -O`, `tar`, `unzip`, `git checkout -- package.json`, `git apply`, `sed w`, `node -e writeFileSync`)
+ * seguidas de un package script, y comandos de otros pasos (`./x.sh`, `make`, `builtin source`, `sh -c 'sdlc "$@"'` con
+ * argumentos de xargs o find). La mitigación de fondo es que, tras el
  * rollout, el CLI publicado exija TTY y niegue estos subcomandos en sesión de agente (esta versión lo hace): un CLI
  * publicado antes no.
  */
@@ -141,11 +144,31 @@ function check(words: Word[]): CliDenial | undefined {
 }
 
 /** Lo que nombra al CLI en un texto ya sin comillas. `sdlc-mcp` (el nombre del repo) no cuenta. */
-const CLI_MENTION = /(?<![\w-])sdlc(?![\w-])|@nigav\/|\bcli\.(?:mjs|ts)\b|\bgate(?:-hook)?\.mjs\b/;
+const CLI_MENTION = /(?<![A-Za-z0-9_-])sdlc(?![A-Za-z0-9_-])|@nigav\/|(?<![A-Za-z0-9_-])cli\.(?:mjs|ts)(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_-])gate(?:-hook)?\.mjs(?![A-Za-z0-9_-])/;
+
+/**
+ * Resuelve los escapes que un `printf`, `echo -e`, `$'…'` o un JSON dejan en el texto (`\n \t \r \\ \" \' \xNN \NNN`)
+ * y saca las comillas: `'#!/bin/sh\nsdlc uninstall\n'` pasa a tener `sdlc` y `uninstall` como palabras sueltas.
+ */
+export function decodeEscapes(text: string): string {
+  return text
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)))
+    .replace(/\\n/g, '\n')
+    .replace(/\\t/g, '\t')
+    .replace(/\\r/g, '\r')
+    .replace(/\\(["'\\])/g, '$1')
+    .replace(/\$'/g, "'")
+    .replace(/["']/g, '');
+}
+
+/** ¿El texto nombra al CLI, tal cual o con los escapes resueltos? */
+const mentionsCli = (text: string): boolean => CLI_MENTION.test(text) || CLI_MENTION.test(decodeEscapes(text));
 const VERB_TOKENS = new Set(['uninstall', 'init', 'bypass']);
 
-const hasVerb = (text: string): boolean =>
-  text.split(/[\s'"`;,()&|<>{}=]+/).some((t) => VERB_TOKENS.has(t) || t.startsWith('--git-hook'));
+const hasVerbRaw = (text: string): boolean =>
+  text.split(/[\s'"`;,()&|<>{}=\\]+/).some((t) => VERB_TOKENS.has(t) || t.startsWith('--git-hook'));
+const hasVerb = (text: string): boolean => hasVerbRaw(text) || hasVerbRaw(decodeEscapes(text));
 
 /**
  * Consumidores seguros de un pipe: no ejecutan lo que leen. La lista es de permitidos (un ejecutor de stdin nuevo
@@ -239,7 +262,7 @@ function fragmentedBody(command: string, commands: Array<{ c: Simple; cls: { kin
     if (!first) return false;
     const name = base(first);
     const runsCode = name === 'eval' || (SHELLS.has(name) && words.some((w) => /^-[a-zA-Z]*c$/.test(w.text)));
-    return runsCode && CLI_MENTION.test(textOf(k.c, { kind: 'other' }));
+    return runsCode && mentionsCli(textOf(k.c, { kind: 'other' }));
   });
 }
 
@@ -253,6 +276,8 @@ function readOnlyLiteral(c: Simple): boolean {
   return sub !== undefined && (sub.text === 'doctor' || sub.text === 'gate');
 }
 
+const CODE_INTERPRETERS = /^(?:awk|gawk|mawk|nawk|perl|ruby|python[\d.]*|node|nodejs|deno|bun|php|lua|tclsh|osascript)$/;
+
 /** ¿El comando escribe un archivo (que otro comando de la línea puede ejecutar o leer como configuración)? */
 function writesFile(c: Simple): boolean {
   const toFile = c.redirects.some((r) => r.writes && r.target !== undefined && r.target.text !== '/dev/null');
@@ -262,6 +287,8 @@ function writesFile(c: Simple): boolean {
   if (!first) return false;
   const name = base(first);
   const args = words.slice(1);
+  // Un intérprete con código en línea o un programa awk puede escribir lo que quiera (`print > "package.json"`, `open(…,"w")`).
+  if (CODE_INTERPRETERS.test(name)) return true;
   if (name === 'tee') return args.some((w) => !w.text.startsWith('-') && !w.text.startsWith('>(') && w.text !== '/dev/null');
   if (name === 'sort') return args.some((w) => /^-[a-zA-Z]*o/.test(w.text) || (w.text.startsWith('--o') && '--output'.startsWith(w.text.split('=')[0]!)));
   if (name === 'sed' || name === 'perl' || name === 'ruby') return args.some((w) => /^-[a-zA-Z]*i/.test(w.text) || w.text.startsWith('--in-place'));
@@ -275,6 +302,9 @@ function runsPackage(c: Simple): boolean {
   const first = words[0];
   if (!first) return false;
   const name = base(first);
+  // Ejecutar un archivo: `./x`, `sh x.sh`, `python3 x.py`, `chmod +x` (que sólo tiene sentido para ejecutarlo después).
+  if (/^\.{1,2}\//.test(first.text) || name === 'chmod') return true;
+  if ((SHELLS.has(name) || CODE_INTERPRETERS.test(name)) && words.slice(1).some((w) => !w.text.startsWith('-'))) return true;
   if (['npx', 'pnpx', 'bunx'].includes(name)) return true;
   if (!['pnpm', 'npm', 'yarn', 'bun'].includes(name)) return false;
   return words.slice(1).some((w) => !w.text.startsWith('-') && ['test', 'run', 'build', 'lint', 'typecheck', 'exec', 'dlx', 'x', 'start', 'install', 'i', 'ci', 'rebuild'].includes(w.text));
@@ -285,10 +315,11 @@ function writeThenRun(commands: Array<{ c: Simple; cls: { kind: string } }>): bo
   const writers = commands.filter((k) => writesFile(k.c));
   if (writers.length === 0) return false;
   return commands.some((k) => {
-    if (runsPackage(k.c)) return true;
+    const onlySelf = writers.every((w) => w.c === k.c);
+    if (runsPackage(k.c) && !onlySelf) return true;
     const words = unwrap(k.c.words);
     const isCli = cliIndex(words) !== -1;
-    return isCli && !readOnlyLiteral(k.c) && !writers.every((w) => w.c === k.c);
+    return isCli && !readOnlyLiteral(k.c) && !onlySelf;
   });
 }
 
@@ -297,8 +328,8 @@ function textRule(command: string): CliDenial | undefined {
   const scan = scanShell(command);
   const unquoted = command.replace(/["'\\]/g, '');
   const decoded = scan.commands.map((c) => textOf(c, { kind: 'other' })).join('\n');
-  const whole = `${command}\n${unquoted}\n${decoded}`;
-  if (!CLI_MENTION.test(whole)) return undefined;
+  const whole = `${command}\n${unquoted}\n${decoded}\n${decodeEscapes(command)}`;
+  if (!mentionsCli(whole)) return undefined;
   // Los comandos que no son lecturas seguras ni texto libre cuentan enteros, también las invocaciones permitidas del CLI:
   // sus argumentos pueden llevar otro comando (`eval --server-cmd "…"`).
   const all = scan.commands.map((c) => ({ c, cls: classify(c) }));
@@ -324,7 +355,7 @@ function textRule(command: string): CliDenial | undefined {
   }
   // Lo que recibe un consumidor no seguro es código: el verbo se puede armar con sintaxis de shell (`un\\install`,
   // `$(echo un)install`, `%s`). Si además la línea menciona el CLI, se niega sin buscar el verbo.
-  if (!unreadable && ((readsStdin && CLI_MENTION.test(whole)) || fragmentedBody(command, all))) {
+  if (!unreadable && ((readsStdin && mentionsCli(whole)) || fragmentedBody(command, all))) {
     return {
       reason: 'el comando menciona el CLI de sdlc y le pasa texto a un shell o intérprete: no se puede leer qué ejecuta',
       next: NEXT,
@@ -342,7 +373,7 @@ function textRule(command: string): CliDenial | undefined {
   const dynamic = cands.some((k) => {
     if (!(k.c.words.some((w) => w.dynamic) || k.c.assigns.some((a) => a.value.dynamic))) return false;
     if (readOnlyLiteral(k.c)) return false;
-    return CLI_MENTION.test(textOf(k.c, { kind: 'other' })) || Boolean(k.c.words[0]?.dynamic);
+    return mentionsCli(textOf(k.c, { kind: 'other' })) || Boolean(k.c.words[0]?.dynamic);
   });
   if (dynamic) {
     return {
@@ -401,7 +432,7 @@ function opaqueExecution(commands: Array<{ c: Simple; cls: { kind: string } }>):
 /** Primer problema de una invocación del CLI en el comando, o `undefined`. `depth` acota los `sh -c` anidados. */
 export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   const scan = scanShell(command);
-  const mentions = /\b(?:sdlc|cli\.mjs)\b/.test(command);
+  const mentions = mentionsCli(command);
   if (scan.errors.length > 0 && mentions) {
     return { reason: 'el comando menciona el CLI de sdlc y no se puede leer entero (comillas o paréntesis sin cerrar)', next: NEXT };
   }
