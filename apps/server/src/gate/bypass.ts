@@ -5,7 +5,7 @@ import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
 import { hashLeaseId, newLeaseId } from './lease.js';
 import { assertWorkspaceNotMerged } from '../mcp/tools/workspace-merged.js';
 import type { FlowStore } from '../state/store.js';
-import type { GateStore } from './types.js';
+import type { GateStore, RefReportRow } from './types.js';
 
 /**
  * Bypass humano y resumen North Star del gate (historia #9, RFC sdlc-repo-onboarding).
@@ -30,9 +30,23 @@ export const BypassRequest = z
   .strict();
 export type BypassRequest = z.infer<typeof BypassRequest>;
 
+/** `since`: fecha ISO con zona o duración relativa (`14d`, `12h`). */
+const sinceParam = z.union([
+  z.string().datetime({ offset: true }),
+  z.string().regex(/^[1-9]\d{0,3}[dh]$/),
+]);
+
 export const SummaryQuery = z
-  .object({ since: z.string().datetime({ offset: true }).optional() })
+  .object({ since: sinceParam.optional(), repo: z.string().trim().min(1).max(300).optional() })
   .strict();
+
+/** Fecha ISO de un `since` (ISO o `14d`/`12h` contado hacia atrás desde `now`). */
+export function resolveSince(since: string, now: Date): string {
+  const m = /^(\d+)([dh])$/.exec(since);
+  if (!m) return since;
+  const ms = Number(m[1]) * (m[2] === 'd' ? 86_400_000 : 3_600_000);
+  return new Date(now.getTime() - ms).toISOString();
+}
 
 /** Sin `since`, el resumen mira los últimos 30 días. */
 export const DEFAULT_SUMMARY_DAYS = 30;
@@ -49,6 +63,11 @@ export interface GateSummary {
    * Sin commits vale 100: ninguno se escapó del flujo.
    */
   north_star_pct: number;
+  /**
+   * Refs por repo × motivo × modo (aditivo). Con `repo` sólo trae ese repo; el resto de los
+   * campos no cambia con `repo`.
+   */
+  ref_report: RefReportRow[];
 }
 
 export interface GateBypassDeps {
@@ -112,14 +131,21 @@ export async function workspaceSummary(
   ctx: TenantCtx,
   workspace: string,
   since: string | undefined,
+  repo?: string,
 ): Promise<{ error: string } | { summary: GateSummary }> {
   const denied = assertWorkspaceAccess(ctx, workspace);
   if (denied) return { error: denied };
 
   const now = (deps.now ?? (() => new Date()))();
-  const from = since ?? new Date(now.getTime() - DEFAULT_SUMMARY_DAYS * 86_400_000).toISOString();
+  const from = since
+    ? resolveSince(since, now)
+    : new Date(now.getTime() - DEFAULT_SUMMARY_DAYS * 86_400_000).toISOString();
   const c = await deps.gateStore.countEvents(ctx.tenantId, workspace, from);
   const passed = c.commits_allowed_story + c.commits_allowed_bypass;
   const pct = passed === 0 ? 100 : Math.round((c.commits_allowed_story / passed) * 1000) / 10;
-  return { summary: { ...c, north_star_pct: pct } };
+  const ref_report = await deps.gateStore.refReport(ctx.tenantId, workspace, {
+    since: from,
+    ...(repo ? { repo } : {}),
+  });
+  return { summary: { ...c, north_star_pct: pct, ref_report } };
 }

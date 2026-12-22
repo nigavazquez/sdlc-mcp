@@ -188,6 +188,7 @@ describe('GET /gate/v1/workspaces/:workspace/summary', () => {
         edits_blocked: 1,
         bypasses: 1,
         north_star_pct: 75,
+        ref_report: [],
       },
     });
   });

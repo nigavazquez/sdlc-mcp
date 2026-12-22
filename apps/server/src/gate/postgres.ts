@@ -9,6 +9,7 @@ import type {
   GateLease,
   GateLeaseKind,
   GateStore,
+  RefReportRow,
   IssueBypassLeaseInput,
   IssueStoryLeaseInput,
 } from './types.js';
@@ -255,6 +256,38 @@ export class PostgresGateStore implements GateStore {
         created_at: r.created_at.toISOString(),
       })),
     };
+  }
+
+  async refReport(
+    tenantId: string,
+    workspaceId: string,
+    q: { since: string; repo?: string },
+  ): Promise<RefReportRow[]> {
+    const mode = sql<string>`coalesce(${gate_events.detail}->>'mode', ${sql.raw("'unknown'")})`;
+    const reason = sql<string>`coalesce(${gate_events.reason}, ${sql.raw("''")})`;
+    const n = (kind: string, m?: string) =>
+      sql<number>`count(*) filter (where ${gate_events.kind} = ${kind}${m ? sql` and ${mode} = ${m}` : sql``})::int`;
+    return this.db
+      .select({
+        repo: gate_events.repo,
+        reason,
+        mode,
+        allowed: n('ref.allowed'),
+        would_deny: n('ref.blocked', 'observe'),
+        denied: n('ref.blocked', 'enforce'),
+      })
+      .from(gate_events)
+      .where(
+        and(
+          eq(gate_events.tenant_id, tenantId),
+          eq(gate_events.workspace_id, workspaceId),
+          gte(gate_events.created_at, new Date(q.since)),
+          sql`${gate_events.kind} in ('ref.allowed', 'ref.blocked')`,
+          ...(q.repo ? [eq(gate_events.repo, q.repo)] : []),
+        ),
+      )
+      .groupBy(gate_events.repo, reason, mode)
+      .orderBy(gate_events.repo, reason, mode);
   }
 
   async countEvents(

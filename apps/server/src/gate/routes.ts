@@ -166,7 +166,7 @@ export function registerGateRoutes(app: FastifyInstance, deps: GateRoutesDeps): 
         .send({ ok: false, error: 'Invalid input', issues: parsed.error.issues });
 
     const { workspace } = req.params as { workspace: string };
-    const out = await workspaceSummary(deps, ctx, workspace, parsed.data.since);
+    const out = await workspaceSummary(deps, ctx, workspace, parsed.data.since, parsed.data.repo);
     if ('error' in out) return reply.code(403).send({ ok: false, error: out.error });
     return { ok: true, data: out.summary };
   });
