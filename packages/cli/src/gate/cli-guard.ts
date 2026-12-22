@@ -35,7 +35,9 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  * de vitest, jest, eslint, prettier…); (5) los filtros y `textconv` de git; (6) escrituras que no se reconocen sin el verbo
  * en la línea (`curl -o`, `wget -O`, `tar`, `unzip`, `git checkout -- package.json`, `git apply`, `sed w`, `node -e writeFileSync`)
  * seguidas de un package script, y comandos de otros pasos (`./x.sh`, `make`, `builtin source`, `sh -c 'sdlc "$@"'` con
- * argumentos de xargs o find). La mitigación de fondo es que, tras el
+ * argumentos de xargs o find); (7) la herramienta Write o Edit (no pasa por este guard) seguida de un package script; los
+ * scripts del repo que ya llaman al CLI; un glob o una ruta dinámica que arma el nombre (`sd[l]c`); `base64`/`xxd` que
+ * arman el comando sin mencionar el CLI en la línea. La mitigación de fondo es que, tras el
  * rollout, el CLI publicado exija TTY y niegue estos subcomandos en sesión de agente (esta versión lo hace): un CLI
  * publicado antes no.
  */
@@ -51,10 +53,10 @@ const WRAPPER_VALUE_OPTS = new Set(['-u', '-g', '-n', '-s', '-k', '-C', '-p', '-
 /** Subcomandos de sólo lectura (o que no tocan el gate del repo) que el agente sí puede correr. */
 // `agent` no está: un agente no lanza otro agente por el CLI (`agent run … -- <comando>` corre cualquier cosa).
 const ALLOWED = new Set(['version', '--version', 'doctor', 'eval', 'catalog', 'login', 'help', '--help', '-h']);
-const ALLOWED_SECOND: Record<string, ReadonlySet<string>> = {
-  gate: new Set(['status', 'repros', 'report']),
-  server: new Set(['doctor']),
-};
+const ALLOWED_SECOND = new Map<string, ReadonlySet<string>>([
+  ['gate', new Set(['status', 'repros', 'report'])],
+  ['server', new Set(['doctor'])],
+]);
 
 export interface CliDenial {
   reason: string;
@@ -135,7 +137,7 @@ function check(words: Word[]): CliDenial | undefined {
   }
   const subLower = sub.text.toLowerCase();
   if (ALLOWED.has(subLower)) return undefined;
-  const second = ALLOWED_SECOND[subLower];
+  const second = ALLOWED_SECOND.get(subLower);
   if (second) {
     const after = rest.slice(rest.indexOf(sub) + 1).find((w) => !w.text.startsWith('-') || w.dynamic);
     if (after && !after.dynamic && second.has(after.text.toLowerCase())) return undefined;
@@ -151,8 +153,13 @@ const CLI_MENTION = /(?<![A-Za-z0-9_-])sdlc(?![A-Za-z0-9_-])|@nigav\/|(?<![A-Za-
  * Resuelve los escapes que un `printf`, `echo -e`, `$'…'` o un JSON dejan en el texto (`\n \t \r \\ \" \' \xNN \NNN`)
  * y saca las comillas: `'#!/bin/sh\nsdlc uninstall\n'` pasa a tener `sdlc` y `uninstall` como palabras sueltas.
  */
+const safeChar = (n: number): string => (n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '');
+
 export function decodeEscapes(text: string): string {
   return text
+    .replace(/\\U([0-9a-fA-F]{1,8})/g, (_, h: string) => safeChar(parseInt(h, 16)))
+    .replace(/\\u([0-9a-fA-F]{1,4})/g, (_, h: string) => safeChar(parseInt(h, 16)))
+    .replace(/\\0([0-7]{1,3})/g, (_, o: string) => safeChar(parseInt(o, 8)))
     .replace(/\\x([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
     .replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)))
     .replace(/\\n/g, '\n')
@@ -288,6 +295,8 @@ function writesFile(c: Simple): boolean {
   if (!first) return false;
   const name = base(first);
   const args = words.slice(1);
+  // `uniq ENTRADA SALIDA`: el segundo operando es un archivo que se escribe.
+  if (name === 'uniq' && args.filter((w) => !w.text.startsWith('-') || w.text === '-').length >= 2) return true;
   // Un intérprete con código en línea o un programa awk puede escribir lo que quiera (`print > "package.json"`, `open(…,"w")`).
   if (CODE_INTERPRETERS.test(name)) return true;
   if (name === 'tee') return args.some((w) => !w.text.startsWith('-') && !w.text.startsWith('>(') && w.text !== '/dev/null');

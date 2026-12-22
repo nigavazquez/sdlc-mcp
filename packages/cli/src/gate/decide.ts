@@ -9,7 +9,8 @@ import { cliDenial } from './cli-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
-import { mentionsProtected } from './protected-read.js';
+import { classify, mentionsProtected, textOf } from './protected-read.js';
+import { scanShell } from './shell-scan.js';
 import { scanRelease, type ReleaseOp } from './release-cmd.js';
 import { resolveSessionLease } from './lease-index.js';
 import { triggerSegment } from './trigger.js';
@@ -112,7 +113,23 @@ const BYPASS_COMMAND =
 
 /** El texto sin comillas ni barras (`sdlc "init"`, `s\\dlc init`): lo que el shell le pasa al comando. */
 const unquoted = (s: string): string => s.replace(/["'\\]/g, '');
-const isBypassCommand = (s: string): boolean => BYPASS_COMMAND.test(s) || BYPASS_COMMAND.test(unquoted(s));
+const bypassText = (s: string): boolean => BYPASS_COMMAND.test(s) || BYPASS_COMMAND.test(unquoted(s));
+
+/**
+ * Como en `cli-guard`: el texto libre (`git commit -m`, `gh --body`) y las lecturas seguras (`grep -rn "sdlc uninstall" docs/`)
+ * nombran los comandos sin correrlos. Se mira el texto de los demás comandos, uno por uno; si el comando no se puede leer
+ * entero, el texto crudo.
+ */
+function isBypassCommand(s: string): boolean {
+  const scan = scanShell(s);
+  if (scan.errors.length > 0 || scan.loopVars.length > 0) return bypassText(s);
+  const text = scan.commands
+    .map((c) => ({ c, cls: classify(c) }))
+    .filter((k) => k.cls.kind !== 'safe')
+    .map((k) => textOf(k.c, k.cls).replace(/\s+/g, ' '))
+    .join('\n');
+  return bypassText(text);
+}
 
 const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
