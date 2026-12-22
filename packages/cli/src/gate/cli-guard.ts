@@ -146,6 +146,9 @@ const SAFE_CONSUMERS = new Set([
   'grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'cat', 'jq', 'column', 'nl', 'diff', 'comm', 'tee',
 ]);
 
+/** Herramientas de desarrollo que `pnpm exec` puede correr sin que ejecuten su stdin. */
+const DEV_TOOLS = new Set(['vitest', 'jest', 'tsc', 'eslint', 'prettier', 'biome', 'playwright']);
+
 /** `pnpm [--filter X] test|run|build|lint|typecheck|exec <programa literal que no es shell ni intérprete>`: ignora su stdin. */
 function packageScriptOnly(args: Word[]): boolean {
   const rest: Word[] = [];
@@ -159,7 +162,8 @@ function packageScriptOnly(args: Word[]): boolean {
   if (sub.text !== 'exec') return true;
   const prog = rest[1];
   if (!prog || prog.dynamic) return false;
-  return !SHELLS.has(base(prog)) && !/^(node|nodejs|python[\d.]*|perl|ruby|deno|bun|tsx|php|lua|env|xargs|sdlc|eval)$/.test(base(prog));
+  // Lista blanca: cualquier otro programa (awk, sed, find, busybox, ssh, vim, sqlite3…) puede ejecutar lo que lee.
+  return DEV_TOOLS.has(prog.text);
 }
 
 function safeConsumer(c: Simple): boolean {
