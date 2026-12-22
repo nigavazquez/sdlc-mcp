@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { NESTED, segments } from './commit-files.js';
+import { mentionsCommitOrPush } from './git-guard.js';
 
 /**
  * Detección de releases en comandos de Bash (historia #431, RFC playbook-metricas-evals-puertas):
@@ -35,15 +36,17 @@ export interface ReleaseScan {
   unresolved?: string;
 }
 
-const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
-const GIT_PUSH = /\bgit\b[\s\S]*\bpush\b/;
-const GH_RELEASE = /\bgh\b[\s\S]*\brelease\b/;
+/** `a … b` en cualquier parte del texto. Lineal: con la primera aparición de `a` alcanza. */
+function chain(text: string, a: RegExp, b: RegExp): boolean {
+  const m = a.exec(text);
+  return !!m && b.test(text.slice(m.index + m[0].length));
+}
 const SIMPLE_ONLY =
   'la puerta de release necesita el comando simple (`git push …` / `gh release create …` directo, sin `timeout`, `env -u`, `sudo -u`, `$(…)` ni backticks)';
 
 /** Un segmento que nombra `git push` o `gh release` y que el parser directo no resolvió. */
 function mentionsRelease(raw: string): boolean {
-  return GIT_PUSH.test(raw) || GH_RELEASE.test(raw);
+  return chain(raw, /\bgit\b/, /\bpush\b/) || chain(raw, /\bgh\b/, /\brelease\b/);
 }
 const MAX_DEPTH = 4;
 /** Una palabra que el shell calcula (variable, sustitución, backtick): su valor no se conoce. */
@@ -261,7 +264,7 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
     const c = commandOf(seg);
     const raw = seg.join(' ');
     if (!c) {
-      if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+      if (mentionsCommitOrPush(raw)) out.needsLease = true;
       if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
       continue;
     }
@@ -270,7 +273,7 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
       out.sawGit = true;
       const g = parseGit(c.args);
       if (!g) {
-        if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+        if (mentionsCommitOrPush(raw)) out.needsLease = true;
         if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
         continue;
       }
@@ -332,7 +335,7 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
       if (c.args.some((a) => /^(?:commit|push)$/.test(a))) out.needsLease = true;
       if (c.args.some((a) => /^(?:tag|push|release)$/.test(a))) out.unresolved ??= SIMPLE_ONLY;
     }
-    if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+    if (mentionsCommitOrPush(raw)) out.needsLease = true;
     // `timeout 60 git push …`, `env -u X git push …`, `sudo -u u git push …`, `"$(git push …)"`: el
     // comando real no es `git`/`gh`; no se puede leer con certeza y no pasa sin release-check.
     if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;

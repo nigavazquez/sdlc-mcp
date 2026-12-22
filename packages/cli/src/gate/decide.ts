@@ -4,7 +4,7 @@ import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
-import { COMMIT_OR_PUSH, scanBash } from './git-guard.js';
+import { mentionsCommitOrPush, scanBash } from './git-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
@@ -176,7 +176,12 @@ function decideBash(
       // `echo v1 | xargs git tag`, `echo '…' | sh`: lo que se ejecuta llega por stdin y el gate no lo lee.
       const unresolved =
         scan.unresolved ??
-        ((gitScan.stdinExec || gitScan.evalSurface) && scan.ops.length === 0 && RELEASE_STDIN.test(command)
+        // `cd "$(git tag v1)"`, `git -c core.pager='git tag v1' log`, `difftool -x '…'`: un release dentro de un texto que
+        // se evalúa o que git ejecuta; la puerta lee el comando, no ese texto.
+        (gitScan.relNested || substitutionMentionsRelease(command)
+          ? 'un release dentro de una sustitución o de un texto que git ejecuta'
+          : undefined) ??
+        ((gitScan.stdinExec || gitScan.evalSurface) && scan.ops.length === 0 && mentionsRelease(command)
           ? 'el comando recibe por stdin, o evalúa después, un texto con un tag o un release'
           : undefined);
       if (unresolved) {
@@ -222,7 +227,7 @@ function decideBash(
   // Sin el hook de git, el commit se lee del comando (RFC gate-observe-a-enforce, Cambio 5): un segmento cuyo comando
   // efectivo es `git commit|push`; sólo lo que el lector no puede leer (intérpretes, scripts, alias, `xargs`) sigue
   // con la regla de texto de siempre, y un comando que no se pudo recorrer vuelve entero a ella.
-  const commitLike = gitScan.commit || gitScan.push || gitScan.textual || (gitScan.unreadable && COMMIT_OR_PUSH.test(command));
+  const commitLike = gitScan.commit || gitScan.push || gitScan.textual || (gitScan.unreadable && mentionsCommitOrPush(command));
   if (!commitLike) return { decision: 'allow' };
   return withTrigger(commitDecision(command, cwd, project, config), command);
 }
@@ -234,7 +239,32 @@ function sharesRefsWithProject(dir: string, cwd: string, project: GitTree): bool
 }
 
 /** Texto de release en un comando cuyo código llega por stdin (conservador: cualquier push, tag o `gh release`). */
-const RELEASE_STDIN = /\bgit\b[^;&|\n]*\b(?:tag|push)\b|\bgh\b[^;&|\n]*\brelease\b/;
+const GIT_WORD = /\bgit\b/;
+const GH_WORD = /\bgh\b/;
+
+/** `git ... tag|push` o `gh ... release` en un mismo comando. Lineal (la primera aparición alcanza). */
+function mentionsRelease(text: string): boolean {
+  for (const seg of text.split(/[;&|\n]+/)) {
+    const g = GIT_WORD.exec(seg);
+    if (g && /\b(?:tag|push)\b/.test(seg.slice(g.index + 3))) return true;
+    const h = GH_WORD.exec(seg);
+    if (h && /\brelease\b/.test(seg.slice(h.index + 2))) return true;
+  }
+  return false;
+}
+
+/** Cuerpos de `$(…)` y de backticks, un nivel de paréntesis. */
+const SUBSTITUTION = /\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`/g;
+
+/** Heredoc con delimitador entre comillas: su cuerpo es texto, no se expande ni se ejecuta. */
+const QUOTED_HEREDOC = /<<-?\s*(['"])(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\s|\)|$)/g;
+
+function substitutionMentionsRelease(command: string): boolean {
+  for (const m of command.replace(QUOTED_HEREDOC, '<<').matchAll(SUBSTITUTION)) {
+    if (mentionsRelease(m[1] ?? m[2] ?? '')) return true;
+  }
+  return false;
+}
 
 /** Segmentos que huelen a crear o pushear un tag de release (para el `trigger` de `release_scan`). */
 const RELEASE_WORDS =
@@ -257,7 +287,7 @@ function textEvent(
 /** Un `needs_lease` de commit lleva el segmento que activó `COMMIT_OR_PUSH` (`commit_regex`). */
 function withTrigger<T extends PreDecision>(d: T, command: string): T {
   if (d.decision !== 'needs_lease' || d.action !== 'commit') return d;
-  return { ...d, trigger: triggerSegment(command, (s) => COMMIT_OR_PUSH.test(s)) };
+  return { ...d, trigger: triggerSegment(command, (s) => mentionsCommitOrPush(s)) };
 }
 
 /** Rama de commit/push: repo del comando, ubicación, lock del repro y rutas protegidas. */

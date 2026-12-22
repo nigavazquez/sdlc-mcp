@@ -48,13 +48,27 @@ export interface BashScan {
   stdinExec: boolean;
   /** El comando tiene una superficie de evaluación (ver `Ctx.surface`): su texto puede acabar ejecutándose. */
   evalSurface: boolean;
+  /** Un release dentro de un texto que git ejecuta (`-c core.pager='git tag v1'`, `difftool -x`): la puerta no lo ve. */
+  relNested: boolean;
 }
 
 /**
  * Conservador a propósito: cualquier `git ... commit|push` en el texto de un comando que el gate no puede leer cuenta,
  * aunque la palabra sea un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
  */
-export const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
+const COMMIT_OR_PUSH_AFTER = /\b(?:commit|push)\b/;
+const FIRST_GIT = /\bgit\b/;
+/**
+ * `git … commit|push` en un mismo comando (entre `;`, `&`, `|` o saltos de línea). Lineal: con la primera aparición de
+ * `git` alcanza (una posterior deja menos texto), a diferencia de `git[^;]*commit`, que es cuadrática con entradas hostiles.
+ */
+export function mentionsCommitOrPush(text: string, bounded = true): boolean {
+  for (const seg of text.split(/[;&|\n]+/)) {
+    const m = bounded ? FIRST_GIT.exec(seg) : /git/.exec(seg);
+    if (m && COMMIT_OR_PUSH_AFTER.test(seg.slice(m.index + 3))) return true;
+  }
+  return false;
+}
 
 /**
  * Comandos que no ejecutan lo que reciben como argumento ni lo que leen: lo que nombran (en un string o un heredoc)
@@ -85,8 +99,8 @@ function isInert(name: string, args: readonly Word[]): boolean {
   return INERT.has(name);
 }
 
-/** Como `COMMIT_OR_PUSH` pero sin `\b` antes de `git`: un `printf '...\ngit commit'` escribe `git commit` tras un salto. */
-const SURFACE_COMMIT = /git[^;&|\n]*\b(?:commit|push)\b/;
+/** Como `mentionsCommitOrPush` pero sin `\b` antes de `git`: un `printf '...\ngit commit'` escribe `git commit` tras un salto. */
+const surfaceCommit = (text: string): boolean => mentionsCommitOrPush(text, false);
 
 /** Comandos que ejecutan o difieren texto: tenerlos en el comando es una superficie de evaluación. */
 const SURFACE_NAMES = new Set(['eval', 'trap', 'alias', 'source', '.', 'let', '[[']);
@@ -254,10 +268,17 @@ interface Ctx {
    * (asignación de variable, `eval`, `trap`, `alias`, `source`, aritmética, `[[ ]]`, `printf -v`, `set -x`, una
    * sustitución entre comillas simples en un builtin que evalúa, `git -c alias.*`). Con superficie, un texto que
    * menciona commit, push, tag o release vuelve a la regla de texto conservadora sobre el comando entero.
-   * Es una baranda, no un sandbox: un script escrito y ejecutado en el mismo comando, o un ataque en dos pasos,
-   * queda fuera (límite documentado; va al runbook de la historia 11).
+   * Es una baranda, no un sandbox. Límites aceptados (van al runbook de la historia 11): un script escrito y ejecutado
+   * en el mismo comando o un ataque en dos pasos; `RIPGREP_CONFIG_PATH` o `LD_PRELOAD` sin texto de commit en el
+   * comando; `git commit-tree`; un verbo fragmentado dentro de un intérprete (`python -c "'com'+'mit'"`); un falso
+   * positivo de asignación con mención (`FOO=1 echo "git commit"` se niega); y la aritmética dentro de un heredoc con
+   * delimitador entre comillas, que se niega (fail-closed). Un alias de la config del repo (`git ci`) lo frena el hook.
    */
   surface: boolean;
+  /** Profundidad de textos que git ejecuta (opciones, alias, config) en los que se está leyendo. */
+  opaque: number;
+  /** Un release (`git tag`, `git push`, `gh release`) dentro de un texto que git ejecuta. */
+  relNested: boolean;
   homeAssigned: boolean;
   /** Directorio de trabajo (sigue los `cd` del comando) y los árboles del repo: lo que una escritura recursiva no puede cubrir. */
   cwd: string;
@@ -290,6 +311,8 @@ export function scanBash(command: string, enforce: boolean, where: Where = {}): 
     stdinExec: false,
     aliasSeen: false,
     surface: false,
+    opaque: 0,
+    relNested: false,
     homeAssigned: false,
     cwd: where.cwd ?? UNKNOWN_ROOT,
     tops: where.tops && where.tops.length > 0 ? where.tops : [UNKNOWN_ROOT],
@@ -305,7 +328,7 @@ export function scanBash(command: string, enforce: boolean, where: Where = {}): 
     }
   }
   // Un shell o intérprete que lee su código de stdin: el texto del comando entero es lo único que se puede mirar.
-  if (ctx.stdinExec && COMMIT_OR_PUSH.test(command)) ctx.textual = true;
+  if (ctx.stdinExec && mentionsCommitOrPush(command)) ctx.textual = true;
   return {
     ...(ctx.denial ? { denial: ctx.denial } : {}),
     push: ctx.push,
@@ -316,6 +339,7 @@ export function scanBash(command: string, enforce: boolean, where: Where = {}): 
     unreadable: ctx.unreadable,
     stdinExec: ctx.stdinExec,
     evalSurface: ctx.surface,
+    relNested: ctx.relNested,
   };
 }
 
@@ -397,7 +421,7 @@ function scanInto(command: string, ctx: Ctx): void {
   if (ctx.surface) {
     ctx.nonInert = true;
     const decoded = scan.commands.map(simpleText).join('\n');
-    if (SURFACE_COMMIT.test(command) || SURFACE_COMMIT.test(decoded)) ctx.textual = true;
+    if (surfaceCommit(command) || surfaceCommit(decoded)) ctx.textual = true;
   }
   for (const v of scan.loopVars) hazardAssign(v, ctx);
   if (!ctx.denial && enforce && ctx.homeAssigned && ctx.sawGit) {
@@ -424,6 +448,19 @@ function processScan(scan: Scan, ctx: Ctx, depth: number): void {
   for (const c of scan.commands) {
     processSimple(c, ctx, depth);
     if (ctx.denial) return;
+  }
+}
+
+/**
+ * Un texto que git ejecuta (opción, alias o config): lo que ahí se lee como release (`git tag`, `git push`,
+ * `gh release`) la puerta de release no lo ve en el comando, así que se marca (`relNested`).
+ */
+function nestedOpaque(src: string, ctx: Ctx, depth: number): void {
+  ctx.opaque++;
+  try {
+    nested(src, ctx, depth);
+  } finally {
+    ctx.opaque--;
   }
 }
 
@@ -525,6 +562,7 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   }
 
   // 4. Qué comando es.
+  if (name === 'gh' && args[0]?.text === 'release' && ctx.opaque > 0) ctx.relNested = true;
   if (name === 'git') {
     ctx.sawGit = true;
     gitCommand(args, ctx, depth);
@@ -668,7 +706,7 @@ function simpleText(sc: Simple): string {
 
 /** Regla de texto sobre un comando que el gate no puede leer (puede ejecutar git). */
 function markTextual(sc: Simple, ctx: Ctx): void {
-  if (COMMIT_OR_PUSH.test(simpleText(sc))) ctx.textual = true;
+  if (mentionsCommitOrPush(simpleText(sc))) ctx.textual = true;
 }
 
 /** `true` si el comando, nombrando `.git`, no es de los que sólo leen. */
@@ -901,12 +939,17 @@ function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
   }
   // Límite documentado: un alias definido en la config del repo (`git ci`, con `alias.ci=commit`) no se resuelve
   // acá (el lector no lee la config); lo frena el hook de git (reference-transaction), no el harness.
+  execOptions(sub.text, rest, ctx, depth);
   switch (sub.text) {
     case 'push':
+      if (ctx.opaque > 0) ctx.relNested = true;
       ctx.push = true;
       break;
     case 'commit':
       ctx.commit = true;
+      break;
+    case 'tag':
+      if (ctx.opaque > 0) ctx.relNested = true;
       break;
     case 'config':
       configCommand(rest, ctx, depth);
@@ -916,11 +959,8 @@ function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
         deny(ctx, 'git init --separate-git-dir mueve el .git del repo: redirige el repositorio', REPO_NEXT);
       }
       break;
-    case 'rebase':
-      execOption(rest, ['--exec', '-x'], ctx, depth);
-      break;
     case 'submodule':
-      if (rest[0]?.text === 'foreach') nested(rest.slice(1).filter((a) => !a.text.startsWith('-')).map((a) => a.text).join(' '), ctx, depth);
+      if (rest[0]?.text === 'foreach') nestedOpaque(rest.slice(1).filter((a) => !a.text.startsWith('-')).map((a) => a.text).join(' '), ctx, depth);
       break;
     case 'bisect':
       if (rest[0]?.text === 'run' && rest.length > 1) {
@@ -929,21 +969,73 @@ function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
       break;
     case 'filter-branch':
       for (const [k, a] of rest.entries()) {
-        if (/^--[a-z-]+-filter$/.test(a.text) && rest[k + 1]) nested(rest[k + 1]!.text, ctx, depth);
-        else if (/^--[a-z-]+-filter=/.test(a.text)) nested(a.text.slice(a.text.indexOf('=') + 1), ctx, depth);
+        if (/^--[a-z-]+-filter$/.test(a.text) && rest[k + 1]) nestedOpaque(rest[k + 1]!.text, ctx, depth);
+        else if (/^--[a-z-]+-filter=/.test(a.text)) nestedOpaque(a.text.slice(a.text.indexOf('=') + 1), ctx, depth);
       }
       break;
     default:
   }
 }
 
-/** `--exec CMD`, `--exec=CMD`, `-x CMD`: git corre CMD en un shell. */
-function execOption(rest: Word[], flags: string[], ctx: Ctx, depth: number): void {
+/**
+ * Opciones de git cuyo valor corre en un shell. `long`: git acepta prefijos únicos de las opciones largas (`--extc`,
+ * `--upload-p`); acá cuenta cualquier prefijo de 3 o más caracteres (conservador). `short`: suelta (`-x cmd`), pegada
+ * (`-xcmd`) o en grupo (`-yx cmd`). `attachedOnly`: el valor es opcional y sólo va pegado (`grep -O`, `--open-files-in-pager=`).
+ */
+interface ExecOpt {
+  long: string[];
+  short?: string;
+  attachedOnly?: boolean;
+  /** El valor es una config de git (`clave=valor`), no un comando de shell (`clone -c`). */
+  config?: boolean;
+}
+
+const REMOTE_EXEC: ExecOpt[] = [{ long: ['--upload-pack', '--receive-pack', '--exec'] }];
+const EXEC_OPTIONS: Record<string, ExecOpt[]> = {
+  rebase: [{ long: ['--exec'], short: 'x' }],
+  difftool: [{ long: ['--extcmd'], short: 'x' }],
+  grep: [{ long: ['--open-files-in-pager'], short: 'O', attachedOnly: true }],
+  fetch: REMOTE_EXEC,
+  pull: REMOTE_EXEC,
+  'ls-remote': REMOTE_EXEC,
+  push: REMOTE_EXEC,
+  clone: [{ long: ['--upload-pack'], short: 'u' }, { long: ['--config'], short: 'c', config: true }],
+  archive: [{ long: ['--exec'] }],
+  'send-email': [{ long: ['--sendmail-cmd', '--to-cmd', '--cc-cmd', '--header-cmd'] }],
+  instaweb: [{ long: ['--httpd', '--browser'], short: 'b' }, { long: [], short: 'd' }],
+};
+
+function execOptions(sub: string, rest: Word[], ctx: Ctx, depth: number): void {
+  const specs = EXEC_OPTIONS[sub];
+  if (!specs) return;
   for (const [k, a] of rest.entries()) {
-    const eq = a.text.indexOf('=');
-    if (flags.includes(a.text) && rest[k + 1]) nested(rest[k + 1]!.text, ctx, depth);
-    else if (eq > 0 && flags.includes(a.text.slice(0, eq))) nested(a.text.slice(eq + 1), ctx, depth);
+    const t = a.text;
+    if (t === '--') break;
+    if (t.startsWith('--')) {
+      const eq = t.indexOf('=');
+      const name = eq < 0 ? t : t.slice(0, eq);
+      if (name.length < 3) continue;
+      const sp = specs.find((x) => x.long.some((l) => l.startsWith(name)));
+      if (!sp) continue;
+      if (eq >= 0) value(t.slice(eq + 1), sp, ctx, depth);
+      else if (!sp.attachedOnly && rest[k + 1]) value(rest[k + 1]!.text, sp, ctx, depth);
+    } else if (/^-[A-Za-z]/.test(t)) {
+      for (const sp of specs) {
+        if (!sp.short) continue;
+        const at = t.indexOf(sp.short, 1);
+        if (at < 0) continue;
+        const attached = t.slice(at + 1);
+        if (attached) value(attached, sp, ctx, depth);
+        else if (!sp.attachedOnly && rest[k + 1]) value(rest[k + 1]!.text, sp, ctx, depth);
+      }
+    }
   }
+}
+
+/** El valor de la opción: una config de git (`clone -c`) o un comando de shell. */
+function value(v: string, sp: ExecOpt, ctx: Ctx, depth: number): void {
+  if (sp.config) configPair({ text: v, dynamic: false, opaque: false, bareVariable: false }, ctx, depth);
+  else nestedOpaque(v, ctx, depth);
 }
 
 /** `-c clave=valor` o `--config-env=clave=VAR`. */
@@ -969,11 +1061,12 @@ function configPair(w: Word | undefined, ctx: Ctx, depth: number, fromEnv = fals
   if (fromEnv) return;
   if (key.startsWith('alias.')) {
     const v = value.trim();
-    if (v.startsWith('!')) nested(v.slice(1), ctx, depth);
+    if (v.startsWith('!')) nestedOpaque(v.slice(1), ctx, depth);
+    else if (/^tag\b/.test(v)) ctx.relNested = true;
     else if (/^push\b/.test(v)) ctx.push = true;
     else if (/^commit\b/.test(v)) ctx.commit = true;
   } else if (EXEC_KEY.test(key)) {
-    nested(value.replace(/^!/, ''), ctx, depth);
+    nestedOpaque(value.replace(/^!/, ''), ctx, depth);
   }
 }
 
@@ -1022,7 +1115,7 @@ function configCommand(args: Word[], ctx: Ctx, depth: number): void {
     deny(ctx, 'git config guarda un alias de shell (!…): git lo correría después y el gate no lo ve entonces', HOOK_NEXT);
     return;
   }
-  if (EXEC_KEY.test(key)) nested(value.replace(/^!/, ''), ctx, depth);
+  if (EXEC_KEY.test(key)) nestedOpaque(value.replace(/^!/, ''), ctx, depth);
 }
 
 function clip(s: string): string {

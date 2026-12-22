@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
 import { decidePre, type PreDecision } from '../src/gate/decide.js';
-import { scanBash } from '../src/gate/git-guard.js';
+import { mentionsCommitOrPush, scanBash } from '../src/gate/git-guard.js';
 
 const decideScan = (c: string): boolean => scanBash(c, false).nonInert;
 
@@ -245,6 +245,80 @@ describe('lo que sigue negado o pidiendo lease', () => {
   // y los ataques en dos pasos quedan fuera; van al runbook de la historia 11.
   it('un script escrito y ejecutado en el mismo comando no se lee (límite documentado)', () => {
     expect(bash(`printf 'git commit -m y' > ${join(base, 's.sh')}; ${join(base, 's.sh')}`)).toEqual({ decision: 'allow' });
+  });
+
+  // Review v1: opciones de git cuyo valor corre en un shell (suelta, pegada, en grupo y con prefijo de la larga).
+  it.each([
+    "git difftool -y -x 'git commit -qam x;:'",
+    "git difftool -yx 'git commit -qam x;:'",
+    "git difftool -x'git commit -qam x'",
+    "git difftool --extcmd='git commit -qam x'",
+    "git difftool --extc='git commit -qam x'",
+    "git difftool --extc 'git commit -qam x'",
+    "git grep -O'git commit -am x' foo",
+    "git grep -nO'git commit -am x' foo",
+    "git grep --open-files-in-pager='git commit -am x' foo",
+    "git grep --open-files='git commit -am x' foo",
+    "git fetch --upload-pack 'git commit -m y' origin",
+    "git fetch --upload-p='git commit -m y' origin",
+    "git pull --upload-pack='git commit -m y'",
+    "git ls-remote --upload-pack='git commit -m y' origin",
+    "git push --receive-pack='git commit -m y' origin x",
+    "git clone -u 'git commit -m y' u d",
+    "git clone -u'git commit -m y' u d",
+    "git clone --upload-pack='git commit -m y' u d",
+    "git clone --config core.sshCommand='git commit -m y' u d",
+    "git clone -c core.pager='git commit -m y' u d",
+    "git archive --exec='git commit -m y' --remote=u HEAD",
+    "git send-email --sendmail-cmd='git commit -m y' f",
+    "git send-email --to-cmd 'git commit -m y' f",
+    "git send-email --cc-cmd='git commit -m y' f",
+    "git send-email --header-cmd='git commit -m y' f",
+    "git instaweb --httpd='git commit -m y'",
+    "git instaweb -d 'git commit -m y'",
+    "git instaweb --browser='git commit -m y'",
+    "git rebase -x'git commit -m y' HEAD~1",
+    "git rebase --exe='git commit -m y' HEAD~1",
+  ])('opción de git que ejecuta su valor: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it('git grep con el texto, git difftool sin -x y fetch común siguen permitidos', () => {
+    for (const c of [
+      "git grep -n 'git commit' README.md",
+      'git grep -n -e commit -- README.md',
+      'git difftool -y',
+      'git difftool --tool=vimdiff -y',
+      'git fetch origin',
+      'git clone u d',
+      'git instaweb',
+    ]) {
+      expect(bash(c)).toEqual({ decision: 'allow' });
+    }
+  });
+
+  it.each([
+    'cd "$(git tag v1)"',
+    'echo `gh release create v1`',
+    "git -c core.pager='git tag v1' log",
+    "git -c alias.x='tag v1' x",
+    "git difftool -x 'git tag v1'",
+    "git fetch --upload-pack='git push origin v1' origin",
+    'echo "$(git push origin v1)"',
+  ])('un release dentro de una sustitución o de un texto que git ejecuta pasa por la puerta: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it('la regla de texto es lineal con entrada patológica', () => {
+    const t0 = Date.now();
+    expect(mentionsCommitOrPush('git'.repeat(40_000))).toBe(false);
+    expect(mentionsCommitOrPush('git '.repeat(40_000))).toBe(false);
+    expect(mentionsCommitOrPush('git'.repeat(40_000), false)).toBe(false);
+    bash(`FOO=1 true ${'git'.repeat(30_000)}`);
+    bash(`FOO=1 true ${'git '.repeat(30_000)}`);
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(mentionsCommitOrPush('git commit -m x')).toBe(true);
+    expect(mentionsCommitOrPush('x\ngit push')).toBe(true);
   });
 
   it('git ci con un alias de la config del repo no se resuelve en el harness (límite documentado)', () => {
