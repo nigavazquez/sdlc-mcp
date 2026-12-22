@@ -748,6 +748,9 @@ function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
     case 'config':
       configCommand(rest, ctx, depth);
       break;
+    case 'remote':
+      remoteCommand(rest, ctx);
+      break;
     case 'init':
       if (ctx.enforce && rest.some((a) => a.text.split('=')[0] === '--separate-git-dir')) {
         deny(ctx, 'git init --separate-git-dir mueve el .git del repo: redirige el repositorio', REPO_NEXT);
@@ -812,6 +815,19 @@ function configPair(w: Word | undefined, ctx: Ctx, depth: number, fromEnv = fals
   }
 }
 
+const REMOTE_NEXT =
+  'el remote lo fija `sdlc init` (identidad del repo): si cambió de verdad, lo corrige una persona desde su terminal';
+
+/** `git remote set-url|add|rename`: cambia el origin que el hook compara con la identidad fijada por init. */
+function remoteCommand(args: Word[], ctx: Ctx): void {
+  if (!ctx.enforce) return;
+  const verb = args.find((a) => !a.text.startsWith('-'));
+  if (!verb) return;
+  if (verb.dynamic || ['set-url', 'add', 'rename'].includes(verb.text)) {
+    deny(ctx, `git remote ${clip(verb.text)} cambia el remote del repo (repo_mismatch en el hook de git)`, REMOTE_NEXT);
+  }
+}
+
 /** Opciones de `git config` que llevan un argumento propio (no es la clave). */
 const CONFIG_FLAGS_WITH_ARG = new Set(['--file', '-f', '--blob', '--type', '-t', '--default', '--comment']);
 
@@ -850,6 +866,10 @@ function configCommand(args: Word[], ctx: Ctx, depth: number): void {
   }
   if (HOOK_KEY(key) || key.includes('hookspath')) {
     deny(ctx, `git config ${clip(keyWord.text)} cambia el hook de git o la config que se incluye`, HOOK_NEXT);
+    return;
+  }
+  if (/^remote\..+\.(?:push)?url$/.test(key)) {
+    deny(ctx, `git config ${clip(keyWord.text)} cambia el remote del repo (repo_mismatch en el hook de git)`, REMOTE_NEXT);
     return;
   }
   const value = positional[1]?.text ?? '';

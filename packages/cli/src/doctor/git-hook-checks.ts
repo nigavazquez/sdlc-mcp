@@ -17,6 +17,7 @@ import {
 import { PATHS } from '../init/plan.js';
 import { DEFAULT_AGENTS } from '../gate/git-hook/agent.js';
 import { LAUNCHABLE_AGENTS, findBinary } from '../agent/run.js';
+import { modeReport } from '../gate/git-hook/mode-report.js';
 import { dryRunGitHook } from './git-hook-dry-run.js';
 
 type Add = (name: string, ok: boolean, detail: string, advisory?: boolean) => void;
@@ -56,6 +57,13 @@ export async function gitHookChecks(
 ): Promise<void> {
   const mode = config.git_hook ?? 'off';
   const fix = `corré \`sdlc init --git-hook ${mode === 'off' ? 'observe' : mode}\``;
+  const report = modeReport(root, config);
+  add(
+    'hook de git: modo',
+    !report.differs,
+    report.lines.map((l) => l.trim()).join('. '),
+    true,
+  );
   if (mode === 'off') {
     add('hook de git', true, 'apagado (git_hook: off): el gate sólo mira el texto del comando. Para activarlo: `sdlc init --git-hook observe`', true);
     marksCheck(deps, root, config, add);

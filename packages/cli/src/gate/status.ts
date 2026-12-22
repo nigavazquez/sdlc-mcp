@@ -2,6 +2,7 @@ import { gitTree } from './git.js';
 import { readConfig } from './config.js';
 import { DEFAULT_AGENTS, detectAgent, lookupProc } from './git-hook/agent.js';
 import { readGitHookState } from '../init/git-hook.js';
+import { modeReport } from './git-hook/mode-report.js';
 import { readLease } from './session-files.js';
 
 export interface GateStatusDeps {
@@ -17,14 +18,16 @@ export interface GateStatusDeps {
 function hookStatus(deps: GateStatusDeps, root: string): void {
   let mode: string = 'sin configurar';
   let agents: readonly string[] = DEFAULT_AGENTS;
+  let config;
   try {
-    const config = readConfig(root);
+    config = readConfig(root);
     mode = config.git_hook ?? 'off';
     agents = config.agents ?? DEFAULT_AGENTS;
   } catch {
     // Sin config: el hook de git tampoco está.
   }
   deps.log(`Hook de git: ${mode}`);
+  for (const line of modeReport(root, config).lines) deps.log(line);
   try {
     const st = readGitHookState(root);
     deps.log(

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GateConfig } from './config.js';
+import { modeOrEnforce, readModeFile } from './git-hook/mode-file.js';
 
 /** La marca que `referenceTransactionHook` (hook-script.ts) escribe en la segunda línea del hook. */
 export const HOOK_MARK = '# sdlc gate: hook reference-transaction';
@@ -9,7 +10,8 @@ export const HOOK_MARK = '# sdlc gate: hook reference-transaction';
 /**
  * El harness deja de leer `commit` sólo si el hook de git está de verdad:
  *
- * - la config local dice `git_hook: enforce`;
+ * - el modo local (`<git dir común>/sdlc/mode`, fuera del árbol de trabajo) es `enforce`; un archivo faltante o
+ *   ilegible con el hook instalado vale `enforce`. El `git_hook` de la config versionada ya no cuenta;
  * - el `core.hooksPath` de la config LOCAL del repo (`git config --local`: ni la global, ni la del
  *   sistema, ni includes que el agente pueda armar) apunta al `sdlc/hooks` del git dir común, que el
  *   agente no escribe (el gate niega escribir bajo `.git/`);
@@ -18,8 +20,7 @@ export const HOOK_MARK = '# sdlc gate: hook reference-transaction';
  * Sin eso (todavía no se instaló, se borró, o el `core.hooksPath` es otro) rige la detección por texto
  * de siempre: el rollback 4 del RFC.
  */
-export function harnessTrustsGitHook(config: GateConfig, projectTop: string, commonDir: string): boolean {
-  if (config.git_hook !== 'enforce') return false;
+export function harnessTrustsGitHook(_config: GateConfig, projectTop: string, commonDir: string): boolean {
   try {
     const hooksPath = execFileSync('git', ['config', '--local', '--no-includes', '--get', 'core.hooksPath'], {
       cwd: projectTop,
@@ -38,7 +39,8 @@ export function harnessTrustsGitHook(config: GateConfig, projectTop: string, com
     // lo verifica `doctor`): un hook que corre otro archivo (uno que el agente pueda escribir) no es el nuestro.
     const m = /^'(?:[^']|'\\'')*' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
     if (!m) return false;
-    return realpathSync(m[1]!.replace(/'\\''/g, "'")) === realpathSync(join(commonDir, 'sdlc', 'gate-hook.mjs'));
+    if (realpathSync(m[1]!.replace(/'\\''/g, "'")) !== realpathSync(join(commonDir, 'sdlc', 'gate-hook.mjs'))) return false;
+    return modeOrEnforce(readModeFile(commonDir)) === 'enforce';
   } catch {
     return false;
   }

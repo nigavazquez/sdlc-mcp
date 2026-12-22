@@ -104,8 +104,9 @@ const PROTECTED_IN_COMMANDS = [
  * Conservador a propósito: cualquier `git … commit|push` cuenta, aunque la palabra sea
  * un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
  */
-/** `sdlc bypass` es para personas en una terminal: el agente no puede pedirlo (RFC § Security). */
-const BYPASS_COMMAND = /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b/;
+/** El bypass, `init` y `uninstall` son para personas en una terminal: el agente no puede pedirlos (RFC § Security). */
+const BYPASS_COMMAND =
+  /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b|\b(?:sdlc|cli\.mjs)\s+(?:-\S+\s+)*(?:init|uninstall)\b/;
 
 const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
@@ -148,8 +149,8 @@ function decideBash(
   }
   if (BYPASS_COMMAND.test(command)) {
     return deny(
-      '`sdlc bypass` no se puede correr desde el agente',
-      'si hace falta un bypass, pedile a la persona que lo corra en su terminal',
+      'el bypass, `sdlc init` y `sdlc uninstall` no se pueden correr desde el agente',
+      'si hace falta un bypass, un init o un uninstall, pedile a la persona que lo corra en su terminal',
       textEvent(project, command, (s) => BYPASS_COMMAND.test(s)),
     );
   }

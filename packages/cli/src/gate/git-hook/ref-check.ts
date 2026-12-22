@@ -20,6 +20,7 @@ import {
   refsForServer,
   type RefLine,
 } from './refs.js';
+import { modeOrEnforce, type ModeRead } from './mode-file.js';
 import type { HookTree } from './tree.js';
 
 /**
@@ -34,14 +35,16 @@ import type { HookTree } from './tree.js';
  *   CLI (`location`) y pregunta al server (`op: "ref"`). Falla cerrado: sin server, sin config o con
  *   un error inesperado, se niega.
  *
+ * Modo: `<git dir común>/sdlc/mode` (RFC gate-observe-a-enforce); `git_hook` de la config es sólo el pedido de
+ * instalación. Identidad: `<git dir común>/sdlc/repo` contra el `origin` del repo: si no coincide, `repo_mismatch`.
+ *
  * Evasiones: `observe` NO afloja las negaciones por evasión del repo (entorno que redirige `GIT_DIR`,
  * `GIT_COMMON_DIR` o `GIT_NAMESPACE`, árbol de trabajo no registrado, sin árbol). Son intentos de escribir
  * en otro repo o de falsear lo que el hook lee, no reglas de proceso que se estén midiendo: niegan en
  * cualquier modo (decisión de #547; INSTALL.md lo documenta).
  *
  * Qué pasa con lo que el server no decide (no hay `mode` en la respuesta):
- * - 400 (ref inválida, llega en cualquier modo) y server caído: `enforce` (o sin `git_hook` en la
- *   config local) niega; `observe` permite, avisa por stderr y deja `ref.unattended` con el motivo.
+ * - 400 (ref inválida, llega en cualquier modo) y server caído: `enforce` (o sin archivo de modo) niega; `observe` permite, avisa por stderr y deja `ref.unattended` con el motivo.
  */
 
 export const EXIT_ALLOW = 0;
@@ -75,6 +78,10 @@ export interface RefCheckDeps {
   tree: (cwd: string) => HookTree | undefined;
   sequencer: (gitDir: string) => { rebasing: boolean; merging: boolean };
   repoId: (tree: HookTree) => string;
+  /** Modo fijado por `init` en `<git dir común>/sdlc/mode` (fuera del árbol de trabajo). */
+  readMode: (commonDir: string) => ModeRead;
+  /** Identidad fijada por `init` en `<git dir común>/sdlc/repo`; `undefined` si no hay. */
+  readRepo: (commonDir: string) => string | undefined;
   peel: (top: string, sha: string) => string;
   /** Commits que la actualización hace alcanzables (`old..new`), para registrarlos junto con el tip. */
   commits: (top: string, oldSha: string, newSha: string) => string[];
@@ -162,8 +169,22 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
     ]);
   }
 
-  const observing = config.git_hook === 'observe';
-  const ctx: Ctx = { f, tree, config, observing, repo: deps.repoId(tree), session };
+  // La identidad del repo es una evasión (como las de arriba): niega en cualquier modo.
+  const repo = deps.repoId(tree);
+  const pinned = deps.readRepo(tree.commonDir);
+  if (pinned !== undefined && pinned !== repo) {
+    return deny([
+      `sdlc: repo_mismatch: el remote origin de este repo (${truncate(repo)}) no coincide con el que fijó \`sdlc init\` (${truncate(pinned)}).`,
+      'Próximo paso: no se cambia el remote desde una sesión de agente; una persona lo corrige o vuelve a correr `sdlc init` desde su terminal.',
+    ]);
+  }
+
+  // El modo sale del archivo que escribe `init`, no de la config versionada (que un checkout o un stash cambian).
+  // Con el hook instalado, un archivo faltante o ilegible vale `enforce`.
+  const mode = modeOrEnforce(deps.readMode(tree.commonDir));
+  if (mode === 'off') return allow();
+  const observing = mode === 'observe';
+  const ctx: Ctx = { f, tree, config, observing, repo, session };
 
   let lease: LeaseFile | undefined;
   try {

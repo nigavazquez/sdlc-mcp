@@ -189,6 +189,7 @@ export async function main(argv: string[]): Promise<number> {
     const { applied } = await runUninstall({
       ...(only === 'catalog' || only === 'agents' ? { only } : {}),
       cwd: process.cwd(),
+      isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
       confirm: async (q) =>
         args.includes('--yes') || /^(s|si|sí|y|yes)$/i.test((await ask(`${q} (s/N) `)).trim()),
       log,
@@ -274,6 +275,7 @@ export async function main(argv: string[]): Promise<number> {
       cwd: process.cwd(),
       prompter: unattended ? noPrompts : terminalPrompter(),
       log,
+      isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
       gateSource: bundledGate(),
       ...(bundledGateHook() !== undefined
         ? { gitHookRuntime: { node: process.execPath, entry: fileURLToPath(new URL('./gate-hook.mjs', import.meta.url)) } }

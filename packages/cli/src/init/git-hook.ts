@@ -16,6 +16,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { versionLess } from './agents.js';
 import { referenceTransactionHook, shQuote } from '../gate/git-hook/hook-script.js';
+import { writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
 
 /**
  * Instalación del hook `reference-transaction` de git (historia #547, RFC gate-valida-desde-git).
@@ -90,6 +91,11 @@ export function hooksDirOf(root: string): string {
   return join(realpathSync(resolve(root, common)), 'sdlc', 'hooks');
 }
 
+/** Git dir común del repo (donde viven `sdlc/hooks`, `sdlc/mode` y `sdlc/repo`), absoluto y real. */
+export function commonDirOf(root: string): string {
+  return dirname(dirname(hooksDirOf(root)));
+}
+
 function expand(p: string): string {
   return p === '~' || p.startsWith('~/') ? join(homedir(), p.slice(1)) : p;
 }
@@ -149,6 +155,9 @@ export interface InstallOptions {
   /** Ruta absoluta de `dist/gate-hook.mjs`. */
   entry: string;
   agents?: readonly string[];
+  /** Modo (`observe` o `enforce`) y repo (`host/owner/repo`) que se fijan en `<git dir común>/sdlc/{mode,repo}`. */
+  mode?: GitHookMode;
+  repo?: string;
 }
 
 export interface InstallResult {
@@ -290,6 +299,8 @@ export function installGitHook(opts: InstallOptions): InstallResult {
     unset(root, PREVIOUS_KEY);
     unset(root, PREVIOUS_INHERITED_KEY);
   }
+  // El modo se fija antes de activar el hook: un hook activo sin archivo de modo aplica enforce.
+  if (opts.mode) writeModeFiles(dirname(dirname(state.hooksDir)), opts.mode, opts.repo);
   git(root, ['config', '--local', HOOKS_KEY, state.hooksDir]);
   return { hooksDir: state.hooksDir, previous, wrappers };
 }

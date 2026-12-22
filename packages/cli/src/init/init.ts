@@ -27,6 +27,7 @@ import {
   type InstallInput,
 } from './plan.js';
 import {
+  commonDirOf,
   gitTooOld,
   gitVersion,
   installGitHook,
@@ -34,6 +35,7 @@ import {
   readGitHookState,
   uninstallGitHook,
 } from './git-hook.js';
+import { MODE_RANK, modeOrEnforce, readModeFile, writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
 
 export const DEFAULT_SERVER = 'http://localhost:3100';
 
@@ -78,6 +80,8 @@ export interface InitDeps {
   /** Workspaces de la persona en ese server (vía `whoami`). */
   listWorkspaces: (serverUrl: string, token: string) => Promise<string[]>;
   flags?: InitFlags;
+  /** Hay una persona del otro lado (TTY). Bajar el modo del hook de git sin eso se niega; `undefined` (tests) cuenta como sí. */
+  isTTY?: boolean;
   env?: Env;
   /** Versión y origen del CLI que instala; quedan en config.json para `doctor`. */
   installedWith?: { version: string; origin: 'npm' | 'monorepo' };
@@ -145,6 +149,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     return applyChanges(deps, root, plan.changes, plan.warnings, flags);
   }
   const previous = readPrevious(root);
+  requireTtyToLower(deps, root, flags.gitHook ?? previous?.git_hook, previous);
   const previousMcpName = previous?.mcp_name ?? DEFAULT_MCP_NAME;
   const mcpName = (flags.mcpName ?? previousMcpName).trim();
   if (!MCP_NAME_PATTERN.test(mcpName))
@@ -270,6 +275,38 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   return { root, written: changes.map((c) => c.path), applied: true };
 }
 
+/**
+ * Modo vigente del hook de git: el archivo `<git dir común>/sdlc/mode`; sin archivo (repo instalado antes de que
+ * existiera) el `git_hook` de la config, y con el archivo ilegible `enforce`.
+ */
+export function currentGitHookMode(root: string, previous: GateConfig | undefined): GitHookMode {
+  let read;
+  try {
+    read = readModeFile(commonDirOf(root));
+  } catch {
+    return previous?.git_hook ?? 'off';
+  }
+  if (read.kind === 'missing') return previous?.git_hook ?? 'off';
+  return modeOrEnforce(read);
+}
+
+/** Bajar el modo (incluido `--git-hook off`) lo pide una persona en una terminal, igual que el bypass. */
+function requireTtyToLower(
+  deps: InitDeps,
+  root: string,
+  requested: GitHookMode | undefined,
+  previous: GateConfig | undefined,
+): void {
+  if (requested === undefined || deps.isTTY !== false) return;
+  const current = currentGitHookMode(root, previous);
+  if (MODE_RANK[requested] < MODE_RANK[current]) {
+    throw new Error(
+      `bajar el modo del hook de git (de ${current} a ${requested}) necesita una terminal interactiva: lo hace una persona, no un agente. ` +
+        'Subir el modo (observe, enforce) sí se puede sin terminal',
+    );
+  }
+}
+
 /** Modo del hook de git: la flag, o el que ya tenía la config. Con git viejo queda en `off` y avisa. */
 function resolveGitHookMode(
   deps: InitDeps,
@@ -299,6 +336,7 @@ function applyGitHook(
   if (mode === 'off') {
     if (flags.gitHook === undefined && previous?.git_hook === 'off') return;
     const r = uninstallGitHook(root);
+    writeModeFiles(commonDirOf(root), 'off', undefined);
     if (r.removed || flags.gitHook === 'off') {
       deps.log(
         r.restored === undefined
@@ -319,6 +357,8 @@ function applyGitHook(
     node: runtime.node,
     entry: runtime.entry,
     ...(previous?.agents ? { agents: previous.agents } : {}),
+    mode,
+    repo: repoId(root),
   });
   deps.log(`Hook de git (${mode}): instalado en ${r.hooksDir}.`);
   if (r.previous !== undefined) {

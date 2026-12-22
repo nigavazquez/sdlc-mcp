@@ -1,0 +1,267 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildGateHook } from '../scripts/build.mjs';
+import { writeServerCredential } from '../src/credentials.js';
+import { runDoctor } from '../src/doctor/doctor.js';
+import { harnessTrustsGitHook } from '../src/gate/hook-installed.js';
+import { readConfig } from '../src/gate/config.js';
+import { runGateStatus } from '../src/gate/status.js';
+import { runInit, type InitDeps, type InitFlags, type Prompter } from '../src/init/init.js';
+import { runUninstall } from '../src/uninstall/uninstall.js';
+
+// Historia "CLI: modo e identidad del repo fuera del árbol de trabajo" (RFC gate-observe-a-enforce, cambios 1 y 7):
+// el modo y la identidad viven en <git dir común>/sdlc/{mode,repo}, no en la config versionada.
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const SERVER = 'http://127.0.0.1:9';
+let base: string;
+let gateHook: string;
+let savedEnv: NodeJS.ProcessEnv;
+let repo: string;
+let xdg: string;
+
+const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, stdio: 'pipe', encoding: 'utf8' }).trim();
+const common = () => join(realpathSync(join(repo, '.git')), 'sdlc');
+const modeFile = () => join(common(), 'mode');
+
+beforeAll(async () => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-mode-')));
+  gateHook = join(base, 'gate-hook.mjs');
+  await buildGateHook(gateHook);
+  savedEnv = { ...process.env };
+  process.env.HOME = base;
+  process.env.XDG_CONFIG_HOME = join(base, 'xdg-home');
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  for (const k of ['SDLC_AGENT', 'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_NAMESPACE']) delete process.env[k];
+});
+afterAll(() => {
+  process.env = savedEnv;
+  rmSync(base, { recursive: true, force: true });
+});
+
+const noPrompts: Prompter = {
+  ask: async (q) => {
+    throw new Error(`pregunta inesperada: ${q}`);
+  },
+  confirm: async () => true,
+};
+
+function init(flags: InitFlags = {}, isTTY?: boolean) {
+  const lines: string[] = [];
+  const d: InitDeps = {
+    cwd: repo,
+    prompter: noPrompts,
+    log: (l) => lines.push(l),
+    gateSource: '// gate\n',
+    login: async () => undefined,
+    listWorkspaces: async () => ['sdlc-mcp'],
+    env: { XDG_CONFIG_HOME: xdg },
+    home: join(xdg, 'sin-catalogo'),
+    gitHookRuntime: { node: process.execPath, entry: gateHook },
+    ...(isTTY === undefined ? {} : { isTTY }),
+    flags: { server: SERVER, workspace: 'sdlc-mcp', exclude: [], yes: true, noAgents: true, ...flags },
+  };
+  return runInit(d).then((r) => ({ ...r, lines }));
+}
+
+/** Commit de una sesión de agente (SDLC_AGENT) en `cwd`. */
+function agentCommit(cwd: string) {
+  const r = spawnSync('git', ['commit', '-q', '--allow-empty', '-m', 'agente'], {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      SDLC_AGENT: 'claude-code',
+      GIT_AUTHOR_NAME: 't',
+      GIT_AUTHOR_EMAIL: 't@x',
+      GIT_COMMITTER_NAME: 't',
+      GIT_COMMITTER_EMAIL: 't@x',
+    },
+  });
+  return { ok: r.status === 0, stderr: r.stderr };
+}
+
+function setConfigMode(mode: string) {
+  const p = join(repo, '.claude', 'sdlc', 'config.json');
+  const c = JSON.parse(readFileSync(p, 'utf8'));
+  c.git_hook = mode;
+  writeFileSync(p, JSON.stringify(c));
+}
+
+beforeEach(() => {
+  repo = join(realpathSync(mkdtempSync(join(base, 'repo-'))), 'repo');
+  xdg = mkdtempSync(join(base, 'xdg-'));
+  mkdirSync(join(repo, '.claude', 'sdlc'), { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.org');
+  git(repo, 'config', 'user.name', 'T');
+  git(repo, 'remote', 'add', 'origin', 'git@example.org:acme/widgets.git');
+  writeFileSync(
+    join(repo, '.claude', 'sdlc', 'config.json'),
+    JSON.stringify({ version: 1, server_url: SERVER, workspace: 'sdlc-mcp', default_branch: 'main', exclude: [], agents: ['no-such-agent-binary'] }),
+  );
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+  writeServerCredential(
+    SERVER,
+    {
+      client_id: 'c',
+      token_endpoint: `${SERVER}/oauth/token`,
+      access_token: 'at',
+      refresh_token: 'rt',
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+    { XDG_CONFIG_HOME: xdg },
+  );
+});
+
+describe('init escribe modo e identidad fuera del árbol', () => {
+  it('sdlc/mode (una línea, 0644) y sdlc/repo con host/owner/repo', async () => {
+    await init({ gitHook: 'enforce' });
+    expect(readFileSync(modeFile(), 'utf8')).toBe('enforce\n');
+    expect((statSync(modeFile()).mode & 0o777).toString(8)).toBe('644');
+    expect(readFileSync(join(common(), 'repo'), 'utf8')).toBe('example.org/acme/widgets\n');
+  });
+
+  it('--git-hook off deja el modo en off y saca el hook', async () => {
+    await init({ gitHook: 'observe' });
+    await init({ gitHook: 'off' });
+    expect(readFileSync(modeFile(), 'utf8')).toBe('off\n');
+  });
+
+  it('migración: un repo sin archivo de modo lo recibe desde el git_hook de la config', async () => {
+    await init({ gitHook: 'observe' });
+    rmSync(modeFile());
+    await init();
+    expect(readFileSync(modeFile(), 'utf8')).toBe('observe\n');
+  });
+});
+
+describe('criterio 1: la config versionada no baja el modo', () => {
+  it('enforce en el archivo, observe en la config: el hook y el harness siguen en enforce, también en otro worktree', async () => {
+    await init({ gitHook: 'enforce' });
+    setConfigMode('observe');
+    const wt = join(repo, '.claude', 'worktrees', 'w');
+    git(repo, 'worktree', 'add', '-q', '-b', 'feat/w', wt);
+    for (const dir of [repo, wt]) {
+      const r = agentCommit(dir);
+      expect(r.ok).toBe(false);
+      expect(r.stderr).not.toContain('(observe)');
+    }
+    const cfg = readConfig(repo);
+    expect(harnessTrustsGitHook(cfg, repo, realpathSync(join(repo, '.git')))).toBe(true);
+  });
+
+  it('observe en el archivo y enforce en la config: el hook deja pasar y avisa', async () => {
+    await init({ gitHook: 'observe' });
+    setConfigMode('enforce');
+    const r = agentCommit(repo);
+    expect(r.ok).toBe(true);
+    expect(r.stderr).toContain('sdlc (observe)');
+    expect(harnessTrustsGitHook(readConfig(repo), repo, realpathSync(join(repo, '.git')))).toBe(false);
+  });
+});
+
+describe('criterio 2: archivo de modo borrado o ilegible', () => {
+  it.each([
+    ['borrado', () => rmSync(modeFile())],
+    ['con basura', () => writeFileSync(modeFile(), 'permisivo\n')],
+    ['de varias líneas', () => writeFileSync(modeFile(), 'observe\nenforce\n')],
+    ['vacío', () => writeFileSync(modeFile(), '')],
+  ])('%s: el agente que commitea recibe enforce', async (_n, tamper) => {
+    await init({ gitHook: 'observe' });
+    tamper();
+    const r = agentCommit(repo);
+    expect(r.ok).toBe(false);
+    expect(harnessTrustsGitHook(readConfig(repo), repo, realpathSync(join(repo, '.git')))).toBe(true);
+  });
+});
+
+describe('criterio 3: bajar el modo pide una terminal', () => {
+  it('sin TTY: bajar de enforce a observe, --git-hook off y uninstall se niegan', async () => {
+    await init({ gitHook: 'enforce' });
+    await expect(init({ gitHook: 'observe' }, false)).rejects.toThrow(/terminal interactiva/);
+    await expect(init({ gitHook: 'off' }, false)).rejects.toThrow(/terminal interactiva/);
+    // Sin flag, con la config bajada a mano: tampoco.
+    setConfigMode('observe');
+    await expect(init({}, false)).rejects.toThrow(/terminal interactiva/);
+    expect(readFileSync(modeFile(), 'utf8')).toBe('enforce\n');
+    await expect(runUninstall({ cwd: repo, confirm: async () => true, log: () => undefined, isTTY: false })).rejects.toThrow(
+      /terminal interactiva/,
+    );
+  });
+
+  it('sin TTY: subir el modo funciona; con TTY bajar también', async () => {
+    await init({ gitHook: 'observe' });
+    await init({ gitHook: 'enforce' }, false);
+    expect(readFileSync(modeFile(), 'utf8')).toBe('enforce\n');
+    await init({ gitHook: 'observe' }, true);
+    expect(readFileSync(modeFile(), 'utf8')).toBe('observe\n');
+  });
+
+  it('migración sin TTY: un repo observe sin archivo se reinstala en observe sin pedir terminal', async () => {
+    await init({ gitHook: 'observe' });
+    rmSync(modeFile());
+    await init({ gitHook: 'observe' }, false);
+    expect(readFileSync(modeFile(), 'utf8')).toBe('observe\n');
+  });
+});
+
+describe('criterio 4: identidad del repo', () => {
+  it.each(['observe', 'enforce'] as const)('origin distinto al fijado por init: repo_mismatch en %s', async (mode) => {
+    await init({ gitHook: mode });
+    git(repo, 'remote', 'set-url', 'origin', 'git@example.org:evil/other.git');
+    const r = agentCommit(repo);
+    expect(r.ok).toBe(false);
+    expect(r.stderr).toContain('repo_mismatch');
+    // Una persona (sin la marca de agente) no se ve afectada.
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'persona'], {
+      cwd: repo,
+      stdio: 'pipe',
+      env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' },
+    });
+  });
+
+  it('la misma identidad por otra URL (https) no es un mismatch', async () => {
+    await init({ gitHook: 'observe' });
+    git(repo, 'remote', 'set-url', 'origin', 'https://token@example.org/acme/widgets.git');
+    expect(agentCommit(repo).stderr).not.toContain('repo_mismatch');
+  });
+});
+
+describe('criterio 5: gate status y doctor', () => {
+  it('muestran modo local, del workspace y efectivo, y avisan si el archivo difiere de la config', async () => {
+    await init({ gitHook: 'enforce' });
+    setConfigMode('observe');
+    const out: string[] = [];
+    runGateStatus({ cwd: repo, log: (l) => out.push(l), env: {}, pid: 1 });
+    const text = out.join('\n');
+    expect(text).toContain('modo local (sdlc/mode, fuera del árbol de trabajo): enforce');
+    expect(text).toContain('modo del workspace: no disponible acá');
+    expect(text).toContain('modo efectivo (local): enforce');
+    expect(text).toContain('difiere del git_hook de la config (observe)');
+
+    const { checks } = await runDoctor({
+      cwd: repo,
+      log: () => undefined,
+      bundledGate: '// gate\n',
+      bundledGateHook: readFileSync(gateHook, 'utf8'),
+      listWorkspaces: async () => ['sdlc-mcp'],
+      skipGitHookDryRun: true,
+    });
+    const c = checks.find((x) => x.name === 'hook de git: modo');
+    expect(c?.detail).toContain('modo efectivo (local): enforce');
+    expect(c?.detail).toContain('difiere del git_hook');
+  });
+
+  it('con el hook instalado y sin archivo: dice que se aplica enforce', async () => {
+    await init({ gitHook: 'observe' });
+    rmSync(modeFile());
+    const out: string[] = [];
+    runGateStatus({ cwd: repo, log: (l) => out.push(l), env: {}, pid: 1 });
+    expect(out.join('\n')).toContain('sin archivo sdlc/mode con el hook instalado: se aplica enforce');
+  });
+});

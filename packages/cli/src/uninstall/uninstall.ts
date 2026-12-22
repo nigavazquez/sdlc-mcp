@@ -105,6 +105,8 @@ export interface UninstallDeps {
   confirm: (question: string) => Promise<boolean>;
   log: (line: string) => void;
   only?: UninstallOnly;
+  /** Hay una persona del otro lado (TTY). La desinstalación completa saca el gate: sin eso se niega; `undefined` (tests) cuenta como sí. */
+  isTTY?: boolean;
 }
 
 export async function runUninstall(
@@ -114,6 +116,11 @@ export async function runUninstall(
   if (!tree) throw new Error('no es un repo git');
   if (tree.top !== tree.mainRoot)
     throw new Error(`corré \`sdlc uninstall\` desde el checkout principal (${tree.mainRoot})`);
+  if (deps.only === undefined && deps.isTTY === false) {
+    throw new Error(
+      '`sdlc uninstall` necesita una terminal interactiva: saca el gate del repo y lo hace una persona, no un agente',
+    );
+  }
   const catalogOnly = deps.only === 'catalog';
   const agentsOnly = deps.only === 'agents';
   const plan = planUninstall(tree.mainRoot, deps.only);
