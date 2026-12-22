@@ -176,7 +176,8 @@ describe('POST /gate/v1/check op:ref', () => {
     await refCheck({ lease_id: leaseId });
     const res = await refCheck({
       lease_id: leaseId,
-      refs: [{ ref: 'refs/heads/feat/otra', old_sha: A, new_sha: B, op: 'commit' }],
+      // Trabajo nuevo (sha no visto): con un sha ya conocido sería no_new_work y no pasaría por el lease.
+      refs: [{ ref: 'refs/heads/feat/otra', old_sha: A, new_sha: 'd'.repeat(40), op: 'commit' }],
     });
     expect(res.json().data).toMatchObject({ decision: 'deny', reason: 'branch_mismatch' });
     expect(kinds()).toEqual(['ref.allowed', 'ref.blocked']);

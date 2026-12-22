@@ -163,6 +163,12 @@ export interface GateStore {
     storyId: string,
     shas: string[],
   ): Promise<{ recorded: Set<string>; unattended: Set<string>; bypassed: Set<string> }>;
+  /**
+   * Procedencia para `no_new_work` (RFC gate-observe-a-enforce): de `shas`, los que ya tienen un
+   * `ref.allowed` del workspace con `lease_kind` story o bypass, de cualquier historia. Los allow
+   * `no_new_work` no llevan lease_kind, así que no se encadenan. Los shas van en minúsculas.
+   */
+  findKnownRefShas(tenantId: string, workspaceId: string, shas: string[]): Promise<Set<string>>;
   /** Guarda el lease de bypass y su evento `bypass.created` en la misma operación. */
   issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease>;
   countEvents(tenantId: string, workspaceId: string, since: string): Promise<GateEventCounts>;

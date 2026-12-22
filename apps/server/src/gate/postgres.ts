@@ -131,6 +131,15 @@ export class PostgresGateStore implements GateStore {
     return { recorded, unattended, bypassed };
   }
 
+  async findKnownRefShas(tenantId: string, workspaceId: string, shas: string[]): Promise<Set<string>> {
+    const known = new Set<string>();
+    if (shas.length === 0) return known;
+    for (const r of await this.refEventsQuery(tenantId, workspaceId, 'ref.allowed', shas)) {
+      if (r.lease_kind === 'story' || r.lease_kind === 'bypass') known.add(r.sha);
+    }
+    return known;
+  }
+
   private refEventRows(tenantId: string, workspaceId: string, kind: 'ref.allowed' | 'ref.unattended', shas: string[]) {
     return this.refEventsQuery(tenantId, workspaceId, kind, shas);
   }

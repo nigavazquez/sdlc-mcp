@@ -26,6 +26,7 @@ const shortText = z.string().trim().min(1).max(300);
 
 export const MAX_REFS_PER_CHECK = 100;
 export const MAX_COMMITS_PER_REF = 200;
+export const MAX_REMOTE_REFS = 5;
 export const REF_OPS = [
   'commit',
   'tag',
@@ -41,6 +42,11 @@ export const RefCheckRequest = z
   .object({
     op: z.literal('ref'),
     workspace: shortText,
+    /**
+     * Modo que el hook de git lee de su archivo local (RFC gate-observe-a-enforce). El server aplica
+     * max(local_mode, process.gate.git_hook). Un CLI viejo no lo manda y rige el modo del workspace.
+     */
+    local_mode: z.enum(['off', 'observe', 'enforce']).optional(),
     /** Sin lease el hook igual pregunta: la respuesta es `no_lease`. */
     lease_id: z.string().min(1).max(200).optional(),
     repo: shortText,
@@ -63,7 +69,12 @@ export const RefCheckRequest = z
              * primero). Si la decisión es allow, cada uno se registra como `ref.allowed` junto con el tip: en
              * un rebase o cherry-pick los intermedios no mueven la rama y la auditoría los buscaría por sha.
              */
-            commits: z.array(sha).max(MAX_COMMITS_PER_REF).optional(),
+            commits: z.array(sha).max(MAX_COMMITS_PER_REF).nullable().optional(),
+            /**
+             * `refs/remotes/*` que contienen `new_sha` (hasta 5, primero la del mismo nombre que la rama y la
+             * default). Sólo sirve para confirmar el sha con el remoto (`confirmRemote`).
+             */
+            remote_refs: z.array(z.object({ ref: shortText, sha }).strict()).max(MAX_REMOTE_REFS).optional(),
           })
           .strict(),
       )
@@ -86,11 +97,18 @@ export type RefDenyReason =
   | 'workspace_merged';
 
 export type RefCheckMode = 'off' | 'observe' | 'enforce';
+/** Motivo de un allow que no pasó por el lease de una historia. */
+export type RefAllowReason = 'no_new_work' | 'release_approved';
+
+const MODE_RANK: Record<RefCheckMode, number> = { off: 0, observe: 1, enforce: 2 };
+const maxMode = (a: RefCheckMode, b: RefCheckMode): RefCheckMode => (MODE_RANK[a] >= MODE_RANK[b] ? a : b);
 
 export type RefCheckResult =
   | {
       decision: 'allow';
       mode: RefCheckMode;
+      /** Aditivo: por qué se permitió sin lease de historia (todas las refs del pedido coinciden). */
+      reason?: RefAllowReason;
       /** En `observe`: lo que habría negado. */
       observed?: { reason: RefDenyReason; next_step: string };
     }
@@ -113,10 +131,28 @@ const refDuration = lazyHistogram('gate_ref_check_duration_ms', {
 });
 
 export interface RefCheckDeps extends GateCheckDeps, RepoConfigDeps {
+  /** Punto de extensión: confirma con el remoto del repo registrado. Por defecto, no confirma. */
+  confirmRemote?: ConfirmRemote;
   logger?: { info: (obj: Record<string, unknown>, msg: string) => void };
 }
 
-type Verdict = { ok: true } | { ok: false; reason: RefDenyReason; next_step: string };
+/**
+ * Confirmación por el remoto (RFC gate-observe-a-enforce, Cambio 1): `true` si `new_sha` está en la rama del
+ * remoto que se indica. La consulta al proveedor es otra historia: hoy nunca confirma (falla cerrado).
+ */
+export type ConfirmRemote = (input: {
+  ctx: TenantCtx;
+  workspace: string;
+  repo: string;
+  /** Rama (sin `refs/heads/`) del remoto donde el sha tiene que estar. */
+  branch: string;
+  new_sha: string;
+  remote_refs: Array<{ ref: string; sha: string }>;
+}) => Promise<boolean>;
+
+export const confirmRemote: ConfirmRemote = async () => false;
+
+type Verdict = { ok: true; reason?: RefAllowReason } | { ok: false; reason: RefDenyReason; next_step: string };
 
 const ZERO_SHA = '0'.repeat(40);
 
@@ -169,7 +205,9 @@ export async function checkRef(
   const process = await deps.integrations?.getProcessConfig(ctx.tenantId, req.workspace);
   // Un workspace unido ya no tiene integración (la unión la borra): sin esto el modo sería `off` y
   // dejaría pasar todo. Un repo que apunta a él no puede trabajar hasta correr `sdlc init`, así que se niega siempre.
-  const mode: RefCheckMode = merged ? 'enforce' : (process?.gate?.git_hook ?? 'off');
+  const mode: RefCheckMode = merged
+    ? 'enforce'
+    : maxMode(process?.gate?.git_hook ?? 'off', req.local_mode ?? 'off');
   if (mode === 'off') return { result: { decision: 'allow', mode } };
 
   const cfg = await repoConfig(deps, ctx, {
@@ -190,11 +228,22 @@ export async function checkRef(
   const lease = req.lease_id ? await deps.gateStore.getLease(hashLeaseId(req.lease_id)) : undefined;
   const ownLease = ownLeaseOf(lease, ctx, req.workspace);
   const leaseVerdict = await validateLease(deps, ownLease, now);
+  const confirm = deps.confirmRemote ?? confirmRemote;
+
+  // Shas que el server ya vio entrar con historia o bypass (una consulta indexada por pedido).
+  const knownShas = merged
+    ? new Set<string>()
+    : await deps.gateStore.findKnownRefShas(ctx.tenantId, req.workspace, [
+        ...new Set(req.refs.filter((r) => r.new_sha !== ZERO_SHA && isCanonicalRef(r.ref)).map((r) => r.new_sha)),
+      ]);
 
   // Primero se decide cada ref; el lease se ata (o no) recién con la transacción completa decidida.
+  // Orden por ref: merged/invalid_ref, release, borrar rama, default o protegida, sha conocido, lease.
   const verdicts: Verdict[] = [];
   for (const r of req.refs) {
     const branch = headsBranch(r.ref);
+    const tag = tagName(r.ref);
+    const isProtected = branch !== undefined && protectedBranches.has(foldRef(branch));
     if (merged) {
       verdicts.push({
         ok: false,
@@ -208,16 +257,35 @@ export async function checkRef(
         next_step:
           'la ref no tiene la forma canónica refs/heads/<rama> o refs/tags/<tag> (minúsculas ASCII en el prefijo): usá el nombre exacto de la rama o del tag',
       });
-    } else if (branch !== undefined && protectedBranches.has(foldRef(branch))) {
-      verdicts.push({
-        ok: false,
-        reason: 'default_branch',
-        next_step: `no se escribe en la rama default o protegida (${branch}): creá una branch (\`git switch -c feat/…\`) o trabajá en un worktree en .claude/worktrees/`,
-      });
+    } else if (tag !== undefined && hasTagGate && isReleaseTag(process, req.repo, tag)) {
+      // Un tag de release lo decide sólo la aprobación: ni el lease ni la procedencia cuentan.
+      verdicts.push(await releaseVerdict(deps, ctx, req, process, tag, r.new_sha));
+    } else if (branch !== undefined && !isProtected && r.new_sha === ZERO_SHA) {
+      verdicts.push({ ok: true, reason: 'no_new_work' });
+    } else if (isProtected) {
+      const confirmed =
+        r.new_sha !== ZERO_SHA &&
+        (await confirm({
+          ctx,
+          workspace: req.workspace,
+          repo: req.repo,
+          branch: branch!,
+          new_sha: r.new_sha,
+          remote_refs: r.remote_refs ?? [],
+        }));
+      verdicts.push(
+        confirmed
+          ? { ok: true, reason: 'no_new_work' }
+          : {
+              ok: false,
+              reason: 'default_branch',
+              next_step: `no se escribe en la rama default o protegida (${branch}): creá una branch (\`git switch -c feat/…\`) o trabajá en un worktree en .claude/worktrees/`,
+            },
+      );
+    } else if (knownShas.has(r.new_sha)) {
+      verdicts.push({ ok: true, reason: 'no_new_work' });
     } else if (!leaseVerdict.ok) {
       verdicts.push(leaseVerdict);
-    } else if (tagName(r.ref) !== undefined && hasTagGate) {
-      verdicts.push(await releaseVerdict(deps, ctx, req, process, tagName(r.ref)!, r.new_sha));
     } else {
       verdicts.push({ ok: true });
     }
@@ -228,7 +296,7 @@ export async function checkRef(
   if (ownLease && !verdicts.some((v) => !v.ok)) {
     const written = req.refs
       .map((r, i) => ({ i, branch: headsBranch(r.ref), del: r.new_sha === ZERO_SHA }))
-      .filter((x) => x.branch !== undefined && !x.del);
+      .filter((x) => x.branch !== undefined && !x.del && !verdictReason(verdicts[x.i]!));
     const names = new Set(written.map((x) => foldRef(x.branch!)));
     if (names.size > 0) {
       const mismatch =
@@ -270,14 +338,15 @@ export async function checkRef(
       repo: req.repo,
       branch: headsBranch(r.ref) ?? req.worktree_branch,
       kind: v.ok ? 'ref.allowed' : 'ref.blocked',
-      lease_kind: ownLease?.kind ?? null,
-      story_id: ownLease?.story_id ?? null,
-      reason: v.ok ? null : v.reason,
+      // Un allow por procedencia o por aprobación no lleva historia: no blanquea commits en la auditoría.
+      lease_kind: verdictReason(v) ? null : (ownLease?.kind ?? null),
+      story_id: verdictReason(v) ? null : (ownLease?.story_id ?? null),
+      reason: v.ok ? (v.reason ?? null) : v.reason,
       detail: { ...detail },
       created_at: now.toISOString(),
     });
     // Los commits de `old..new` quedan como `ref.allowed` en la misma decisión (sólo ramas permitidas).
-    if (v.ok && headsBranch(r.ref) !== undefined) {
+    if (v.ok && !v.reason && headsBranch(r.ref) !== undefined) {
       for (const c of new Set(r.commits ?? [])) {
         if (c === r.new_sha) continue;
         rows.push({
@@ -290,10 +359,17 @@ export async function checkRef(
   await deps.gateStore.insertEvents(rows);
 
   const first = denials[0];
+  const reasons = new Set(verdicts.map((v) => (v.ok ? (v.reason ?? '') : 'deny')));
+  const allowReason = !first && reasons.size === 1 ? ([...reasons][0] as RefAllowReason | '') : '';
   const result: RefCheckResult =
     first && mode === 'enforce'
       ? { decision: 'deny', mode, reason: first.reason, next_step: first.next_step }
-      : { decision: 'allow', mode, ...(first ? { observed: first } : {}) };
+      : {
+          decision: 'allow',
+          mode,
+          ...(allowReason ? { reason: allowReason } : {}),
+          ...(first ? { observed: first } : {}),
+        };
 
   const duration = performance.now() - started;
   for (const d of decided) {
@@ -318,6 +394,13 @@ export async function checkRef(
     'gate ref check',
   );
   return { result };
+}
+
+const verdictReason = (v: Verdict): RefAllowReason | undefined => (v.ok ? v.reason : undefined);
+
+function isReleaseTag(process: ProcessConfig | undefined, repo: string, tag: string): boolean {
+  const release = releaseConfigOf(process?.gate, repo);
+  return !!release && release.tag_patterns.some((p) => tagMatches(p, tag));
 }
 
 /** Lease vigente, sin atarlo todavía a ninguna rama. */
@@ -364,15 +447,13 @@ async function releaseVerdict(
   tag: string,
   newSha: string,
 ): Promise<Verdict> {
-  if (newSha === ZERO_SHA) return { ok: true }; // borrar un tag no publica nada
-  const release = releaseConfigOf(process?.gate, req.repo);
-  if (!release || !release.tag_patterns.some((p) => tagMatches(p, tag))) return { ok: true };
+  if (newSha === ZERO_SHA) return { ok: true, reason: 'no_new_work' }; // borrar un tag no publica nada
   const out = await releaseCheck(
     { flowStore: deps.flowStore, integrations: deps.integrations },
     ctx,
     { workspace: req.workspace, repo: req.repo, tag, commit_sha: newSha },
   );
   if ('error' in out) return { ok: false, reason: 'release_unapproved', next_step: out.error };
-  if (out.result.valid) return { ok: true };
+  if (out.result.valid) return { ok: true, reason: 'release_approved' };
   return { ok: false, reason: 'release_unapproved', next_step: out.result.next_step };
 }
