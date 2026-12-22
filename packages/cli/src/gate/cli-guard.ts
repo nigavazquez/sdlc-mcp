@@ -253,6 +253,45 @@ function readOnlyLiteral(c: Simple): boolean {
   return sub !== undefined && (sub.text === 'doctor' || sub.text === 'gate');
 }
 
+/** ¿El comando escribe un archivo (que otro comando de la línea puede ejecutar o leer como configuración)? */
+function writesFile(c: Simple): boolean {
+  const toFile = c.redirects.some((r) => r.writes && r.target !== undefined && r.target.text !== '/dev/null');
+  if (toFile) return true;
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first) return false;
+  const name = base(first);
+  const args = words.slice(1);
+  if (name === 'tee') return args.some((w) => !w.text.startsWith('-') && !w.text.startsWith('>(') && w.text !== '/dev/null');
+  if (name === 'sort') return args.some((w) => /^-[a-zA-Z]*o/.test(w.text) || (w.text.startsWith('--o') && '--output'.startsWith(w.text.split('=')[0]!)));
+  if (name === 'sed' || name === 'perl' || name === 'ruby') return args.some((w) => /^-[a-zA-Z]*i/.test(w.text) || w.text.startsWith('--in-place'));
+  if (name === 'dd') return args.some((w) => w.text.startsWith('of='));
+  return ['cp', 'mv', 'ln', 'install', 'truncate', 'touch', 'rsync', 'chmod'].includes(name);
+}
+
+/** Package scripts, `exec`, `npx` y `dlx`: ejecutan lo que dice `package.json`, `node_modules/.bin` o `.npmrc`. */
+function runsPackage(c: Simple): boolean {
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first) return false;
+  const name = base(first);
+  if (['npx', 'pnpx', 'bunx'].includes(name)) return true;
+  if (!['pnpm', 'npm', 'yarn', 'bun'].includes(name)) return false;
+  return words.slice(1).some((w) => !w.text.startsWith('-') && ['test', 'run', 'build', 'lint', 'typecheck', 'exec', 'dlx', 'x', 'start', 'install', 'i', 'ci', 'rebuild'].includes(w.text));
+}
+
+/** Una escritura a archivo junto a algo que ejecuta scripts del repo o el CLI (que no sea una lectura literal). */
+function writeThenRun(commands: Array<{ c: Simple; cls: { kind: string } }>): boolean {
+  const writers = commands.filter((k) => writesFile(k.c));
+  if (writers.length === 0) return false;
+  return commands.some((k) => {
+    if (runsPackage(k.c)) return true;
+    const words = unwrap(k.c.words);
+    const isCli = cliIndex(words) !== -1;
+    return isCli && !readOnlyLiteral(k.c) && !writers.every((w) => w.c === k.c);
+  });
+}
+
 /** La regla de texto: ver el comentario de arriba. */
 function textRule(command: string): CliDenial | undefined {
   const scan = scanShell(command);
@@ -264,6 +303,14 @@ function textRule(command: string): CliDenial | undefined {
   // sus argumentos pueden llevar otro comando (`eval --server-cmd "…"`).
   const all = scan.commands.map((c) => ({ c, cls: classify(c) }));
   const cands = all.filter((k) => k.cls.kind === 'other');
+  // Escribir un archivo y correr un package script o el CLI en la misma línea: el script puede ser lo que se escribió
+  // (`jq … > package.json && pnpm test`). Se niega sin buscar el verbo, que se puede fragmentar.
+  if (writeThenRun(all)) {
+    return {
+      reason: 'el comando menciona el CLI de sdlc, escribe un archivo y corre un package script o el CLI: lo escrito puede ser lo que se ejecuta',
+      next: NEXT,
+    };
+  }
   const unreadable = scan.errors.length > 0 || scan.loopVars.length > 0;
   if (cands.length === 0 && !unreadable) return undefined;
   // Si la línea alimenta (pipe, `<(…)`, here-string, heredoc) a algún comando que no es un consumidor seguro conocido, la salida de
