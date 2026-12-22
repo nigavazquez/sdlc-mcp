@@ -27,7 +27,7 @@ export class InMemoryGateStore implements GateStore {
       ...input,
       kind: 'story',
       repo: null,
-      branch: null,
+      branch: input.branch ?? null,
       reason: null,
       revoked_at: null,
     };

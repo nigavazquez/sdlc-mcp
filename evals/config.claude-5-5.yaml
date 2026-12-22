@@ -1,0 +1,15 @@
+schema: sdlc.eval-config/v1
+# Modelos fijados de Claude 5.5 (opus y sonnet; haiku queda en 5.5). Se usa con --config.
+threshold: 0.9
+limits:
+  timeout_s: 600
+  max_tokens: 400000
+  max_budget_usd: 0.5 # por intento
+targets:
+  - id: claude
+    agent: claude-code
+    required: true
+    models:
+      opus: claude-opus-5-5
+      sonnet: claude-sonnet-5-5
+      haiku: claude-haiku-5-5

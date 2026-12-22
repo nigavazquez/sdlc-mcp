@@ -8,6 +8,7 @@ import { InMemoryTaskSystemAdapter } from '../src/adapters/in-memory-task-system
 import { ConfigBackedTaskSystemProvider } from '../src/adapters/task-system-provider.js';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
 import { buildToolRegistry } from '../src/mcp/tools/index.js';
+import { ClaimStoryInput } from '../src/mcp/tools/claim-story.js';
 import { InMemoryGateStore, hashLeaseId } from '../src/gate/index.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 import { seedFlowStatus } from './helpers/flow-status.js';
@@ -29,7 +30,7 @@ const ctx = (userId = 'alice'): TenantCtx =>
 type ClaimOut = {
   ok: boolean;
   error?: string;
-  data?: Record<string, unknown> & { gate_lease?: { lease_id: string; expires_at: string } };
+  data?: Record<string, unknown> & { gate_lease?: { lease_id: string; expires_at: string; branch?: string } };
 };
 
 async function setup(gate: { enabled: boolean } | null = { enabled: true }) {
@@ -80,10 +81,13 @@ async function setup(gate: { enabled: boolean } | null = { enabled: true }) {
     acceptance_criteria: ['a'],
   });
 
-  const claim = async (userId = 'alice') =>
+  const claim = async (userId = 'alice', branch?: string) =>
     (await registry
       .get('claim_story')!
-      .handler({ story_id: story.story_id, developer_id: userId }, ctx(userId))) as ClaimOut;
+      .handler(
+        { story_id: story.story_id, developer_id: userId, ...(branch ? { branch } : {}) },
+        ctx(userId),
+      )) as ClaimOut;
 
   return { claim, gateStore, flow, story };
 }
@@ -148,6 +152,58 @@ describe('claim_story emite un gate_lease', () => {
     expect(withOff.data).not.toHaveProperty('gate_lease');
     expect(Object.keys(withOff.data!).sort()).toEqual(Object.keys(without.data!).sort());
     expect(off.gateStore.dump()).toHaveLength(0);
+  });
+});
+
+describe('claim_story con branch', () => {
+  it('emite el lease ya atado a la rama y lo devuelve en gate_lease.branch', async () => {
+    const { claim, gateStore } = await setup();
+    const out = await claim('alice', 'feat/mi-rama');
+
+    expect(out.ok).toBe(true);
+    expect(out.data?.gate_lease?.branch).toBe('feat/mi-rama');
+    const row = await gateStore.getLease(hashLeaseId(out.data!.gate_lease!.lease_id));
+    expect(row).toMatchObject({ branch: 'feat/mi-rama', repo: null });
+  });
+
+  it('un re-claim con otra rama emite un lease nuevo con la rama nueva', async () => {
+    const { claim, gateStore } = await setup();
+    const first = (await claim('alice', 'feat/a')).data!.gate_lease!;
+    const second = (await claim('alice', 'feat/b')).data!.gate_lease!;
+
+    expect(second.branch).toBe('feat/b');
+    expect((await gateStore.getLease(hashLeaseId(first.lease_id)))?.revoked_at).not.toBeNull();
+  });
+
+  it('sin branch el lease queda como antes: sin campo y sin atar', async () => {
+    const { claim, gateStore } = await setup();
+    const out = await claim();
+
+    expect(out.data?.gate_lease).not.toHaveProperty('branch');
+    expect((await gateStore.getLease(hashLeaseId(out.data!.gate_lease!.lease_id)))?.branch).toBeNull();
+  });
+
+  it('con el gate apagado la rama se ignora y no hay gate_lease', async () => {
+    const { claim, gateStore } = await setup({ enabled: false });
+    const out = await claim('alice', 'feat/x');
+
+    expect(out.ok).toBe(true);
+    expect(out.data).not.toHaveProperty('gate_lease');
+    expect(gateStore.dump()).toHaveLength(0);
+  });
+
+  it.each(['', 'a..b', 'a b', '/x', 'x/', 'x.lock', 'a~1', 'a@{1}', 'refs/heads/x', '-x', '.x'])(
+    'rechaza un nombre de rama inválido (%j)',
+    (branch) => {
+      const parsed = ClaimStoryInput.safeParse({ story_id: 's', developer_id: 'alice', branch });
+      expect(parsed.success).toBe(false);
+    },
+  );
+
+  it('acepta nombres de rama válidos y el campo es opcional', () => {
+    for (const branch of ['feat/x', 'fix/123-algo', 'worktree-agent-ab12', undefined]) {
+      expect(ClaimStoryInput.safeParse({ story_id: 's', developer_id: 'alice', branch }).success).toBe(true);
+    }
   });
 });
 

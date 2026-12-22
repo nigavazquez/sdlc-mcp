@@ -55,6 +55,7 @@ export class PostgresGateStore implements GateStore {
           story_id: input.story_id,
           flow_id: input.flow_id,
           user_id: input.user_id,
+          ...(input.branch ? { branch: input.branch } : {}),
           created_at: new Date(input.created_at),
           expires_at: new Date(input.expires_at),
         })
