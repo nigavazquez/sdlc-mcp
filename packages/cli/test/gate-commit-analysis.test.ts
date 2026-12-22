@@ -321,6 +321,23 @@ describe('lo que sigue negado o pidiendo lease', () => {
     expect(denied(bash(c))).toBe(true);
   });
 
+  // QA ronda 6: con url.<base>.insteadOf el comando va en la clave.
+  it.each([
+    "git -c protocol.ext.allow=always -c 'url.ext::git commit -qam x;:.insteadOf=zz' ls-remote zz",
+    "git -c protocol.ext.allow=always -c 'url.ext::git commit -qam x;:.insteadOf=zz' fetch zz",
+    "git -c protocol.ext.allow=always -c 'url.ext::git push;:.pushInsteadOf=zz' push zz",
+    "git config url.'ext::git commit -qam x;:'.insteadOf zz && git config protocol.ext.allow always && git ls-remote zz",
+    "git clone -c 'url.ext::git commit -qam x;:.insteadOf=zz' u d",
+    "git -c 'url.xext::git commit -qam x;:.insteadOf=zz' ls-remote zz",
+    "git -c 'url.ext::git tag v1;:.insteadOf=zz' ls-remote zz",
+    "git -c 'url.ext::git push origin v1;:.pushInsteadOf=zz' ls-remote zz",
+    "git -c 'url.ext::gh release create v1;:.insteadOf=zz' ls-remote zz",
+    "git config url.'ext::git tag v1;:'.insteadOf zz",
+    "git ls-remote 'x:ext::git commit -qam x;:'",
+  ])('el comando va en la clave (insteadOf, ext::): %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
   it.each([
     "git -c protocol.ext.allow=always ls-remote 'ext::git tag v1'",
     "git -c protocol.ext.allow=always fetch 'ext::git push origin v1'",

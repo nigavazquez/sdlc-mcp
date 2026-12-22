@@ -607,7 +607,7 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
     ctx.sawGit = true;
     ctx.cur = sc;
     // `ext::<comando>` como remoto (o `git remote add x ext::…`) hace que git ejecute el comando.
-    if (args.some((a) => a.text.startsWith('ext::'))) textRule(ctx);
+    if (args.some((a) => a.text.includes('ext::'))) textRule(ctx);
     gitCommand(args, ctx, depth);
     return;
   }
@@ -1105,8 +1105,9 @@ function configPair(w: Word | undefined, ctx: Ctx, depth: number, fromEnv = fals
       return;
     }
   }
-  // El valor es el que se ejecuta: sólo su texto cuenta (`-c remote.o.push=…` con `git push` en el comando no es un release).
-  if (!HARMLESS_KEY.test(key)) textRule(ctx, value);
+  // El par entero `clave=valor`: con `url.<base>.insteadOf` el comando va en la clave. Sólo el par, no el comando
+  // (`-c remote.o.push=refs/tags/x push` con `git push` en el comando no es un release).
+  if (!HARMLESS_KEY.test(key)) textRule(ctx, w.text);
   // Un alias de git, o un valor `!cmd`, es texto que git ejecuta después.
   if (key.startsWith('alias.') || value.trimStart().startsWith('!')) ctx.surface = true;
   if (fromEnv) return;
@@ -1137,7 +1138,7 @@ function configCommand(args: Word[], ctx: Ctx, depth: number): void {
     }
     if (pos[0] === 'set' || pos[0] === 'unset') pos.shift();
     const key = pos[0]?.toLowerCase();
-    if (key && !['get', 'list', 'edit'].includes(key) && !HARMLESS_KEY.test(key)) textRule(ctx, pos.slice(1).join(' '));
+    if (key && !['get', 'list', 'edit'].includes(key) && !HARMLESS_KEY.test(key)) textRule(ctx, pos.join(' '));
   }
   if (!ctx.enforce) return;
   if (args.some((t) => SUB_READ_VERBS.has(t.text))) return;
