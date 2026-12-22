@@ -9,6 +9,7 @@ import { cliDenial } from './cli-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
+import { mentionsProtected } from './protected-read.js';
 import { scanRelease, type ReleaseOp } from './release-cmd.js';
 import { resolveSessionLease } from './lease-index.js';
 import { triggerSegment } from './trigger.js';
@@ -145,7 +146,7 @@ function decideBash(
   config: GateConfig,
 ): PreDecision {
   // 2. Protegidos, con o sin lease.
-  if (PROTECTED_IN_COMMANDS.some((p) => command.includes(p))) {
+  if (mentionsProtected(command, PROTECTED_IN_COMMANDS)) {
     return deny(
       'el comando toca archivos protegidos del SDLC',
       'esos archivos sólo los cambia `sdlc init`; pedile a la persona que lo corra',

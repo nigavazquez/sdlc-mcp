@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNotNull, isNull, lt, ne, notLike, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, ne, notLike, or, sql } from 'drizzle-orm';
 import { drizzle, type PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import postgres, { type Sql } from 'postgres';
 import { gate_events, gate_leases } from '../state/schema.js';
@@ -9,6 +9,7 @@ import type {
   GateLease,
   GateLeaseKind,
   GateStore,
+  RefReportRow,
   IssueBypassLeaseInput,
   IssueStoryLeaseInput,
 } from './types.js';
@@ -133,12 +134,31 @@ export class PostgresGateStore implements GateStore {
   }
 
   async findKnownRefShas(tenantId: string, workspaceId: string, shas: string[]): Promise<Set<string>> {
-    const known = new Set<string>();
-    if (shas.length === 0) return known;
-    for (const r of await this.refEventsQuery(tenantId, workspaceId, 'ref.allowed', shas)) {
-      if (r.lease_kind === 'story' || r.lease_kind === 'bypass') known.add(r.sha);
-    }
-    return known;
+    if (shas.length === 0) return new Set();
+    return new Set((await this.knownRefShasQuery(tenantId, workspaceId, shas)).map((r) => r.sha));
+  }
+
+  /**
+   * Shas de `ref.allowed` con lease de historia o bypass, sin repetir (un sha tiene una fila por evento).
+   * Mismo filtro que `refEventsQuery`, más `lease_kind`: el índice parcial sigue sirviendo la búsqueda.
+   */
+  knownRefShasQuery(tenantId: string, workspaceId: string, shas: string[]) {
+    const sha = sql<string>`lower(${gate_events.detail}->>'new_sha')`;
+    return this.db
+      .selectDistinct({ sha })
+      .from(gate_events)
+      .where(
+        and(
+          eq(gate_events.tenant_id, tenantId),
+          eq(gate_events.workspace_id, workspaceId),
+          eq(gate_events.kind, 'ref.allowed'),
+          inArray(gate_events.lease_kind, ['story', 'bypass']),
+          sql`${gate_events.detail}->>'new_sha' in (${sql.join(
+            shas.flatMap((s) => [sql`${s}`, sql`${s.toUpperCase()}`]),
+            sql`, `,
+          )})`,
+        ),
+      );
   }
 
   private refEventRows(tenantId: string, workspaceId: string, kind: 'ref.allowed' | 'ref.unattended', shas: string[]) {
@@ -255,6 +275,43 @@ export class PostgresGateStore implements GateStore {
         created_at: r.created_at.toISOString(),
       })),
     };
+  }
+
+  async refReport(
+    tenantId: string,
+    workspaceId: string,
+    q: { since: string; repo?: string },
+  ): Promise<RefReportRow[]> {
+    const mode = sql<string>`coalesce(${gate_events.detail}->>'mode', ${sql.raw("'unknown'")})`;
+    const reason = sql<string>`coalesce(${gate_events.reason}, ${sql.raw("''")})`;
+    const tip = sql`${gate_events.detail}->>'tip' is null`;
+    // would_deny: lo que el server niega en observe (ref.blocked) y lo que el hook decide local en
+    // observe (ref.unattended con detail.observed). Los commits intermedios (detail.tip) no cuentan.
+    const observedLocal = sql`${gate_events.kind} = 'ref.unattended' and ${gate_events.detail}->>'observed' = 'true'`;
+    const count = (cond: ReturnType<typeof sql>) => sql<number>`count(*) filter (where ${cond})::int`;
+    return this.db
+      .select({
+        repo: gate_events.repo,
+        reason,
+        mode,
+        allowed: count(sql`${gate_events.kind} = 'ref.allowed'`),
+        would_deny: count(
+          sql`(${gate_events.kind} = 'ref.blocked' and ${mode} = 'observe') or (${observedLocal})`,
+        ),
+        denied: count(sql`${gate_events.kind} = 'ref.blocked' and ${mode} = 'enforce'`),
+      })
+      .from(gate_events)
+      .where(
+        and(
+          eq(gate_events.tenant_id, tenantId),
+          eq(gate_events.workspace_id, workspaceId),
+          gte(gate_events.created_at, new Date(q.since)),
+          sql`((${gate_events.kind} = 'ref.allowed' and ${tip}) or ${gate_events.kind} = 'ref.blocked' or (${observedLocal}))`,
+          ...(q.repo ? [eq(gate_events.repo, q.repo)] : []),
+        ),
+      )
+      .groupBy(gate_events.repo, reason, mode)
+      .orderBy(gate_events.repo, reason, mode);
   }
 
   async countEvents(

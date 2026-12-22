@@ -84,7 +84,10 @@ describe('protegidos (deny siempre)', () => {
 
   it('un Bash que nombra un archivo protegido se deniega, aunque no sea un commit', () => {
     expect(bash('echo {} > .claude/sdlc/lease.json').decision).toBe('deny');
-    expect(bash('cat .mcp.json').decision).toBe('deny');
+    expect(bash('cat .mcp.json > .claude/sdlc/x').decision).toBe('deny');
+    // Una lectura de la lista no se niega por nombrar la ruta (gate-protected-read.test.ts).
+    expect(bash('cat .mcp.json')).toEqual({ decision: 'allow' });
+    expect(bash('git diff -- .claude/sdlc')).toEqual({ decision: 'allow' });
     expect(bash('sed -i "" s/x/y/ .claude/settings.json').decision).toBe('deny');
   });
 });

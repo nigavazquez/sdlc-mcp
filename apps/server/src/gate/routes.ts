@@ -8,7 +8,7 @@ import {
   recordEvents,
   type GateCheckDeps,
 } from './check.js';
-import { RefCheckRequest, checkRef } from './ref-check.js';
+import { RefCheckRequest, checkRef, type ConfirmRemote } from './ref-check.js';
 import { RepoConfigQuery, repoConfig, type RepoConfigDeps } from './repo-config.js';
 import { ReleaseCheckRequest, releaseCheck } from './release-check.js';
 import { lazyCounter } from '../telemetry/meter.js';
@@ -21,6 +21,8 @@ const releaseChecks = lazyCounter('sdlc.release.checks_total', {
 export interface GateRoutesDeps extends GateCheckDeps, RepoConfigDeps {
   authenticate: (req: AuthRequestLike) => Promise<TenantCtx>;
   logger?: FastifyBaseLogger;
+  /** Confirmación en el proveedor de los shas que llegan del remoto (ver `createRemoteConfirm`). */
+  confirmRemote?: ConfirmRemote;
 }
 
 /**
@@ -166,7 +168,7 @@ export function registerGateRoutes(app: FastifyInstance, deps: GateRoutesDeps): 
         .send({ ok: false, error: 'Invalid input', issues: parsed.error.issues });
 
     const { workspace } = req.params as { workspace: string };
-    const out = await workspaceSummary(deps, ctx, workspace, parsed.data.since);
+    const out = await workspaceSummary(deps, ctx, workspace, parsed.data.since, parsed.data.repo);
     if ('error' in out) return reply.code(403).send({ ok: false, error: out.error });
     return { ok: true, data: out.summary };
   });

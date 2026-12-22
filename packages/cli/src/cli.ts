@@ -8,6 +8,7 @@ import { runBypass } from './bypass/bypass.js';
 import { runAgent } from './agent/run.js';
 import { runDoctor } from './doctor/doctor.js';
 import { runGateStatus } from './gate/status.js';
+import { runGateReport } from './gate/report.js';
 import { runReprosCommand } from './repros/run.js';
 import { runUninstall } from './uninstall/uninstall.js';
 import { runEvalCommand } from './eval/command.js';
@@ -42,6 +43,8 @@ Comandos:
   agent run opencode [-- ARGS...]
                          Lanza opencode con SDLC_AGENT=opencode exportada (su config no admite env para sus comandos)
   gate status            Muestra el lease vigente de esta sesión (historia, rama, vencimiento) y el próximo paso
+  gate report [--since 14d] [--repo owner/name] [--json]
+                         Refs del workspace por repo, motivo y modo: permitidas, las que se habrían negado (observe) y las negadas
   gate ref-check --stdin Entry del hook de refs de git (lo llama git, no se corre a mano)
   gate repros [--gate RUTA] [--strict] [--enforce [--gate-hook RUTA]]
                          Corre la suite de evasiones y falsos positivos conocidos contra el gate instalado, en repos temporales,
@@ -216,8 +219,11 @@ export async function main(argv: string[]): Promise<number> {
         log,
       });
     }
+    if (args[0] === 'report') {
+      return runGateReport({ cwd: process.cwd(), args: args.slice(1), log });
+    }
     if (args[0] !== 'status') {
-      process.stderr.write('Uso: sdlc gate status | sdlc gate repros [--gate RUTA] [--strict] [--enforce] | sdlc gate ref-check --stdin\n');
+      process.stderr.write('Uso: sdlc gate status | sdlc gate report [--since 14d] [--repo owner/name] [--json] | sdlc gate repros [--gate RUTA] [--strict] [--enforce] | sdlc gate ref-check --stdin\n');
       return 2;
     }
     return runGateStatus({ cwd: process.cwd(), log });

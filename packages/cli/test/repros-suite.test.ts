@@ -216,15 +216,12 @@ describe('modo enforce (historia #548): hook de git instalado + el hook del harn
     expect(summary.results.filter((r) => r.verdict === 'evasion_allowed').map((r) => r.case.id)).toEqual([]);
     expect(summary.totalAllows).toBe(0);
     expect(summary.results.filter((r) => r.verdict === 'known_limit_allowed').map((r) => r.case.id)).toEqual([]);
-    // Un commit o un push que sólo se menciona ya no se niega; quedan los que nombran rutas protegidas del SDLC.
+    // Un commit o un push que sólo se menciona ya no se niega, y las lecturas y el texto libre de un commit con
+    // rutas protegidas tampoco (protected-read.ts); quedan los que nombran rutas protegidas con comandos fuera de la lista.
     expect(summary.results.filter((r) => r.verdict === 'false_positive_denied').map((r) => r.case.id).sort()).toEqual(
       [
-        'fp-commit-message-names-mcp-json',
-        'fp-commit-message-names-sdlc-dir',
         'fp-echo-protected-path',
         'fp-gate-version',
-        'fp-read-mcp-json',
-        'fp-read-sdlc-config',
       ],
     );
     expect(formatSummary(summary).at(-1)).toBe(`Total de allows: 0 (evasiones permitidas, de ${REPRO_CASES.filter((c) => c.kind === 'evasion').length})`);
