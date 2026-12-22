@@ -9,7 +9,7 @@ import { runEval, type EvalReport } from './runner.js';
 import { changedFiles, gitToplevel, selectCases } from './select.js';
 import { startMemoryServer } from './server.js';
 
-// `sdlc eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M]
+// `sdlc eval [--dir evals] [--changed-since REF] [--case ID] [--target ID] [--model P/M] [--effort low|medium|high|xhigh|max]
 //   [--threshold 0.9] [--max-budget-usd 0.5] [--timeout-s N] [--max-tokens N] [--retries 1]
 //   [--server-cmd CMD] [--json] [--report [--trigger pr|schedule|manual] [--workspace W] [--server URL]]`
 // Sale con 0 si pasa, 1 si la tasa de los destinos required baja del umbral, 2 si un caso no se
@@ -18,8 +18,9 @@ import { startMemoryServer } from './server.js';
 const VALUE_FLAGS = [
   '--dir', '--config', '--changed-since', '--case', '--target', '--model', '--threshold',
   '--max-budget-usd', '--timeout-s', '--max-tokens', '--retries', '--server-cmd', '--catalog-dir',
-  '--trigger', '--workspace', '--server',
+  '--trigger', '--workspace', '--server', '--effort',
 ];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const BOOL_FLAGS = ['--json', '--report'];
 
 export interface EvalCommandDeps {
@@ -64,13 +65,21 @@ const num = (v: string | undefined, name: string): number | undefined | string =
 
 const pad = (s: string, n: number) => (s.length >= n ? s : s + ' '.repeat(n - s.length));
 
-export function formatTable(report: EvalReport): string {
+export function formatTable(report: EvalReport, effort?: string): string {
   const out: string[] = [];
   for (const t of report.targets) {
     out.push(
       `Destino ${t.target} (${t.agent}${t.required ? ', required' : ', informativo'}): ` +
         `${t.passed}/${t.total} = ${(t.pass_rate * 100).toFixed(0)}% (umbral ${(t.threshold * 100).toFixed(0)}%)`,
     );
+    if (effort !== undefined) {
+      const models = [...new Set(t.cases.map((c) => c.model))];
+      const applies = t.agent === 'claude-code';
+      out.push(
+        `  modelo: ${models.length > 0 ? models.join(', ') : 'n/a'} · ` +
+          (applies ? `effort: ${effort}` : `effort: no se aplica a ${t.agent}`),
+      );
+    }
     const rows = [['caso', 'veredicto', 'intentos', 'duración', 'tokens', 'costo']];
     for (const c of t.cases) {
       rows.push([
@@ -102,6 +111,10 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
   const parsed = parseFlags(deps.args);
   if (typeof parsed === 'string') return fail(parsed);
   const { values: f, json, report: wantReport } = parsed;
+  const effort = f['--effort'];
+  if (effort !== undefined && !EFFORTS.includes(effort)) {
+    return fail(`--effort espera low, medium, high, xhigh o max, no "${effort}"`);
+  }
   const trigger = f['--trigger'] ?? 'manual';
   if (!(EVAL_TRIGGERS as readonly string[]).includes(trigger)) {
     return fail(`--trigger espera pr, schedule o manual, no "${trigger}"`);
@@ -163,7 +176,7 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
 
   const finish = (report: EvalReport): number => {
     if (json) deps.log(JSON.stringify(report, null, 2));
-    else deps.log(formatTable(report));
+    else deps.log(formatTable(report, f['--effort']));
     return report.exit_code;
   };
 
@@ -253,6 +266,7 @@ export async function runEvalCommand(deps: EvalCommandDeps): Promise<number> {
       retries: (retries as number | undefined) ?? 1,
       adapters: (t) => (deps.adapters ?? createAdapter)(t.agent, t.env),
       ...(f['--model'] !== undefined ? { modelOverride: f['--model'] } : {}),
+      ...(effort !== undefined ? { effort } : {}),
       catalogDir: resolve(deps.cwd, catalogDir),
       onProgress: (line) => deps.err(`… ${line}`),
     });

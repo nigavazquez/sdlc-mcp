@@ -94,7 +94,7 @@ export interface AgentRun {
  */
 export async function runAgent(
   adapter: AgentAdapter,
-  input: { caseDir: string; prompt: string; model: string; limits: RunLimits },
+  input: { caseDir: string; prompt: string; model: string; effort?: string; limits: RunLimits },
   pricing: EvalConfig['pricing'],
   signal?: AbortSignal,
 ): Promise<AgentRun> {
@@ -193,6 +193,8 @@ export interface RunOptions {
   budgetOverride?: number;
   // `--model`: pisa el modelo de todas las fases.
   modelOverride?: string;
+  // `--effort`: nivel de esfuerzo que se le pasa a claude (opencode lo ignora).
+  effort?: string;
   catalogDir?: string;
   fetchImpl?: typeof fetch;
   onProgress?: (line: string) => void;
@@ -255,7 +257,13 @@ async function attemptCase(
     };
     const run = await runAgent(
       adapter,
-      { caseDir, prompt: String(sub(item.case.prompt, vars)), model, limits },
+      {
+        caseDir,
+        prompt: String(sub(item.case.prompt, vars)),
+        model,
+        ...(opts.effort !== undefined && target.agent === 'claude-code' ? { effort: opts.effort } : {}),
+        limits,
+      },
       opts.config.pricing,
       opts.signal,
     );

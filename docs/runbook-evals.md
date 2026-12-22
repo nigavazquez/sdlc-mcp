@@ -68,6 +68,8 @@ corre cada caso con el agente del destino. Los casos de este repo asumen un serv
 |---|---|
 | `--target ID` | Corre un solo destino de `evals/config.yaml`. |
 | `--model proveedor/modelo` | Pisa el modelo de todas las fases en una corrida puntual. |
+| `--effort low\|medium\|high\|xhigh\|max` | Pasa `--effort` a `claude -p` (el destino opencode lo ignora) y el resumen muestra modelo y effort por destino. Cualquier otro valor sale con 2. |
+| `--config ARCHIVO` | Otra config de destinos. `evals/config.claude-5-5.yaml` y `evals/config.claude-5-6.yaml` fijan opus/sonnet a 5.5 y a 5.6 (haiku en `claude-haiku-5-5`), sólo con el destino `claude`. |
 | `--case ID` | Un solo caso. |
 | `--changed-since REF` | Sólo los casos cuyo `covers` toca el diff contra `REF`, más los casos cuyo YAML cambió (todos si cambia `CLAUDE.md`, `AGENTS.md`, `packages/catalog/catalog.yaml` o `evals/config.yaml`). |
 | `--threshold`, `--max-budget-usd`, `--retries` | Pisan umbral (default 0.9; manda sobre el de cada destino), tope por intento (0.5 USD) y reintentos (1). |
