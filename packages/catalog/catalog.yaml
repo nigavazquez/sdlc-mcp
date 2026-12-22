@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.28.5
+catalog_version: 0.28.6
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.28.5
-  digest: sha256:5af1aa2a1b9664a552d15e68311cd31249801542350f1b24287ca9d48c7a5eb2
+  sealed_version: 0.28.6
+  digest: sha256:b5b67438408b5aa2cbacf5c5de691ce11026a11969a524849e8d90fd67fa4b95
 
 roles:
   product-manager:
@@ -92,7 +92,7 @@ roles:
           - change-note-template
       implement:
         path: roles/developer/phases/implement.md
-        version: 0.6.2
+        version: 0.6.3
         skills:
           - skill-implementation-checklist
           - skill-catalogo-local
@@ -229,7 +229,7 @@ templates:
 agents:
   sdlc-story-dev:
     path: agents/sdlc-story-dev.md
-    version: 0.1.5
+    version: 0.1.6
     summary: Subagente developer de una historia — claim en su worktree, implementación, commits, PR e in_review
   sdlc-story-qa:
     path: agents/sdlc-story-qa.md

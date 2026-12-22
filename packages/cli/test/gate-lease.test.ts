@@ -28,6 +28,7 @@ import {
 } from '../src/gate/server.js';
 import { cachePath, leasePath, writeLease } from '../src/gate/session-files.js';
 import { writeServerCredential } from '../src/credentials.js';
+import { clearIndex, indexedLease } from './helpers/lease-index.js';
 
 // Historia #11 (épica #5). Seams: `handlePost` (PostToolUse de claim_story),
 // `resolveLease` (pasos 7-9) con un server falso, el cliente HTTP con timeout, y el
@@ -88,9 +89,10 @@ describe('PostToolUse de claim_story', () => {
   beforeEach(() => {
     rmSync(leasePath(wt), { force: true });
     rmSync(cachePath(wt), { force: true });
+    clearIndex(wt);
   });
 
-  it('con ok:true y gate_lease escribe lease.json en la raíz de la sesión (el worktree)', () => {
+  it('con ok:true y gate_lease guarda el lease en el índice del repo, con la rama del árbol', () => {
     const root = handlePost(
       {
         tool_name: 'mcp__sdlc__claim_story',
@@ -105,14 +107,17 @@ describe('PostToolUse de claim_story', () => {
       repo,
     );
     expect(root).toBe(wt);
-    expect(JSON.parse(readFileSync(leasePath(wt), 'utf8'))).toEqual({
+    expect(indexedLease(wt)).toEqual({
       lease_id: 'gl_x',
       kind: 'story',
       story_id: 's-1',
       expires_at: '2026-12-01T00:00:00Z',
       tree: wt,
       session_id: 'sess-1',
+      branch: 'feat/a',
+      claimed_at: expect.any(String),
     });
+    expect(existsSync(leasePath(wt))).toBe(false);
     expect(existsSync(leasePath(repo))).toBe(false);
   });
 
@@ -130,7 +135,7 @@ describe('PostToolUse de claim_story', () => {
         },
         repo,
       );
-      expect(JSON.parse(readFileSync(leasePath(wt), 'utf8')).story_id).toBe('d:w:f::380');
+      expect(indexedLease(wt)?.story_id).toBe('d:w:f::380');
     }
   });
 
@@ -149,7 +154,7 @@ describe('PostToolUse de claim_story', () => {
       repo,
     );
     expect(root).toBe(wt);
-    expect(JSON.parse(readFileSync(leasePath(wt), 'utf8')).lease_id).toBe('gl_y');
+    expect(indexedLease(wt)?.lease_id).toBe('gl_y');
   });
 
   it.each([
@@ -165,11 +170,12 @@ describe('PostToolUse de claim_story', () => {
     expect(existsSync(leasePath(wt))).toBe(false);
   });
 
-  it('la respuesta compacta escribe el mismo lease.json que la completa', () => {
+  it('la respuesta compacta guarda el mismo lease que la completa', () => {
     const run = (tool_response: unknown) => {
-      rmSync(leasePath(wt), { force: true });
+      clearIndex(wt);
       const root = handlePost({ ...compactEvent, tool_response, cwd: wt }, repo);
-      return { root, lease: JSON.parse(readFileSync(leasePath(wt), 'utf8')) as unknown };
+      const { claimed_at: _t, ...lease } = indexedLease(wt)!;
+      return { root, lease };
     };
     const compact = run(compactEvent.tool_response);
     expect(compact.root).toBe(wt);
@@ -247,6 +253,7 @@ describe('resolveLease', () => {
     edit.root = commit.root = wt;
     rmSync(leasePath(wt), { force: true });
     rmSync(cachePath(wt), { force: true });
+    clearIndex(wt);
   });
 
   it('un edit valida online una vez y después usa la caché de 60 s', async () => {
@@ -519,7 +526,7 @@ describe('gate de punta a punta (bundle + server HTTP falso)', () => {
         tool_input: { story_id: 's-1' },
         tool_response: claimResponse({
           ok: true,
-          data: { gate_lease: { lease_id: 'gl_real', expires_at: '2026-12-31T00:00:00Z' } },
+          data: { gate_lease: { lease_id: 'gl_real', expires_at: '2099-01-01T00:00:00Z' } },
         }),
         cwd: wt,
       },
@@ -534,6 +541,8 @@ describe('gate de punta a punta (bundle + server HTTP falso)', () => {
       branch: 'feat/a',
     });
 
+    // Un lease.json de la versión anterior con un id que el server no conoce (el índice queda vacío).
+    clearIndex(wt);
     writeLease(wt, { lease_id: 'gl_inventado', kind: 'story', expires_at: 'x' });
     const denied = JSON.parse(await runGate('pre', commit, xdg));
     expect(denied.hookSpecificOutput.permissionDecision).toBe('deny');
@@ -559,8 +568,10 @@ describe('gate de punta a punta (bundle + server HTTP falso)', () => {
     rmSync(leasePath(wt), { force: true });
     rmSync(cachePath(wt), { force: true });
 
-    expect(await runGate('post', { ...compactEvent, cwd: wt }, xdg)).toBe('');
-    expect(JSON.parse(readFileSync(leasePath(wt), 'utf8'))).toMatchObject({
+    clearIndex(wt);
+    const longLived = JSON.parse(JSON.stringify(compactEvent).replace('2026-12-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z')) as typeof compactEvent;
+    expect(await runGate('post', { ...longLived, cwd: wt }, xdg)).toBe('');
+    expect(indexedLease(wt)).toMatchObject({
       lease_id: 'gl_compact',
       story_id: 's-1',
     });

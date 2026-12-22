@@ -6,6 +6,8 @@ import {
   type GateEvent,
   type GateServer,
 } from './server.js';
+import { gitTree } from './git.js';
+import { removeIndexEntry, resolveSessionLease } from './lease-index.js';
 import { clearSession, hashLease, readCache, readLease, writeCache } from './session-files.js';
 
 /**
@@ -36,10 +38,16 @@ type NeedsLease = Extract<PreDecision, { decision: 'needs_lease' }>;
 
 export async function resolveLease(d: NeedsLease, deps: LeaseDeps): Promise<LeaseOutcome> {
   const now = (deps.now ?? (() => new Date()))();
-  const lease = readLease(d.root);
+  const tree = treeOf(d.root);
+  const lease = tree ? resolveSessionLease(tree, now) : readLease(d.root);
   if (!lease) {
     await record(deps, d, now, { kind: blockedKind(d), reason: 'no_lease' });
-    return deny('no hay un lease para esta sesión', 'reclamá una historia con claim_story');
+    return deny(
+      'no hay un lease para esta rama',
+      d.branch && d.branch !== 'HEAD'
+        ? `reclamá la historia con claim_story pasando branch: ${d.branch}`
+        : 'reclamá una historia con claim_story pasando branch: <rama de trabajo>',
+    );
   }
 
   const hash = hashLease(lease.lease_id);
@@ -65,7 +73,11 @@ export async function resolveLease(d: NeedsLease, deps: LeaseDeps): Promise<Leas
   }
 
   if (!res.valid) {
-    if (DEAD_LEASE.has(res.reason)) clearSession(d.root);
+    if (DEAD_LEASE.has(res.reason)) {
+      // Se borra el archivo de ese lease en el índice del repo, y el `lease.json` legado si es el mismo.
+      if (tree) removeIndexEntry(tree.commonDir, lease.lease_id);
+      if (readLegacyId(d.root) === lease.lease_id) clearSession(d.root);
+    }
     await record(deps, d, now, {
       kind: blockedKind(d),
       reason: res.reason,
@@ -167,4 +179,20 @@ function offline(err: unknown): LeaseOutcome {
 
 function deny(reason: string, next: string): LeaseOutcome {
   return { allow: false, reason, next };
+}
+
+function treeOf(root: string) {
+  try {
+    return gitTree(root);
+  } catch {
+    return undefined;
+  }
+}
+
+function readLegacyId(root: string): string | undefined {
+  try {
+    return readLease(root)?.lease_id;
+  } catch {
+    return undefined;
+  }
 }

@@ -23,6 +23,10 @@ export interface LeaseFile {
   tree?: string;
   /** Sesión de Claude Code que lo guardó, si el hook la informó. */
   session_id?: string;
+  /** Sólo en el índice de leases del repo (`lease-index.ts`): rama de trabajo; `null` si no se pudo fijar. */
+  branch?: string | null;
+  /** Sólo en el índice: cuándo se reclamó (desempata dos leases de la misma rama). */
+  claimed_at?: string;
 }
 
 export interface CacheFile {
