@@ -1,7 +1,7 @@
 import type { IntegrationConfigStore } from '../integrations/types.js';
 import { githubRepoIdentity, sameRepo } from '../repos/identity.js';
 import { COMMIT_SHA_RE } from '../approvals/release.js';
-import { isSafeBranchName, remoteBranch, type ConfirmRemote, type RemoteConfirmation } from './ref-check.js';
+import { isSafeBranchName, remoteBranch, type ConfirmRemote, type RemoteBudget, type RemoteConfirmation } from './ref-check.js';
 
 /**
  * Confirmación en el proveedor (RFC gate-observe-a-enforce, Cambio 1): ¿`new_sha` está en la rama `branch`
@@ -9,8 +9,9 @@ import { isSafeBranchName, remoteBranch, type ConfirmRemote, type RemoteConfirma
  *
  * Dos llamadas, ancladas a una rama real: `GET branches/{rama}` (sólo ramas: no resuelve shas ni tags; da el tip)
  * y `GET compare/{sha}...{tip}?per_page=1`; `ahead` o `identical` quiere decir que el tip contiene al sha.
- * Comparar contra el nombre de la rama dejaba que `compare/x...x` con un sha o un tag se confirmara solo.
- * Presupuesto: 2 s y `MAX_QUERIES_PER_REQUEST` llamadas en total por pedido (`input.budget`), no por ref.
+ * Comparar contra el nombre de la rama (en vez del tip) dejaba que `compare/x...x` con un sha o un tag se confirmara solo.
+ * Presupuesto: 2 s y `MAX_QUERIES_PER_REQUEST` llamadas en total por pedido (`input.budget`), no por ref; el registro del repo
+ * se resuelve una vez por pedido y también cuenta contra el tiempo. Sin seguir redirects: un 3xx es falla.
  *
  * Falla cerrado: sin proveedor, sin token, error, timeout o respuesta rara es "no confirmado" y el motivo
  * viaja en `failure` para que quede en el evento. La respuesta de la API no se vuelca al log ni al evento.
@@ -41,7 +42,7 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
   const timeoutMs = deps.timeoutMs ?? REMOTE_CONFIRM_TIMEOUT_MS;
   const clock = deps.now ?? Date.now;
   const base = deps.apiBaseUrl ?? 'https://api.github.com';
-  // Cache corta por (tenant, repo, rama, sha): un `git pull` o un rebase repiten el mismo sha en varias refs.
+  // Cache corta del tip por rama y de la confirmación por (sha, tip): un `git pull` o un rebase repiten el mismo sha en varias refs.
   const cache = new Map<string, Cached>();
   const put = (key: string, value: Cached['value'], ttl: number) => {
     if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
@@ -51,6 +52,9 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
     const hit = cache.get(key);
     return hit && hit.until > clock() ? hit.value : undefined;
   };
+
+  const exhausted = (b: RemoteBudget) =>
+    b.used >= MAX_QUERIES_PER_REQUEST || (b.deadline !== undefined && b.deadline - clock() <= 0);
 
   return async (input) => {
     const { ctx, workspace, repo, branch, new_sha } = input;
@@ -63,7 +67,13 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
       );
       if (!claimed) return no();
       if (!deps.integrations) return no('no_provider');
-      if (!(await isRegistered(deps.integrations, ctx.tenantId, workspace, repo))) return no();
+      // Un presupuesto por pedido: la ventana de tiempo arranca acá y vale también para las consultas de registro.
+      const budget = (input.budget ??= { used: 0 });
+      budget.deadline ??= clock() + timeoutMs;
+      if (exhausted(budget)) return no('budget_exhausted');
+      // El repo es el del pedido: se resuelve una sola vez y queda en el presupuesto para las demás refs.
+      budget.registered ??= isRegistered(deps.integrations, ctx.tenantId, workspace, repo);
+      if (!(await budget.registered)) return no();
       const id = githubRepoIdentity(repo);
       if (!id) return no('unsupported_repo');
 
@@ -75,11 +85,7 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
       // Sólo se pide token si hay que ir al proveedor.
       let headers: Record<string, string> | undefined;
       const get = async (path: string): Promise<Response | 'budget_exhausted'> => {
-        const budget = input.budget ?? { used: 0 };
-        // Un presupuesto por pedido: la ventana de tiempo arranca en la primera consulta y vale para todas.
-        budget.deadline ??= clock() + timeoutMs;
-        const left = budget.deadline - clock();
-        if (left <= 0 || budget.used >= MAX_QUERIES_PER_REQUEST) return 'budget_exhausted';
+        if (exhausted(budget)) return 'budget_exhausted';
         budget.used++;
         if (!headers) {
           const pr = await deps.integrations!.getPrProviderConfig(ctx.tenantId, workspace);
@@ -90,7 +96,16 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
             'X-GitHub-Api-Version': '2022-11-28',
           };
         }
-        return doFetch(`${base}/repos/${id}/${path}`, { method: 'GET', signal: AbortSignal.timeout(left), headers });
+        // El tiempo restante se calcula recién ahora: el proveedor y el secreto también consumen presupuesto.
+        const left = budget.deadline! - clock();
+        if (left <= 0) return 'budget_exhausted';
+        // Un 3xx es falla: no se sigue (el token no viaja a otro destino).
+        return doFetch(`${base}/repos/${id}/${path}`, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(left),
+          headers,
+        });
       };
 
       // 1) El tip de una rama real del repo (el endpoint de ramas no resuelve tags, shas ni otras refs).
@@ -99,10 +114,18 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
         const res = await get(`branches/${branch.split('/').map(encodeURIComponent).join('/')}`);
         if (res === 'budget_exhausted') return no('budget_exhausted');
         if (res.status === 404) {
+          await res.body?.cancel();
           put(tipKey, 'not_a_branch', NEGATIVE_TTL_MS);
           return no('not_a_branch');
         }
-        if (!res.ok) return no(`http_${res.status}`);
+        if (isRedirect(res)) {
+          await res.body?.cancel();
+          return no('redirect');
+        }
+        if (!res.ok) {
+          await res.body?.cancel();
+          return no(`http_${res.status}`);
+        }
         const sha = ((await res.json()) as { commit?: { sha?: unknown } }).commit?.sha;
         if (typeof sha !== 'string' || !COMMIT_SHA_RE.test(sha)) return no('bad_response');
         tip = sha.toLowerCase();
@@ -116,10 +139,18 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
       const res = await get(`compare/${new_sha}...${tip}?per_page=1`);
       if (res === 'budget_exhausted') return no('budget_exhausted');
       if (res.status === 404) {
+        await res.body?.cancel();
         put(key, 'no', NEGATIVE_TTL_MS);
         return no();
       }
-      if (!res.ok) return no(`http_${res.status}`);
+      if (isRedirect(res)) {
+        await res.body?.cancel();
+        return no('redirect');
+      }
+      if (!res.ok) {
+        await res.body?.cancel();
+        return no(`http_${res.status}`);
+      }
       const status = ((await res.json()) as { status?: unknown }).status;
       const confirmed = status === 'ahead' || status === 'identical';
       put(key, confirmed ? 'yes' : 'no', confirmed ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS);
@@ -133,6 +164,8 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
 }
 
 class NoProvider extends Error {}
+
+const isRedirect = (res: Response) => res.status >= 300 && res.status < 400;
 
 /** El repo figura en `process.gate.by_repo`, en un `component_map` o es el del task system del workspace. */
 async function isRegistered(
