@@ -407,4 +407,19 @@ describe('confirmación del remoto en ramas que no son la default', () => {
     }
     expect(n).toBe(0);
   });
+
+  it('un solo presupuesto por pedido: todas las consultas de todas las refs reciben el mismo objeto', async () => {
+    const seen = new Set<unknown>();
+    let n = 0;
+    await boot(GATE, async (i) => (seen.add(i.budget), n++, false));
+    await refCheck({
+      refs: [
+        { ref: 'refs/heads/feat/x', old_sha: A, new_sha: B, op: 'receive', remote_refs: [remote('feat/x'), remote('main')] },
+        { ref: 'refs/heads/feat/y', old_sha: A, new_sha: C, op: 'receive', remote_refs: [remote('feat/y', C)] },
+      ],
+    });
+    expect(n).toBe(3);
+    expect(seen.size).toBe(1);
+    expect([...seen][0]).toBeDefined();
+  });
 });

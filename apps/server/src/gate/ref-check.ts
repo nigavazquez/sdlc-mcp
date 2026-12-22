@@ -149,7 +149,15 @@ export type ConfirmRemote = (input: {
   branch: string;
   new_sha: string;
   remote_refs: Array<{ ref: string; sha: string }>;
+  /** Presupuesto compartido por todas las consultas de un mismo pedido (tiempo y cantidad). */
+  budget?: RemoteBudget;
 }) => Promise<boolean | RemoteConfirmation>;
+
+/** Estado mutable del presupuesto de un pedido; lo administra la implementación de `ConfirmRemote`. */
+export interface RemoteBudget {
+  deadline?: number;
+  used: number;
+}
 
 /** Resultado de una consulta al remoto; `failure` es un código corto (timeout, no_provider, http_500…). */
 export interface RemoteConfirmation {
@@ -249,6 +257,7 @@ export async function checkRef(
   const verdicts: Verdict[] = [];
   // Lo que se consultó al remoto por cada ref (queda en el detail del evento, con la falla si la hubo).
   const remoteInfo: Array<RemoteConfirmation | undefined> = [];
+  const budget: RemoteBudget = { used: 0 };
   const ask = async (r: RefCheckRequest['refs'][number], branch: string): Promise<RemoteConfirmation> => {
     try {
       const out = await confirm({
@@ -258,6 +267,7 @@ export async function checkRef(
         branch,
         new_sha: r.new_sha,
         remote_refs: r.remote_refs ?? [],
+        budget,
       });
       return typeof out === 'boolean' ? { confirmed: out, branch } : out;
     } catch {
@@ -440,7 +450,7 @@ async function confirmedElsewhere(
 
 /**
  * `refs/remotes/origin/feat/x` -> `feat/x` (el remoto es un solo segmento). Un ref que no cumple las
- * reglas de `git check-ref-format` (isValidRefName) o que traería `:` o `...` no es una rama: `undefined`.
+ * reglas de `git check-ref-format` (isValidRefName) o que traería `:`, `...` o sólo hex de 40/64 no es una rama: `undefined`.
  * `remote_refs` es evidencia, no una orden: lo inválido se ignora (no confirma) en vez de tumbar con 400
  * todo el pedido del hook por un nombre raro.
  */
@@ -453,7 +463,8 @@ export function remoteBranch(ref: string): string | undefined {
 
 /** Defensa en profundidad antes de armar la URL de compare: `owner:branch` apunta a un fork y `...` parte el rango. */
 export function isSafeBranchName(branch: string): boolean {
-  return !branch.includes(':') && !branch.includes('...');
+  // Un nombre de sólo hex de 40 o 64 es un sha (compare/x...x lo daría por `identical`).
+  return !branch.includes(':') && !branch.includes('...') && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(branch);
 }
 
 const verdictReason = (v: Verdict): RefAllowReason | undefined => (v.ok ? v.reason : undefined);

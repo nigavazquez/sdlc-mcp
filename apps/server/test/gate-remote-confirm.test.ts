@@ -3,7 +3,7 @@ import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js';
 import { ProcessConfig, type IntegrationConfig } from '../src/integrations/types.js';
 import { remoteBranch } from '../src/gate/ref-check.js';
-import { createRemoteConfirm } from '../src/gate/remote-confirm.js';
+import { MAX_QUERIES_PER_REQUEST, createRemoteConfirm } from '../src/gate/remote-confirm.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
 // Historia gate-observe-a-enforce: confirmación en el proveedor. Sin llamadas reales: fetch es un doble.
@@ -23,12 +23,28 @@ const REGISTERED = {
   pr_provider: { kind: 'github', secret_ref: 'gh', settings: {} },
 } as Partial<IntegrationConfig>;
 
-function fakeFetch(status: string | number | Error, calls: Array<{ url: string; auth: string }> = []) {
+const TIP = 'e'.repeat(40);
+/**
+ * Doble del proveedor: `branches/{rama}` devuelve el tip (404 para lo que no es una rama real) y
+ * `compare/{sha}...{tip}` responde `cmp`. Un número o un Error se aplica a todas las llamadas.
+ */
+function fakeFetch(
+  cmp: string | number | Error,
+  calls: Array<{ url: string; auth: string }> = [],
+  opts: { notBranches?: string[] } = {},
+) {
   return (async (url: string, init: RequestInit) => {
     calls.push({ url: String(url), auth: String((init.headers as Record<string, string>)['Authorization']) });
-    if (status instanceof Error) throw status;
-    if (typeof status === 'number') return new Response('{}', { status });
-    return new Response(JSON.stringify({ status }), { status: 200 });
+    if (cmp instanceof Error) throw cmp;
+    if (typeof cmp === 'number') return new Response('{}', { status: cmp });
+    const m = /\/branches\/(.+)$/.exec(String(url));
+    if (m) {
+      const name = m[1]!.split('/').map(decodeURIComponent).join('/');
+      return (opts.notBranches ?? []).includes(name)
+        ? new Response('{}', { status: 404 })
+        : new Response(JSON.stringify({ commit: { sha: TIP } }));
+    }
+    return new Response(JSON.stringify({ status: cmp }), { status: 200 });
   }) as unknown as typeof fetch;
 }
 const ask = (c: ReturnType<typeof createRemoteConfirm>, over: Record<string, unknown> = {}) =>
@@ -41,20 +57,21 @@ describe('createRemoteConfirm', () => {
       const c = await setup(REGISTERED, fakeFetch(status, calls));
       expect(await ask(c)).toEqual({ confirmed: true, branch: 'main' });
       expect(calls).toEqual([
-        { url: `https://api.github.com/repos/acme/app/compare/${SHA}...main?per_page=1`, auth: 'Bearer tok-for-gh' },
+        { url: 'https://api.github.com/repos/acme/app/branches/main', auth: 'Bearer tok-for-gh' },
+        { url: `https://api.github.com/repos/acme/app/compare/${SHA}...${TIP}?per_page=1`, auth: 'Bearer tok-for-gh' },
       ]);
     }
   });
 
   it('behind, diverged y 404 no confirman (sin falla); la rama con / se codifica', async () => {
-    for (const s of ['behind', 'diverged', 404] as const) {
+    for (const s of ['behind', 'diverged'] as const) {
       const c = await setup(REGISTERED, fakeFetch(s));
       expect(await ask(c)).toEqual({ confirmed: false, branch: 'main' });
     }
     const calls: Array<{ url: string; auth: string }> = [];
     const c = await setup(REGISTERED, fakeFetch('ahead', calls));
     await ask(c, { branch: 'feat/x', remote_refs: refs('feat/x') });
-    expect(calls[0]!.url).toContain(`...feat%2Fx?per_page=1`);
+    expect(calls[0]!.url).toBe('https://api.github.com/repos/acme/app/branches/feat/x');
   });
 
   it('repo no registrado: no consulta (ni by_repo, ni component_map, ni task system)', async () => {
@@ -119,18 +136,20 @@ describe('createRemoteConfirm', () => {
     expect(REMOTE_CONFIRM_TIMEOUT_MS).toBe(2000);
   });
 
-  it('cache corta por (repo, rama, sha): la repetición no vuelve al proveedor y vence', async () => {
+  it('cache: tip por rama y confirmación por (sha, tip); la repetición no vuelve al proveedor y vence', async () => {
     const calls: Array<{ url: string; auth: string }> = [];
     let t = 1_000;
     const c = await setup(REGISTERED, fakeFetch('ahead', calls), { now: () => t });
     await ask(c);
     await ask(c);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2); // tip + compare, una vez
+    await ask(c, { new_sha: 'c'.repeat(40), remote_refs: refs('main', 'c'.repeat(40)) });
+    expect(calls).toHaveLength(3); // el tip se reusa, sólo cambia el compare
     await ask(c, { branch: 'otra', remote_refs: refs('otra') });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(4); // otra rama, mismo tip y mismo sha: sólo cambia el tip
     t += 61_000;
     await ask(c);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(6);
   });
 
   it('una falla no se cachea', async () => {
@@ -142,7 +161,7 @@ describe('createRemoteConfirm', () => {
   });
 
   it('regresión: ramas con `:` o `...` (compare de un fork) no llegan al proveedor', async () => {
-    for (const bad of ['attacker:feat', 'owner:main', 'a...b']) {
+    for (const bad of ['attacker:feat', 'owner:main', 'a...b', SHA, 'F'.repeat(64)]) {
       const calls: Array<{ url: string; auth: string }> = [];
       const c = await setup(REGISTERED, fakeFetch('ahead', calls));
       // Aunque el cliente las respalde en remote_refs, y aunque se llame directo con esa rama.
@@ -167,10 +186,58 @@ describe('createRemoteConfirm', () => {
       'refs/remotes/origin/a\\b',
       'refs/remotes/origin/a b',
       'refs/remotes/origin/a@{1}',
+      `refs/remotes/origin/${SHA}`,
+      `refs/remotes/origin/${'a'.repeat(64)}`,
       'refs/remotes/origin/HEAD',
       'refs/heads/main',
       'origin/main',
     ])
       expect(remoteBranch(bad), bad).toBeUndefined();
+  });
+
+  it('anclado a una rama real: tags, heads/x y ramas inexistentes dan not_a_branch y no llegan al compare', async () => {
+    for (const name of ['v1.0', 'tags/x', 'heads/main', 'fantasma']) {
+      const calls: Array<{ url: string; auth: string }> = [];
+      const c = await setup(REGISTERED, fakeFetch('ahead', calls, { notBranches: [name] }));
+      expect(await ask(c, { branch: name, remote_refs: refs(name) })).toEqual({
+        confirmed: false,
+        branch: name,
+        failure: 'not_a_branch',
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.url).toContain('/branches/');
+    }
+  });
+
+  it('un tip que no contiene el sha (behind o diverged) no confirma', async () => {
+    for (const s of ['behind', 'diverged']) {
+      expect(await ask(await setup(REGISTERED, fakeFetch(s)))).toEqual({ confirmed: false, branch: 'main' });
+    }
+  });
+
+  it('presupuesto: 2 s en total por pedido para todas las consultas; lo que no entra queda budget_exhausted', async () => {
+    const slow = ((_u: string, init: RequestInit) =>
+      new Promise((_res, rej) => init.signal!.addEventListener('abort', () => rej(init.signal!.reason)))) as unknown as typeof fetch;
+    const c = await setup(REGISTERED, slow, { timeoutMs: 150 });
+    const budget = { used: 0 };
+    const started = Date.now();
+    const out = [];
+    for (const b of ['a', 'b', 'c']) out.push(await ask(c, { branch: b, remote_refs: refs(b), budget }));
+    expect(Date.now() - started).toBeLessThan(400); // 3 refs lentas: no 3 x timeout
+    expect(out.map((o) => o.failure)).toEqual(['timeout', 'budget_exhausted', 'budget_exhausted']);
+    expect(out.every((o) => !o.confirmed)).toBe(true);
+  });
+
+  it('tope de consultas por pedido', async () => {
+    const calls: Array<{ url: string; auth: string }> = [];
+    const c = await setup(REGISTERED, fakeFetch('behind', calls));
+    const budget = { used: 0 };
+    const res = [];
+    for (let i = 0; i < 8; i++) {
+      const sha = i.toString(16).repeat(40).slice(0, 40);
+      res.push(await ask(c, { branch: `b${i}`, new_sha: sha, remote_refs: refs(`b${i}`, sha), budget }));
+    }
+    expect(calls).toHaveLength(MAX_QUERIES_PER_REQUEST);
+    expect(res.at(-1)!.failure).toBe('budget_exhausted');
   });
 });
