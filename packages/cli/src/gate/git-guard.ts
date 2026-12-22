@@ -34,7 +34,33 @@ export interface BashScan {
   commit: boolean;
   /** Directorios literales a los que el comando lleva a git (`-C <ruta>`, `cd <ruta>`), sin resolver. */
   dirs: string[];
+  /**
+   * Regla conservadora de texto (RFC gate-observe-a-enforce, Cambio 5): un comando que puede ejecutar git sin que
+   * el gate lo lea (intérprete, script, `source`, `xargs`, alias o nombre dinámico) y que menciona `git commit|push`.
+   */
+  textual: boolean;
+  /** Algún comando que no es de la lista inerte (`echo`, `cat`, `tee`...): sólo ahí hay algo que mirar por release. */
+  nonInert: boolean;
+  /** El lector no pudo cerrar el comando: la decisión vuelve a la regla de texto. */
+  unreadable: boolean;
 }
+
+/**
+ * Conservador a propósito: cualquier `git ... commit|push` en el texto de un comando que el gate no puede leer cuenta,
+ * aunque la palabra sea un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
+ */
+export const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
+
+/**
+ * Comandos que no ejecutan lo que reciben como argumento ni lo que leen: lo que nombran (en un string o un heredoc)
+ * es texto, no un comando. `sed`, `awk`, `find`, `env`... no están: pueden ejecutar.
+ */
+const INERT = new Set([
+  'echo', 'printf', 'cat', 'tee', 'cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'ls', 'head', 'tail', 'wc', 'grep',
+  'egrep', 'fgrep', 'rg', 'diff', 'cmp', 'stat', 'file', 'sort', 'uniq', 'cut', 'ln', 'chmod', 'dirname',
+  'basename', 'realpath', 'readlink', 'date', 'pwd', 'true', 'false', 'test', '[', '[[', 'cd', 'pushd', 'popd',
+  'export', 'unset', 'set', 'jq', 'tr', 'tree', 'du', 'which', 'whoami',
+]);
 
 /** Variables de entorno que desactivan o redirigen el hook de git, o el repo que git abre. */
 const HAZARD_ENV =
@@ -182,6 +208,11 @@ interface Ctx {
   commit: boolean;
   dirs: string[];
   sawGit: boolean;
+  textual: boolean;
+  nonInert: boolean;
+  unreadable: boolean;
+  /** Un shell, intérprete o `xargs` recibe su código por stdin (pipe, here-string, process substitution). */
+  stdinExec: boolean;
   homeAssigned: boolean;
   /** Directorio de trabajo (sigue los `cd` del comando) y los árboles del repo: lo que una escritura recursiva no puede cubrir. */
   cwd: string;
@@ -208,6 +239,10 @@ export function scanBash(command: string, enforce: boolean, where: Where = {}): 
     commit: false,
     dirs: [],
     sawGit: false,
+    textual: false,
+    nonInert: false,
+    unreadable: false,
+    stdinExec: false,
     homeAssigned: false,
     cwd: where.cwd ?? UNKNOWN_ROOT,
     tops: where.tops && where.tops.length > 0 ? where.tops : [UNKNOWN_ROOT],
@@ -215,13 +250,24 @@ export function scanBash(command: string, enforce: boolean, where: Where = {}): 
   try {
     scanInto(command, ctx);
   } catch (err) {
+    ctx.unreadable = true;
     // Un comando que el lector no puede recorrer (anidamiento que desborda, entrada hostil): en enforce se niega.
     // En cualquier modo, un comando que nombra `.git` y no se pudo leer no escribe ahí (AC-3).
     if (enforce || /\.g|git_dir|git-dir/i.test(command)) {
       deny(ctx, `el gate no pudo leer el comando (${err instanceof Error ? err.name : 'error'})`, AMBIGUOUS_NEXT);
     }
   }
-  return { ...(ctx.denial ? { denial: ctx.denial } : {}), push: ctx.push, commit: ctx.commit, dirs: ctx.dirs };
+  // Un shell o intérprete que lee su código de stdin: el texto del comando entero es lo único que se puede mirar.
+  if (ctx.stdinExec && COMMIT_OR_PUSH.test(command)) ctx.textual = true;
+  return {
+    ...(ctx.denial ? { denial: ctx.denial } : {}),
+    push: ctx.push,
+    commit: ctx.commit,
+    dirs: ctx.dirs,
+    textual: ctx.textual,
+    nonInert: ctx.nonInert || ctx.unreadable,
+    unreadable: ctx.unreadable,
+  };
 }
 
 /** Largo máximo del comando que el gate lee con enforce: más allá se niega (un comando legítimo no lo alcanza). */
@@ -295,6 +341,7 @@ function scanInto(command: string, ctx: Ctx): void {
     }
   }
   const scan = scanShell(command);
+  if (scan.errors.length > 0) ctx.unreadable = true;
   processScan(scan, ctx, 0);
   for (const v of scan.loopVars) hazardAssign(v, ctx);
   if (!ctx.denial && enforce && ctx.homeAssigned && ctx.sawGit) {
@@ -326,6 +373,7 @@ function processScan(scan: Scan, ctx: Ctx, depth: number): void {
 
 function nested(src: string, ctx: Ctx, depth: number): void {
   const inner = scanShell(src, depth + 1);
+  if (inner.errors.length > 0) ctx.unreadable = true;
   if (ctx.enforce && inner.errors.length > 0) {
     deny(ctx, `el gate no puede leer un comando anidado (${inner.errors[0]})`, AMBIGUOUS_NEXT);
     return;
@@ -358,11 +406,15 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   for (;;) {
     const w = ws[0]!;
     if (!staticName(w)) {
+      ctx.nonInert = true;
+      markTextual(sc, ctx);
       if (ctx.enforce) deny(ctx, `el nombre del comando no se puede resolver a un literal (${clip(w.text)})`, AMBIGUOUS_NEXT);
       return;
     }
     const name = base(w);
     if (!WRAPPERS.has(name)) break;
+    // `xargs`, `parallel`, `watch`: el comando que ejecutan puede venir de stdin.
+    if (name === 'xargs' || name === 'parallel' || name === 'watch') ctx.stdinExec = true;
     const rest = ws.slice(1);
     for (const [k, a] of rest.entries()) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(a.text);
@@ -393,6 +445,7 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   const cmd = ws[0]!;
   const name = base(cmd);
   const args = ws.slice(1);
+  if (!INERT.has(name)) ctx.nonInert = true;
   if (ASSIGNERS.has(name)) {
     for (const a of args) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:=|$)/.exec(a.text);
@@ -425,15 +478,23 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   }
   if (name === 'source' || name === '.') {
     const target = args[0];
+    if (!target || target.dynamic || /^[<>]\(|^\/dev\/(?:stdin|fd)/.test(target.text)) ctx.stdinExec = true;
     if (ctx.enforce && target && (target.dynamic || /^[<>]\(/.test(target.text))) {
       deny(ctx, `source lee un script que el gate no puede resolver (${clip(target.text)})`, SHELL_NEXT);
       return;
     }
   }
+  let resolved = name === 'eval';
   if (SHELLS.has(name)) {
-    shellCommand(name, args, sc, ctx, depth);
+    resolved = shellCommand(name, args, sc, ctx, depth);
     if (ctx.denial) return;
   }
+  // Intérprete sin script (`python`, `node -`, `perl`): lee su código de stdin.
+  if (INTERPRETERS.test(name) && (!args.some((a) => !a.text.startsWith('-')) || args.some((a) => a.text === '-'))) {
+    ctx.stdinExec = true;
+  }
+  // Un comando que no es git, gh ni inerte y cuyo texto no se leyó: regla de texto conservadora sobre ese comando.
+  if (!resolved && name !== 'git' && name !== 'gh' && !INERT.has(name)) markTextual(sc, ctx);
   if (name === 'find') {
     const at = args.findIndex((a) => FIND_EXEC.has(a.text));
     if (at >= 0) {
@@ -477,7 +538,7 @@ function staticName(w: Word): boolean {
 }
 
 /** Un shell: con `-c` se lee el texto; sin eso, un script por nombre o un heredoc; todo lo demás es stdin y se niega. */
-function shellCommand(name: string, args: Word[], sc: Simple, ctx: Ctx, depth: number): void {
+function shellCommand(name: string, args: Word[], sc: Simple, ctx: Ctx, depth: number): boolean {
   let script: Word | undefined;
   let readsStdin = false;
   let k = 0;
@@ -503,19 +564,36 @@ function shellCommand(name: string, args: Word[], sc: Simple, ctx: Ctx, depth: n
   }
   if (script) {
     nested(script.text, ctx, depth);
-    return;
+    return true;
   }
   const file = args[k];
   const heredocs = sc.heredocs.length > 0 && !sc.redirects.some((r) => r.op === '<<<');
   // `sh script.sh`: el archivo no se lee (límite documentado). `sh <(…)` es un process substitution: stdin.
-  if (file && !readsStdin && !file.dynamic && !/^[<>]\(/.test(file.text)) return;
+  if (file && !readsStdin && !file.dynamic && !/^[<>]\(/.test(file.text)) return false;
   if (heredocs && !readsStdin) {
     for (const h of sc.heredocs) nested(h.body, ctx, depth);
-    return;
+    return true;
   }
+  ctx.stdinExec = true;
   if (ctx.enforce) {
     deny(ctx, `${name} lee un script por stdin, here-string o process substitution: el gate no lo puede leer`, SHELL_NEXT);
   }
+  return false;
+}
+
+/** Texto de un comando simple: palabras, asignaciones, redirecciones y cuerpos de heredoc. */
+function simpleText(sc: Simple): string {
+  return [
+    ...sc.assigns.map((a) => a.value.text),
+    sc.words.map((w) => w.text).join(' '),
+    ...sc.redirects.flatMap((r) => (r.target ? [r.target.text] : [])),
+    ...sc.heredocs.map((h) => h.body),
+  ].join('\n');
+}
+
+/** Regla de texto sobre un comando que el gate no puede leer (puede ejecutar git). */
+function markTextual(sc: Simple, ctx: Ctx): void {
+  if (COMMIT_OR_PUSH.test(simpleText(sc))) ctx.textual = true;
 }
 
 /** `true` si el comando, nombrando `.git`, no es de los que sólo leen. */
@@ -723,6 +801,9 @@ function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
     } else if (ctx.enforce && w.dynamic) {
       deny(ctx, `una opción de git antes del subcomando no se puede leer (${clip(t)})`, AMBIGUOUS_NEXT);
       return;
+    } else if (['--git-dir', '--work-tree', '--namespace', '--super-prefix', '--exec-path'].includes(t) && args[i + 1]) {
+      // Con el valor suelto (`--git-dir x <subcomando>`): el valor no es el subcomando.
+      i += 2;
     } else {
       i++;
     }

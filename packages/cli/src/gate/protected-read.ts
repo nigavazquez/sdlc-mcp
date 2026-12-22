@@ -160,7 +160,8 @@ const GIT: Record<string, FlagSpec> = {
       '--line-number', '--ignore-case', '--extended-regexp', '--fixed-strings', '--word-regexp', '--count',
       '--name-only', '--files-with-matches', '--recursive', '--no-color', '--color', '--untracked', '-a', '--text',
     ],
-    value: ['-e', '-A', '-B', '-C', '--max-depth'],
+    // `-f <archivo>` lee los patrones de un archivo: es lectura (como `-e`, la forma suelta no consume el argumento siguiente).
+    value: ['-e', '-f', '-A', '-B', '-C', '--max-depth'],
     cluster: 'niEFwlLchHvIqra',
   },
 };
@@ -250,6 +251,12 @@ function isSafeGhApi(args: string[]): boolean {
   return flagsOk(rest, GH_API);
 }
 
+/** Flags de `git commit|tag` que llevan su valor en la palabra siguiente. */
+const COMMIT_VALUE_FLAGS = new Set([
+  '-t', '-C', '-c', '-F', '-u', '--author', '--date', '--trailer', '--squash', '--fixup', '--template',
+  '--file', '--reuse-message', '--reedit-message', '--cleanup', '--local-user',
+]);
+
 /** Comandos con texto libre: `git commit|tag` y `gh pr|issue|release create|edit|comment`. */
 function freeText(cmd: Simple): Class | undefined {
   if (cmd.assigns.length > 0 || cmd.words.length === 0) return undefined;
@@ -279,6 +286,9 @@ function freeText(cmd: Simple): Class | undefined {
       else if ((a === '-F' && w[k + 1] === '-') || a === '-F-' || (a === '--file' && w[k + 1] === '-') || a === '--file=-') {
         stdinFree = true;
         if (a === '-F' || a === '--file') k++;
+      } else if (COMMIT_VALUE_FLAGS.has(a)) {
+        // El valor de otro flag (`-t -m`, `-C <sha>`, `--author x`): lo que sigue no es el mensaje aunque sea `-m`.
+        k++;
       }
     }
   } else if (w[0] === 'gh') {

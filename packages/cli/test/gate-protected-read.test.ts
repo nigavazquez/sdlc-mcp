@@ -234,3 +234,28 @@ describe('AC4: fuera de la lista y mencionando una ruta, se sigue negando', () =
     expect(mentions('cat .mcp.json "sin cerrar')).toBe(true);
   });
 });
+
+describe('advisories del review de #687', () => {
+  it('git grep -f <ruta> es lectura (suelto y pegado)', () => {
+    expect(mentions('git grep -f patrones.txt -- .mcp.json')).toBe(false);
+    expect(mentions('git grep -fpatrones.txt .claude/sdlc')).toBe(false);
+    // Sigue sin consumir el argumento siguiente: un flag que escribe tras `-f` se ve como flag.
+    expect(mentions('git grep -f p --output=x .mcp.json')).toBe(true);
+  });
+
+  it.each([
+    'git commit -t -m .mcp.json',
+    'git commit -C -m .mcp.json',
+    'git commit --author -m .mcp.json',
+    'git commit --trailer -m .mcp.json',
+    'git tag -u -m .mcp.json',
+  ])('un flag con valor antes de -m: el -m no es el mensaje (%s)', (c) => {
+    expect(mentions(c)).toBe(true);
+  });
+
+  it('el -m de verdad, tras flags con valor, sigue siendo texto libre', () => {
+    expect(mentions('git commit --author "A <a@b>" -m "toca .mcp.json"')).toBe(false);
+    expect(mentions('git commit -F msg.txt -m "toca .mcp.json"')).toBe(false);
+    expect(mentions('git tag -u KEY -m "nota .mcp.json" v1')).toBe(false);
+  });
+});

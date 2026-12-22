@@ -4,7 +4,7 @@ import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
-import { scanBash } from './git-guard.js';
+import { COMMIT_OR_PUSH, scanBash } from './git-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
@@ -101,14 +101,8 @@ const PROTECTED_IN_COMMANDS = [
   '.mcp.json',
 ];
 
-/**
- * Conservador a propósito: cualquier `git … commit|push` cuenta, aunque la palabra sea
- * un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
- */
 /** `sdlc bypass` es para personas en una terminal: el agente no puede pedirlo (RFC § Security). */
 const BYPASS_COMMAND = /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b/;
-
-const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
 export function decidePre(
   event: PreToolUseEvent,
@@ -174,7 +168,8 @@ function decideBash(
     }
   }
   // 2b. Releases: sólo con `release` en la config; sin él, el comportamiento es el de siempre.
-  if (config.release) {
+  // Un comando que sólo tiene comandos inertes (`cat > f <<EOF …`, `echo "…"`) no ejecuta nada: lo que menciona es texto.
+  if (config.release && gitScan.nonInert) {
     const { dashC, dir, tree: t, same } = commandTree(command, cwd, project);
     if (t && same) {
       const scan = scanRelease(command, dir, config.release.tag_patterns);
@@ -218,7 +213,11 @@ function decideBash(
     if (!gitScan.push && !gitScan.commit) return { decision: 'allow' };
     return withTrigger(commitDecision(command, cwd, project, config, gitScan.push), command);
   }
-  if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
+  // Sin el hook de git, el commit se lee del comando (RFC gate-observe-a-enforce, Cambio 5): un segmento cuyo comando
+  // efectivo es `git commit|push`; sólo lo que el lector no puede leer (intérpretes, scripts, alias, `xargs`) sigue
+  // con la regla de texto de siempre, y un comando que no se pudo recorrer vuelve entero a ella.
+  const commitLike = gitScan.commit || gitScan.push || gitScan.textual || (gitScan.unreadable && COMMIT_OR_PUSH.test(command));
+  if (!commitLike) return { decision: 'allow' };
   return withTrigger(commitDecision(command, cwd, project, config), command);
 }
 

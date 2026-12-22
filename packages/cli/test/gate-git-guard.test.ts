@@ -635,7 +635,9 @@ describe('decidePre', () => {
     it.each([undefined, 'off', 'observe'] as const)('git_hook %s: git commit sin lease en main se niega', (mode) => {
       install();
       expect(bash('git commit --allow-empty -m x', config(mode)).decision).toBe('deny');
-      expect(bash('echo "git commit"', config(mode)).decision).toBe('deny');
+      // Nombrar `git commit` en el texto de un `echo` no es un commit (Cambio 5); un intérprete que puede ejecutarlo sí.
+      expect(bash('echo "git commit"', config(mode)).decision).toBe('allow');
+      expect(bash('sh -c "git commit"', config(mode)).decision).toBe('deny');
       expect(bash('git status', config(mode)).decision).toBe('allow');
     });
 

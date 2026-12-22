@@ -301,10 +301,16 @@ describe('comandos que el gate no reconoce como commit: igual que en main', () =
   it.each([
     ['variable como git', () => `c=git; $c -C ${wtA} commit -m x`],
     ['variable con llaves', () => `c=git; \${c} -C ${wtA} commit -m x`],
-    ['git escapado', () => `g\\it -C ${wtA} commit -m x`],
     ['otro subcomando', () => `git -C ${wtA} log`],
   ])('%s', (_name, cmd) => {
     expect(bash(cmd())).toEqual({ decision: 'allow' });
+  });
+});
+
+// El lector decodifica las barras y las comillas como el shell: `g\\it` es git y se decide igual que `git`.
+describe('git escapado se lee como git (RFC gate-observe-a-enforce, Cambio 5)', () => {
+  it('es un commit: sin la forma exacta de -C, se decide por el cwd (main) y se niega', () => {
+    expect(bash(`g\\it -C ${wtA} commit -m x`).decision).toBe('deny');
   });
 });
 

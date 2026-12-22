@@ -59,7 +59,21 @@ const OPENERS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '
 /** Palabras reservadas que no ejecutan nada. */
 const NON_COMMANDS = new Set(['fi', 'done', 'esac', '}', 'in', 'for', 'select', 'case', ';;']);
 
+/** Último comando leído en el nivel superior: el gate lo lee dos veces seguidas (rutas protegidas y capa de git). */
+let last: { src: string; scan: Scan } | undefined;
+
+/** El resultado se comparte entre quienes lo piden: no se modifica. */
 export function scanShell(src: string, depth = 0): Scan {
+  if (depth === 0) {
+    if (last?.src === src) return last.scan;
+    const scan = scanShellAt(src, 0);
+    last = { src, scan };
+    return scan;
+  }
+  return scanShellAt(src, depth);
+}
+
+function scanShellAt(src: string, depth: number): Scan {
   const scan: Scan = { commands: [], errors: [], loopVars: [] };
   if (depth > MAX_DEPTH) {
     scan.errors.push('demasiado anidado');
