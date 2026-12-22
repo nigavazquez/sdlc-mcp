@@ -72,8 +72,23 @@ export function createRemoteConfirm(deps: RemoteConfirmDeps): ConfirmRemote {
       budget.deadline ??= clock() + timeoutMs;
       if (exhausted(budget)) return no('budget_exhausted');
       // El repo es el del pedido: se resuelve una sola vez y queda en el presupuesto para las demás refs.
-      budget.registered ??= isRegistered(deps.integrations, ctx.tenantId, workspace, repo);
-      if (!(await budget.registered)) return no();
+      if (!budget.registered) {
+        budget.registered = isRegistered(deps.integrations, ctx.tenantId, workspace, repo);
+        budget.registered.catch(() => {}); // si termina tarde y nadie la espera, no es un rechazo sin manejar
+      }
+      // La espera compite contra lo que le queda a la ventana: un store lento no estira el pedido.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<'late'>((res) => {
+        timer = setTimeout(() => res('late'), Math.max(0, budget.deadline! - clock()));
+      });
+      let registered: boolean | 'late';
+      try {
+        registered = await Promise.race([budget.registered, late]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (registered === 'late') return no('budget_exhausted');
+      if (!registered) return no();
       const id = githubRepoIdentity(repo);
       if (!id) return no('unsupported_repo');
 

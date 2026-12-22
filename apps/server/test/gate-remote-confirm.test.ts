@@ -324,4 +324,36 @@ describe('createRemoteConfirm', () => {
       expect(cancelled, String(status)).toBe(1);
     }
   });
+
+  it('un store de registro más lento que el presupuesto no estira el pedido (ramas en paralelo, una consulta)', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let reads = 0;
+      const calls: Array<{ url: string; auth: string }> = [];
+      const integrations = {
+        getProcessConfig: async () => {
+          reads++;
+          await new Promise((r) => setTimeout(r, 1000));
+          throw new Error('tarde');
+        },
+        getTaskSystemConfig: async () => undefined,
+        getPrProviderConfig: async () => undefined,
+      };
+      const c = createRemoteConfirm({ integrations: integrations as never, fetch: fakeFetch('ahead', calls), timeoutMs: 100 });
+      const budget = { used: 0 };
+      const started = Date.now();
+      const out = await Promise.all(['a', 'b'].map((b) => ask(c, { branch: b, remote_refs: refs(b), budget })));
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(out.map((o) => o.confirmed)).toEqual([false, false]);
+      expect(out.map((o) => o.failure)).toEqual(['budget_exhausted', 'budget_exhausted']);
+      expect(reads).toBe(1);
+      expect(calls).toEqual([]);
+      await new Promise((r) => setTimeout(r, 1100)); // la promesa del registro termina (rechaza) después
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
