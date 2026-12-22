@@ -5,6 +5,7 @@ import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
 import { scanBash } from './git-guard.js';
+import { cliDenial } from './cli-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
@@ -158,6 +159,8 @@ function decideBash(
       textEvent(project, command, (s) => isBypassCommand(s)),
     );
   }
+  const cli = cliDenial(command);
+  if (cli) return deny(cli.reason, cli.next, textEvent(project, command, (s) => cliDenial(s) !== undefined));
   // 2a. La capa de git (RFC gate-valida-desde-git, capa 2): escribir bajo `.git/` en cualquier modo; con el
   // hook de git en `enforce`, además no desactivarlo ni redirigir el repo, y el harness deja de leer `commit`.
   const enforce = harnessTrustsGitHook(config, project.top, project.commonDir);

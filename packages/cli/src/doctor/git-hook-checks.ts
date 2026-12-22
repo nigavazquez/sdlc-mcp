@@ -64,6 +64,13 @@ export async function gitHookChecks(
     report.lines.map((l) => l.trim()).join('. '),
     true,
   );
+  if (report.identityMismatch) {
+    add(
+      'hook de git: identidad del repo',
+      false,
+      'el origin no coincide con la identidad fijada por init (sdlc/repo): el hook niega con repo_mismatch en sesiones de agente. Si el cambio es legítimo, una persona corre `sdlc init` desde su terminal',
+    );
+  }
   if (mode === 'off') {
     add('hook de git', true, 'apagado (git_hook: off): el gate sólo mira el texto del comando. Para activarlo: `sdlc init --git-hook observe`', true);
     marksCheck(deps, root, config, add);

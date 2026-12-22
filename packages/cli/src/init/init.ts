@@ -37,7 +37,7 @@ import {
 } from './git-hook.js';
 import { FROM_TERMINAL } from '../gate/agent-session.js';
 import { rawOriginId } from '../gate/git-hook/tree.js';
-import { MODE_RANK, modeOrEnforce, readModeFile, writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
+import { MODE_RANK, modeOrEnforce, readModeFile, readRepoFile, writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
 
 export const DEFAULT_SERVER = 'http://localhost:3100';
 
@@ -167,6 +167,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   )
     .trim()
     .replace(/\/+$/, '');
+  requireTerminalToRepoint(deps, root, server, previous);
 
   let token: string;
   try {
@@ -281,6 +282,33 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
 }
 
 /**
+ * En una sesión de agente (`!sdlc init` dentro de Claude Code también lo es) `init` puede refrescar el repo, pero no
+ * apuntar el gate a otro server ni cambiar la identidad fijada en `sdlc/repo`: apuntar el hook a otro server sería un
+ * bypass completo. Esos cambios se hacen desde una terminal fuera de la sesión del agente.
+ */
+function requireTerminalToRepoint(
+  deps: InitDeps,
+  root: string,
+  server: string,
+  previous: GateConfig | undefined,
+): void {
+  if (!deps.agentSession) return;
+  const norm = (u: string) => u.trim().replace(/\/+$/, '');
+  if (previous?.server_url && norm(previous.server_url) !== norm(server)) {
+    throw new Error(
+      `cambiar la URL del server (${previous.server_url} → ${server}) no se hace desde una sesión de agente (${deps.agentSession}): ${FROM_TERMINAL}`,
+    );
+  }
+  const pinned = readRepoFile(commonDirOf(root));
+  const origin = rawOriginId(commonDirOf(root));
+  if (pinned !== undefined && origin !== pinned) {
+    throw new Error(
+      `cambiar la identidad del repo fijada por init (${pinned} → ${origin ?? 'sin origin'}) no se hace desde una sesión de agente (${deps.agentSession}): ${FROM_TERMINAL}`,
+    );
+  }
+}
+
+/**
  * Modo vigente del hook de git: el archivo `<git dir común>/sdlc/mode`; sin archivo (repo instalado antes de que
  * existiera) el `git_hook` de la config, y con el archivo ilegible `enforce`.
  */
@@ -291,6 +319,9 @@ export function currentGitHookMode(root: string, previous: GateConfig | undefine
   } catch {
     return previous?.git_hook ?? 'off';
   }
+  // Sin archivo (repo instalado antes de que existiera) NO vale enforce aunque el hook esté instalado: el rollout migra
+  // los repos que hoy están en observe con `sdlc init` en el modo que ya tenía la config, y con enforce de acá ese init
+  // contaría como "bajar" y se negaría dentro de Claude Code. Quien manda hasta entonces es el `git_hook` de la config.
   if (read.kind === 'missing') return previous?.git_hook ?? 'off';
   return modeOrEnforce(read);
 }
@@ -365,6 +396,7 @@ function applyGitHook(
     deps.log('Atención: este CLI no trae el bundle gate-hook.mjs: no se instaló el hook de git.');
     return;
   }
+  const origin = rawOriginId(commonDirOf(root));
   const r = installGitHook({
     root,
     node: runtime.node,
@@ -372,7 +404,7 @@ function applyGitHook(
     ...(previous?.agents ? { agents: previous.agents } : {}),
     mode,
     // La misma lectura cruda del config que hace el hook (no `git remote get-url`, que expande insteadOf).
-    ...(rawOriginId(commonDirOf(root)) ? { repo: rawOriginId(commonDirOf(root))! } : {}),
+    ...(origin ? { repo: origin } : {}),
   });
   deps.log(`Hook de git (${mode}): instalado en ${r.hooksDir}.`);
   if (r.previous !== undefined) {

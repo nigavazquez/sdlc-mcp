@@ -8,6 +8,8 @@ export interface ModeReport {
   lines: string[];
   /** El archivo de modo dice otra cosa que el `git_hook` de la config. */
   differs: boolean;
+  /** El origin no coincide con la identidad fijada en `sdlc/repo`. */
+  identityMismatch: boolean;
   /** Lo que aplica hoy el hook y el harness (`off` si el hook no está instalado). */
   effective: GitHookMode;
 }
@@ -58,13 +60,15 @@ export function modeReport(root: string, config: GateConfig | undefined): ModeRe
   }
   // Identidad: la misma lectura cruda que hace el hook.
   const pinned = commonDir ? readRepoFile(commonDir) : undefined;
+  let identityMismatch = false;
   if (pinned !== undefined) {
     const origin = commonDir ? rawOriginId(commonDir) : undefined;
     if (origin !== pinned) {
+      identityMismatch = true;
       lines.push(
         `  Atención: el origin (${origin ?? 'sin origin'}) no coincide con la identidad fijada por init (${pinned}): el hook niega con repo_mismatch en sesiones de agente. Una persona lo corrige o corre \`sdlc init\``,
       );
     } else lines.push(`  identidad del repo (sdlc/repo): ${pinned}`);
   }
-  return { lines, differs, effective };
+  return { lines, differs, identityMismatch, effective };
 }

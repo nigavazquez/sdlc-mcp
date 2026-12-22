@@ -370,3 +370,73 @@ describe('sesión de agente: bajar el modo se niega aunque haya TTY', () => {
     expect(cliAgentSession(repo, {}, 1)).toBeUndefined();
   });
 });
+
+describe('sesión de agente: init no apunta el gate a otro server ni cambia la identidad', () => {
+  it('refrescar con el mismo server y la misma identidad pasa; otro server se niega', async () => {
+    await init({ gitHook: 'enforce' });
+    await init({ gitHook: 'enforce' }, true, 'claude-code');
+    await expect(init({ gitHook: 'enforce', server: 'http://127.0.0.1:10' }, true, 'claude-code')).rejects.toThrow(
+      /URL del server.*terminal fuera de la sesión del agente/,
+    );
+    expect(JSON.parse(readFileSync(join(repo, '.claude', 'sdlc', 'config.json'), 'utf8')).server_url).toBe(SERVER);
+    // Una persona (sin agente) sí puede cambiarlo.
+    writeServerCredential(
+      'http://127.0.0.1:10',
+      {
+        client_id: 'c',
+        token_endpoint: 'http://127.0.0.1:10/oauth/token',
+        access_token: 'at',
+        refresh_token: 'rt',
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+      { XDG_CONFIG_HOME: xdg },
+    );
+    await init({ gitHook: 'enforce', server: 'http://127.0.0.1:10' }, true);
+  });
+
+  it('con otra identidad en el origin, el agente no re-fija sdlc/repo; la persona sí', async () => {
+    await init({ gitHook: 'observe' });
+    git(repo, 'remote', 'set-url', 'origin', 'git@example.org:acme/otro.git');
+    await expect(init({ gitHook: 'observe' }, true, 'claude-code')).rejects.toThrow(/identidad del repo.*terminal fuera/);
+    expect(readFileSync(join(common(), 'repo'), 'utf8')).toBe('example.org/acme/widgets\n');
+    await init({ gitHook: 'observe' }, true);
+    expect(readFileSync(join(common(), 'repo'), 'utf8')).toBe('example.org/acme/otro\n');
+  });
+
+  it('migración: sin archivo de modo, `init` en el modo de la config no cuenta como bajar, ni dentro de una sesión de agente', async () => {
+    await init({ gitHook: 'observe' });
+    rmSync(modeFile());
+    await init({ gitHook: 'observe' }, true, 'claude-code');
+    expect(readFileSync(modeFile(), 'utf8')).toBe('observe\n');
+  });
+});
+
+describe('detección de agente: la config suma, no reemplaza', () => {
+  it('agentNames une los de siempre con los de la config', async () => {
+    const { agentNames } = await import('../src/gate/agent-session.js');
+    const names = agentNames(repo);
+    expect(names).toContain('claude');
+    const p = join(repo, '.claude', 'sdlc', 'config.json');
+    const c = JSON.parse(readFileSync(p, 'utf8'));
+    c.agents = ['solo-este'];
+    writeFileSync(p, JSON.stringify(c));
+    expect(agentNames(repo)).toEqual(expect.arrayContaining(['claude', 'opencode', 'solo-este']));
+  });
+});
+
+describe('doctor: identidad del repo', () => {
+  it('marca un error si el origin no coincide con sdlc/repo', async () => {
+    await init({ gitHook: 'observe' });
+    git(repo, 'remote', 'set-url', 'origin', 'git@example.org:acme/otro.git');
+    const { checks } = await runDoctor({
+      cwd: repo,
+      log: () => undefined,
+      bundledGate: '// gate\n',
+      bundledGateHook: readFileSync(gateHook, 'utf8'),
+      listWorkspaces: async () => ['sdlc-mcp'],
+      skipGitHookDryRun: true,
+    });
+    const c = checks.find((x) => x.name === 'hook de git: identidad del repo');
+    expect(c?.ok).toBe(false);
+  });
+});

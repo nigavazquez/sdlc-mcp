@@ -1,0 +1,139 @@
+import { scanShell, type Word } from './shell-scan.js';
+
+/**
+ * El agente sólo corre con el CLI de sdlc los subcomandos de la lista de permitidos. El CLI publicado antes de
+ * este cambio no pide TTY ni mira la sesión de agente en `init`, `uninstall` ni `bypass`: la regla tiene que
+ * estar en el harness y no puede ser una lista de prohibidos (una variable o un flag previo la esquiva).
+ *
+ * Una invocación del CLI es un comando simple (tras `env`, `timeout`, `sudo`…) que es `sdlc`/`sdlc.mjs`/`cli.mjs`, o un
+ * lanzador (`npx`, `pnpm dlx`, `yarn dlx`, `bunx`, `npm exec`, `node <ruta>`…) con `@nigav/sdlc` o esos nombres entre
+ * sus palabras. El subcomando es la primera palabra que no es una opción después del CLI: `--server X init` o
+ * `-C dir init` no la dejan pasar porque `X` o `dir` no son un subcomando permitido.
+ */
+
+const CLI_NAME = /(^|\/)(?:sdlc|sdlc\.mjs|cli\.mjs)$/;
+const CLI_PACKAGE = /^(?:@nigav\/sdlc|sdlc)(?:@[^/\s]*)?$/;
+const RUNNERS = new Set(['node', 'nodejs', 'deno', 'tsx', 'bun']);
+const WRAPPERS = new Set(['env', 'timeout', 'sudo', 'nohup', 'nice', 'command', 'exec', 'time', 'doas', 'stdbuf', 'setsid', 'caffeinate']);
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+/** Opciones de los envoltorios que llevan un valor aparte. */
+const WRAPPER_VALUE_OPTS = new Set(['-u', '-g', '-n', '-s', '-k', '-C', '-p', '-h', '--user', '--group', '--signal']);
+
+/** Subcomandos de sólo lectura (o que no tocan el gate del repo) que el agente sí puede correr. */
+const ALLOWED = new Set(['version', '--version', 'doctor', 'eval', 'catalog', 'agent', 'login', 'help', '--help', '-h']);
+const ALLOWED_SECOND: Record<string, ReadonlySet<string>> = {
+  gate: new Set(['status', 'repros', 'report']),
+  server: new Set(['doctor']),
+};
+
+export interface CliDenial {
+  reason: string;
+  next: string;
+}
+
+const NEXT =
+  'el agente sólo corre `sdlc doctor`, `sdlc gate status|repros`, `sdlc eval`, `sdlc catalog`, `sdlc agent`, `sdlc login`, `sdlc server doctor` y `--version`; ' +
+  '`init`, `uninstall`, `bypass` y el resto los corre una persona desde una terminal fuera de la sesión del agente';
+
+const base = (w: Word) => w.text.split('/').pop() ?? w.text;
+
+/** Saca los envoltorios (`env A=1`, `timeout 5`, `sudo -u x`…) del principio. */
+function unwrap(words: Word[]): Word[] {
+  let i = 0;
+  while (i < words.length) {
+    const name = base(words[i]!);
+    if (!WRAPPERS.has(name)) break;
+    i++;
+    while (i < words.length) {
+      const t = words[i]!.text;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) i++;
+      else if (t.startsWith('-')) i += WRAPPER_VALUE_OPTS.has(t) ? 2 : 1;
+      else if (/^\d+(?:\.\d+)?[smhd]?$/.test(t)) i++;
+      else break;
+    }
+  }
+  return words.slice(i);
+}
+
+/** Lanzadores de paquetes: el paquete puede ir por nombre. Con `pnpm`, `yarn`, `npm` y `bun` sólo tras `dlx`, `exec` o `x`. */
+const PACKAGE_RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
+const PM_RUNNERS = new Set(['pnpm', 'yarn', 'npm', 'bun', 'corepack', 'volta']);
+const PM_EXEC = new Set(['dlx', 'exec', 'x']);
+
+/** Índice de la palabra que es el CLI dentro de un comando ya sin envoltorios, o -1 si el comando no lo invoca. */
+function cliIndex(words: Word[]): number {
+  const first = words[0];
+  if (!first) return -1;
+  if (CLI_NAME.test(first.text)) return 0;
+  const runner = base(first);
+  let from = 1;
+  let byName = PACKAGE_RUNNERS.has(runner);
+  if (PM_RUNNERS.has(runner)) {
+    const verb = words.findIndex((w, k) => k > 0 && !w.text.startsWith('-'));
+    if (verb === -1 || !PM_EXEC.has(words[verb]!.text)) return -1;
+    from = verb + 1;
+    byName = true;
+  } else if (!byName && !RUNNERS.has(runner)) return -1;
+  for (let i = from; i < words.length; i++) {
+    const t = words[i]!.text;
+    if (CLI_NAME.test(t)) return i;
+    if (byName && CLI_PACKAGE.test(t)) return i;
+    if (byName && t.startsWith('--package=') && /sdlc/.test(t)) {
+      // `npx --package=@nigav/sdlc sdlc <sub>`: el CLI es la siguiente palabra que no es opción.
+      const j = words.findIndex((w, k) => k > i && !w.text.startsWith('-'));
+      return j === -1 ? words.length - 1 : j;
+    }
+  }
+  return -1;
+}
+
+function check(words: Word[]): CliDenial | undefined {
+  const args = unwrap(words);
+  const at = cliIndex(args);
+  if (at === -1) return undefined;
+  const rest = args.slice(at + 1);
+  const sub = rest.find((w) => !w.text.startsWith('-') || w.dynamic);
+  // Sin subcomando: uso o versión. Las opciones solas (`--help`, `--version`) no hacen nada en el gate.
+  if (!sub) return undefined;
+  const shown = sub.text.length > 40 ? `${sub.text.slice(0, 37)}...` : sub.text;
+  if (sub.dynamic) {
+    return { reason: `el subcomando del CLI de sdlc no se puede resolver a un literal (${shown})`, next: NEXT };
+  }
+  if (ALLOWED.has(sub.text)) return undefined;
+  const second = ALLOWED_SECOND[sub.text];
+  if (second) {
+    const after = rest.slice(rest.indexOf(sub) + 1).find((w) => !w.text.startsWith('-') || w.dynamic);
+    if (after && !after.dynamic && second.has(after.text)) return undefined;
+    if (!after) return { reason: `\`sdlc ${sub.text}\` sin un subcomando de sólo lectura no se puede correr desde el agente`, next: NEXT };
+  }
+  return { reason: `\`sdlc ${shown}\` no se puede correr desde el agente`, next: NEXT };
+}
+
+/** Primer problema de una invocación del CLI en el comando, o `undefined`. `depth` acota los `sh -c` anidados. */
+export function cliDenial(command: string, depth = 0): CliDenial | undefined {
+  const scan = scanShell(command);
+  const mentions = /\b(?:sdlc|cli\.mjs)\b/.test(command);
+  if (scan.errors.length > 0 && mentions) {
+    return { reason: 'el comando menciona el CLI de sdlc y no se puede leer entero (comillas o paréntesis sin cerrar)', next: NEXT };
+  }
+  for (const c of scan.commands) {
+    const words = unwrap(c.words);
+    const first = words[0];
+    if (first && SHELLS.has(base(first)) && depth < 4) {
+      const k = words.findIndex((w) => w.text === '-c' || /^-[a-z]*c$/.test(w.text));
+      const body = k === -1 ? undefined : words[k + 1];
+      if (body) {
+        if (body.dynamic && mentions) return { reason: 'un `sh -c` con un script dinámico menciona el CLI de sdlc', next: NEXT };
+        const d = cliDenial(body.text, depth + 1);
+        if (d) return d;
+      }
+    }
+    if (first && (first.text === 'eval' || first.text === 'xargs') && depth < 4) {
+      const d = cliDenial(words.slice(1).map((w) => w.text).join(' '), depth + 1);
+      if (d) return d;
+    }
+    const d = check(c.words);
+    if (d) return d;
+  }
+  return undefined;
+}
