@@ -10,6 +10,7 @@ import { harnessTrustsGitHook } from '../src/gate/hook-installed.js';
 import { readConfig } from '../src/gate/config.js';
 import { runGateStatus } from '../src/gate/status.js';
 import { runInit, type InitDeps, type InitFlags, type Prompter } from '../src/init/init.js';
+import { cliAgentSession } from '../src/gate/agent-session.js';
 import { runUninstall } from '../src/uninstall/uninstall.js';
 
 // Historia "CLI: modo e identidad del repo fuera del árbol de trabajo" (RFC gate-observe-a-enforce, cambios 1 y 7):
@@ -50,7 +51,7 @@ const noPrompts: Prompter = {
   confirm: async () => true,
 };
 
-function init(flags: InitFlags = {}, isTTY?: boolean) {
+function init(flags: InitFlags = {}, isTTY?: boolean, agentSession?: string) {
   const lines: string[] = [];
   const d: InitDeps = {
     cwd: repo,
@@ -63,6 +64,7 @@ function init(flags: InitFlags = {}, isTTY?: boolean) {
     home: join(xdg, 'sin-catalogo'),
     gitHookRuntime: { node: process.execPath, entry: gateHook },
     ...(isTTY === undefined ? {} : { isTTY }),
+    ...(agentSession ? { agentSession } : {}),
     flags: { server: SERVER, workspace: 'sdlc-mcp', exclude: [], yes: true, noAgents: true, ...flags },
   };
   return runInit(d).then((r) => ({ ...r, lines }));
@@ -332,5 +334,39 @@ describe('gate status lista el índice de leases', () => {
     expect(text).toMatch(/flow::a · rama feat\/a · vence 2099-01-01T00:00:00Z ← el de este worktree/);
     expect(text).toMatch(/flow::b · rama feat\/b · vence 2099-01-01T00:00:00Z$/m);
     expect(text).toMatch(/flow::c · rama \(ninguna\) · vence 2000-01-01T00:00:00Z \(vencido\)/);
+  });
+});
+
+describe('sesión de agente: bajar el modo se niega aunque haya TTY', () => {
+  it('bajar, --git-hook off y uninstall completo se niegan con agente; subir y mantener pasan', async () => {
+    await init({ gitHook: 'enforce' });
+    await expect(init({ gitHook: 'observe' }, true, 'claude-code')).rejects.toThrow(/terminal fuera de la sesión del agente/);
+    await expect(init({ gitHook: 'off' }, true, 'claude-code')).rejects.toThrow(/terminal fuera de la sesión del agente/);
+    await expect(
+      runUninstall({ cwd: repo, confirm: async () => true, log: () => undefined, isTTY: true, agentSession: 'claude-code' }),
+    ).rejects.toThrow(/terminal fuera de la sesión del agente/);
+    expect(readFileSync(modeFile(), 'utf8')).toBe('enforce\n');
+    // Mantener y subir pasan.
+    await init({ gitHook: 'enforce' }, true, 'claude-code');
+    await init({ gitHook: 'observe' }, true);
+    await init({ gitHook: 'enforce' }, true, 'claude-code');
+    expect(readFileSync(modeFile(), 'utf8')).toBe('enforce\n');
+  });
+
+  it('uninstall --only catalog|agents no se niega con agente', async () => {
+    await expect(
+      runUninstall({ cwd: repo, only: 'agents', confirm: async () => true, log: () => undefined, isTTY: true, agentSession: 'claude-code' }),
+    ).resolves.toBeDefined();
+  });
+
+  it('sin agente y con TTY, bajar pasa', async () => {
+    await init({ gitHook: 'enforce' });
+    await init({ gitHook: 'observe' }, true);
+    expect(readFileSync(modeFile(), 'utf8')).toBe('observe\n');
+  });
+
+  it('cliAgentSession ve SDLC_AGENT y no ve nada sin marca', () => {
+    expect(cliAgentSession(repo, { SDLC_AGENT: 'claude-code' })).toBe('claude-code');
+    expect(cliAgentSession(repo, {}, 1)).toBeUndefined();
   });
 });

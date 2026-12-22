@@ -35,6 +35,7 @@ import {
   readGitHookState,
   uninstallGitHook,
 } from './git-hook.js';
+import { FROM_TERMINAL } from '../gate/agent-session.js';
 import { rawOriginId } from '../gate/git-hook/tree.js';
 import { MODE_RANK, modeOrEnforce, readModeFile, writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
 
@@ -83,6 +84,8 @@ export interface InitDeps {
   flags?: InitFlags;
   /** Hay una persona del otro lado (TTY). Bajar el modo del hook de git sin eso se niega; `undefined` (tests) cuenta como sí. */
   isTTY?: boolean;
+  /** Agente de la sesión en la que corre el CLI (`cliAgentSession`); bajar el modo del hook de git se niega con uno. */
+  agentSession?: string | undefined;
   env?: Env;
   /** Versión y origen del CLI que instala; quedan en config.json para `doctor`. */
   installedWith?: { version: string; origin: 'npm' | 'monorepo' };
@@ -299,9 +302,17 @@ function requireTtyToLower(
   requested: GitHookMode | undefined,
   previous: GateConfig | undefined,
 ): void {
-  if (requested === undefined || deps.isTTY !== false) return;
+  if (requested === undefined) return;
   const current = currentGitHookMode(root, previous);
-  if (MODE_RANK[requested] < MODE_RANK[current]) {
+  const lowering = MODE_RANK[requested] < MODE_RANK[current];
+  if (lowering && deps.agentSession) {
+    throw new Error(
+      `bajar el modo del hook de git (de ${current} a ${requested}) no se hace desde una sesión de agente (${deps.agentSession}): ${FROM_TERMINAL}. ` +
+        'Subir o mantener el modo sí se puede',
+    );
+  }
+  if (deps.isTTY !== false) return;
+  if (lowering) {
     throw new Error(
       `bajar el modo del hook de git (de ${current} a ${requested}) necesita una terminal interactiva: lo hace una persona, no un agente. ` +
         'Subir el modo (observe, enforce) sí se puede sin terminal',
