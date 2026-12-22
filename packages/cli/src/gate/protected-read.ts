@@ -32,13 +32,13 @@ export function mentionsProtected(command: string, paths: readonly string[]): bo
   return scan.commands.some((cmd, i) => has(textOf(cmd, classes[i]!)));
 }
 
-type Class =
+export type Class =
   | { kind: 'safe' }
   | { kind: 'other' }
   | { kind: 'free'; values: Set<number>; stdinFree: boolean };
 
 /** Texto de un comando simple que cuenta para la regla: palabras, asignaciones, redirecciones y heredocs. */
-function textOf(cmd: Simple, cls: Class): string {
+export function textOf(cmd: Simple, cls: Class): string {
   const free = cls.kind === 'free' ? cls.values : new Set<number>();
   const parts: string[] = [];
   for (const a of cmd.assigns) parts.push(a.value.text);
@@ -50,7 +50,7 @@ function textOf(cmd: Simple, cls: Class): string {
   return parts.join('\n');
 }
 
-function classify(cmd: Simple): Class {
+export function classify(cmd: Simple): Class {
   const free = freeText(cmd);
   if (free) return free;
   return isSafeRead(cmd) ? { kind: 'safe' } : { kind: 'other' };

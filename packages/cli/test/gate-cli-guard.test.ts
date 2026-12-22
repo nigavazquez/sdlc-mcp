@@ -32,7 +32,6 @@ describe('invocaciones del CLI de sdlc desde el agente', () => {
     'pnpm --filter @nigav/sdlc test',
     'pnpm --filter @nigav/sdlc typecheck',
     'npm install @nigav/sdlc',
-    'echo sdlc init',
     'grep -rn "sdlc uninstall" docs/',
     'git commit -m "docs: sdlc init paso a paso"',
     'cat packages/cli/src/init/init.ts',
@@ -75,6 +74,8 @@ describe('invocaciones del CLI de sdlc desde el agente', () => {
     'eval "sdlc init"',
     'echo $(sdlc init)',
     'sdlc unknown-subcommand',
+    // La regla de texto es conservadora: `echo` no es una lectura de la lista, y puede ir a un `| sh`.
+    'echo sdlc init',
   ])('niega: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeDefined();
   });
@@ -101,6 +102,56 @@ describe('invocaciones del CLI de sdlc desde el agente', () => {
     const d = cliDenial('npx @nigav/sdlc@0.2.1 uninstall --yes')!;
     expect(d.next).toMatch(/terminal fuera de la sesión del agente/);
     expect(d.next).toMatch(/sdlc doctor/);
+  });
+});
+
+describe('regla de texto: indirecciones que mencionan el CLI y un verbo que saca el gate (QA ronda 4)', () => {
+  it.each([
+    'S=sdlc; npx @nigav/$S uninstall',
+    'X=sdlc; $X uninstall',
+    '`which sdlc` uninstall',
+    'cp $(which sdlc) /tmp/x && /tmp/x uninstall',
+    'ln -s $(which sdlc) /tmp/x && /tmp/x uninstall',
+    'cp /usr/local/bin/sdlc /tmp/x; /tmp/x init --git-hook off',
+    'node node_modules/@nigav/sdlc/dist/gate.mjs uninstall',
+    'node node_modules/@nigav/sdlc/dist/gate-hook.mjs uninstall',
+    'pnpm sdlc uninstall',
+    'yarn sdlc uninstall',
+    'npm run sdlc -- uninstall',
+    'pnpm --filter @nigav/sdlc exec sdlc uninstall',
+    'echo uninstall | xargs sdlc',
+    'echo uninstall | xargs npx @nigav/sdlc',
+    'find . -name sdlc -exec {} uninstall \\;',
+    `node -e "require('child_process').execSync('sdlc uninstall')"`,
+    `python3 -c "import os;os.system('sdlc uninstall')"`,
+    'tsx packages/cli/src/cli.ts uninstall',
+    'alias s=sdlc; s uninstall',
+    'f(){ sdlc "$@"; }; f uninstall',
+    'npx @nigav/s\'dlc\' uninstall',
+    'sdlc\\ uninstall',
+    'npx sdlc-cli@npm:@nigav/sdlc init --git-hook off',
+    'npx @nigav/sdlc@0.2.1 doctor | sdlc uninstall',
+  ])('niega: %s', (cmd) => {
+    expect(cliDenial(cmd)).toBeDefined();
+  });
+
+  it.each([
+    'npm uninstall lodash',
+    'pnpm --filter @nigav/sdlc test',
+    'pnpm --filter @nigav/sdlc exec vitest run test/init.test.ts',
+    'grep -n init packages/cli/src/init/init.ts',
+    'grep -rn uninstall packages/cli',
+    'cat packages/cli/README.md',
+    'git log --grep uninstall',
+    'git commit -m "docs: sdlc init paso a paso"',
+    'gh pr create --title "x" --body "se corre sdlc uninstall a mano"',
+    'cd /tmp/sdlc-mcp && npm uninstall lodash',
+    'sdlc gate status',
+    'sdlc doctor',
+    'npx @nigav/sdlc@0.3.1 doctor',
+    'sdlc catalog sync --force',
+  ])('permite: %s', (cmd) => {
+    expect(cliDenial(cmd)).toBeUndefined();
   });
 });
 

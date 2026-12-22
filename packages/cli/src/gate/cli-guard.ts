@@ -1,4 +1,5 @@
-import { scanShell, type Word } from './shell-scan.js';
+import { classify, textOf } from './protected-read.js';
+import { scanShell, type Simple, type Word } from './shell-scan.js';
 
 /**
  * El agente sólo corre con el CLI de sdlc los subcomandos de la lista de permitidos. El CLI publicado antes de
@@ -9,6 +10,17 @@ import { scanShell, type Word } from './shell-scan.js';
  * lanzador (`npx`, `pnpm dlx`, `yarn dlx`, `bunx`, `npm exec`, `node <ruta>`…) con `@nigav/sdlc` o esos nombres entre
  * sus palabras. El subcomando es la primera palabra que no es una opción después del CLI: `--server X init` o
  * `-C dir init` no la dejan pasar porque `X` o `dir` no son un subcomando permitido.
+ *
+ * Además hay una regla de texto, conservadora como la de los intérpretes del RFC (`textRule`): si el comando entero
+ * menciona el CLI (`sdlc`, `@nigav/`, `cli.mjs`, `cli.ts`, `gate.mjs`, `gate-hook.mjs`) y alguna palabra suelta
+ * `uninstall`, `init`, `bypass` o `--git-hook`, se niega; salvo que todo el comando sean lecturas seguras (protected-read),
+ * texto libre (`git commit -m`, `gh pr create --body`) o invocaciones literales del CLI ya analizadas y permitidas.
+ * Cubre las indirecciones (variables, backticks, `xargs`, copiar y ejecutar, alias, `node -e`, `pnpm <bin> …`).
+ *
+ * Residuo aceptado (el gate es una baranda, no un sandbox; va al runbook): un ataque en dos pasos sin mencionar el CLI en
+ * el mismo comando (copiar el binario en un comando y ejecutarlo con otro nombre en otro) y código arbitrario que edita
+ * `.git` o el harness sin nombrar el CLI. La mitigación de fondo es que, tras el rollout, el CLI publicado exija TTY y
+ * niegue estos subcomandos en sesión de agente (esta versión lo hace): un CLI publicado antes no.
  */
 
 const CLI_NAME = /(^|\/)(?:sdlc|sdlc\.mjs|cli\.mjs)$/;
@@ -109,6 +121,40 @@ function check(words: Word[]): CliDenial | undefined {
   return { reason: `\`sdlc ${shown}\` no se puede correr desde el agente`, next: NEXT };
 }
 
+/** Lo que nombra al CLI en un texto ya sin comillas. `sdlc-mcp` (el nombre del repo) no cuenta. */
+const CLI_MENTION = /(?<![\w-])sdlc(?![\w-])|@nigav\/|\bcli\.(?:mjs|ts)\b|\bgate(?:-hook)?\.mjs\b/;
+const VERB_TOKENS = new Set(['uninstall', 'init', 'bypass']);
+
+/** ¿El comando simple es una invocación literal del CLI que la lista de permitidos deja pasar? */
+function allowedLiteral(c: Simple): boolean {
+  return cliIndex(unwrap(c.words)) !== -1 && check(c.words) === undefined;
+}
+
+const hasVerb = (text: string): boolean =>
+  text.split(/[\s'"`;,()&|<>{}=]+/).some((t) => VERB_TOKENS.has(t) || t.startsWith('--git-hook'));
+
+/** La regla de texto: ver el comentario de arriba. */
+function textRule(command: string): CliDenial | undefined {
+  const scan = scanShell(command);
+  const unquoted = command.replace(/["'\\]/g, '');
+  const decoded = scan.commands.map((c) => textOf(c, { kind: 'other' })).join('\n');
+  const whole = `${command}\n${unquoted}\n${decoded}`;
+  if (!CLI_MENTION.test(whole)) return undefined;
+  const kinds = scan.commands.map((c) => ({ c, cls: classify(c) }));
+  const risky = kinds.some((k) => k.cls.kind === 'other' && !allowedLiteral(k.c));
+  const unreadable = scan.errors.length > 0 || scan.loopVars.length > 0;
+  if (!risky && !unreadable) return undefined;
+  // Texto que cuenta: el de todos los comandos que no son una invocación permitida, sin el texto libre.
+  const text = unreadable
+    ? whole
+    : kinds.filter((k) => !allowedLiteral(k.c)).map((k) => textOf(k.c, k.cls)).join('\n');
+  if (!hasVerb(text)) return undefined;
+  return {
+    reason: 'el comando menciona el CLI de sdlc junto con init, uninstall, bypass o --git-hook: no se puede leer qué hace',
+    next: NEXT,
+  };
+}
+
 /** Primer problema de una invocación del CLI en el comando, o `undefined`. `depth` acota los `sh -c` anidados. */
 export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   const scan = scanShell(command);
@@ -135,5 +181,5 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
     const d = check(c.words);
     if (d) return d;
   }
-  return undefined;
+  return depth === 0 ? textRule(command) : undefined;
 }
