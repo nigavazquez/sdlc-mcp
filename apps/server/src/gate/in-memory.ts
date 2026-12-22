@@ -89,6 +89,18 @@ export class InMemoryGateStore implements GateStore {
     return { recorded, unattended, bypassed };
   }
 
+  async findKnownRefShas(tenantId: string, workspaceId: string, shas: string[]): Promise<Set<string>> {
+    const wanted = new Set(shas.map((s) => s.toLowerCase()));
+    const known = new Set<string>();
+    for (const e of this.events) {
+      if (e.tenant_id !== tenantId || e.workspace_id !== workspaceId || e.kind !== 'ref.allowed') continue;
+      if (e.lease_kind !== 'story' && e.lease_kind !== 'bypass') continue;
+      const sha = typeof e.detail['new_sha'] === 'string' ? e.detail['new_sha'].toLowerCase() : '';
+      if (wanted.has(sha)) known.add(sha);
+    }
+    return known;
+  }
+
   async issueBypassLease(input: IssueBypassLeaseInput, event: GateEventRow): Promise<GateLease> {
     const lease: GateLease = {
       ...input,
@@ -147,7 +159,7 @@ export class InMemoryGateStore implements GateStore {
       else if (k === 'audit.unrecorded') r.audit_unrecorded += 1;
       if (k === 'bypass.created') {
         bypasses.push({ user: e.user_id, reason: e.reason ?? '', created_at: e.created_at });
-      } else if (e.reason) {
+      } else if (e.reason && !k.endsWith('.allowed')) {
         // Motivo vacío o nulo no entra en by_reason (igual que postgres.ts).
         reasons.set(e.reason, (reasons.get(e.reason) ?? 0) + 1);
       }
