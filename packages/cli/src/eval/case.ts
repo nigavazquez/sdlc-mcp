@@ -310,7 +310,7 @@ export function loadEvalCases(dir: string): Array<{ file: string; case: EvalCase
       if (statSync(p).isDirectory()) {
         // Los fixtures son repos de ejemplo: sus YAML no son casos.
         if (name !== 'fixtures') walk(p);
-      } else if (/\.ya?ml$/.test(name) && !/^config\.ya?ml$/.test(name)) files.push(p);
+      } else if (/\.ya?ml$/.test(name) && !/^config(\.[\w-]+)?\.ya?ml$/.test(name)) files.push(p);
     }
   };
   walk(dir);

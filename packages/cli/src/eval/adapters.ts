@@ -23,6 +23,8 @@ export interface RunInput {
   caseDir: string;
   prompt: string;
   model: string;
+  // `--effort` de `claude -p`; el destino opencode lo ignora.
+  effort?: string;
   limits: RunLimits;
   // El runner aborta para cortar por tiempo o por tope; el adaptador mata el proceso.
   signal?: AbortSignal;
@@ -157,6 +159,7 @@ export function claudeSpec(input: RunInput, extraEnv: string[] = []): ProcessSpe
   if (input.limits.max_budget_usd !== undefined) {
     args.push('--max-budget-usd', String(input.limits.max_budget_usd));
   }
+  if (input.effort !== undefined) args.push('--effort', input.effort);
   args.push('--', input.prompt);
   return { cmd: 'claude', args, env: { ...baseEnv(), ...pick([...CLAUDE_ENV, ...extraEnv]) } };
 }
