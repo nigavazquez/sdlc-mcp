@@ -321,6 +321,59 @@ describe('lo que sigue negado o pidiendo lease', () => {
     expect(denied(bash(c))).toBe(true);
   });
 
+  // Review ronda 2: el Bash del harness corre en zsh; una expansión `${…}` que no es una variable simple evalúa.
+  it.each([
+    "echo ${(e):-'$''(git commit -qam x)'}",
+    "echo ${(e):-'$''(git push)'}",
+    "echo ${(e)x}; x='$(git commit -qam x)'",
+    "x='$(git commit -qam x)'; echo ${~x}",
+    "x='git commit -qam x'; echo ${=x}",
+    "x='$(git commit -qam x)'; echo ${^x}",
+    "x='git commit -qam x'; y=x; echo ${!y}",
+    "echo ${a:-${b:-$(git commit -qam x)}}",
+    "echo ${x/$y/git commit}",
+    "echo $'\\x67it commit -qam x'",
+    'echo $"git commit"',
+    "cat <<EOF\n${(e):-'$''(git commit -qam x)'}\nEOF",
+  ])('expansión que evalúa con commit o push: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it.each([
+    "echo ${(e):-'$''(git tag v1)'}",
+    "echo ${(e):-'$''(gh release create v1)'}",
+    "cat <<EOF\n${(e):-'$''(git tag v1)'}\nEOF",
+  ])('expansión que evalúa con tag o release: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it('variables simples y heredocs entre comillas no son superficie de evaluación', () => {
+    for (const c of [
+      'echo "${HOME} git commit"',
+      'echo "${X:-literal} git commit"',
+      `cat > ${join(base, 'q.sh')} <<'EOF'\n\${(e):-'$''(git commit -qam x)'}\ngit commit\nEOF`,
+    ]) {
+      expect(bash(c)).toEqual({ decision: 'allow' });
+    }
+  });
+
+  it('QUOTED_HEREDOC lineal: entrada patológica', () => {
+    const t0 = Date.now();
+    bash("<<'EOF'\n".repeat(40_000));
+    bash("x <<'A' ".repeat(40_000));
+    expect(Date.now() - t0).toBeLessThan(2_000);
+  });
+
+  it('un grupo de cortas se recorre hasta una opción con valor', () => {
+    expect(denied(bash("git difftool -yx 'git commit -m y'"))).toBe(true);
+    expect(bash("git difftool -tx 'git commit'")).toEqual({ decision: 'allow' });
+    expect(bash("git difftool -ytx 'git commit'")).toEqual({ decision: 'allow' });
+  });
+
+  it('help.autocorrect ya no es una clave inofensiva', () => {
+    expect(denied(bash("git -c help.autocorrect='git commit' log"))).toBe(true);
+  });
+
   // QA ronda 6: con url.<base>.insteadOf el comando va en la clave.
   it.each([
     "git -c protocol.ext.allow=always -c 'url.ext::git commit -qam x;:.insteadOf=zz' ls-remote zz",

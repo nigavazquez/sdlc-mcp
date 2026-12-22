@@ -258,7 +258,7 @@ function isSafeGhApi(args: string[]): boolean {
 
 /** Flags de `git commit|tag` que llevan su valor en la palabra siguiente. */
 const COMMIT_VALUE_FLAGS = new Set([
-  '-t', '-C', '-c', '-F', '-u', '--author', '--date', '--trailer', '--squash', '--fixup', '--template',
+  '-t', '-C', '-c', '-F', '--author', '--date', '--trailer', '--squash', '--fixup', '--template',
   '--file', '--reuse-message', '--reedit-message', '--cleanup', '--local-user',
 ]);
 
@@ -291,7 +291,7 @@ function freeText(cmd: Simple): Class | undefined {
       else if ((a === '-F' && w[k + 1] === '-') || a === '-F-' || (a === '--file' && w[k + 1] === '-') || a === '--file=-') {
         stdinFree = true;
         if (a === '-F' || a === '--file') k++;
-      } else if (COMMIT_VALUE_FLAGS.has(a)) {
+      } else if (COMMIT_VALUE_FLAGS.has(a) || (a === '-u' && w[i] === 'tag')) {
         // El valor de otro flag (`-t -m`, `-C <sha>`, `--author x`): lo que sigue no es el mensaje aunque sea `-m`.
         k++;
       }

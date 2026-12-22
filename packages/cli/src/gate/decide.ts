@@ -4,7 +4,7 @@ import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
-import { mentionsCommitOrPush, mentionsRelease, scanBash } from './git-guard.js';
+import { mentionsCommitOrPush, mentionsRelease, scanBash, stripQuotedHeredocs } from './git-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
@@ -242,11 +242,8 @@ function sharesRefsWithProject(dir: string, cwd: string, project: GitTree): bool
 /** Cuerpos de `$(…)` y de backticks, un nivel de paréntesis. */
 const SUBSTITUTION = /\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`/g;
 
-/** Heredoc con delimitador entre comillas: su cuerpo es texto, no se expande ni se ejecuta. */
-const QUOTED_HEREDOC = /<<-?\s*(['"])(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\s|\)|$)/g;
-
 function substitutionMentionsRelease(command: string): boolean {
-  for (const m of command.replace(QUOTED_HEREDOC, '<<').matchAll(SUBSTITUTION)) {
+  for (const m of stripQuotedHeredocs(command).matchAll(SUBSTITUTION)) {
     if (mentionsRelease(m[1] ?? m[2] ?? '')) return true;
   }
   return false;

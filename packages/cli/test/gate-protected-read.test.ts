@@ -253,6 +253,12 @@ describe('advisories del review de #687', () => {
     expect(mentions(c)).toBe(true);
   });
 
+  it('-u en commit (untracked-files) no salta el -m; en tag sí lleva valor', () => {
+    expect(mentions('git commit -u -m "toca .mcp.json"')).toBe(false);
+    expect(mentions('git commit -uno -m "toca .mcp.json"')).toBe(false);
+    expect(mentions('git tag -u -m .mcp.json')).toBe(true);
+  });
+
   it('el -m de verdad, tras flags con valor, sigue siendo texto libre', () => {
     expect(mentions('git commit --author "A <a@b>" -m "toca .mcp.json"')).toBe(false);
     expect(mentions('git commit -F msg.txt -m "toca .mcp.json"')).toBe(false);

@@ -120,7 +120,7 @@ function textRule(ctx: Ctx, text?: string): void {
  * a la regla de texto (`remote.*.uploadpack`, `protocol.ext.allow`, `man.*.cmd`, `core.pager`, `credential.helper`...).
  */
 const HARMLESS_KEY =
-  /^(?:user\.(?:name|email|signingkey)|color\.[a-z.-]+|core\.(?:quotepath|autocrlf|safecrlf|filemode|ignorecase|whitespace|abbrev|precomposeunicode|longpaths|commentchar)|advice\.[a-z.-]+|init\.defaultbranch|pull\.(?:rebase|ff)|push\.(?:default|followtags|autosetupremote)|log\.[a-z.-]+|format\.(?:pretty|numbered)|diff\.(?:renames|algorithm|colormoved|context)|merge\.(?:conflictstyle|ff)|status\.[a-z.-]+|branch\.(?:autosetuprebase|sort)|fetch\.(?:prune|prunetags)|commit\.(?:gpgsign|verbose|cleanup)|tag\.(?:sort|gpgsign)|rebase\.(?:autosquash|autostash)|http\.sslverify|submodule\.recurse|grep\.(?:linenumber|extendedregexp)|column\.[a-z.-]+|help\.autocorrect)$/;
+  /^(?:user\.(?:name|email|signingkey)|color\.[a-z.-]+|core\.(?:quotepath|autocrlf|safecrlf|filemode|ignorecase|whitespace|abbrev|precomposeunicode|longpaths|commentchar)|advice\.[a-z.-]+|init\.defaultbranch|pull\.(?:rebase|ff)|push\.(?:default|followtags|autosetupremote)|log\.[a-z.-]+|format\.(?:pretty|numbered)|diff\.(?:renames|algorithm|colormoved|context)|merge\.(?:conflictstyle|ff)|status\.[a-z.-]+|branch\.(?:autosetuprebase|sort)|fetch\.(?:prune|prunetags)|commit\.(?:gpgsign|verbose|cleanup)|tag\.(?:sort|gpgsign)|rebase\.(?:autosquash|autostash)|http\.sslverify|submodule\.recurse|grep\.(?:linenumber|extendedregexp)|column\.[a-z.-]+)$/;
 
 /** Subcomandos de git que el análisis entiende (sus opciones que ejecutan texto se leen en `execOptions` y `gitCommand`). */
 const KNOWN_SUBS = new Set([
@@ -311,6 +311,10 @@ interface Ctx {
    * comando; un verbo fragmentado dentro de un intérprete (`python -c "'com'+'mit'"`); un falso
    * positivo de asignación con mención (`FOO=1 echo "git commit"` se niega); y la aritmética dentro de un heredoc con
    * delimitador entre comillas, que se niega (fail-closed). Un alias de la config del repo (`git ci`) lo frena el hook.
+   * También: los hooks de plantilla (`init.templateDir`, `git init --template`), la config del repo escrita en un
+   * paso y usada en otro, `help.autocorrect` (git ejecuta el subcomando corregido) y las diferencias entre bash y zsh
+   * (el lector sigue bash 3.2; el Bash del harness corre en zsh, de ahí que cualquier `${` que no sea una variable
+   * simple cuente como superficie de evaluación).
    */
   surface: boolean;
   /** El comando simple que se está leyendo (para la regla de texto de un subcomando que no se entiende). */
@@ -457,6 +461,10 @@ function scanInto(command: string, ctx: Ctx): void {
   if (scan.errors.length > 0) ctx.unreadable = true;
   // Aritmética (`$(( ))`, `(( ))`): el shell evalúa lo que hay adentro, incluidas sustituciones.
   if (/\$\(\(|(?:^|[;&|(\s])\(\(/.test(command)) ctx.surface = true;
+  // Una expansión que no es una variable simple (`${(e)…}`, `${~x}`, `${=x}`, `${^x}`, `${!x}`, anidadas, con `$` en el
+  // patrón) o un `$'…'`/`$"…"`: zsh y bash pueden evaluar lo que hay adentro. Un heredoc con delimitador entre comillas
+  // no se expande y no cuenta.
+  if (evaluatingExpansion(stripQuotedHeredocs(command))) ctx.surface = true;
   processScan(scan, ctx, 0);
   if (ctx.surface) {
     ctx.nonInert = true;
@@ -902,6 +910,37 @@ function copyTargets(args: Word[]): Word[] {
   return out;
 }
 
+/**
+ * Quita los cuerpos de los heredocs con delimitador entre comillas (no se expanden). Lineal: una pasada por líneas.
+ */
+export function stripQuotedHeredocs(text: string): string {
+  const out: string[] = [];
+  let end: string | undefined;
+  for (const line of text.split('\n')) {
+    if (end !== undefined) {
+      if (line.trim() === end || line.trim().startsWith(`${end})`)) end = undefined;
+      continue;
+    }
+    out.push(line);
+    const m = /<<-?\s*(['"])([A-Za-z0-9_]+)\1/.exec(line);
+    if (m) end = m[2];
+  }
+  return out.join('\n');
+}
+
+/** `${NOMBRE}` y `${NOMBRE:-palabra}` con una palabra literal: las únicas expansiones `${` que no evalúan nada. */
+const SIMPLE_EXPANSION = /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-[^$`'"\\{}()]*)?\}/;
+
+function evaluatingExpansion(text: string): boolean {
+  if (/\$['"]/.test(text)) return true;
+  let i = text.indexOf('${');
+  while (i >= 0) {
+    if (!SIMPLE_EXPANSION.test(text.slice(i, i + 200))) return true;
+    i = text.indexOf('${', i + 2);
+  }
+  return false;
+}
+
 /** Variables que cambian qué ejecuta otro comando o qué lee: asignarlas saca al comando de la lista inerte. */
 const EXEC_ENV = /^(?:RIPGREP_CONFIG_PATH|PATH|BASH_ENV|ENV|ZDOTDIR|GIT_[A-Z0-9_]+)$/;
 
@@ -1054,6 +1093,15 @@ const EXEC_OPTIONS: Record<string, ExecOpt[]> = {
   instaweb: [{ long: ['--httpd', '--browser'], short: 'b' }, { long: [], short: 'd' }],
 };
 
+/** Opciones cortas con valor de cada subcomando (en un grupo, lo que sigue es su valor). */
+const SHORT_VALUE: Record<string, string> = {
+  difftool: 'tO',
+  rebase: 'sXCSx',
+  grep: 'efABCm',
+  instaweb: 'lpm',
+  clone: 'bojc',
+};
+
 function execOptions(sub: string, rest: Word[], ctx: Ctx, depth: number): void {
   const specs = EXEC_OPTIONS[sub];
   if (!specs) return;
@@ -1071,7 +1119,16 @@ function execOptions(sub: string, rest: Word[], ctx: Ctx, depth: number): void {
     } else if (/^-[A-Za-z]/.test(t)) {
       for (const sp of specs) {
         if (!sp.short) continue;
-        const at = t.indexOf(sp.short, 1);
+        // Las cortas en grupo se recorren hasta una opción con valor: lo que sigue es su valor (`difftool -tx` es `-t x`).
+        const valued = SHORT_VALUE[sub] ?? '';
+        let at = -1;
+        for (let c = 1; c < t.length; c++) {
+          if (t[c] === sp.short) {
+            at = c;
+            break;
+          }
+          if (valued.includes(t[c]!)) break;
+        }
         if (at < 0) continue;
         const attached = t.slice(at + 1);
         if (attached) value(attached, sp, ctx, depth);
