@@ -1,5 +1,5 @@
 import { classify, textOf } from './protected-read.js';
-import { scanShell, type Simple, type Word } from './shell-scan.js';
+import { scanShell, type Word } from './shell-scan.js';
 
 /**
  * El agente sólo corre con el CLI de sdlc los subcomandos de la lista de permitidos. El CLI publicado antes de
@@ -15,12 +15,17 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  * menciona el CLI (`sdlc`, `@nigav/`, `cli.mjs`, `cli.ts`, `gate.mjs`, `gate-hook.mjs`) y alguna palabra suelta
  * `uninstall`, `init`, `bypass` o `--git-hook`, se niega; salvo que todo el comando sean lecturas seguras (protected-read),
  * texto libre (`git commit -m`, `gh pr create --body`) o invocaciones literales del CLI ya analizadas y permitidas.
- * Cubre las indirecciones (variables, backticks, `xargs`, copiar y ejecutar, alias, `node -e`, `pnpm <bin> …`).
+ * Cubre las indirecciones (variables, backticks, `xargs`, copiar y ejecutar, alias, `node -e`, `pnpm <bin> …`). Si el
+ * comando menciona el CLI y además tiene alguna palabra dinámica (variable, `${…}`, `$(…)`, backticks) que no es una
+ * lectura segura ni texto libre, también se niega: el verbo puede estar armado por variable detrás de un prefijo que
+ * no se reconoce (`arch -arm64 npx @nigav/sdlc@x ${X}install`).
  *
- * Residuo aceptado (el gate es una baranda, no un sandbox; va al runbook): un ataque en dos pasos sin mencionar el CLI en
- * el mismo comando (copiar el binario en un comando y ejecutarlo con otro nombre en otro) y código arbitrario que edita
- * `.git` o el harness sin nombrar el CLI. La mitigación de fondo es que, tras el rollout, el CLI publicado exija TTY y
- * niegue estos subcomandos en sesión de agente (esta versión lo hace): un CLI publicado antes no.
+ * Residuo aceptado (el gate es una baranda, no un sandbox; va al runbook): (1) un ataque en dos pasos sin mencionar el
+ * CLI en el mismo comando (copiar el binario en un comando y ejecutarlo con otro nombre en otro); (2) el verbo
+ * fragmentado dentro de un intérprete (`node -e "'unin'+'stall'"`, `python3 -c`, `perl -e`) o armado por un archivo, que
+ * ninguna regla de texto ve; (3) código arbitrario que edita `.git` o el harness sin nombrar el CLI. La mitigación de
+ * fondo es que, tras el rollout, el CLI publicado exija TTY y niegue estos subcomandos en sesión de agente (esta versión
+ * lo hace): un CLI publicado antes no.
  */
 
 const CLI_NAME = /(^|\/)(?:sdlc|sdlc\.mjs|cli\.mjs)$/;
@@ -32,7 +37,8 @@ const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 const WRAPPER_VALUE_OPTS = new Set(['-u', '-g', '-n', '-s', '-k', '-C', '-p', '-h', '--user', '--group', '--signal']);
 
 /** Subcomandos de sólo lectura (o que no tocan el gate del repo) que el agente sí puede correr. */
-const ALLOWED = new Set(['version', '--version', 'doctor', 'eval', 'catalog', 'agent', 'login', 'help', '--help', '-h']);
+// `agent` no está: un agente no lanza otro agente por el CLI (`agent run … -- <comando>` corre cualquier cosa).
+const ALLOWED = new Set(['version', '--version', 'doctor', 'eval', 'catalog', 'login', 'help', '--help', '-h']);
 const ALLOWED_SECOND: Record<string, ReadonlySet<string>> = {
   gate: new Set(['status', 'repros', 'report']),
   server: new Set(['doctor']),
@@ -44,7 +50,7 @@ export interface CliDenial {
 }
 
 const NEXT =
-  'el agente sólo corre `sdlc doctor`, `sdlc gate status|repros`, `sdlc eval`, `sdlc catalog`, `sdlc agent`, `sdlc login`, `sdlc server doctor` y `--version`; ' +
+  'el agente sólo corre `sdlc doctor`, `sdlc gate status|repros`, `sdlc eval`, `sdlc catalog`, `sdlc login`, `sdlc server doctor` y `--version`; ' +
   '`init`, `uninstall`, `bypass` y el resto los corre una persona desde una terminal fuera de la sesión del agente';
 
 const base = (w: Word) => w.text.split('/').pop() ?? w.text;
@@ -71,6 +77,7 @@ function unwrap(words: Word[]): Word[] {
 const PACKAGE_RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
 const PM_RUNNERS = new Set(['pnpm', 'yarn', 'npm', 'bun', 'corepack', 'volta']);
 const PM_EXEC = new Set(['dlx', 'exec', 'x']);
+const ANY_POSITION = /^@nigav\/sdlc(?:@[^/\s]*)?$/;
 
 /** Índice de la palabra que es el CLI dentro de un comando ya sin envoltorios, o -1 si el comando no lo invoca. */
 function cliIndex(words: Word[]): number {
@@ -85,7 +92,10 @@ function cliIndex(words: Word[]): number {
     if (verb === -1 || !PM_EXEC.has(words[verb]!.text)) return -1;
     from = verb + 1;
     byName = true;
-  } else if (!byName && !RUNNERS.has(runner)) return -1;
+  } else if (!byName && !RUNNERS.has(runner)) {
+    // Cualquier otro prefijo (`arch -arm64`, `ionice`, `flock`, `$NPX`…): `@nigav/sdlc` en cualquier posición es el CLI.
+    return words.findIndex((w, k) => k > 0 && ANY_POSITION.test(w.text));
+  }
   for (let i = from; i < words.length; i++) {
     const t = words[i]!.text;
     if (CLI_NAME.test(t)) return i;
@@ -125,11 +135,6 @@ function check(words: Word[]): CliDenial | undefined {
 const CLI_MENTION = /(?<![\w-])sdlc(?![\w-])|@nigav\/|\bcli\.(?:mjs|ts)\b|\bgate(?:-hook)?\.mjs\b/;
 const VERB_TOKENS = new Set(['uninstall', 'init', 'bypass']);
 
-/** ¿El comando simple es una invocación literal del CLI que la lista de permitidos deja pasar? */
-function allowedLiteral(c: Simple): boolean {
-  return cliIndex(unwrap(c.words)) !== -1 && check(c.words) === undefined;
-}
-
 const hasVerb = (text: string): boolean =>
   text.split(/[\s'"`;,()&|<>{}=]+/).some((t) => VERB_TOKENS.has(t) || t.startsWith('--git-hook'));
 
@@ -140,19 +145,26 @@ function textRule(command: string): CliDenial | undefined {
   const decoded = scan.commands.map((c) => textOf(c, { kind: 'other' })).join('\n');
   const whole = `${command}\n${unquoted}\n${decoded}`;
   if (!CLI_MENTION.test(whole)) return undefined;
-  const kinds = scan.commands.map((c) => ({ c, cls: classify(c) }));
-  const risky = kinds.some((k) => k.cls.kind === 'other' && !allowedLiteral(k.c));
+  // Los comandos que no son lecturas seguras ni texto libre cuentan enteros, también las invocaciones permitidas del CLI:
+  // sus argumentos pueden llevar otro comando (`eval --server-cmd "…"`).
+  const cands = scan.commands.map((c) => ({ c, cls: classify(c) })).filter((k) => k.cls.kind === 'other');
   const unreadable = scan.errors.length > 0 || scan.loopVars.length > 0;
-  if (!risky && !unreadable) return undefined;
-  // Texto que cuenta: el de todos los comandos que no son una invocación permitida, sin el texto libre.
-  const text = unreadable
-    ? whole
-    : kinds.filter((k) => !allowedLiteral(k.c)).map((k) => textOf(k.c, k.cls)).join('\n');
-  if (!hasVerb(text)) return undefined;
-  return {
-    reason: 'el comando menciona el CLI de sdlc junto con init, uninstall, bypass o --git-hook: no se puede leer qué hace',
-    next: NEXT,
-  };
+  if (cands.length === 0 && !unreadable) return undefined;
+  const text = unreadable ? whole : cands.map((k) => textOf(k.c, k.cls)).join('\n');
+  if (hasVerb(text)) {
+    return {
+      reason: 'el comando menciona el CLI de sdlc junto con init, uninstall, bypass o --git-hook: no se puede leer qué hace',
+      next: NEXT,
+    };
+  }
+  const dynamic = cands.some((k) => k.c.words.some((w) => w.dynamic) || k.c.assigns.some((a) => a.value.dynamic));
+  if (dynamic) {
+    return {
+      reason: 'el comando menciona el CLI de sdlc y arma palabras con variables o sustituciones: no se puede leer qué subcomando corre',
+      next: NEXT,
+    };
+  }
+  return undefined;
 }
 
 /** Primer problema de una invocación del CLI en el comando, o `undefined`. `depth` acota los `sh -c` anidados. */
@@ -178,6 +190,7 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
       const d = cliDenial(words.slice(1).map((w) => w.text).join(' '), depth + 1);
       if (d) return d;
     }
+    if (classify(c).kind !== 'other') continue;
     const d = check(c.words);
     if (d) return d;
   }

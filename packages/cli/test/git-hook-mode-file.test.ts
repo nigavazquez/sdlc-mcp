@@ -188,10 +188,11 @@ describe('criterio 3: bajar el modo pide una terminal', () => {
     await init({ gitHook: 'enforce' });
     await expect(init({ gitHook: 'observe' }, false)).rejects.toThrow(/terminal interactiva/);
     await expect(init({ gitHook: 'off' }, false)).rejects.toThrow(/terminal interactiva/);
-    // Sin flag, con la config bajada a mano: tampoco.
+    // Sin flag, con la config bajada a mano: manda el archivo, así que mantiene enforce (no baja nada).
     setConfigMode('observe');
-    await expect(init({}, false)).rejects.toThrow(/terminal interactiva/);
+    await init({}, false);
     expect(readFileSync(modeFile(), 'utf8')).toBe('enforce\n');
+    expect(JSON.parse(readFileSync(join(repo, '.claude', 'sdlc', 'config.json'), 'utf8')).git_hook).toBe('enforce');
     await expect(runUninstall({ cwd: repo, confirm: async () => true, log: () => undefined, isTTY: false })).rejects.toThrow(
       /terminal interactiva/,
     );
@@ -401,6 +402,14 @@ describe('sesión de agente: init no apunta el gate a otro server ni cambia la i
     expect(readFileSync(join(common(), 'repo'), 'utf8')).toBe('example.org/acme/widgets\n');
     await init({ gitHook: 'observe' }, true);
     expect(readFileSync(join(common(), 'repo'), 'utf8')).toBe('example.org/acme/otro\n');
+  });
+
+  it('sin --git-hook, un checkout de la config a observe no hace que un init dentro de una sesión de agente intente bajar el modo', async () => {
+    await init({ gitHook: 'enforce' });
+    setConfigMode('observe');
+    await init({}, true, 'claude-code');
+    expect(readFileSync(modeFile(), 'utf8')).toBe('enforce\n');
+    expect(git(repo, 'config', '--local', '--get', 'core.hooksPath')).toContain('sdlc/hooks');
   });
 
   it('migración: sin archivo de modo, `init` en el modo de la config no cuenta como bajar, ni dentro de una sesión de agente', async () => {

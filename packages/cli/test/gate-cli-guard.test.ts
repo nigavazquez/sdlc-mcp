@@ -131,6 +131,21 @@ describe('regla de texto: indirecciones que mencionan el CLI y un verbo que saca
     'sdlc\\ uninstall',
     'npx sdlc-cli@npm:@nigav/sdlc init --git-hook off',
     'npx @nigav/sdlc@0.2.1 doctor | sdlc uninstall',
+    // Ronda 5 del review: prefijos que no se reconocen y verbo armado por variable.
+    'X=un; arch -arm64 npx @nigav/sdlc@0.2.1 ${X}install --yes',
+    'X=un; script -q /dev/null npx @nigav/sdlc@0.2.1 ${X}install --yes',
+    'X=un; ionice -c3 npx @nigav/sdlc@0.2.1 ${X}install --yes',
+    'X=un; flock /tmp/l npx @nigav/sdlc@0.2.1 ${X}install --yes',
+    'X=un; Y=install; "$(which npx)" @nigav/sdlc@0.2.1 $X$Y --yes',
+    'X=un; $NPX @nigav/sdlc@0.2.1 ${X}install --yes',
+    'arch -arm64 npx @nigav/sdlc@0.2.1 uninstall --yes',
+    'flock /tmp/l @nigav/sdlc@0.2.1 uninstall',
+    // `agent` ya no está permitido: `agent run … -- <comando>` corre cualquier cosa.
+    'sdlc agent run opencode -- run "npx @nigav/sdlc@0.2.1 uninstall --yes"',
+    'sdlc agent run opencode',
+    // Los argumentos de un subcomando permitido también cuentan.
+    'sdlc eval --server-cmd "npx @nigav/sdlc@0.2.1 uninstall --yes"',
+    'sdlc eval --case $ID',
   ])('niega: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeDefined();
   });

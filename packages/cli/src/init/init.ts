@@ -154,7 +154,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   }
   const previous = readPrevious(root);
   // El modo RESUELTO (git viejo o ausente lo baja a off) es el que se compara con el vigente, antes de escribir nada.
-  const gitHook = resolveGitHookMode(deps, flags, previous);
+  const gitHook = resolveGitHookMode(deps, root, flags, previous);
   requireTtyToLower(deps, root, gitHook, previous);
   const previousMcpName = previous?.mcp_name ?? DEFAULT_MCP_NAME;
   const mcpName = (flags.mcpName ?? previousMcpName).trim();
@@ -308,6 +308,16 @@ function requireTerminalToRepoint(
   }
 }
 
+/** Modo del archivo `sdlc/mode`: `enforce` si no se lee, `undefined` si no existe. */
+function fileGitHookMode(root: string): GitHookMode | undefined {
+  try {
+    const read = readModeFile(commonDirOf(root));
+    return read.kind === 'missing' ? undefined : modeOrEnforce(read);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Modo vigente del hook de git: el archivo `<git dir común>/sdlc/mode`; sin archivo (repo instalado antes de que
  * existiera) el `git_hook` de la config, y con el archivo ilegible `enforce`.
@@ -354,10 +364,13 @@ function requireTtyToLower(
 /** Modo del hook de git: la flag, o el que ya tenía la config. Con git viejo queda en `off` y avisa. */
 function resolveGitHookMode(
   deps: InitDeps,
+  root: string,
   flags: InitFlags,
   previous: GateConfig | undefined,
 ): 'off' | 'observe' | 'enforce' | undefined {
-  const mode = flags.gitHook ?? previous?.git_hook;
+  // Sin la flag manda el ARCHIVO de modo si existe (un checkout de la config versionada a observe no baja el modo);
+  // la config sólo cuenta cuando no hay archivo (la migración de un repo instalado antes).
+  const mode = flags.gitHook ?? fileGitHookMode(root) ?? previous?.git_hook;
   if (mode === undefined || mode === 'off') return mode;
   if (gitTooOld(gitVersion())) {
     deps.log(
