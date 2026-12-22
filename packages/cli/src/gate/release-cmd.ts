@@ -46,6 +46,9 @@ function mentionsRelease(raw: string): boolean {
   return GIT_PUSH.test(raw) || GH_RELEASE.test(raw);
 }
 const MAX_DEPTH = 4;
+/** Una palabra que el shell calcula (variable, sustitución, backtick): su valor no se conoce. */
+const DYNAMIC = /[$`]/;
+const GH_RELEASE_VERBS = new Set(['create', 'upload', 'edit', 'delete']);
 
 /** Globs de tags: `*` es cualquier tramo y `?` un carácter. Igual que `tagMatches` del server. */
 export function tagMatches(pattern: string, tag: string): boolean {
@@ -252,6 +255,8 @@ export function scanRelease(command: string, cwd: string, patterns: string[]): R
 
 function scan(command: string, cwd: string, patterns: string[], depth: number): Found {
   const out = empty();
+  // `alias g=git; g tag v1`: tras un alias, un nombre que no es git puede serlo.
+  let aliasSeen = false;
   for (const seg of segments(command)) {
     const c = commandOf(seg);
     const raw = seg.join(' ');
@@ -272,7 +277,8 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
       if (g.sub === 'tag') {
         const create = !g.args.some((a) => TAG_NON_CREATE.has(a));
         const [name, rev] = positionals(g.args, TAG_VALUE_OPTS, 'mFu');
-        if (create && name && matchesAnyTag(patterns, name))
+        // Un nombre que se calcula (`$TAG`, `$(…)`) no se puede comparar con los patrones: cuenta (conservador).
+        if (create && name && (DYNAMIC.test(name) || matchesAnyTag(patterns, name)))
           out.ops.push({ tag: name, via: 'tag', ...(rev ? { rev } : {}) });
       } else if (g.sub === 'push') {
         const p = scanPush(g, cwd, patterns);
@@ -284,12 +290,13 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
     }
     if (base === 'gh') {
       out.sawGit = true;
-      if (c.args[0] === 'release' && c.args[1] === 'create') {
+      // `create`, y también `upload`, `edit` y `delete`: tocan un release publicado igual que crearlo.
+      if (c.args[0] === 'release' && GH_RELEASE_VERBS.has(c.args[1] ?? '')) {
         const rest = c.args.slice(2);
         const [name] = positionals(rest, GH_VALUE_OPTS);
         const target = optValue(rest, '--target');
         const repo = ghRepo(rest) ?? c.env.GH_REPO;
-        if (name && matchesAnyTag(patterns, name))
+        if (name && (DYNAMIC.test(name) || matchesAnyTag(patterns, name)))
           out.ops.push({ tag: name, via: 'gh', ...(target ? { target } : {}), ...(repo ? { repo } : {}) });
       }
       continue;
@@ -317,6 +324,13 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
       out.sawGit ||= sub.sawGit;
       if (mentions && !sub.sawGit) out.unresolved ??= `no se puede leer el comando anidado (${base})`;
       continue;
+    }
+    if (base === 'alias' && c.args.some((a) => a.includes('='))) aliasSeen = true;
+    // Un nombre de comando que no es literal (`$GIT commit`), o cualquiera tras un alias: si los argumentos
+    // nombran el subcomando, cuenta como git (conservador).
+    if (DYNAMIC.test(c.name) || aliasSeen) {
+      if (c.args.some((a) => /^(?:commit|push)$/.test(a))) out.needsLease = true;
+      if (c.args.some((a) => /^(?:tag|push|release)$/.test(a))) out.unresolved ??= SIMPLE_ONLY;
     }
     if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
     // `timeout 60 git push …`, `env -u X git push …`, `sudo -u u git push …`, `"$(git push …)"`: el

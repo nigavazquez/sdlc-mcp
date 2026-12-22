@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { rgExecutes } from './protected-read.js';
 import { decodeAnsi, scanShell, type Scan, type Simple, type Word } from './shell-scan.js';
 
 /**
@@ -43,6 +44,8 @@ export interface BashScan {
   nonInert: boolean;
   /** El lector no pudo cerrar el comando: la decisión vuelve a la regla de texto. */
   unreadable: boolean;
+  /** Un shell, intérprete, `xargs` o `source` recibe lo que ejecuta por stdin: su texto no está en el comando. */
+  stdinExec: boolean;
 }
 
 /**
@@ -53,14 +56,35 @@ export const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
 /**
  * Comandos que no ejecutan lo que reciben como argumento ni lo que leen: lo que nombran (en un string o un heredoc)
- * es texto, no un comando. `sed`, `awk`, `find`, `env`... no están: pueden ejecutar.
+ * es texto, no un comando. `sed`, `awk`, `find`, `env`, `xargs`... no están: pueden ejecutar. `rg` y `sort` son
+ * inertes sólo sin sus flags que ejecutan (`isInert`).
  */
 const INERT = new Set([
   'echo', 'printf', 'cat', 'tee', 'cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'ls', 'head', 'tail', 'wc', 'grep',
-  'egrep', 'fgrep', 'rg', 'diff', 'cmp', 'stat', 'file', 'sort', 'uniq', 'cut', 'ln', 'chmod', 'dirname',
+  'egrep', 'fgrep', 'diff', 'cmp', 'stat', 'file', 'uniq', 'cut', 'ln', 'chmod', 'dirname',
   'basename', 'realpath', 'readlink', 'date', 'pwd', 'true', 'false', 'test', '[', '[[', 'cd', 'pushd', 'popd',
   'export', 'unset', 'set', 'jq', 'tr', 'tree', 'du', 'which', 'whoami',
 ]);
+
+/** `sort --compress-program=CMD` ejecuta CMD; getopt_long acepta prefijos únicos de la opción (`--compr`). */
+function sortExecutes(args: readonly string[]): boolean {
+  return args.some((a) => {
+    if (!a.startsWith('--')) return false;
+    const name = a.split('=')[0]!;
+    return name.length >= 4 && '--compress-program'.startsWith(name);
+  });
+}
+
+/** El comando es de la lista inerte Y ningún flag suyo ejecuta lo que recibe (los flags se miran enteros, sin saltear valores). */
+function isInert(name: string, args: readonly Word[]): boolean {
+  const t = args.map((a) => a.text);
+  if (name === 'rg') return !rgExecutes(t);
+  if (name === 'sort') return !sortExecutes(t);
+  return INERT.has(name);
+}
+
+/** Palabra que en un comando de git es un subcomando de los que el gate vigila. */
+const GATED_SUB = /^(?:commit|push|tag)$/;
 
 /** Variables de entorno que desactivan o redirigen el hook de git, o el repo que git abre. */
 const HAZARD_ENV =
@@ -213,6 +237,8 @@ interface Ctx {
   unreadable: boolean;
   /** Un shell, intérprete o `xargs` recibe su código por stdin (pipe, here-string, process substitution). */
   stdinExec: boolean;
+  /** El comando define un alias (`alias g=git`): un nombre que no es git puede serlo. */
+  aliasSeen: boolean;
   homeAssigned: boolean;
   /** Directorio de trabajo (sigue los `cd` del comando) y los árboles del repo: lo que una escritura recursiva no puede cubrir. */
   cwd: string;
@@ -243,6 +269,7 @@ export function scanBash(command: string, enforce: boolean, where: Where = {}): 
     nonInert: false,
     unreadable: false,
     stdinExec: false,
+    aliasSeen: false,
     homeAssigned: false,
     cwd: where.cwd ?? UNKNOWN_ROOT,
     tops: where.tops && where.tops.length > 0 ? where.tops : [UNKNOWN_ROOT],
@@ -267,6 +294,7 @@ export function scanBash(command: string, enforce: boolean, where: Where = {}): 
     textual: ctx.textual,
     nonInert: ctx.nonInert || ctx.unreadable,
     unreadable: ctx.unreadable,
+    stdinExec: ctx.stdinExec,
   };
 }
 
@@ -408,6 +436,11 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
     if (!staticName(w)) {
       ctx.nonInert = true;
       markTextual(sc, ctx);
+      // `GIT=git; $GIT commit`: el nombre no es un literal y los argumentos nombran un subcomando vigilado.
+      if (ws.some((x, k) => k > 0 && GATED_SUB.test(x.text))) {
+        ctx.commit = true;
+        ctx.push = true;
+      }
       if (ctx.enforce) deny(ctx, `el nombre del comando no se puede resolver a un literal (${clip(w.text)})`, AMBIGUOUS_NEXT);
       return;
     }
@@ -445,7 +478,8 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   const cmd = ws[0]!;
   const name = base(cmd);
   const args = ws.slice(1);
-  if (!INERT.has(name)) ctx.nonInert = true;
+  const inert = isInert(name, args);
+  if (!inert) ctx.nonInert = true;
   if (ASSIGNERS.has(name)) {
     for (const a of args) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:=|$)/.exec(a.text);
@@ -472,6 +506,7 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
     nested(args.map((a) => a.text).join(' '), ctx, depth);
     return;
   }
+  if (name === 'alias' && args.some((a) => a.text.includes('='))) ctx.aliasSeen = true;
   if (name === 'alias' && ctx.enforce && args.some((a) => a.text.includes('='))) {
     deny(ctx, 'el comando define un alias: puede hacer que otro nombre corra git con otras opciones', AMBIGUOUS_NEXT);
     return;
@@ -494,7 +529,14 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
     ctx.stdinExec = true;
   }
   // Un comando que no es git, gh ni inerte y cuyo texto no se leyó: regla de texto conservadora sobre ese comando.
-  if (!resolved && name !== 'git' && name !== 'gh' && !INERT.has(name)) markTextual(sc, ctx);
+  if (!resolved && name !== 'git' && name !== 'gh' && !inert) {
+    markTextual(sc, ctx);
+    // Tras un `alias g=git`, `g commit` es un commit: un nombre que no es git pero lleva el subcomando cuenta.
+    if (ctx.aliasSeen && args.some((a) => GATED_SUB.test(a.text))) {
+      ctx.commit = true;
+      ctx.push = true;
+    }
+  }
   if (name === 'find') {
     const at = args.findIndex((a) => FIND_EXEC.has(a.text));
     if (at >= 0) {
@@ -819,6 +861,8 @@ function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
     if (ctx.enforce) deny(ctx, `el subcomando de git no se puede resolver a un literal (${clip(sub.text)})`, AMBIGUOUS_NEXT);
     return;
   }
+  // Límite documentado: un alias definido en la config del repo (`git ci`, con `alias.ci=commit`) no se resuelve
+  // acá (el lector no lee la config); lo frena el hook de git (reference-transaction), no el harness.
   switch (sub.text) {
     case 'push':
       ctx.push = true;

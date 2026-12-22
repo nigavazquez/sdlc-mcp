@@ -79,7 +79,7 @@ function isSafeRead(cmd: Simple): boolean {
     case 'jq':
       return true;
     case 'rg':
-      return !args.some((a) => a.startsWith('--pre') || a.startsWith('--hostname-bin'));
+      return !rgExecutes(args);
     case 'file':
       return !args.some((a) => isFileCompile(a));
     case 'find':
@@ -91,6 +91,11 @@ function isSafeRead(cmd: Simple): boolean {
     default:
       return false;
   }
+}
+
+/** Flags de `rg` que ejecutan un comando (`--pre`, `--pre-glob`, `--hostname-bin`). */
+export function rgExecutes(args: readonly string[]): boolean {
+  return args.some((a) => a.startsWith('--pre') || a.startsWith('--hostname-bin'));
 }
 
 const FIND_BAD = new Set([

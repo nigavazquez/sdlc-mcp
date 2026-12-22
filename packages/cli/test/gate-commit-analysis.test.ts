@@ -122,6 +122,66 @@ describe('lo que sigue negado o pidiendo lease', () => {
     expect(denied(bash(c.replace('$REPO', repo)))).toBe(true);
   });
 
+  // QA de #693 (EDGE-1): estos comandos ejecutan lo que reciben como argumento; no son inertes.
+  it.each([
+    "rg --pre 'git commit -m y' pat file",
+    "rg --pre-glob '*' --pre 'git commit -m y' pat file",
+    "rg --hostname-bin='git commit -m y' pat",
+    "sort --compress-program='git commit -m y' f",
+    "sort --compr='git commit -m y' f",
+    "echo 'git commit -m y' | tee >(sh)",
+    "echo 'git commit -m y' | tee >(bash) >/dev/null",
+    "find . -exec git commit -m y \\;",
+    "find . -ok git commit -m y \\;",
+    "echo y | xargs git commit -m",
+    "GIT=git; $GIT commit -m y",
+    'x=git; $x commit -m y',
+    '"$GIT" commit -m y',
+    'alias g=git; g commit -m y',
+    'alias g=git; g push',
+  ])('no es inerte: %s', (c) => {
+    expect(denied(bash(c))).toBe(true);
+  });
+
+  it('rg y sort sin flags que ejecutan siguen siendo inertes', () => {
+    expect(bash(`rg -n 'git commit' ${join(base, 'a')} > ${join(base, 'o')}`)).toEqual({ decision: 'allow' });
+    expect(bash(`sort -u ${join(base, 'a')} > ${join(base, 'o')} # git commit`)).toEqual({ decision: 'allow' });
+  });
+
+  // Puerta de release conservadora (con `release` en la config).
+  it.each([
+    'echo v1 | xargs git tag',
+    'echo v1 | xargs -I{} git tag {}',
+    'echo v1 | xargs gh release create',
+    'cat tags | xargs git push origin',
+    "echo 'git tag v1.2.3' | sh",
+    'xargs git tag < tags',
+  ])('un release cuyo nombre o comando llega por stdin se niega: %s', (c) => {
+    expect(bash(c).decision).toBe('deny');
+  });
+
+  it.each([
+    'TAG=v1; git tag $TAG',
+    'git tag $(cat v)',
+    'gh release create "$TAG"',
+    'gh release upload v1.2.3 f.zip',
+    'gh release edit v1.2.3 --notes x',
+    'gh release delete v1.2.3 --yes',
+  ])('entra a la puerta de release: %s', (c) => {
+    expect(bash(c).decision).toBe('needs_release');
+  });
+
+  it('un nombre dinámico con un tag o un release se niega por no poder leerlo', () => {
+    expect(bash('GIT=git; $GIT tag v1.2.3').decision).toBe('deny');
+    expect(bash('alias g=git; g tag v1.2.3').decision).toBe('deny');
+  });
+
+  // Residuo documentado: un alias de la config del repo (`git ci` con `alias.ci=commit`) no lo resuelve el
+  // harness; lo frena el hook de git (reference-transaction).
+  it('git ci con un alias de la config del repo no se resuelve en el harness (límite documentado)', () => {
+    expect(bash('git ci -m y')).toEqual({ decision: 'allow' });
+  });
+
   it('un push de un tag de release real pide la validación de release', () => {
     expect(bash('git push origin v1.2.3').decision).toBe('needs_release');
     expect(bash('git tag v1.2.3').decision).toBe('needs_release');

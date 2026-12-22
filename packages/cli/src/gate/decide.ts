@@ -173,9 +173,15 @@ function decideBash(
     const { dashC, dir, tree: t, same } = commandTree(command, cwd, project);
     if (t && same) {
       const scan = scanRelease(command, dir, config.release.tag_patterns);
-      if (scan.unresolved) {
+      // `echo v1 | xargs git tag`, `echo '…' | sh`: lo que se ejecuta llega por stdin y el gate no lo lee.
+      const unresolved =
+        scan.unresolved ??
+        (gitScan.stdinExec && scan.ops.length === 0 && RELEASE_STDIN.test(command)
+          ? 'un shell, intérprete o `xargs` recibe el comando por stdin'
+          : undefined);
+      if (unresolved) {
         return deny(
-          `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${scan.unresolved}`,
+          `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${unresolved}`,
           'corré `git push`/`git tag`/`gh release create` como comando simple (sin `sh -c`/`eval`/`timeout`/`env -u`/`sudo -u`/`$(…)`/variables) para que el gate verifique la aprobación del release',
           {
             kind: 'release.blocked',
@@ -226,6 +232,9 @@ function sharesRefsWithProject(dir: string, cwd: string, project: GitTree): bool
   const tree = gitTree(nearestExistingDir(abs));
   return !!tree && sameRepo(tree.commonDir, project.commonDir) !== true && sharesRefs(tree.commonDir, project.commonDir);
 }
+
+/** Texto de release en un comando cuyo código llega por stdin (conservador: cualquier push, tag o `gh release`). */
+const RELEASE_STDIN = /\bgit\b[^;&|\n]*\b(?:tag|push)\b|\bgh\b[^;&|\n]*\brelease\b/;
 
 /** Segmentos que huelen a crear o pushear un tag de release (para el `trigger` de `release_scan`). */
 const RELEASE_WORDS =

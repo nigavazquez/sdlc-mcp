@@ -299,11 +299,20 @@ describe('evasiones y formas no exactas: se decide por el cwd de la sesión', ()
 // común y, sobre todo, nunca se evalúan contra el destino de -C.
 describe('comandos que el gate no reconoce como commit: igual que en main', () => {
   it.each([
-    ['variable como git', () => `c=git; $c -C ${wtA} commit -m x`],
-    ['variable con llaves', () => `c=git; \${c} -C ${wtA} commit -m x`],
     ['otro subcomando', () => `git -C ${wtA} log`],
   ])('%s', (_name, cmd) => {
     expect(bash(cmd())).toEqual({ decision: 'allow' });
+  });
+});
+
+// Un nombre de comando que no es literal con `commit` en los argumentos cuenta como commit (conservador), y nunca se
+// evalúa contra el destino de -C: se decide por el cwd (main) y se niega.
+describe('nombre de comando dinámico con commit', () => {
+  it.each([
+    ['variable como git', () => `c=git; $c -C ${wtA} commit -m x`],
+    ['variable con llaves', () => `c=git; \${c} -C ${wtA} commit -m x`],
+  ])('%s', (_name, cmd) => {
+    expect(bash(cmd()).decision).toBe('deny');
   });
 });
 
