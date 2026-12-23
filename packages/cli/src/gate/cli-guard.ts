@@ -321,9 +321,9 @@ export function readingsInfo(text: string): { list: string[]; unknown: boolean }
     add(stripVars(d));
     // Llaves que no abren (`{i}nit`): el shell las deja, pero se lee también sin ellas.
     add(stripVars(d).replace(/[{}]/g, ''));
-    add(stripVars(d).replace(/\(#[^)]*\)/g, ''));
+    add(stripVars(d).replace(/\(#[^()\n]*\)/g, ''));
     if (/[*?[]/.test(b) || /\$\{/.test(stripVars(b))) unknown = true;
-    if (/\(#[^)]*\)/.test(b)) unknown = true;
+    if (/\(#[^()\n]*\)/.test(b)) unknown = true;
   }
   return { list: [...out], unknown };
 }
@@ -684,7 +684,7 @@ export function hasEvaluatedExpansion(command: string): boolean {
 }
 
 /** Flag de glob de zsh `(#i)`, `(#a1)`, `(#q…)` (no `(#123)`, una referencia a un PR). */
-const GLOB_FLAG = /\(#(?!\d+\))[A-Za-z][^)\s]*\)/;
+const GLOB_FLAG = /\(#(?!\d+\))[A-Za-z][^()\s]*\)/;
 
 /** Programas cuyo `-c` no evalúa un argumento como código de shell. */
 const HARMLESS_DASH_C = new Set([

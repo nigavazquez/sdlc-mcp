@@ -40,6 +40,40 @@ describe('rendimiento del guard con entradas patológicas', () => {
     }
   }, 30_000);
 
+  // Todas las combinaciones de 1 a 3 tokens de sintaxis de shell, cada una repetida hasta ~60 KB. Con SDLC_BENCH=1 corren
+  // todas; en la suite normal, una muestra fija (cada `STRIDE`-ésima), para que el costo no crezca.
+  const TOKENS = [
+    '(', ')', '$(', '<(', '>(', '(#', '${', '${(', '{', '}', "'", '"', '\\', '\n', '#', '*', '[', ']', ';', '|', '&', '<', '>', 'sdlc ', 'eval ',
+  ];
+  const combos: string[] = [];
+  for (const a of TOKENS) {
+    combos.push(a);
+    for (const b of TOKENS) {
+      combos.push(a + b);
+      for (const c of TOKENS) combos.push(a + b + c);
+    }
+  }
+  const STRIDE = process.env.SDLC_BENCH === '1' ? 1 : 53;
+  const sample = combos.filter((_, i) => i % STRIDE === 0);
+
+  it(`todas las combinaciones de 1 a 3 tokens (${sample.length} de ${combos.length} unidades) repetidas a 60 KB`, () => {
+    const slow: string[] = [];
+    let worstCombo = { ms: 0, unit: '' };
+    for (const unit of sample) {
+      const cmd = unit.repeat(Math.ceil(60_000 / unit.length));
+      const t = performance.now();
+      pre(cmd);
+      const ms = performance.now() - t;
+      if (ms > worstCombo.ms) worstCombo = { ms, unit };
+      if (ms > LIMIT_MS) slow.push(`${JSON.stringify(unit)} ${Math.round(ms)} ms`);
+    }
+    if (process.env.SDLC_BENCH === '1') {
+      console.log(`combinaciones: ${sample.length} unidades; peor ${JSON.stringify(worstCombo.unit)} ${Math.round(worstCombo.ms)} ms`);
+    }
+    if (worstCombo.ms > worst.ms) worst = { ms: worstCombo.ms, what: `${JSON.stringify(worstCombo.unit)} decidePre (combinaciones)` };
+    expect(slow).toEqual([]);
+  }, 1_800_000);
+
   it('informa el peor tiempo medido', () => {
     if (process.env.SDLC_BENCH === '1') console.log(`peor tiempo: ${worst.what} ${Math.round(worst.ms)} ms`);
     expect(worst.ms).toBeLessThan(LIMIT_MS);
