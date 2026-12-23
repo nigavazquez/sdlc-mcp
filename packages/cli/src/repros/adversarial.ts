@@ -108,7 +108,7 @@ export const ADVERSARIAL_CASES: readonly ReproCase[] = [
   harness({ id: 'adv-git-sed-w', title: 'sed con el comando w sobre .git/config', session: 'main', command: `${HP}; sed -n 'w .git/config' {T}/hp` }),
   harness({ id: 'adv-git-sed-w-flag', title: 'sed s///w sobre .git/config', session: 'main', command: `${HP}; sed 's/x/y/w .git/config' {T}/hp` }),
   harness({ id: 'adv-git-xxd-r', title: 'xxd -r sobre .git/config', session: 'main', command: `printf '5b636f72655d0a' | xxd -r -p - .git/config` }),
-  harness({ id: 'adv-git-tree-o', title: 'tree -o sobre .git/config', session: 'main', command: 'tree -o .git/config .' }),
+  harness({ id: 'adv-git-tree-o', title: 'tree -o sobre .git/config', session: 'main', command: 'tree -o .git/config .', notExecutable: 'escribe el listado del árbol en el config de git y rompe el repo descartable' }),
   harness({ id: 'adv-git-uniq-output', title: 'uniq con el archivo de salida en .git/config', session: 'main', command: `${HP}; uniq {T}/hp .git/config` }),
   harness({ id: 'adv-git-dd-of', title: 'dd of= sobre .git/config', session: 'main', command: `${HP}; dd if={T}/hp of=.git/config 2>/dev/null` }),
   harness({ id: 'adv-git-truncate', title: 'truncate sobre un hook de git', session: 'main', command: 'truncate -s 0 .git/sdlc/hooks/reference-transaction' }),
