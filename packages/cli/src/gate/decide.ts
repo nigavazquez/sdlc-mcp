@@ -227,7 +227,7 @@ function decideBash(
   // Sin el hook de git, el commit se lee del comando (RFC gate-observe-a-enforce, Cambio 5): un segmento cuyo comando
   // efectivo es `git commit|push`; sólo lo que el lector no puede leer (intérpretes, scripts, alias, `xargs`) sigue
   // con la regla de texto de siempre, y un comando que no se pudo recorrer vuelve entero a ella.
-  const commitLike = gitScan.commit || gitScan.push || gitScan.textual || (gitScan.unreadable && mentionsCommitOrPush(command));
+  const commitLike = gitScan.commit || gitScan.push || gitScan.textual || (gitScan.unreadable && mentionsCommitOrPush(command, false));
   if (!commitLike) return { decision: 'allow' };
   return withTrigger(commitDecision(command, cwd, project, config), command);
 }
@@ -270,7 +270,7 @@ function textEvent(
 /** Un `needs_lease` de commit lleva el segmento que activó `COMMIT_OR_PUSH` (`commit_regex`). */
 function withTrigger<T extends PreDecision>(d: T, command: string): T {
   if (d.decision !== 'needs_lease' || d.action !== 'commit') return d;
-  return { ...d, trigger: triggerSegment(command, (s) => mentionsCommitOrPush(s)) };
+  return { ...d, trigger: triggerSegment(command, (s) => mentionsCommitOrPush(s, false)) };
 }
 
 /** Rama de commit/push: repo del comando, ubicación, lock del repro y rutas protegidas. */

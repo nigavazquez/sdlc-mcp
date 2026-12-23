@@ -473,7 +473,8 @@ function scanInto(command: string, ctx: Ctx): void {
   if (
     scan.ansiQuote ||
     scan.bare.some((t) => GLOB_CODE.test(t)) ||
-    RAW_GLOB_CODE.test(maskInert(command, scan.inert)) ||
+    // Lo que el lector no cierra no se enmascara: nada de `inert` si hubo un error de lectura.
+    GLOB_CODE.test(scan.errors.length > 0 ? command : maskInert(command, scan.inert)) ||
     scan.expandable.some((t) => evaluatingExpansion(t))
   ) {
     ctx.surface = true;
@@ -951,16 +952,11 @@ export function stripHeredocBodies(text: string, scan: Scan = scanShell(text)): 
  * también `(#q e…)`, `(#qe:…:)`, `(#qNe:…:)`. En cualquier posición del grupo que cierra una palabra: una `e` seguida de
  * cualquier carácter que no sea `)` (zsh acepta hasta una letra o un dígito como delimitador) o un `+` seguido de un
  * nombre (`L+10` es un tamaño: un dígito no cuenta). Los calificadores sin código (`.`, `.N`, `om[1]`, `On[1,3]`,
- * `#q.`, `/`, `@`) no tienen una `e`. Se mira el texto sin comillas.
+ * `#q.`, `/`, `@`) no tienen una `e`. Una sola definición: se usa sobre el texto sin comillas de cada nivel y sobre el
+ * texto crudo con los tramos inertes enmascarados (sin máscara si el lector no cerró algo). Con la mención de commit,
+ * push, tag o release (sin límite de palabra a la izquierda: `eZgit`) es superficie evaluable.
  */
 const GLOB_CODE = /(?:[^\s$(|&;<>]\((?:#q\s*)?|\(#q\s*)[^()\s]*?(?:e[^)]|\+[A-Za-z_])/;
-
-/**
- * La misma clase sobre el texto crudo completo (sin quitar comillas, heredocs ni niveles): `(e` + algo que no sea `)`,
- * `(+nombre`, `(#q`. Un `$(…)`, un backtick o una barra delante de `(e:…:)` no dejan marca en el texto por niveles. Sólo
- * pesa si el comando menciona commit, push, tag o release (la superficie evaluable no hace más que eso).
- */
-const RAW_GLOB_CODE = /\S\((?:e[^)]|\+[A-Za-z_]|#q)/;
 
 /**
  * El texto con los tramos inertes (que dio el lector) reemplazados por un relleno que no es espacio, del mismo largo:

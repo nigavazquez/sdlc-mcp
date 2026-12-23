@@ -251,3 +251,26 @@ describe('ronda 7: la regla cruda deja pasar la prosa con (e…) en tramos inert
     it(`sigue negado: ${c}`, () => expect(blocked(c)).toBe(true));
   }
 });
+
+describe('ronda 8: una sola definición del calificador con código y mención sin límite de palabra', () => {
+  const flags = ['NeZ', '.eZ', '#qNeZ', 'om[1]eZ', 'N.eZ'];
+  const verbs = ['git commit -qam y', 'git push origin main', 'git tag v9'];
+  for (const pre of ['$(ls README)', '`ls README`', '\\.']) {
+    for (const f of flags) {
+      for (const v of verbs) {
+        it(`${pre}(${f}${v}Z) no se escapa`, () => {
+          expect(blocked(`echo ${pre}(${f}${v}Z)`)).toBe(true);
+        });
+      }
+    }
+  }
+  it('lo que el lector no cierra no se enmascara ni se mira con límite de palabra', () => {
+    const cmd = ['echo "$(cat <<\'A\'', ')', 'A', 'echo *(eZgit commit -qam yZ))"'].join(NL);
+    expect(blocked(cmd)).toBe(true);
+    const cmd2 = ['echo "$(cat <<\'A\'', ')', 'A', 'echo *(eZgit tag v9Z))"'].join(NL);
+    expect(blocked(cmd2)).toBe(true);
+  });
+  it('un comando legible con (e2e) en comillas sigue permitido', () => {
+    expect(bash('gh pr create --title "fix(e2e): git push (e.g. force)" --body x').decision).toBe('allow');
+  });
+});
