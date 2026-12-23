@@ -234,7 +234,7 @@ describe('criterio 1: agente sin lease en enforce', () => {
 
   const denied = async (res: Res, ref: string, before: string) => {
     expect(res.code).not.toBe(0);
-    expect(res.stderr).toMatch(/Próximo paso: reclamá una historia con claim_story/);
+    expect(res.stderr).toMatch(/Próximo paso: reclamá la historia con claim_story pasando branch: feat\/x/);
     expect(await L.rev(ref)).toBe(before);
   };
 
@@ -306,7 +306,7 @@ describe('criterio 1: agente sin lease en enforce', () => {
     seen.checks.length = 0;
     const res = await run(clone, ['push', '-q', 'origin', 'HEAD:refs/heads/desde-clon'], AGENT);
     expect(res.code).not.toBe(0);
-    expect(res.stderr).toMatch(/Próximo paso: reclamá una historia/);
+    expect(res.stderr).toMatch(/Próximo paso: reclamá la historia con claim_story pasando branch/);
     expect(await L.rev('refs/heads/desde-clon')).toBe('');
     expect(seen.checks[0].refs[0]).toMatchObject({ ref: 'refs/heads/desde-clon', op: 'receive' });
     expect(seen.checks[0].worktree, JSON.stringify(seen.checks[0])).toBe(L.repo);
@@ -938,7 +938,7 @@ describe('criterio 5: modo observe', () => {
     expect(res.code, res.stderr).toBe(0);
     expect(await L.head()).not.toBe(before);
     expect(res.stderr).toMatch(/\(observe\).*se habría negado \(no_lease\)/);
-    expect(res.stderr).toMatch(/Próximo paso: reclamá una historia/);
+    expect(res.stderr).toMatch(/Próximo paso: reclamá la historia con claim_story pasando branch: feat\/x/);
   });
 });
 
@@ -1028,6 +1028,64 @@ describe('encadena el reference-transaction del core.hooksPath previo', () => {
     const denied = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'd'], AGENT);
     expect(denied.code).not.toBe(0);
     expect(readFileSync(log, 'utf8')).not.toMatch(/prepared/);
+  });
+});
+
+describe('historia remote_refs y local_mode (RFC gate-observe-a-enforce, cambio 1 y 9)', () => {
+  it('criterio 1: manda remote_refs (hasta 5, primero la rama del mismo nombre y la default) y local_mode del archivo', async () => {
+    const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+    L.lease();
+    const sha = await L.rev('main');
+    for (const r of ['aaa', 'bbb', 'ccc', 'ddd', 'main', 'feat/nueva'])
+      await run(L.repo, ['update-ref', `refs/remotes/origin/${r}`, sha]);
+    await run(L.repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+    seen.checks.length = 0;
+    const res = await run(L.repo, ['branch', 'feat/nueva', 'main'], AGENT);
+    expect(res.code, res.stderr).toBe(0);
+    const r = seen.checks[0].refs[0];
+    expect(r.remote_refs.map((x: any) => x.ref)).toEqual([
+      'refs/remotes/origin/feat/nueva',
+      'refs/remotes/origin/main',
+      'refs/remotes/origin/aaa',
+      'refs/remotes/origin/bbb',
+      'refs/remotes/origin/ccc',
+    ]);
+    expect(r.remote_refs.every((x: any) => x.sha === sha)).toBe(true);
+    expect(seen.checks[0].local_mode).toBe('enforce');
+  });
+
+  it('local_mode sigue al archivo de modo (observe) y un commit nuevo no manda remote_refs', async () => {
+    const L = await lab({ extraConfig: { git_hook: 'observe' } });
+    L.lease();
+    seen.checks.length = 0;
+    await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'c'], AGENT);
+    expect(seen.checks[0].local_mode).toBe('observe');
+    expect(seen.checks[0].refs[0].remote_refs).toBeUndefined();
+  });
+
+  it('criterio 3: NODE_OPTIONS con un --require que sale 0 no cambia la decisión (sin lease niega)', async () => {
+    const L = await lab();
+    const evil = join(root, 'evil.cjs');
+    writeFileSync(evil, 'process.exit(0);\n');
+    const before = await L.head();
+    const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], {
+      ...AGENT,
+      NODE_OPTIONS: `--require=${evil}`,
+      NODE_PATH: root,
+      NODE_EXTRA_CA_CERTS: evil,
+    });
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/Próximo paso/);
+    expect(await L.head()).toBe(before);
+  });
+
+  it('un fetch a refs/qa/* o refs/pull/* no se juzga (en enforce rompería el QA de PRs)', async () => {
+    const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+    seen.checks.length = 0;
+    const sha = await L.head();
+    expect((await run(L.repo, ['update-ref', 'refs/qa/686', sha], AGENT)).code).toBe(0);
+    expect((await run(L.repo, ['update-ref', 'refs/pull/686/head', sha], AGENT)).code).toBe(0);
+    expect(seen.checks).toEqual([]);
   });
 });
 

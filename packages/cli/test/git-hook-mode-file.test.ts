@@ -3,10 +3,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildGateHook } from '../scripts/build.mjs';
+import { buildGate, buildGateHook } from '../scripts/build.mjs';
 import { writeServerCredential } from '../src/credentials.js';
 import { runDoctor } from '../src/doctor/doctor.js';
-import { harnessTrustsGitHook } from '../src/gate/hook-installed.js';
+import { harnessTrustsGitHook, outdatedHookHint } from '../src/gate/hook-installed.js';
 import { readConfig } from '../src/gate/config.js';
 import { runGateStatus } from '../src/gate/status.js';
 import { runInit, type InitDeps, type InitFlags, type Prompter } from '../src/init/init.js';
@@ -458,5 +458,55 @@ describe('doctor: identidad del repo', () => {
     });
     const c = checks.find((x) => x.name === 'hook de git: identidad del repo');
     expect(c?.ok).toBe(false);
+  });
+});
+
+describe('hook de una versión anterior: el harness no confía y lo dice', () => {
+  const hookPath = () => join(common(), 'hooks', 'reference-transaction');
+  /** El formato anterior: `'node' 'entry' --stdin`, sin el prefijo de `env` para node. */
+  const downgrade = () => {
+    const text = readFileSync(hookPath(), 'utf8').replace(/^\/usr\/bin\/env (-u \w+ )+/m, '');
+    writeFileSync(hookPath(), text);
+  };
+  const gitDir = () => realpathSync(join(repo, '.git'));
+  const statusText = () => {
+    const out: string[] = [];
+    runGateStatus({ cwd: repo, log: (l) => out.push(l), env: {}, pid: 1 });
+    return out.join('\n');
+  };
+  const gateDeny = async () => {
+    const gatePath = join(base, `gate-${Date.now()}.mjs`);
+    await buildGate(gatePath);
+    const r = spawnSync(process.execPath, [gatePath, 'pre'], {
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git commit -m x' }, cwd: repo }),
+      encoding: 'utf8',
+      env: { ...process.env, CLAUDE_PROJECT_DIR: repo, XDG_CONFIG_HOME: xdg },
+    });
+    return r.stdout;
+  };
+
+  it('formato anterior: el deny del gate y gate status piden init con el modo de sdlc/mode', async () => {
+    await init({ gitHook: 'enforce' });
+    downgrade();
+    expect(harnessTrustsGitHook(readConfig(repo), repo, gitDir())).toBe(false);
+    const hint = 'el hook de git de este repo es de una versión anterior: corré `sdlc init --git-hook enforce` desde una terminal';
+    expect(outdatedHookHint(repo, gitDir())).toBe(hint);
+    expect(statusText()).toContain(hint);
+    const out = await gateDeny();
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(out).toContain('sdlc init --git-hook enforce');
+  });
+
+  it('hook al día: sin aviso en gate status ni en el deny', async () => {
+    await init({ gitHook: 'enforce' });
+    expect(outdatedHookHint(repo, gitDir())).toBeUndefined();
+    expect(statusText()).not.toContain('versión anterior');
+    expect(await gateDeny()).not.toContain('versión anterior');
+  });
+
+  it('sin hook instalado: sin aviso', async () => {
+    expect(outdatedHookHint(repo, gitDir())).toBeUndefined();
+    expect(statusText()).not.toContain('versión anterior');
+    expect(await gateDeny()).not.toContain('versión anterior');
   });
 });

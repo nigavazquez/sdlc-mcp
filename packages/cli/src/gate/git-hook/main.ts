@@ -2,7 +2,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { CONFIG_PATH, readConfig } from '../config.js';
-import { resolveSessionLease } from '../lease-index.js';
+import { removeIndexEntry, resolveSessionLease } from '../lease-index.js';
+import { clearSession, readLease } from '../session-files.js';
 import { httpGateServer } from '../server.js';
 import { DEFAULT_AGENTS, detectAgent, fileVerdictCache, lookupProc } from './agent.js';
 import {
@@ -20,6 +21,7 @@ import {
   isNewCommit,
   newCommits,
   peelCommit,
+  remoteRefsContaining,
   sequencerState,
   type HookTree,
 } from './tree.js';
@@ -227,6 +229,12 @@ function realDeps(): RefCheckDeps {
     readRepo: readRepoFile,
     peel: peelCommit,
     commits: newCommits,
+    remoteRefs: remoteRefsContaining,
+    dropLease: (tree, leaseId) => {
+      removeIndexEntry(tree.commonDir, leaseId);
+      // El `lease.json` legado, si es el mismo (como hace el gate del harness).
+      if (readLease(tree.top)?.lease_id === leaseId) clearSession(tree.top);
+    },
     isNewCommit,
     readLease: resolveSessionLease,
     makeServer: (url) => httpGateServer(url),

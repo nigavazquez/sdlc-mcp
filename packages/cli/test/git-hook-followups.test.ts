@@ -60,6 +60,8 @@ function fake(opts: {
     readRepo: () => undefined,
     peel: (_t, s) => s,
     commits: () => [],
+    remoteRefs: () => [],
+    dropLease: () => undefined,
     isNewCommit: () => false,
     readLease: () => ({ lease_id: 'gl_x', kind: 'story', expires_at: '2099-01-01T00:00:00Z' }),
     makeServer: () =>
@@ -96,7 +98,7 @@ describe('(a) el hook permite sólo con un allow explícito (falla cerrado)', ()
     );
     expect(r.exit).toBe(EXIT_DENY);
     expect(r.stderr.join('\n')).toContain('no_lease');
-    expect(r.stderr.join('\n')).toContain('reclamá una historia');
+    expect(r.stderr.join('\n')).toContain('reclamá la historia con claim_story pasando branch: feat/x');
   });
 
   it('workspace unido (#631): un deny con un reason que el CLI no conoce niega, también en observe, y muestra el próximo paso', async () => {
@@ -268,5 +270,41 @@ describe('(c) el job en segundo plano usa el repo derivado del cwd, no el entorn
       expect(events.map((e) => e.workspace)).toEqual(['real-ws']);
       expect(events[0]!.events[0]!.kind).toBe('ref.unattended');
     });
+  });
+});
+
+describe('historia remote_refs y local_mode: unidad', () => {
+  it('criterio 2: si el cálculo de commits falla manda commits null, no una lista vacía', async () => {
+    const deps = fake({ mode: 'enforce', respond: () => ({ decision: 'allow', mode: 'enforce' }) });
+    let sent: any;
+    deps.commits = () => null;
+    deps.makeServer = () => ({ refCheck: async (r: unknown) => ((sent = r), { decision: 'allow', mode: 'enforce' }), events: async () => undefined }) as never;
+    const r = await runRefCheck(STDIN, deps);
+    expect(r.exit).toBe(EXIT_ALLOW);
+    expect(sent.refs[0]).toHaveProperty('commits', null);
+    expect(sent.local_mode).toBe('enforce');
+  });
+
+  it('expired y story_inactive borran el lease del índice; no_lease con lease también; un allow no', async () => {
+    for (const [reason, dropped] of [['expired', true], ['story_inactive', true], ['no_lease', true], ['default_branch', false]] as const) {
+      const deps = fake({ mode: 'enforce', respond: () => ({ decision: 'deny', mode: 'enforce', reason, next_step: 'x' }) });
+      const drops: string[] = [];
+      deps.dropLease = (_t, id) => void drops.push(id);
+      const r = await runRefCheck(STDIN, deps);
+      expect(r.exit).toBe(EXIT_DENY);
+      expect(drops, reason).toEqual(dropped ? ['gl_x'] : []);
+    }
+    const ok = fake({ mode: 'enforce', respond: () => ({ decision: 'allow', mode: 'enforce' }) });
+    const drops: string[] = [];
+    ok.dropLease = (_t, id) => void drops.push(id);
+    await runRefCheck(STDIN, ok);
+    expect(drops).toEqual([]);
+  });
+
+  it('no_lease (del server o sin lease detached) da el hint de claim_story con branch', async () => {
+    const deps = fake({ mode: 'enforce', respond: () => ({ decision: 'deny', mode: 'enforce', reason: 'no_lease', next_step: 'viejo' }) });
+    const r = await runRefCheck(STDIN, deps);
+    expect(r.stderr.join('\n')).toContain('claim_story pasando branch: feat/x');
+    expect(r.stderr.join('\n')).not.toContain('viejo');
   });
 });

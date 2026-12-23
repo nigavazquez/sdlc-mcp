@@ -264,7 +264,7 @@ describe('criterio 2: opencode lanzado con sdlc agent run, sin lease, en enforce
     });
     expect(code).not.toBe(0);
     await waitFor(() => result !== undefined);
-    expect(result!.stderr).toMatch(/Próximo paso: reclamá una historia con claim_story/);
+    expect(result!.stderr).toMatch(/Próximo paso: reclamá la historia con claim_story pasando branch/);
     expect(await L.head()).toBe(before);
     expect(checks.at(-1)).toMatchObject({
       agent: 'opencode',

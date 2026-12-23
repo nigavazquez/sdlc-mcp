@@ -2,11 +2,59 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GateConfig } from './config.js';
-import { HOOK_MODE_MARK } from './git-hook/hook-script.js';
+import { CLEAN_NODE_ENV, HOOK_MODE_MARK } from './git-hook/hook-script.js';
 import { readModeFile } from './git-hook/mode-file.js';
 
 /** La marca que `referenceTransactionHook` (hook-script.ts) escribe en la segunda línea del hook. */
 export const HOOK_MARK = '# sdlc gate: hook reference-transaction';
+
+type HookFile = { script: string; head: string[] };
+
+/** El `reference-transaction` del sdlc instalado en `<git dir común>/sdlc/hooks` y activo en la config local, o `undefined`. */
+function installedHook(projectTop: string, commonDir: string): HookFile | undefined {
+  try {
+    const hooksPath = execFileSync('git', ['config', '--local', '--no-includes', '--get', 'core.hooksPath'], {
+      cwd: projectTop,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!hooksPath) return undefined;
+    const expected = realpathSync(join(commonDir, 'sdlc', 'hooks'));
+    const dir = realpathSync(hooksPath.startsWith('/') ? hooksPath : join(projectTop, hooksPath));
+    if (dir !== expected) return undefined;
+    const file = join(dir, 'reference-transaction');
+    if ((statSync(file).mode & 0o111) === 0) return undefined;
+    const script = readFileSync(file, 'utf8');
+    const head = script.split('\n').slice(0, 5);
+    if (!head.some((l) => l.startsWith(HOOK_MARK))) return undefined;
+    return { script, head };
+  } catch {
+    return undefined;
+  }
+}
+
+/** El hook corre `env -u … '<node>' '<entry>' --stdin`; devuelve el `entry` o `undefined` si el formato es otro (anterior). */
+function currentEntry(h: HookFile): string | undefined {
+  if (!h.head.some((l) => l.startsWith(HOOK_MODE_MARK))) return undefined;
+  const m = new RegExp(
+    `^${CLEAN_NODE_ENV.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} '(?:[^']|'\\\\'')*' '((?:[^']|'\\\\'')*)' --stdin(?: <|$)`,
+    'm',
+  ).exec(h.script);
+  return m ? m[1]!.replace(/'\\''/g, "'") : undefined;
+}
+
+/**
+ * Hook del sdlc instalado pero de una versión anterior (sin la marca de modo o sin `env -u` para node): el harness
+ * no confía en él y vuelve a su chequeo de lease. Devuelve la línea que lo explica, o `undefined` si el hook está al
+ * día o no hay hook del sdlc (sin ruido).
+ */
+export function outdatedHookHint(projectTop: string, commonDir: string): string | undefined {
+  const h = installedHook(projectTop, commonDir);
+  if (!h || currentEntry(h) !== undefined) return undefined;
+  const read = readModeFile(commonDir);
+  const mode = read.kind === 'ok' ? read.mode : 'enforce';
+  return `el hook de git de este repo es de una versión anterior: corré \`sdlc init --git-hook ${mode}\` desde una terminal`;
+}
 
 /**
  * El harness deja de leer `commit` sólo si el hook de git está de verdad:
@@ -24,27 +72,14 @@ export const HOOK_MARK = '# sdlc gate: hook reference-transaction';
  */
 export function harnessTrustsGitHook(_config: GateConfig, projectTop: string, commonDir: string): boolean {
   try {
-    const hooksPath = execFileSync('git', ['config', '--local', '--no-includes', '--get', 'core.hooksPath'], {
-      cwd: projectTop,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (!hooksPath) return false;
-    const expected = realpathSync(join(commonDir, 'sdlc', 'hooks'));
-    const dir = realpathSync(hooksPath.startsWith('/') ? hooksPath : join(projectTop, hooksPath));
-    if (dir !== expected) return false;
-    const file = join(dir, 'reference-transaction');
-    if ((statSync(file).mode & 0o111) === 0) return false;
-    const script = readFileSync(file, 'utf8');
-    const head = script.split('\n').slice(0, 5);
-    if (!head.some((l) => l.startsWith(HOOK_MARK))) return false;
-    // Un hook de una versión anterior lee el modo de la config versionada: el harness no confía en él.
-    if (!head.some((l) => l.startsWith(HOOK_MODE_MARK))) return false;
+    const h = installedHook(projectTop, commonDir);
+    if (!h) return false;
+    // Un hook de una versión anterior (lee el modo de la config versionada, o corre node sin limpiar `NODE_OPTIONS`) no es de fiar.
+    const entry = currentEntry(h);
+    if (entry === undefined) return false;
     // El hook corre la copia del bundle que `init --git-hook` deja en `<git dir común>/sdlc/gate-hook.mjs` (el sha
     // lo verifica `doctor`): un hook que corre otro archivo (uno que el agente pueda escribir) no es el nuestro.
-    const m = /^'(?:[^']|'\\'')*' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
-    if (!m) return false;
-    if (realpathSync(m[1]!.replace(/'\\''/g, "'")) !== realpathSync(join(commonDir, 'sdlc', 'gate-hook.mjs'))) return false;
+    if (realpathSync(entry) !== realpathSync(join(commonDir, 'sdlc', 'gate-hook.mjs'))) return false;
     // Sin archivo de modo (repo migrado a medias: el harness nuevo llegó por pull y `init` no corrió) o ilegible, el
     // harness no confía en el hook y aplica su propio chequeo de lease. Con el archivo, sólo `enforce` confía.
     const mode = readModeFile(commonDir);

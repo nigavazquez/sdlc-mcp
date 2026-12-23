@@ -3,6 +3,7 @@ import { readConfig } from './config.js';
 import { DEFAULT_AGENTS, detectAgent, lookupProc } from './git-hook/agent.js';
 import { readGitHookState } from '../init/git-hook.js';
 import { modeReport } from './git-hook/mode-report.js';
+import { outdatedHookHint } from './hook-installed.js';
 import { readIndex, resolveSessionLease } from './lease-index.js';
 
 export interface GateStatusDeps {
@@ -15,7 +16,7 @@ export interface GateStatusDeps {
 }
 
 /** Estado del hook de git y marca de agente de esta sesión (historia #547). */
-function hookStatus(deps: GateStatusDeps, root: string): void {
+function hookStatus(deps: GateStatusDeps, root: string, commonDir: string): void {
   let mode: string = 'sin configurar';
   let agents: readonly string[] = DEFAULT_AGENTS;
   let config;
@@ -36,6 +37,12 @@ function hookStatus(deps: GateStatusDeps, root: string): void {
     if (st.previous !== undefined) deps.log(`  hook encadenado (sdlc.previousHooksPath): ${st.previous}`);
   } catch {
     deps.log('  hooks path: no se pudo leer');
+  }
+  try {
+    const hint = outdatedHookHint(root, commonDir);
+    if (hint) deps.log(`  Aviso: ${hint}.`);
+  } catch {
+    // Sin hook legible no hay nada que avisar.
   }
   const session = detectAgent({
     env: deps.env ?? process.env,
@@ -63,7 +70,7 @@ export function runGateStatus(deps: GateStatusDeps): number {
     return 1;
   }
 
-  hookStatus(deps, tree.mainRoot);
+  hookStatus(deps, tree.mainRoot, tree.commonDir);
 
   let lease;
   try {

@@ -372,7 +372,7 @@ function unquote(q: string): string {
 
 /** `node` y `entry` que el hook instalado tiene escritos, o `undefined` si no tiene el formato del gate. */
 export function parseHookPaths(script: string): { node: string; entry: string } | undefined {
-  const m = /^'((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
+  const m = /^(?:\/usr\/bin\/env (?:-u \w+ )+)?'((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
   return m ? { node: unquote(m[1]!), entry: unquote(m[2]!) } : undefined;
 }
 

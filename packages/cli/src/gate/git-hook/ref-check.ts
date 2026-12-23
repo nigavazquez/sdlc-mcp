@@ -83,8 +83,17 @@ export interface RefCheckDeps {
   /** Identidad fijada por `init` en `<git dir común>/sdlc/repo`; `undefined` si no hay. */
   readRepo: (commonDir: string) => string | undefined;
   peel: (top: string, sha: string) => string;
-  /** Commits que la actualización hace alcanzables (`old..new`), para registrarlos junto con el tip. */
-  commits: (top: string, oldSha: string, newSha: string) => string[];
+  /** Commits que la actualización hace alcanzables, para registrarlos junto con el tip; `null` si no se pudieron calcular. */
+  commits: (top: string, oldSha: string, newSha: string) => string[] | null;
+  /** `refs/remotes/*` que contienen `sha` (hasta 5, primero la rama del mismo nombre y la default): evidencia para el server. */
+  remoteRefs: (
+    top: string,
+    sha: string,
+    branch: string | undefined,
+    defaultBranch: string | undefined,
+  ) => Array<{ ref: string; sha: string }>;
+  /** Borra el lease muerto (vencido, revocado o de una historia inactiva) del índice del repo y el `lease.json` legado si es el mismo. */
+  dropLease: (tree: HookTree, leaseId: string) => void;
   /** ¿El sha es un commit recién creado (ninguna rama, tag ni remote lo alcanza)? */
   isNewCommit: (top: string, sha: string) => boolean;
   readLease: (tree: HookTree) => LeaseFile | undefined;
@@ -184,7 +193,7 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
   const mode = modeOrEnforce(deps.readMode(tree.commonDir));
   if (mode === 'off') return allow();
   const observing = mode === 'observe';
-  const ctx: Ctx = { f, tree, config, observing, repo, session };
+  const ctx: Ctx = { f, tree, config, observing, repo, session, mode };
 
   let lease: LeaseFile | undefined;
   try {
@@ -194,7 +203,7 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
       ctx,
       'lease_unreadable',
       'el lease de este worktree no se puede leer',
-      'reclamá la historia de nuevo con claim_story',
+      claimHint(tree.branch),
     );
   }
 
@@ -234,19 +243,23 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
   if (res.decision !== 'allow') {
     const known = res as { decision: string; reason?: unknown; next_step?: unknown };
     const reason = typeof known.reason === 'string' ? known.reason : 'respuesta inesperada del server';
+    dropIfDead(ctx, reason, lease);
     const next =
-      typeof known.next_step === 'string'
-        ? known.next_step
-        : 'reintentá; si sigue, corré `sdlc doctor` y avisale a una persona';
+      reason === 'no_lease'
+        ? claimHint(tree.branch)
+        : typeof known.next_step === 'string'
+          ? known.next_step
+          : 'reintentá; si sigue, corré `sdlc doctor` y avisale a una persona';
     return deny([
       `sdlc: git no deja actualizar ${refsText(f.toServer)} (${truncate(reason)}).`,
       `Próximo paso: ${next}`,
     ]);
   }
   if (res.observed) {
+    dropIfDead(ctx, res.observed.reason, lease);
     return allow([
       `sdlc (observe): ${refsText(f.toServer)} se habría negado (${res.observed.reason}); queda registrado y sigue.`,
-      `Próximo paso: ${res.observed.next_step}`,
+      `Próximo paso: ${res.observed.reason === 'no_lease' ? claimHint(tree.branch) : res.observed.next_step}`,
     ]);
   }
   return allow();
@@ -259,6 +272,29 @@ interface Ctx {
   observing: boolean;
   repo: string;
   session: AgentSession;
+  /** Modo del archivo local (`observe` o `enforce`; con `off` el hook ya salió). */
+  mode: 'off' | 'observe' | 'enforce';
+}
+
+/** Cómo se reclama una historia para que el lease valga en esta rama (el hook resuelve el lease por rama). */
+function claimHint(branch: string): string {
+  return branch && branch !== 'HEAD'
+    ? `reclamá la historia con claim_story pasando branch: ${branch} (o pedí un bypass a una persona) y reintentá`
+    : 'reclamá la historia con claim_story pasando branch: <rama de trabajo> (o pedí un bypass a una persona) y reintentá';
+}
+
+/**
+ * El server dijo que el lease que mandó ya no sirve (vencido, historia inactiva, o revocado/desconocido, que
+ * contesta `no_lease` con lease): se borra del índice del repo para que el próximo chequeo no lo vuelva a usar.
+ */
+function dropIfDead(ctx: Ctx, reason: string, lease: LeaseFile | undefined): void {
+  if (!lease) return;
+  if (reason !== 'expired' && reason !== 'story_inactive' && reason !== 'no_lease') return;
+  try {
+    ctx.f.deps.dropLease(ctx.tree, lease.lease_id);
+  } catch {
+    // Limpiar es best-effort: la decisión ya está tomada.
+  }
 }
 
 interface Failure {
@@ -307,7 +343,7 @@ function localVerdict(ctx: Ctx, lease: LeaseFile | undefined): Failure | undefin
       return {
         reason: 'no_lease',
         message: `${missing} (HEAD detached)`,
-        next: 'reclamá una historia con claim_story, o salí del HEAD detached con `git switch -c feat/…`',
+        next: 'reclamá la historia con claim_story pasando branch: <rama de trabajo>, o salí del HEAD detached con `git switch -c feat/…`',
       };
     }
   }
@@ -315,10 +351,19 @@ function localVerdict(ctx: Ctx, lease: LeaseFile | undefined): Failure | undefin
 }
 
 /** `commits` sólo para ramas que se mueven a un sha (no tags ni borrados). */
-function commitsOf(deps: RefCheckDeps, top: string, l: RefLine): { commits?: string[] } {
+function commitsOf(deps: RefCheckDeps, top: string, l: RefLine): { commits?: string[] | null } {
   if (!l.ref.startsWith('refs/heads/') || isZero(l.new) || isSymbolic(l.new)) return {};
   const commits = deps.commits(top, l.old, l.new);
-  return commits.length > 0 ? { commits } : {};
+  // `null` (git falló) se manda tal cual: no es lo mismo que "sin commits".
+  return commits === null ? { commits: null } : commits.length > 0 ? { commits } : {};
+}
+
+/** Evidencia de que el sha ya está en el remoto: sólo para ramas y tags que se mueven a un sha. */
+function remoteRefsOf(ctx: Ctx, l: RefLine, newSha: string): { remote_refs?: Array<{ ref: string; sha: string }> } {
+  if (isZero(newSha) || isSymbolic(newSha)) return {};
+  const branch = l.ref.startsWith('refs/heads/') ? l.ref.slice('refs/heads/'.length) : undefined;
+  const found = ctx.f.deps.remoteRefs(ctx.tree.top, newSha, branch, ctx.config.default_branch);
+  return found.length > 0 ? { remote_refs: found } : {};
 }
 
 function buildRequest(ctx: Ctx, lease: LeaseFile | undefined): RefCheckRequestBody {
@@ -334,15 +379,20 @@ function buildRequest(ctx: Ctx, lease: LeaseFile | undefined): RefCheckRequestBo
     worktree: tree.top,
     // De la config del CLI que escribe `sdlc init`, nunca de refs/remotes/origin/HEAD (el agente la puede cambiar).
     default_branch: config.default_branch,
-    refs: f.toServer.map((l) => ({
-      ref: l.ref,
-      old_sha: l.old,
+    refs: f.toServer.map((l) => {
       // Un tag anotado: la puerta de release compara el commit, no el objeto tag.
-      new_sha:
-        l.ref.startsWith('refs/tags/') && !isZero(l.new) ? f.deps.peel(tree.top, l.new) : l.new,
-      op: classifyOp(l, opCtx),
-      ...commitsOf(f.deps, tree.top, l),
-    })),
+      const newSha =
+        l.ref.startsWith('refs/tags/') && !isZero(l.new) ? f.deps.peel(tree.top, l.new) : l.new;
+      return {
+        ref: l.ref,
+        old_sha: l.old,
+        new_sha: newSha,
+        op: classifyOp(l, opCtx),
+        ...commitsOf(f.deps, tree.top, l),
+        ...remoteRefsOf(ctx, l, newSha),
+      };
+    }),
+    local_mode: ctx.mode,
     agent: session.agent,
     agent_source: session.source,
   };
