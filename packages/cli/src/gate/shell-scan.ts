@@ -32,6 +32,9 @@ export interface Heredoc {
   body: string;
   /** Delimitador entre comillas: el cuerpo no se expande. */
   quoted: boolean;
+  /** Rango del cuerpo en el texto original del nivel superior (`[start, end)`); -1 si no se conoce (backticks). */
+  start: number;
+  end: number;
 }
 
 export interface Simple {
@@ -48,6 +51,15 @@ export interface Scan {
   errors: string[];
   /** Variables que un `for NOMBRE in …` asigna: git las lee del entorno como cualquier otra. */
   loopVars: string[];
+  /**
+   * Texto fuera de comillas, comentarios y cuerpos de heredoc, uno por nivel (el comando y cada sustitución): lo que el
+   * shell puede leer como glob. Las palabras de las comillas y los `$(…)`/backticks (que se leen aparte) no están.
+   */
+  bare: string[];
+  /** Igual pero conserva lo que está entre comillas dobles y los cuerpos de heredoc sin comillas (que se expanden). */
+  expandable: string[];
+  /** Hay un `$'…'` o `$"…"` fuera de comillas. */
+  ansiQuote: boolean;
 }
 
 const MAX_DEPTH = 8;
@@ -63,23 +75,23 @@ const NON_COMMANDS = new Set(['fi', 'done', 'esac', '}', 'in', 'for', 'select', 
 let last: { src: string; scan: Scan } | undefined;
 
 /** El resultado se comparte entre quienes lo piden: no se modifica. */
-export function scanShell(src: string, depth = 0): Scan {
+export function scanShell(src: string, depth = 0, base = depth === 0 ? 0 : -1): Scan {
   if (depth === 0) {
     if (last?.src === src) return last.scan;
-    const scan = scanShellAt(src, 0);
+    const scan = scanShellAt(src, 0, 0);
     last = { src, scan };
     return scan;
   }
-  return scanShellAt(src, depth);
+  return scanShellAt(src, depth, base);
 }
 
-function scanShellAt(src: string, depth: number): Scan {
-  const scan: Scan = { commands: [], errors: [], loopVars: [] };
+function scanShellAt(src: string, depth: number, base: number): Scan {
+  const scan: Scan = { commands: [], errors: [], loopVars: [], bare: [], expandable: [], ansiQuote: false };
   if (depth > MAX_DEPTH) {
     scan.errors.push('demasiado anidado');
     return scan;
   }
-  new Scanner(src, depth, scan).script();
+  new Scanner(src, depth, scan, base).script();
   return scan;
 }
 
@@ -94,36 +106,58 @@ class Scanner {
   private i = 0;
   private cur: Simple = emptySimple();
   private pending: Pending[] = [];
+  private bare = '';
+  private exp = '';
+  private inDouble = false;
 
   constructor(
     private readonly s: string,
     private readonly depth: number,
     private readonly out: Scan,
+    /** Posición de `s` en el texto del nivel superior; -1 si no se conoce. */
+    private readonly base: number,
   ) {}
+
+  /** Texto leído fuera de comillas (o dentro de comillas dobles, sólo para `expandable`). */
+  private log(text: string): void {
+    this.exp += text;
+    if (!this.inDouble) this.bare += text;
+  }
+
+  private abs(at: number): number {
+    return this.base >= 0 && at >= 0 ? this.base + at : -1;
+  }
 
   script(): void {
     const s = this.s;
     while (this.i < s.length) {
       const c = s[this.i]!;
+      const from = this.i;
       if (SPACE.has(c)) {
         this.i++;
+        this.log(' ');
       } else if (c === '\\' && s[this.i + 1] === '\n') {
         this.i += 2;
       } else if (c === '\n') {
         this.i++;
+        this.log('\n');
         this.flush();
         this.readHeredocs();
       } else if (c === '#') {
         while (this.i < s.length && s[this.i] !== '\n') this.i++;
+        // `*(#qe:…:)`: zsh lo lee como calificador de glob y no como comentario; el texto cuenta para `bare`.
+        if (s[from - 1] === '(') this.log(s.slice(from, this.i));
       } else if (c === ';' || c === '|' || c === '(' || c === ')') {
         this.i++;
         if ((c === ';' || c === '|') && (s[this.i] === c || s[this.i] === '&')) this.i++;
+        this.log(s.slice(from, this.i));
         this.flush();
       } else if (c === '&') {
         if (s[this.i + 1] === '>') this.redirect();
         else {
           this.i++;
           if (s[this.i] === '&') this.i++;
+          this.log(s.slice(from, this.i));
           this.flush();
         }
       } else if (c === '<' || c === '>') {
@@ -141,6 +175,8 @@ class Scanner {
     }
     this.flush();
     this.readHeredocs();
+    this.out.bare.push(this.bare);
+    this.out.expandable.push(this.exp);
   }
 
   private flush(): void {
@@ -219,6 +255,7 @@ class Scanner {
         this.i++;
       }
     }
+    this.log(op + ' ');
     while (this.i < s.length && SPACE.has(s[this.i]!)) this.i++;
     const target = this.i < s.length && !OPERATOR_CHARS.has(s[this.i]!) ? this.word(op.startsWith('<<') && op !== '<<<') : undefined;
     const fdTarget = op.endsWith('&') && target !== undefined && /^(\d+|-)$/.test(target.text);
@@ -237,7 +274,10 @@ class Scanner {
     for (const p of this.pending) {
       const lines: string[] = [];
       let found = false;
+      const bodyStart = this.i;
+      let bodyEnd = s.length;
       while (this.i < s.length) {
+        const lineStart = this.i;
         let end = s.indexOf('\n', this.i);
         if (end < 0) end = s.length;
         let line = s.slice(this.i, end);
@@ -245,6 +285,7 @@ class Scanner {
         if (p.strip) line = line.replace(/^\t+/, '');
         if (line === p.delim) {
           found = true;
+          bodyEnd = Math.max(bodyStart, lineStart - 1);
           break;
         }
         lines.push(line);
@@ -252,15 +293,18 @@ class Scanner {
       // Dentro de un `$(…)`, un `)` del cuerpo lo cierra en bash 3.2 y no en bash 5: el heredoc queda sin cerrar.
       if (!found) this.out.errors.push(`heredoc sin cerrar (falta la línea ${p.delim})`);
       const body = lines.join('\n');
-      p.owner.heredocs.push({ body, quoted: p.quoted });
-      // Un cuerpo sin comillas en el delimitador también ejecuta sus `$(…)`.
-      if (!p.quoted) this.expansionsIn(body);
+      p.owner.heredocs.push({ body, quoted: p.quoted, start: this.abs(bodyStart), end: this.abs(bodyEnd) });
+      // Un cuerpo sin comillas en el delimitador se expande: sus `$(…)` se ejecutan y sus `${…}` se evalúan.
+      if (!p.quoted) {
+        this.exp += body;
+        this.expansionsIn(body, this.abs(bodyStart));
+      }
     }
     this.pending = [];
   }
 
   /** `$(…)` y backticks dentro de un texto que el shell expande (cuerpo de heredoc, comillas dobles). */
-  private expansionsIn(text: string): void {
+  private expansionsIn(text: string, at: number): void {
     for (let k = 0; k < text.length; k++) {
       const c = text[k]!;
       if (c === '\\') k++;
@@ -270,7 +314,7 @@ class Scanner {
           this.out.errors.push('sustitución sin cerrar');
           return;
         }
-        this.nested(text.slice(k + 2, end));
+        this.nested(text.slice(k + 2, end), at >= 0 ? at + k + 2 : -1);
         k = end;
       } else if (c === '`') {
         const end = findBacktick(text, k + 1);
@@ -278,14 +322,17 @@ class Scanner {
           this.out.errors.push('backtick sin cerrar');
           return;
         }
-        this.nested(unescapeBacktick(text.slice(k + 1, end)));
+        this.nested(unescapeBacktick(text.slice(k + 1, end)), -1);
         k = end;
       }
     }
   }
 
-  private nested(src: string): void {
-    const inner = scanShell(src, this.depth + 1);
+  private nested(src: string, at: number): void {
+    const inner = scanShell(src, this.depth + 1, this.abs(at));
+    this.out.bare.push(...inner.bare);
+    this.out.expandable.push(...inner.expandable);
+    if (inner.ansiQuote) this.out.ansiQuote = true;
     this.out.commands.push(...inner.commands);
     this.out.errors.push(...inner.errors);
     this.out.loopVars.push(...inner.loopVars);
@@ -325,10 +372,13 @@ class Scanner {
           break;
         }
         text += s.slice(this.i + 1, end);
+        // Sólo las comillas, sin el contenido: en `*(e'cmd')` son el delimitador del calificador de zsh.
+        this.log("''");
         sawLiteral = true;
         quotedAny = true;
         this.i = end + 1;
       } else if (c === '"') {
+        this.log('""');
         quotedAny = true;
         const r = this.doubleQuoted();
         text += r.text;
@@ -341,12 +391,14 @@ class Scanner {
       } else if (c === '$' && s[this.i + 1] === "'") {
         const end = findAnsiEnd(s, this.i + 2);
         const body = end < 0 ? s.slice(this.i + 2) : s.slice(this.i + 2, end);
+        this.out.ansiQuote = true;
         if (end < 0) this.out.errors.push('comilla $\'…\' sin cerrar');
         text += decodeAnsi(body);
         sawLiteral = true;
         quotedAny = true;
         this.i = end < 0 ? s.length : end + 1;
       } else if (c === '$' && s[this.i + 1] === '"') {
+        this.out.ansiQuote = true;
         this.i++;
       } else if (c === '$' || c === '`' || c === '<' || c === '>') {
         const r = this.expansion();
@@ -362,6 +414,7 @@ class Scanner {
         if (this.i === start && c === '~' && /^~[A-Za-z0-9_+-]/.test(s.slice(this.i, this.i + 2))) dynamic = opaque = true;
         if (c === '{' && /^\{[^}\s]*(,|\.\.)[^}\s]*\}/.test(s.slice(this.i))) dynamic = true;
         text += c;
+        this.log(c);
         sawLiteral = true;
         this.i++;
       }
@@ -382,7 +435,7 @@ class Scanner {
         this.i = s.length;
         return { text: s.slice(from), variable: false };
       }
-      this.nested(unescapeBacktick(s.slice(this.i + 1, end)));
+      this.nested(unescapeBacktick(s.slice(this.i + 1, end)), -1);
       this.i = end + 1;
       return { text: s.slice(from, this.i), variable: false };
     }
@@ -396,7 +449,7 @@ class Scanner {
           this.i = s.length;
           return { text: s.slice(from), variable: false };
         }
-        this.expansionsIn(s.slice(this.i + 3, close - 1));
+        this.expansionsIn(s.slice(this.i + 3, close - 1), this.abs(this.i + 3));
         this.i = close + 1;
         return { text: s.slice(from, this.i), variable: false };
       }
@@ -406,7 +459,7 @@ class Scanner {
         this.i = s.length;
         return { text: s.slice(from), variable: false };
       }
-      this.nested(s.slice(open + 1, end));
+      this.nested(s.slice(open + 1, end), open + 1);
       this.i = end + 1;
       return { text: s.slice(from, this.i), variable: false };
     }
@@ -419,22 +472,27 @@ class Scanner {
         return { text: s.slice(from), variable: true };
       }
       // `${x:-$(…)}`: el valor por defecto se ejecuta.
-      this.expansionsIn(s.slice(this.i + 2, end));
+      this.expansionsIn(s.slice(this.i + 2, end), this.abs(this.i + 2));
       this.i = end + 1;
+      this.log(s.slice(from, this.i));
       return { text: s.slice(from, this.i), variable: true };
     }
     const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])/.exec(s.slice(this.i, this.i + 80));
     if (m) {
       this.i += m[0].length;
+      this.log(m[0]);
       return { text: m[0], variable: true };
     }
     this.i++;
+    this.log('$');
     return { text: '$', variable: false };
   }
 
   private doubleQuoted(): { text: string; dynamic: boolean; onlyVariable: boolean } {
     const s = this.s;
     this.i++; // abre
+    const wasDouble = this.inDouble;
+    this.inDouble = true;
     let text = '';
     let dynamic = false;
     let literal = false;
@@ -470,10 +528,12 @@ class Scanner {
         else literal = true;
       } else {
         text += c;
+        this.log(c);
         literal = true;
         this.i++;
       }
     }
+    this.inDouble = wasDouble;
     return { text, dynamic, onlyVariable: vars === 1 && !literal };
   }
 }

@@ -25,7 +25,7 @@ describe('lector de shell', () => {
       ['>&', '2', '1', false],
       ['>', undefined, 'out.txt', true],
     ]);
-    expect(s.commands[2]!.heredocs[0]).toEqual({ body: 'git commit', quoted: true });
+    expect(s.commands[2]!.heredocs[0]).toMatchObject({ body: 'git commit', quoted: true });
   });
 
   it('entra a las sustituciones y marca lo dinámico', () => {

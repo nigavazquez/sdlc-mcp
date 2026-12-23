@@ -468,10 +468,15 @@ function scanInto(command: string, ctx: Ctx): void {
   // Una expansión que no es una variable simple (`${(e)…}`, `${~x}`, `${=x}`, `${^x}`, `${!x}`, anidadas, con `$` en el
   // patrón) o un `$'…'`/`$"…"`: zsh y bash pueden evaluar lo que hay adentro. Un heredoc con delimitador entre comillas
   // no se expande y no cuenta.
-  const plain = plainText(stripHeredocBodies(command, scan, 'all'));
-  if (plain.ansi || evaluatingExpansion(plain.noSingle) || GLOB_CODE.test(plain.bare)) ctx.surface = true;
-  // El cuerpo de un heredoc sin comillas sí se expande (`${(e)…}`); no tiene comillas que quitar.
-  if (scan.commands.some((c) => c.heredocs.some((h) => !h.quoted && evaluatingExpansion(h.body)))) ctx.surface = true;
+  // Con lo que el lector vio fuera de comillas (`bare`) y lo que el shell expande (`expandable`: comillas dobles y
+  // cuerpos de heredoc sin comillas); cada `$(…)` y backtick es otro nivel. Comentarios y comillas simples no cuentan.
+  if (
+    scan.ansiQuote ||
+    scan.bare.some((t) => GLOB_CODE.test(t)) ||
+    scan.expandable.some((t) => evaluatingExpansion(t))
+  ) {
+    ctx.surface = true;
+  }
   processScan(scan, ctx, 0);
   if (ctx.surface) {
     ctx.nonInert = true;
@@ -919,75 +924,25 @@ function copyTargets(args: Word[]): Word[] {
 }
 
 /**
- * Quita del texto los cuerpos de heredoc que el lector de shell (`shell-scan`) marcó: `quoted` (delimitador entre
- * comillas: no se expanden) o todos. No se adivina con una regex: un `<<'X'` dentro de un string, un comentario o el
- * cuerpo de otro heredoc no abre nada. Se quita la última aparición del cuerpo (viene después del comando).
+ * Quita del texto los cuerpos de heredoc con delimitador entre comillas (no se expanden), por posición: el lector
+ * (`shell-scan`) da el rango exacto de cada uno, también los de dentro de `$(…)`. Sin rango (backticks) no se quita.
  */
-export function stripHeredocBodies(text: string, scan: Scan = scanShell(text), which: 'quoted' | 'all' = 'quoted'): string {
-  let out = text;
+export function stripHeredocBodies(text: string, scan: Scan = scanShell(text)): string {
+  const ranges: Array<[number, number]> = [];
   for (const c of scan.commands) {
     for (const h of c.heredocs) {
-      if (!h.body || (which === 'quoted' && !h.quoted)) continue;
-      const at = out.lastIndexOf(h.body);
-      if (at >= 0) out = out.slice(0, at) + out.slice(at + h.body.length);
+      if (h.quoted && h.start >= 0 && h.end > h.start) ranges.push([h.start, h.end]);
     }
+  }
+  ranges.sort((a, b) => b[0] - a[0]);
+  let out = text;
+  let limit = text.length;
+  for (const [a, b] of ranges) {
+    if (b > limit) continue;
+    out = out.slice(0, a) + out.slice(b);
+    limit = a;
   }
   return out;
-}
-
-/**
- * El texto sin lo que está entre comillas, en una pasada. `noSingle` quita sólo las comillas simples (las dobles se
- * expanden: `"${(e)x}"` evalúa); `bare` quita las dos (un glob no se expande entre comillas). Dentro de comillas dobles
- * se conserva un `$(…)`, que ejecuta. `ansi`: un `$'…'` o `$"…"` fuera de comillas (no el `$` al final de `'git push$'`).
- */
-export function plainText(s: string): { noSingle: string; bare: string; ansi: boolean } {
-  let noSingle = '';
-  let bare = '';
-  let ansi = false;
-  const n = s.length;
-  for (let i = 0; i < n; ) {
-    const c = s[i]!;
-    if (c === '\\') {
-      noSingle += ' ';
-      bare += ' ';
-      i += 2;
-    } else if (c === "'") {
-      const j = s.indexOf("'", i + 1);
-      noSingle += ' ';
-      bare += ' ';
-      i = j < 0 ? n : j + 1;
-    } else if (c === '"') {
-      noSingle += '"';
-      bare += ' ';
-      i++;
-      while (i < n && s[i] !== '"') {
-        if (s[i] === '\\') {
-          noSingle += ' ';
-          i += 2;
-        } else if (s[i] === '$' && s[i + 1] === '(') {
-          let depth = 0;
-          do {
-            if (s[i] === '(') depth++;
-            else if (s[i] === ')') depth--;
-            noSingle += s[i];
-            bare += s[i];
-            i++;
-          } while (i < n && depth > 0);
-        } else {
-          noSingle += s[i];
-          i++;
-        }
-      }
-      noSingle += '"';
-      i++;
-    } else {
-      if (c === '$' && (s[i + 1] === "'" || s[i + 1] === '"')) ansi = true;
-      noSingle += c;
-      bare += c;
-      i++;
-    }
-  }
-  return { noSingle, bare, ansi };
 }
 
 /**

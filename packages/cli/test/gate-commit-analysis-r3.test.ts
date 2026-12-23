@@ -89,3 +89,36 @@ describe('sólo el texto sin comillas cuenta como superficie', () => {
     it(`niega ${c}`, () => expect(blocked(c)).toBe(true));
   }
 });
+
+describe('ronda 4: posiciones del lector, sin texto adivinado', () => {
+  const EV = '${(e):-\\$(git commit -qam x)}';
+  for (const body of ["'", 'e', '(', '"', '`']) {
+    it(`un cuerpo citado igual a ${body} no oculta el comando de después`, () => {
+      const cmd = ["cat <<'X'", body, 'X', `echo ${EV} ${body}${body}`].join(NL);
+      expect(blocked(cmd)).toBe(true);
+    });
+  }
+  it("un cuerpo citado '…' seguido de un glob con código se niega", () => {
+    const cmd = ["cat <<'X'", "'", 'X', "echo *(e:'git commit -qam x':)"].join(NL);
+    expect(blocked(cmd)).toBe(true);
+  });
+  it('un heredoc citado dentro de $(…) sigue sin contar (body de gh pr comment)', () => {
+    const cmd = ['gh pr comment 1 --body "$(cat <<\'EOF\'', 'git tag v1; git commit -m x; ' + EV, 'EOF', ')"'].join(NL);
+    expect(bash(cmd).decision).toBe('allow');
+  });
+  it('un apóstrofo en un comentario no tapa las líneas siguientes', () => {
+    expect(blocked(["# it's", 'echo ' + EV].join(NL))).toBe(true);
+    expect(blocked(["# it's", "# don't", "# can't", 'echo *(e:git tag v9:)'].join(NL))).toBe(true);
+    expect(blocked(["echo a # it's", 'echo ' + EV].join(NL))).toBe(true);
+  });
+  it('un glob con código dentro de $(…) entre comillas dobles se niega', () => {
+    expect(blocked('echo "$(echo *(e:git commit -qam x:))"')).toBe(true);
+    expect(blocked('echo "$(echo *(e:git tag v9.9.9:))"')).toBe(true);
+    expect(blocked('echo "`echo *(e:git commit -qam x:)`"')).toBe(true);
+    expect(blocked('echo "a $(echo "b $(echo *(e:git push origin main:))")"')).toBe(true);
+  });
+  it('un glob con código entre comillas (texto) no es superficie', () => {
+    expect(bash("echo '*(e:git commit -qam x:)'").decision).toBe('allow');
+    expect(bash('echo "*(e:git commit -qam x:)"').decision).toBe('allow');
+  });
+});
