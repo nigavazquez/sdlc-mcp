@@ -53,7 +53,6 @@ describe('mentionsRelease: lecturas no cuentan', () => {
     ['git tag v1'],
     ['git tag -a v1 -m "x"'],
     ['git tag -a v1 -m "-l"'],
-    ['git tag -d v1'],
     ['git push origin v1'],
     ['git push --follow-tags'],
     ['gh release create v1'],

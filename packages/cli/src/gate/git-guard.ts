@@ -136,50 +136,84 @@ const KNOWN_SUBS = new Set([
   'commit-graph', 'verify-commit', 'verify-tag', 'maintenance',
 ]);
 
-/** Opciones largas de `git tag` que listan o verifican (algunas toman un commit opcional). */
-const TAG_READ_LONG = new Set(['--list', '--contains', '--no-contains', '--points-at', '--merged', '--no-merged', '--verify']);
-/** Opciones largas que crean, mueven o borran un tag, o que traen un valor que no es una opción. */
-const TAG_WRITE_LONG = new Set(['--annotate', '--sign', '--message', '--file', '--force', '--delete', '--local-user']);
-/** Opciones largas de lectura que consumen el argumento siguiente si no vienen con `=`. */
-const TAG_VALUE_LONG = new Set(['--sort', '--format', '--cleanup', '--color']);
-/** Opciones largas inocuas sin valor. */
-const TAG_PLAIN_LONG = new Set(['--column', '--no-column', '--ignore-case', '--create-reflog', '--no-create-reflog']);
+/** Opciones largas de `git tag` por categoría: lista (`read`), crean o llevan valor (`write`), valor de lectura, inocuas. */
+const TAG_LONG: Record<string, 'read' | 'write' | 'value' | 'plain'> = {
+  '--list': 'read', '--contains': 'read', '--no-contains': 'read', '--points-at': 'read', '--merged': 'read',
+  '--no-merged': 'read', '--verify': 'read', '--delete': 'read',
+  '--annotate': 'write', '--sign': 'write', '--message': 'write', '--file': 'write', '--force': 'write',
+  '--local-user': 'write', '--edit': 'write', '--trailer': 'write', '--no-sign': 'write',
+  '--sort': 'value', '--format': 'value', '--cleanup': 'value',
+  '--color': 'plain', '--column': 'plain', '--no-column': 'plain', '--ignore-case': 'plain',
+  '--create-reflog': 'plain', '--no-create-reflog': 'plain',
+};
+
+/** Una opción larga de `git tag` escrita completa o con un prefijo (git acepta abreviaturas); `undefined` si es ambigua. */
+function tagLong(name: string): { full: string; kind: 'read' | 'write' | 'value' | 'plain' } | undefined {
+  const exact = TAG_LONG[name];
+  if (exact) return { full: name, kind: exact };
+  const cands = Object.keys(TAG_LONG).filter((k) => k.startsWith(name));
+  if (cands.length === 0) return undefined;
+  const kinds = new Set(cands.map((k) => TAG_LONG[k]!));
+  if (cands.length === 1 || kinds.size === 1) return { full: cands[0]!, kind: TAG_LONG[cands[0]!]! };
+  return undefined;
+}
+
+/** Los argumentos de `git tag` con las opciones largas abreviadas escritas completas (`--mess` -> `--message`). */
+export function normalizeTagArgs(args: string[]): string[] {
+  let end = false;
+  return args.map((a) => {
+    if (end || !a.startsWith('--') || a === '--') {
+      if (a === '--') end = true;
+      return a;
+    }
+    const eq = a.indexOf('=');
+    const l = tagLong(eq < 0 ? a : a.slice(0, eq));
+    return l ? l.full + (eq < 0 ? '' : a.slice(eq)) : a;
+  });
+}
 
 /**
- * `git tag` en forma de lectura: tras sacar los valores de las opciones, aparece `-l`/`--list`/`-n`/`-v`/`--verify`
- * (o `--contains` y afines), o no hay argumentos, y no hay ninguna opción que cree (`-a -s -m -F -f -d -u -e`).
- * Ante cualquier duda (opción desconocida, valor entrecomillado donde iría una opción) cuenta como creación.
+ * `git tag` que sólo lista, verifica o borra un tag local (no crea ni mueve nada): tras sacar los valores de las
+ * opciones, aparece `-l`/`--list`/`-n`/`-v`/`--verify`/`--contains`/`-d`… (o no hay argumentos) y ninguna opción que cree
+ * (`-a -s -m -F -f -u -e` y sus formas largas, también abreviadas). Tras `--` todo es un nombre. Con `piped`
+ * (`xargs git tag`) el nombre llega por stdin: sin una opción de lectura, crea. Ante cualquier duda, crea.
  */
-function tagIsRead(rest: string, piped: boolean): boolean {
+export function tagListsOnly(args: string[], piped = false): boolean {
   let read = false;
   let positional = false;
-  let skip = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--') {
+      positional ||= i + 1 < args.length;
+      break;
+    }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const l = tagLong(eq < 0 ? a : a.slice(0, eq));
+      if (!l || l.kind === 'write') return false;
+      if (l.kind === 'read') read = true;
+      else if (l.kind === 'value' && eq < 0) i += 1;
+    } else if (a.length > 1 && a.startsWith('-')) {
+      // Grupo de cortas: `-l`, `-n5`, `-ln`, `-d`; cualquier otra letra (`-am`, `-fl`) crea.
+      const body = a.slice(1).replace(/n\d+/g, 'n');
+      if (!/^[lnvdi]+$/.test(body)) return false;
+      if (/[lnvd]/.test(body)) read = true;
+    } else positional = true; // un nombre, un patrón o un valor: con `-m` ya sería creación
+  }
+  return read || (!piped && !positional);
+}
+
+/** Lo mismo sobre el texto de un comando: corta en `)`, backtick o `;`; un valor entrecomillado cuenta como nombre. */
+function tagIsRead(rest: string, piped: boolean): boolean {
+  const args: string[] = [];
   for (const raw of rest.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []) {
     const unq = raw.replace(/"[^"]*"|'[^']*'/g, '');
     const cut = unq.search(/[)`;]/);
     if (cut === 0) break;
-    const tok = cut > 0 && raw === unq ? unq.slice(0, cut) : raw;
-    if (skip) {
-      skip = false;
-      continue;
-    }
-    if (raw !== unq || !tok.startsWith('-') || tok === '-') {
-      positional = true; // un nombre, un patrón o un valor: con `-m` ya sería creación
-    } else if (tok.startsWith('--')) {
-      const name = tok.split('=')[0] ?? tok;
-      if (TAG_READ_LONG.has(name)) read = true;
-      else if (TAG_VALUE_LONG.has(name)) skip = !tok.includes('=') && name !== '--color';
-      else if (!TAG_PLAIN_LONG.has(name) || TAG_WRITE_LONG.has(name)) return false;
-    } else {
-      // Grupo de cortas: `-l`, `-n5`, `-ln`, `-am`: cualquier letra que no sea de lectura crea.
-      const body = tok.slice(1).replace(/^n\d*/, 'n').replace(/n\d+/g, 'n');
-      if (!/^[lnvi]+$/.test(body)) return false;
-      if (/[lnv]/.test(body)) read = true;
-    }
+    args.push(raw !== unq ? 'Q' : cut > 0 ? unq.slice(0, cut) : unq);
     if (cut > 0) break;
   }
-  // Con `xargs`/`parallel` delante, el nombre del tag llega por stdin: `git tag` sin argumentos crea.
-  return read || (!piped && !positional);
+  return tagListsOnly(normalizeTagArgs(args), piped);
 }
 
 /** `gh … release` que no es una lectura (`view`, `list`, `download`) ni la palabra dentro de `--workflow release-x.yml`. */

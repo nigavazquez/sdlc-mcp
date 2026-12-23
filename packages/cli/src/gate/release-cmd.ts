@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { NESTED } from './commit-files.js';
-import { mentionsCommitOrPush, mentionsRelease as mentionsAnyRelease } from './git-guard.js';
+import { mentionsCommitOrPush, mentionsRelease, normalizeTagArgs, tagListsOnly } from './git-guard.js';
 import { scanShell } from './shell-scan.js';
 
 /**
@@ -40,10 +40,6 @@ export interface ReleaseScan {
 const SIMPLE_ONLY =
   'la puerta de release necesita el comando simple (`git push …` / `gh release create …` directo, sin `timeout`, `env -u`, `sudo -u`, `$(…)` ni backticks)';
 
-/** Un segmento que nombra `git push` o `gh release` y que el parser directo no resolvió. */
-function mentionsRelease(raw: string): boolean {
-  return mentionsAnyRelease(raw);
-}
 const MAX_DEPTH = 4;
 /** Una palabra que el shell calcula (variable, sustitución, backtick): su valor no se conoce. */
 const DYNAMIC = /[$`]/;
@@ -178,31 +174,7 @@ function followTags(cwd: string, patterns: string[], remote: string | undefined)
   return annotatedMerged(cwd, patterns);
 }
 
-const TAG_VALUE_OPTS = new Set(['-m', '-F', '-u', '--message', '--file', '--local-user', '--cleanup', '--sort', '--format']);
-const TAG_NON_CREATE = new Set(['-l', '--list', '-d', '--delete', '-v', '--verify', '-n', '--contains', '--merged', '--no-merged', '--points-at']);
-const TAG_WRITE_LONG = new Set(['--annotate', '--sign', '--message', '--file', '--force', '--local-user', '--edit']);
-/**
- * `git tag` que sólo lista o verifica: tiene `-l`/`--list`/`-n`/`-v`/`--contains`… y ninguna opción que cree, mueva o borre
- * (`-a -s -m -F -f -d -u -e` y sus formas largas), ni siquiera como valor de otra (`-m -l`). Tras `--` todo es un nombre.
- */
-function tagIsNonCreate(args: string[]): boolean {
-  let read = false;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === '--') break;
-    if (a.startsWith('--')) {
-      const name = a.split('=')[0]!;
-      if (TAG_WRITE_LONG.has(name)) return false;
-      if (['--sort', '--format', '--cleanup'].includes(name) && !a.includes('=')) i += 1;
-      else if (TAG_NON_CREATE.has(name)) read = true;
-    } else if (/^-[A-Za-z]/.test(a)) {
-      // `-d` borra un tag local: no crea nada (como `--delete`, que está entre las de lectura).
-      if (/[asmFfuUe]/.test(a.replace(/n\d+/g, 'n'))) return false;
-      if (/[lnvd]/.test(a)) read = true;
-    }
-  }
-  return read;
-}
+const TAG_VALUE_OPTS = new Set(['-m', '-F', '-u', '--message', '--file', '--local-user', '--cleanup', '--sort', '--format', '--trailer']);
 const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 const GH_VALUE_OPTS = new Set([
   '-t', '--title', '-n', '--notes', '-F', '--notes-file', '--target', '-R', '--repo',
@@ -221,7 +193,11 @@ function positionals(args: string[], valueOpts: Set<string>, shortValue = ''): s
       break;
     }
     if (valueOpts.has(a)) i += 1;
-    else if (shortValue && /^-[A-Za-z]+$/.test(a) && shortValue.includes(a[a.length - 1]!)) i += 1;
+    else if (shortValue && /^-[A-Za-z]+$/.test(a)) {
+      // `-am msg` lleva el valor en el argumento siguiente; `-mmsg` o `-mm` lo llevan pegado.
+      const k = [...a.slice(1)].findIndex((ch) => shortValue.includes(ch));
+      if (k >= 0 && k === a.length - 2) i += 1;
+    }
     else if (!a.startsWith('-')) out.push(a);
   }
   return out;
@@ -247,6 +223,22 @@ function optValue(args: string[], name: string): string | undefined {
     if (a.startsWith(`${name}=`)) return a.slice(name.length + 1);
   }
   return undefined;
+}
+
+/** Expansión de llaves `{a,b}` del shell (sin rangos). Con más de 64 resultados queda como palabra dinámica (`$…`). */
+function expandBraces(text: string): string[] {
+  const out: string[] = [];
+  const walk = (t: string): void => {
+    if (out.length > 64) return;
+    const m = /\{([^{}]*,[^{}]*)\}/.exec(t);
+    if (!m) {
+      out.push(t);
+      return;
+    }
+    for (const alt of m[1]!.split(',')) walk(t.slice(0, m.index) + alt + t.slice(m.index + m[0].length));
+  };
+  walk(text);
+  return out.length > 64 ? [`$${text}`] : out;
 }
 
 function isTagRef(cwd: string, name: string): boolean {
@@ -285,9 +277,19 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
   let aliasSeen = false;
   const read = scanShell(command);
   // Algo que el lector no pudo cerrar: ante un texto que nombra tag, push o release, el gate deniega.
-  if (read.errors.length > 0 && mentionsAnyRelease(command)) out.unresolved ??= SIMPLE_ONLY;
+  if (read.errors.length > 0 && mentionsRelease(command)) out.unresolved ??= SIMPLE_ONLY;
   for (const simple of read.commands) {
-    const seg = [...simple.assigns.map((a) => `${a.name}=${a.value.text}`), ...simple.words.map((w) => w.text)];
+    // `{a,b}` se expande como lo hace el shell (`git tag {zz-1,HEAD}` son dos argumentos); lo que sigue dinámico
+    // (glob, `{1..3}`) se recuerda en `dyn` para contarlo como nombre que se calcula.
+    const dyn = new Set<string>();
+    const words: string[] = [];
+    for (const [wi, w] of simple.words.entries()) {
+      // El nombre del comando no se expande: `{git,x} tag` sigue siendo un comando que se calcula.
+      const parts = w.dynamic && wi > 0 ? expandBraces(w.text) : [w.text];
+      if (w.dynamic && parts.length === 1 && parts[0] === w.text) dyn.add(w.text);
+      words.push(...parts);
+    }
+    const seg = [...simple.assigns.map((a) => `${a.name}=${a.value.text}`), ...words];
     const c = commandOf(seg);
     const raw = seg.join(' ');
     if (!c) {
@@ -305,11 +307,12 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
         continue;
       }
       if (g.sub === 'tag') {
-        const create = !tagIsNonCreate(g.args);
-        const [name, rev] = positionals(g.args, TAG_VALUE_OPTS, 'mFu');
-        // Un nombre que se calcula (`$TAG`, `$(…)`) no se puede comparar con los patrones: cuenta (conservador).
+        const targs = normalizeTagArgs(g.args);
+        const create = !tagListsOnly(targs);
+        const [name, rev] = positionals(targs, TAG_VALUE_OPTS, 'mFu');
+        // Un nombre que se calcula (`$TAG`, `$(…)`, glob) no se puede comparar con los patrones: cuenta (conservador).
         // Con `-` delante (sólo posible tras `--`) tampoco se compara: cuenta, falla cerrado.
-        if (create && name && (DYNAMIC.test(name) || name.startsWith('-') || matchesAnyTag(patterns, name)))
+        if (create && name && (DYNAMIC.test(name) || dyn.has(name) || name.startsWith('-') || matchesAnyTag(patterns, name)))
           out.ops.push({ tag: name, via: 'tag', ...(rev ? { rev } : {}) });
       } else if (g.sub === 'push') {
         const p = scanPush(g, cwd, patterns);
@@ -322,12 +325,20 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
     if (base === 'gh') {
       out.sawGit = true;
       // `create`, y también `upload`, `edit` y `delete`: tocan un release publicado igual que crearlo.
-      if (c.args[0] === 'release' && GH_RELEASE_VERBS.has(c.args[1] ?? '')) {
-        const rest = c.args.slice(2);
+      // Las opciones globales (`-R o/r`) pueden ir antes de `release` y antes del verbo.
+      const skipOpts = (from: number): number => {
+        let j = from;
+        while (j < c.args.length && c.args[j]!.startsWith('-')) j += c.args[j] === '-R' || c.args[j] === '--repo' ? 2 : 1;
+        return j;
+      };
+      const ri = skipOpts(0);
+      const vi = c.args[ri] === 'release' ? skipOpts(ri + 1) : -1;
+      if (vi >= 0 && GH_RELEASE_VERBS.has(c.args[vi] ?? '')) {
+        const rest = c.args.slice(vi + 1);
         const [name] = positionals(rest, GH_VALUE_OPTS);
         const target = optValue(rest, '--target');
-        const repo = ghRepo(rest) ?? c.env.GH_REPO;
-        if (name && (DYNAMIC.test(name) || matchesAnyTag(patterns, name)))
+        const repo = ghRepo(c.args) ?? c.env.GH_REPO;
+        if (name && (DYNAMIC.test(name) || dyn.has(name) || matchesAnyTag(patterns, name)))
           out.ops.push({ tag: name, via: 'gh', ...(target ? { target } : {}), ...(repo ? { repo } : {}) });
       }
       continue;
