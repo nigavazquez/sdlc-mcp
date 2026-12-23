@@ -35,7 +35,7 @@ export interface Heredoc {
 }
 
 export interface Simple {
-  assigns: Array<{ name: string; value: Word }>;
+  assigns: Array<{ name: string; value: Word; append?: boolean }>;
   words: Word[];
   redirects: Redirect[];
   heredocs: Heredoc[];
@@ -173,7 +173,7 @@ class Scanner {
       if (!w.dynamic && NON_COMMANDS.has(w.text)) return;
       const m = ASSIGN.exec(w.text);
       if (m && !w.bareVariable) {
-        cur.assigns.push({ name: m[1]!, value: { ...w, text: w.text.slice(m[0].length) } });
+        cur.assigns.push({ name: m[1]!, value: { ...w, text: w.text.slice(m[0].length) }, append: m[0].endsWith('+=') });
         return;
       }
     }
@@ -457,7 +457,10 @@ class Scanner {
       // `${x:-$(…)}`: el valor por defecto se ejecuta.
       this.expansionsIn(s.slice(this.i + 2, end));
       this.i = end + 1;
-      return { text: s.slice(from, this.i), variable: true };
+      // Una variable sola es `${X}` o `${X:-lit}`; con modificador o subíndice (`${X%q}`, `${X:0:4}`, `${X[1,4]}`) no.
+      const inner = s.slice(from + 2, end);
+      const plain = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])(?::?-[^${}()`]*)?$/.test(inner);
+      return { text: s.slice(from, this.i), variable: plain };
     }
     const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])/.exec(s.slice(this.i, this.i + 80));
     if (m) {

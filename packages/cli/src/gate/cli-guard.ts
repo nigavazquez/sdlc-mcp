@@ -100,6 +100,20 @@ const PM_RUNNERS = new Set(['pnpm', 'yarn', 'npm', 'bun', 'corepack', 'volta']);
 const PM_EXEC = new Set(['dlx', 'exec', 'x']);
 const ANY_POSITION = /^@nigav\/sdlc(?:@[^/\s]*)?$/i;
 
+/** Variables que la línea arma con un valor dinámico o con `+=`: una variable así puede ser el CLI o el verbo. */
+let taintedVars: ReadonlySet<string> = new Set();
+/** Todas las variables que la línea asigna. */
+let assignedVars: ReadonlySet<string> = new Set();
+
+/** ¿La palabra se arma con una variable que la misma línea asigna? */
+const referencesAssigned = (text: string): boolean => {
+  for (const m of text.matchAll(/\$\{?(?:\([^)]*\))?[=~^#+@]*([A-Za-z_][A-Za-z0-9_]*)/g)) if (assignedVars.has(m[1]!)) return true;
+  return false;
+};
+
+/** Una palabra con forma de CLI que cuenta como armador: tiene letras propias o se arma con una variable asignada en la línea. */
+const qualifiesAsCli = (w: Word): boolean => possibleCli(w) && ((/[sdlc]/i.test(pureLiteral(w.text)) && !pureLiteral(w.text).startsWith('.')) || referencesAssigned(w.text) || /[$`]/.test(w.text) && /`|\$\(/.test(w.text) && taintedVars.size > 0);
+
 /**
  * ¿Esta palabra puede ser el CLI sin que se vea en el texto? Una palabra dinámica que no es una variable sola (`${X}dlc`,
  * `$(printf s)$(printf dlc)`) o que no se resuelve del todo (`sd[l]c`) y cuyas letras literales caben en el nombre del CLI.
@@ -108,9 +122,13 @@ const ANY_POSITION = /^@nigav\/sdlc(?:@[^/\s]*)?$/i;
 function possibleCli(w: Word): boolean {
   const expands = /[$`]/.test(w.text);
   if (!expands && !readingsInfo(w.text).unknown) return false;
-  if (w.bareVariable) return false;
+  if (w.bareVariable) {
+    // Una variable sola no es el CLI, salvo que la línea la haya armado (`X=$(…)`, `X+=c`).
+    const name = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(w.text)?.[1];
+    return name !== undefined && taintedVars.has(name);
+  }
   const literal = w.text
-    .replace(/\$\([^()]*\)|`[^`]*`|\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[@*#?$!0-9-]/g, '')
+    .replace(/\$\([^()]*\)|`[^`]*`|(?:\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?|\$[@*#?$!0-9-]/g, '')
     .replace(/[*?[\]{}(),!]/g, '')
     .toLowerCase();
   // Sin variable ni sustitución, una palabra que sólo es glob (`[`, `[[`, `*`) no es el CLI.
@@ -154,8 +172,15 @@ function check(words: Word[]): CliDenial | undefined {
   if (at === -1) return undefined;
   const rest = args.slice(at + 1);
   const sub = rest.find((w) => !w.text.startsWith('-') || w.dynamic);
-  // Sin subcomando: uso o versión. Las opciones solas (`--help`, `--version`) no hacen nada en el gate.
-  if (!sub) return undefined;
+  // Sin subcomando: uso o versión. Las opciones solas (`--help`, `--version`) no hacen nada en el gate. Una palabra que
+  // puede ser el CLI sin verlo (`${a%q}`) puede expandirse a el CLI y su verbo.
+  if (!sub) {
+    const w = args[at]!;
+    if (!CLI_NAME.test(w.text) && possibleCli(w) && rest.length === 0 && referencesAssigned(w.text)) {
+      return { reason: 'la palabra del comando se arma con una variable o una sustitución y puede ser el CLI de sdlc con un verbo', next: NEXT };
+    }
+    return undefined;
+  }
   const shown = sub.text.length > 40 ? `${sub.text.slice(0, 37)}...` : sub.text;
   if (sub.dynamic) {
     return { reason: `el subcomando del CLI de sdlc no se puede resolver a un literal (${shown})`, next: NEXT };
@@ -368,16 +393,31 @@ const couldBeVerb = (text: string): boolean =>
  */
 export function cliThenVerb(words: Word[], skip?: ReadonlySet<number>, dynamicCounts = true): boolean {
   let armed = false;
+  // Una palabra con forma de CLI después de lo que `unwrap` no abre (`noglob`, `-`, `builtin exec`, `repeat 1`,
+  // `find -exec`…) seguida de una palabra dinámica que puede ser el verbo.
+  let handled = -1;
+  if (dynamicCounts) {
+    const un = unwrap(words);
+    const at = cliIndex(un);
+    if (at !== -1) handled = words.length - un.length + at; // esa la resuelve `check()`
+  }
+  let shaped = false;
   for (let i = 0; i < words.length; i++) {
     if (skip?.has(i)) continue;
     const w = words[i]!;
     const info = readingsInfo(w.text);
     const rs = info.list;
     if (armed && (rs.some(isVerbReading) || (info.unknown && couldBeVerb(w.text)))) return true;
+    if (shaped && isDynamicWord(w) && couldBeVerb(w.text) && /^[uninstalbypgho-]*$/i.test(pureLiteral(w.text))) return true;
     if (!armed && ((dynamicCounts && isDynamicWord(w)) || rs.some(isCliReading))) armed = true;
+    if (!shaped && dynamicCounts && i !== handled && (rs.some(isCliReading) || qualifiesAsCli(w))) shaped = true;
   }
   return false;
 }
+
+/** Lo que queda de la palabra sin variables ni sustituciones. */
+const pureLiteral = (text: string): string =>
+  text.replace(/\$\([^()]*\)|`[^`]*`|(?:\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?|\$[@*#?$!0-9-]/g, '').replace(/[*?[\]{}(),!]/g, '');
 
 /** Palabras sueltas de un texto cualquiera (sin pasar por el lector), para la regla de arriba y para `hasVerb`. */
 export function wordsOfText(text: string): Word[] {
@@ -628,7 +668,14 @@ function fedCli(words: Word[]): CliDenial | undefined {
   if (!args) return undefined;
   // Dónde puede empezar la invocación del CLI: el primer nombre del CLI o del paquete, y el lanzador (`npx`, `node`, `pnpm`…)
   // más cercano antes de él. Unos pocos candidatos y cada uno se lee una vez (probar cada posición sería cuadrático).
-  const k = args.findIndex((w) => CLI_NAME.test(w.text) || CLI_PACKAGE.test(w.text) || ANY_POSITION.test(w.text) || (w.text.startsWith('--package=') && /sdlc/i.test(w.text)));
+  const k = args.findIndex(
+    (w) =>
+      CLI_NAME.test(w.text) ||
+      CLI_PACKAGE.test(w.text) ||
+      ANY_POSITION.test(w.text) ||
+      (w.text.startsWith('--package=') && /sdlc/i.test(w.text)) ||
+      qualifiesAsCli(w),
+  );
   if (k === -1) return undefined;
   let runner = -1;
   for (let j = k - 1; j >= 0; j--) {
@@ -837,6 +884,24 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
 }
 
 function cliDenialOnce(command: string, depth: number): CliDenial | undefined {
+  const saved = taintedVars;
+  const names = new Set<string>();
+  const pre = scanShell(command);
+  for (const c of pre.commands) {
+    for (const a of c.assigns) if (a.append || a.value.dynamic || a.value.text.includes('$') || a.value.text.includes('`')) names.add(a.name);
+  }
+  const savedAssigned = assignedVars;
+  taintedVars = names;
+  assignedVars = new Set(pre.commands.flatMap((c) => c.assigns.map((a) => a.name)));
+  try {
+    return cliDenialBody(command, depth);
+  } finally {
+    taintedVars = saved;
+    assignedVars = savedAssigned;
+  }
+}
+
+function cliDenialBody(command: string, depth: number): CliDenial | undefined {
   const scan = scanShell(command);
   const mentions = mentionsCli(command);
   if (scan.errors.length > 0 && mentions) {
@@ -903,6 +968,22 @@ function cliDenialOnce(command: string, depth: number): CliDenial | undefined {
     const cls0 = classify(c);
     if (cls0.kind !== 'safe' && cliThenVerb(c.words, cls0.kind === 'free' ? cls0.values : undefined)) {
       return { reason: 'el comando nombra el CLI de sdlc (o algo que no se resuelve) seguido de init, uninstall, bypass o --git-hook', next: NEXT };
+    }
+    // `env -S 'cadena'`: el shell parte la cadena y la ejecuta, como un `sh -c`.
+    if (depth < 4) {
+      const envAt = c.words.findIndex((w) => base(w) === 'env');
+      if (envAt !== -1) {
+        const j = c.words.findIndex((w, k2) => k2 > envAt && (/^-[A-Za-z]*S/.test(w.text) || w.text.startsWith('--split-string')));
+        if (j !== -1) {
+          const w = c.words[j]!;
+          const attached = w.text.startsWith('--split-string=') ? w.text.slice(15) : /^-[A-Za-z]*S.+/.test(w.text) ? w.text.replace(/^-[A-Za-z]*S/, '') : undefined;
+          const code = attached ?? c.words[j + 1]?.text;
+          if (code) {
+            const d = cliDenial(code, depth + 1);
+            if (d) return d;
+          }
+        }
+      }
     }
     if (first && SHELLS.has(base(first)) && depth < 4) {
       const k = words.findIndex((w) => w.text === '-c' || /^-[a-z]*c$/.test(w.text));
