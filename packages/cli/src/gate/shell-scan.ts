@@ -227,6 +227,23 @@ class Scanner {
 
   private lastWordQuoted = false;
 
+  /** Hasta acá ninguna `{` abre una expansión de llaves (ya se miró la tanda y no había). */
+  private braceFreeUntil = 0;
+
+  /**
+   * `{a,b}` o `{1..3}` en `this.i`: una tanda de caracteres sin `}` ni espacio con una coma o `..`, y la `}` que la cierra.
+   * Lineal: si la tanda no cierra en expansión, ninguna `{` de la misma tanda lo hace (la incluye), y no se vuelve a mirar.
+   */
+  private braceExpansionAt(): boolean {
+    const s = this.s;
+    let e = this.i + 1;
+    while (e < s.length && s[e] !== '}' && !SPACE.has(s[e]!) && s[e] !== '\n') e++;
+    const body = s.slice(this.i + 1, e);
+    if (s[e] === '}' && (body.includes(',') || body.includes('..'))) return true;
+    this.braceFreeUntil = e;
+    return false;
+  }
+
   private readHeredocs(): void {
     const s = this.s;
     for (const p of this.pending) {
@@ -355,7 +372,7 @@ class Scanner {
         // zsh: `=git` es la ruta de git; `~user`, `~+` y `~-` se expanden.
         if (this.i === start && c === '=' && s[this.i + 1] !== undefined && !SPACE.has(s[this.i + 1]!) && !OPERATOR_CHARS.has(s[this.i + 1]!)) dynamic = opaque = true;
         if (this.i === start && c === '~' && /^~[A-Za-z0-9_+-]/.test(s.slice(this.i, this.i + 2))) dynamic = opaque = true;
-        if (c === '{' && /^\{[^}\s]*(,|\.\.)[^}\s]*\}/.test(s.slice(this.i))) dynamic = true;
+        if (c === '{' && this.i >= this.braceFreeUntil && this.braceExpansionAt()) dynamic = true;
         text += c;
         sawLiteral = true;
         this.i++;

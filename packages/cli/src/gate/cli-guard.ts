@@ -32,7 +32,7 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  * fragmentado dentro de un intérprete (`node -e "'unin'+'stall'"`, `python3 -c`, `perl -e`), o dentro de un argumento de
  * una lectura segura cuando la línea sólo tiene comandos conocidos; (3) código arbitrario que edita `.git` o el harness
  * sin nombrar el CLI; (4) lo que ejecutan las herramientas de la lista blanca por su configuración (`--config` o plugins
- * de vitest, jest, eslint, prettier…); (5) los filtros y `textconv` de git; (6) escrituras que no se reconocen sin el verbo
+ * de vitest, jest, eslint, prettier…); (5) los filtros y `textconv` de git; (6) `rev` y `tr` (rot13) que arman el comando sin mencionar el CLI; escrituras que no se reconocen sin el verbo
  * en la línea (`curl -o`, `wget -O`, `tar`, `unzip`, `git checkout -- package.json`, `git apply`, `sed w`, `node -e writeFileSync`)
  * seguidas de un package script, y comandos de otros pasos (`./x.sh`, `make`, `builtin source`, `sh -c 'sdlc "$@"'` con
  * argumentos de xargs o find); (7) la herramienta Write o Edit (no pasa por este guard) seguida de un package script; los
@@ -170,16 +170,35 @@ export function decodeEscapes(text: string): string {
     .replace(/["']/g, '');
 }
 
-/** ¿El texto nombra al CLI, tal cual o con los escapes resueltos? */
-/** `${X:-sdlc}` pasa a `sdlc` (el valor por defecto de cada expansión `${NOMBRE<op>palabra}`, también anidadas). */
+/**
+ * Resuelve el valor por defecto de una expansión `${NOMBRE<op>palabra}` (op `:-`, `-`, `:=`, `=`, `:+`, `+`, `:?`, `?`),
+ * con flags de zsh `(…)`, `= ~ ^ # ! + @`, nombre vacío, anidado o especial y subíndice. Si no es de esa forma la deja igual.
+ * Las clases excluyen los paréntesis y las llaves: no hay retroceso que crezca con la entrada.
+ */
+const DEFAULT_FORM = /^(?:\([^(){}]*\))*[=~^#!+@]*(?:[A-Za-z_][A-Za-z0-9_]*|\d+|[@*#?$!-]|\$\{[^{}]*\})?(?:\[[^\]{}]*\])?:?[-=+?]([\s\S]*)$/;
+
+/**
+ * `${X:-sdlc}` pasa a `sdlc`. Una sola pasada con una pila: cada `}` cierra la expansión abierta más adentro, así que
+ * los niveles de anidado no tienen tope y el costo es lineal.
+ */
 function expandDefaults(text: string): string {
-  let t = text;
-  for (let i = 0; i < 6; i++) {
-    const next = t.replace(/\$\{(?:\([^)]*\))*[=~^#!+@]*(?:[A-Za-z_][A-Za-z0-9_]*|\d+|[@*#?$!-])(?:\[[^\]]*\])?:?[-=+?]([^{}]*)\}/g, '$1');
-    if (next === t) break;
-    t = next;
+  const stack: string[] = [];
+  let buf = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '$' && text[i + 1] === '{') {
+      stack.push(buf);
+      buf = '';
+      i++;
+    } else if (c === '}' && stack.length > 0) {
+      const m = DEFAULT_FORM.exec(buf);
+      buf = stack.pop()! + (m ? m[1]! : `\${${buf}}`);
+    } else {
+      buf += c;
+    }
   }
-  return t;
+  while (stack.length > 0) buf = `${stack.pop()!}\${${buf}`;
+  return buf;
 }
 
 /** Las expansiones `${…}` quitadas del todo: `${X}install` pasa a `install`. */
@@ -466,9 +485,15 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   if (scan.errors.length > 0 && mentions) {
     return { reason: 'el comando menciona el CLI de sdlc y no se puede leer entero (comillas o paréntesis sin cerrar)', next: NEXT };
   }
+  let verbOnLine: boolean | undefined;
   for (const c of scan.commands) {
     const words = unwrap(c.words);
     const first = words[0];
+    // El nombre del comando se arma con una expansión (`${X:-sdlc}`, `$x`, `$(…)`) y la línea trae un verbo prohibido:
+    // se niega haya o no mención del CLI, el nombre se puede armar con expansiones que no se resuelven.
+    if (first && first.dynamic && (verbOnLine ??= hasVerb(command))) {
+      return { reason: 'el nombre del comando se arma con una variable o sustitución y la línea menciona init, uninstall, bypass o --git-hook', next: NEXT };
+    }
     if (first && SHELLS.has(base(first)) && depth < 4) {
       const k = words.findIndex((w) => w.text === '-c' || /^-[a-z]*c$/.test(w.text));
       const body = k === -1 ? undefined : words[k + 1];

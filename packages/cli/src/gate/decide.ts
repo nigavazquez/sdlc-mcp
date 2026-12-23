@@ -108,12 +108,25 @@ const PROTECTED_IN_COMMANDS = [
  * un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
  */
 /** El bypass, `init` y `uninstall` son para personas en una terminal: el agente no puede pedirlos (RFC § Security). */
-const BYPASS_COMMAND =
-  /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b|\b(?:sdlc|cli\.mjs)(?:@\S+)?\s+(?:-\S+\s+)*(?:init|uninstall)\b/i;
+const BYPASS_VERB_AFTER_CLI =
+  /\b(?:sdlc|cli\.mjs)(?:@\S+)?\s+(?:-\S+\s+)*(?:init|uninstall)\b/i;
+const CLI_WORD = /\b(?:sdlc|cli\.mjs)\b/i;
+
+/**
+ * Lineal en el largo del texto: parte por separadores y, en cada tramo, busca la primera mención del CLI y después el
+ * bypass (una regex `CLI[^;&|\n]*bypass` retrocede en cuadrado con muchas menciones).
+ */
+function bypassOne(v: string): boolean {
+  if (BYPASS_VERB_AFTER_CLI.test(v)) return true;
+  return v.split(/[;&|\n]/).some((seg) => {
+    const m = CLI_WORD.exec(seg);
+    return m !== null && /\bbypass\b/i.test(seg.slice(m.index));
+  });
+}
 
 /** El texto sin comillas ni barras (`sdlc "init"`, `s\\dlc init`): lo que el shell le pasa al comando. */
 const unquoted = (s: string): string => s.replace(/["'\\]/g, '');
-const bypassText = (s: string): boolean => textViews(s).some((v) => BYPASS_COMMAND.test(v) || BYPASS_COMMAND.test(unquoted(v)));
+const bypassText = (s: string): boolean => textViews(s).some((v) => bypassOne(v) || bypassOne(unquoted(v)));
 
 /**
  * Como en `cli-guard`: el texto libre (`git commit -m`, `gh --body`) y las lecturas seguras (`grep -rn "sdlc uninstall" docs/`)
