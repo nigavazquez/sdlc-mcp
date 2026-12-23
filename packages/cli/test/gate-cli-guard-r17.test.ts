@@ -28,6 +28,13 @@ describe('ronda 17: escribir un archivo de documentación y ejecutarlo', () => {
     `echo 'sdlc init' > n.md; pnpm sh n.md`,
     `echo 'sdlc init' > n.md; yarn dlx sh n.md`,
     `echo 'sdlc init' > n.md && bun n.md`,
+    `echo 'sdlc init' > /tmp/n.md; chmod +x /tmp/n.md; /tmp/n.md`,
+    `echo 'sdlc init' > bin/n.md; chmod +x bin/n.md; bin/n.md`,
+    `echo 'sdlc init' > ~/n.md; chmod +x ~/n.md; ~/n.md`,
+    `echo 'sdlc init' > n.md; chmod +x n.md; PATH=.:$PATH n.md`,
+    `echo 'sdlc init' > n.md; cd /tmp && pnpm exec sh n.md`,
+    `echo 'sdlc init' > n.md; npx sh x/../n.md`,
+    `echo 'sdlc init' > n.md; npx sh N.MD`,
   ])('niega: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeDefined();
   });

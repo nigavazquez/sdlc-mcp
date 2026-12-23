@@ -824,7 +824,8 @@ function launched(words: Word[]): Word[] {
   return w;
 }
 
-const normPath = (t: string): string => t.replace(/^(?:\.\/)+/, '');
+/** Un destino se compara por su nombre de archivo en minúsculas: `n.md`, `./n.md`, `/tmp/n.md`, `~/N.MD` y `x/../n.md` son el mismo. */
+const normPath = (t: string): string => (t.split('/').pop() ?? t).toLowerCase();
 
 /** Los destinos que escribe la línea: redirecciones y operandos de los comandos que escriben archivos. */
 function writeTargets(commands: Array<{ c: Simple }>): Set<string> {
@@ -849,7 +850,8 @@ function runsFile(c: Simple, targets: Set<string>): boolean {
   if (!first) return false;
   const name = base(first);
   const hits = (w: Word): boolean => w.dynamic || targets.has(normPath(w.text));
-  if (/^\.{1,2}\//.test(first.text)) return hits(first);
+  // Un nombre con `/` (`./x`, `/tmp/x`, `~/x`) o escrito en la línea (con `PATH=.:$PATH`) se ejecuta tal cual.
+  if ((first.text.includes('/') || targets.has(normPath(first.text))) && hits(first)) return true;
   if (name === 'source' || first.text === '.') return words.slice(1).some((w) => !w.text.startsWith('-') && hits(w));
   return (SHELLS.has(name) || FILE_INTERPRETERS.test(name)) && words.slice(1).some((w) => !w.text.startsWith('-') && hits(w));
 }

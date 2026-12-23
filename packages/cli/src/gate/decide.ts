@@ -104,10 +104,6 @@ const PROTECTED_IN_COMMANDS = [
 ];
 
 /**
- * Conservador a propósito: cualquier `git … commit|push` cuenta, aunque la palabra sea
- * un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
- */
-/**
  * El bypass, `init` y `uninstall` son para personas en una terminal: el agente no puede pedirlos (RFC § Security).
  * Se mira por palabras (`cliThenVerb`, lineal): una palabra que puede ser el CLI y, después, una que puede ser exactamente
  * el verbo. El texto libre (`git commit -m`, `gh --body`) y las lecturas seguras (`grep -rn "sdlc uninstall" docs/`) nombran
