@@ -360,10 +360,6 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
   // sería cuadrática. Ningún uso real apila más de unos pocos; más de esto se niega, en cualquier modo (si no, un `git commit` detrás de 40 `env` pasaría sin lease).
   let peeled = 0;
   for (;;) {
-    if (++peeled > MAX_WRAPPERS) {
-      deny(ctx, `más de ${MAX_WRAPPERS} envoltorios apilados (env, sudo, xargs…): el gate no puede leer el comando`, AMBIGUOUS_NEXT);
-      return;
-    }
     const w = ws[0]!;
     if (!staticName(w)) {
       if (ctx.enforce) deny(ctx, `el nombre del comando no se puede resolver a un literal (${clip(w.text)})`, AMBIGUOUS_NEXT);
@@ -371,6 +367,10 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
     }
     const name = base(w);
     if (!WRAPPERS.has(name)) break;
+    if (++peeled > MAX_WRAPPERS) {
+      deny(ctx, `más de ${MAX_WRAPPERS} envoltorios apilados (env, sudo, xargs…): el gate no puede leer el comando`, AMBIGUOUS_NEXT);
+      return;
+    }
     const rest = ws.slice(1);
     for (const [k, a] of rest.entries()) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(a.text);

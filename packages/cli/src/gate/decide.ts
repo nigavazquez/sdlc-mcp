@@ -5,11 +5,11 @@ import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
 import { scanBash } from './git-guard.js';
-import { cliDenial, textViews } from './cli-guard.js';
+import { cliDenial, cliThenVerb, decodeEscapes, wordsOfText } from './cli-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
-import { classify, mentionsProtected, textOf } from './protected-read.js';
+import { classify, mentionsProtected } from './protected-read.js';
 import { scanShell } from './shell-scan.js';
 import { scanRelease, type ReleaseOp } from './release-cmd.js';
 import { resolveSessionLease } from './lease-index.js';
@@ -107,41 +107,21 @@ const PROTECTED_IN_COMMANDS = [
  * Conservador a propósito: cualquier `git … commit|push` cuenta, aunque la palabra sea
  * un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
  */
-/** El bypass, `init` y `uninstall` son para personas en una terminal: el agente no puede pedirlos (RFC § Security). */
-const BYPASS_VERB_AFTER_CLI =
-  /\b(?:sdlc|cli\.mjs)(?:@\S+)?\s+(?:-\S+\s+)*(?:init|uninstall)\b/i;
-const CLI_WORD = /\b(?:sdlc|cli\.mjs)\b/i;
-
 /**
- * Lineal en el largo del texto: parte por separadores y, en cada tramo, busca la primera mención del CLI y después el
- * bypass (una regex `CLI[^;&|\n]*bypass` retrocede en cuadrado con muchas menciones).
- */
-function bypassOne(v: string): boolean {
-  if (BYPASS_VERB_AFTER_CLI.test(v)) return true;
-  return v.split(/[;&|\n]/).some((seg) => {
-    const m = CLI_WORD.exec(seg);
-    return m !== null && /\bbypass\b/i.test(seg.slice(m.index));
-  });
-}
-
-/** El texto sin comillas ni barras (`sdlc "init"`, `s\\dlc init`): lo que el shell le pasa al comando. */
-const unquoted = (s: string): string => s.replace(/["'\\]/g, '');
-const bypassText = (s: string): boolean => textViews(s).some((v) => bypassOne(v) || bypassOne(unquoted(v)));
-
-/**
- * Como en `cli-guard`: el texto libre (`git commit -m`, `gh --body`) y las lecturas seguras (`grep -rn "sdlc uninstall" docs/`)
- * nombran los comandos sin correrlos. Se mira el texto de los demás comandos, uno por uno; si el comando no se puede leer
- * entero, el texto crudo.
+ * El bypass, `init` y `uninstall` son para personas en una terminal: el agente no puede pedirlos (RFC § Security).
+ * Se mira por palabras (`cliThenVerb`, lineal): una palabra que puede ser el CLI y, después, una que puede ser exactamente
+ * el verbo. El texto libre (`git commit -m`, `gh --body`) y las lecturas seguras (`grep -rn "sdlc uninstall" docs/`) nombran
+ * los comandos sin correrlos. Si el comando no se puede leer entero, se parte el texto en palabras sueltas.
  */
 function isBypassCommand(s: string): boolean {
   const scan = scanShell(s);
-  if (scan.errors.length > 0 || scan.loopVars.length > 0) return bypassText(s);
-  const text = scan.commands
-    .map((c) => ({ c, cls: classify(c) }))
-    .filter((k) => k.cls.kind !== 'safe')
-    .map((k) => textOf(k.c, k.cls).replace(/\s+/g, ' '))
-    .join('\n');
-  return bypassText(text);
+  if (scan.errors.length > 0 || scan.loopVars.length > 0) {
+    return cliThenVerb(wordsOfText(s), undefined, false) || cliThenVerb(wordsOfText(decodeEscapes(s)), undefined, false);
+  }
+  return scan.commands.some((c) => {
+    const cls = classify(c);
+    return cls.kind !== 'safe' && cliThenVerb(c.words, cls.kind === 'free' ? cls.values : undefined, false);
+  });
 }
 
 const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;

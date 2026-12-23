@@ -24,6 +24,10 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  *    puede fragmentar con sintaxis de shell. Lo mismo con `sh -c`/`eval` cuyo cuerpo menciona el CLI y tiene `\`, `$`,
  *    comillas vacías o `%s`.
  * 3. Si en el texto contado hay una palabra suelta `uninstall`, `init`, `bypass` o `--git-hook`, se niega.
+ *    Antes de todo, y sin mirar posiciones ni envoltorios (`cliThenVerb`): en un mismo comando simple, una palabra que puede
+ *    ser el CLI o que no se resuelve (`$X`, `$(…)`, una llave, un glob) seguida de una palabra que puede ser exactamente
+ *    un verbo prohibido. Cada palabra tiene un conjunto acotado de lecturas (`readings`: minúsculas, `{a,b}` abierta,
+ *    valores por defecto de `${X:-v}`, variables quitadas). Igualdad exacta: `init.ts` o `install` no cuentan.
  * 4. Una palabra dinámica (variable, `$(…)`, backticks) en el mismo comando que el CLI, que no sea la opción de un
  *    subcomando de sólo lectura (`doctor`, `gate status|report|repros`), también se niega.
  *
@@ -213,9 +217,98 @@ export function textViews(text: string): string[] {
 const mentionsCli = (text: string): boolean => textViews(text).some((t) => CLI_MENTION.test(t));
 const VERB_TOKENS = new Set(['uninstall', 'init', 'bypass']);
 
-const hasVerbRaw = (text: string): boolean =>
-  text.split(/[\s'"`;,()&|<>{}=\\]+/).some((t) => VERB_TOKENS.has(t.toLowerCase()) || t.toLowerCase().startsWith('--git-hook'));
-const hasVerb = (text: string): boolean => textViews(text).some(hasVerbRaw);
+const isVerbReading = (r: string): boolean => VERB_TOKENS.has(r) || r.startsWith('--git-hook');
+const isCliReading = (r: string): boolean => CLI_NAME.test(r) || CLI_PACKAGE.test(r);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Lecturas de una palabra. Una sola función lineal que dice qué puede ser una palabra una vez que el shell la resuelve:
+// minúsculas, con cada `{a,b}` abierta en sus alternativas, con el valor por defecto de las `${X:-v}` y con las variables
+// quitadas. El conjunto tiene tope (no crece con la entrada). Las comillas y las barras ya las sacó el lector.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const MAX_READINGS = 32;
+
+/** Abre cada `{a,b}` (no las `${…}`) en sus alternativas, con tope. */
+function braceExpand(text: string): string[] {
+  let results = [text];
+  for (let pass = 0; pass < 4; pass++) {
+    const next: string[] = [];
+    let changed = false;
+    for (const s of results) {
+      let open = s.indexOf('{');
+      let done = false;
+      while (open !== -1) {
+        let j = open + 1;
+        while (j < s.length && s[j] !== '{' && s[j] !== '}') j++;
+        if (s[j] === '}' && (open === 0 || s[open - 1] !== '$') && s.slice(open + 1, j).includes(',')) {
+          for (const a of s.slice(open + 1, j).split(',')) {
+            if (next.length < MAX_READINGS) next.push(s.slice(0, open) + a + s.slice(j + 1));
+          }
+          changed = done = true;
+          break;
+        }
+        open = s.indexOf('{', open + 1);
+      }
+      if (!done && next.length < MAX_READINGS) next.push(s);
+    }
+    results = next;
+    if (!changed) break;
+  }
+  return results;
+}
+
+/** Las variables quitadas del todo (`sd$Xlc` → `sdlc`, `${X}install` → `install`). */
+const stripVars = (s: string): string => s.replace(/\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[@*#?$!0-9-]/g, '');
+
+/** Qué puede ser la palabra (minúsculas, sin repetidos, a lo sumo `MAX_READINGS`). */
+export function readings(text: string): string[] {
+  const out = new Set<string>();
+  const add = (s: string): void => {
+    if (out.size < MAX_READINGS) out.add(s.toLowerCase());
+  };
+  for (const b of braceExpand(text)) {
+    const d = expandDefaults(b);
+    add(b);
+    add(d);
+    add(stripVars(b));
+    add(stripVars(d));
+  }
+  return [...out];
+}
+
+const isDynamicWord = (w: Word): boolean => w.dynamic || w.text.includes('$') || w.text.includes('`');
+
+/**
+ * La regla, sin mirar posiciones ni envoltorios: en un mismo comando simple, si una palabra puede ser el CLI (o se arma
+ * con algo que no se conoce: `$X`, `$(…)`, una llave, un glob) y una palabra POSTERIOR puede ser exactamente `init`,
+ * `uninstall`, `bypass` o `--git-hook…`, se niega. Igualdad exacta de palabra: `init.ts` o `install` no cuentan.
+ * `skip`: posiciones de texto libre (el mensaje de `git commit -m`). `dynamicCounts: false` sólo mira el nombre del CLI.
+ */
+export function cliThenVerb(words: Word[], skip?: ReadonlySet<number>, dynamicCounts = true): boolean {
+  let armed = false;
+  for (let i = 0; i < words.length; i++) {
+    if (skip?.has(i)) continue;
+    const w = words[i]!;
+    const rs = readings(w.text);
+    if (armed && rs.some(isVerbReading)) return true;
+    if (!armed && ((dynamicCounts && isDynamicWord(w)) || rs.some(isCliReading))) armed = true;
+  }
+  return false;
+}
+
+/** Palabras sueltas de un texto cualquiera (sin pasar por el lector), para la regla de arriba y para `hasVerb`. */
+export function wordsOfText(text: string): Word[] {
+  return text
+    .split(/[\s;&|<>()]+/)
+    .filter((t) => t.length > 0)
+    .map((t) => {
+      const clean = t.replace(/["'\\]/g, '');
+      return { text: clean, dynamic: clean.includes('$') || clean.includes('`'), bareVariable: false, opaque: false };
+    });
+}
+
+const hasVerb = (text: string): boolean =>
+  [text, decodeEscapes(text)].some((v) => v.split(/[\s'"`;,()&|<>{}=\\]+/).some((t) => t.length > 0 && readings(t).some(isVerbReading)));
 
 /**
  * Consumidores seguros de un pipe: no ejecutan lo que leen. La lista es de permitidos (un ejecutor de stdin nuevo
@@ -497,14 +590,14 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   if (scan.errors.length > 0 && mentions) {
     return { reason: 'el comando menciona el CLI de sdlc y no se puede leer entero (comillas o paréntesis sin cerrar)', next: NEXT };
   }
-  let verbOnLine: boolean | undefined;
   for (const c of scan.commands) {
     const words = unwrap(c.words);
     const first = words[0];
-    // El nombre del comando se arma con una expansión (`${X:-sdlc}`, `$x`, `$(…)`) y la línea trae un verbo prohibido:
-    // se niega haya o no mención del CLI, el nombre se puede armar con expansiones que no se resuelven.
-    if (first && first.dynamic && (verbOnLine ??= hasVerb(command))) {
-      return { reason: 'el nombre del comando se arma con una variable o sustitución y la línea menciona init, uninstall, bypass o --git-hook', next: NEXT };
+    // Regla de palabras, sin posiciones ni lista de envoltorios: una palabra que puede ser el CLI (o que no se resuelve) y,
+    // después, una palabra que puede ser exactamente un verbo prohibido, en el mismo comando simple.
+    const cls0 = classify(c);
+    if (cls0.kind !== 'safe' && cliThenVerb(c.words, cls0.kind === 'free' ? cls0.values : undefined)) {
+      return { reason: 'el comando nombra el CLI de sdlc (o algo que no se resuelve) seguido de init, uninstall, bypass o --git-hook', next: NEXT };
     }
     if (first && SHELLS.has(base(first)) && depth < 4) {
       const k = words.findIndex((w) => w.text === '-c' || /^-[a-z]*c$/.test(w.text));
