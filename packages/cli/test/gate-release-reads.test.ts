@@ -79,6 +79,33 @@ describe('decidePre: lecturas con asignación, for o stdin siguen permitidas', (
   });
 });
 
+describe('decidePre: un valor de -m que parece opción no vuelve lectura a git tag (QA)', () => {
+  it.each([
+    ['git tag -a v1 -m x'],
+    ['git tag -a v1 -m "-l"'],
+    ["git tag -a v1 -m '-l'"],
+    ['git tag -m -l v1'],
+    ['git tag -a -m "--list" v1'],
+    ['git tag v1 -m "-l"'],
+    ['git tag -m "-n" v1'],
+    ['git tag -a v1 -m "-l" && echo hecho'],
+    ['git tag -am "-l" v1'],
+    ['git tag -F -l v1'],
+    ['git tag -s v1 -m "-v"'],
+  ])('%s', (cmd) => {
+    expect(mentionsRelease(cmd)).toBe(true);
+    expect(decide(cmd)).toBe('needs_release');
+  });
+
+  it.each([
+    ["for t in $(git tag -l 'cli-v*'); do echo $t; done"],
+    ["T=$(git tag --list 'cli-v*' --sort=-v:refname); echo $T"],
+    ['S=$(git tag --contains abc1234); echo $S'],
+    ['S=$(git tag --sort -v:refname | head -1); echo $S'],
+    ['S=$(git tag -n5 --list); echo $S'],
+  ])('lectura que sigue pasando: %s', (cmd) => expect(decide(cmd)).toBe('allow'));
+});
+
 describe('decidePre: crear o pushear un tag escrito sigue negado', () => {
   it.each([
     ['eval "git tag -l; git tag v1"'],

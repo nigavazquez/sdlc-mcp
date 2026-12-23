@@ -136,18 +136,50 @@ const KNOWN_SUBS = new Set([
   'commit-graph', 'verify-commit', 'verify-tag', 'maintenance',
 ]);
 
-/** Opciones de `git tag` que listan o verifican: no crean nada. */
-const TAG_READ_FLAG = /(?:^|\s)(?:-l|-n\d*|--list|--contains|--no-contains|--points-at|--merged|--no-merged|-v|--verify)(?=\s|$|=)/;
-/** Con sólo estas opciones (sin nombre de tag) `git tag` lista. */
-const TAG_LIST_ONLY = /^(?:\s*(?:--sort=\S*|--format=\S*|--column|--no-column|--color(?:=\S*)?|-i|--ignore-case))*\s*$/;
+/** Opciones largas de `git tag` que listan o verifican (algunas toman un commit opcional). */
+const TAG_READ_LONG = new Set(['--list', '--contains', '--no-contains', '--points-at', '--merged', '--no-merged', '--verify']);
+/** Opciones largas que crean, mueven o borran un tag, o que traen un valor que no es una opción. */
+const TAG_WRITE_LONG = new Set(['--annotate', '--sign', '--message', '--file', '--force', '--delete', '--local-user']);
+/** Opciones largas de lectura que consumen el argumento siguiente si no vienen con `=`. */
+const TAG_VALUE_LONG = new Set(['--sort', '--format', '--cleanup', '--color']);
+/** Opciones largas inocuas sin valor. */
+const TAG_PLAIN_LONG = new Set(['--column', '--no-column', '--ignore-case', '--create-reflog', '--no-create-reflog']);
 
-/** `git tag` en forma de lectura (`-l`, `--list`, `--contains`, sin argumentos…): no crea ni mueve un tag. */
+/**
+ * `git tag` en forma de lectura: tras sacar los valores de las opciones, aparece `-l`/`--list`/`-n`/`-v`/`--verify`
+ * (o `--contains` y afines), o no hay argumentos, y no hay ninguna opción que cree (`-a -s -m -F -f -d -u -e`).
+ * Ante cualquier duda (opción desconocida, valor entrecomillado donde iría una opción) cuenta como creación.
+ */
 function tagIsRead(rest: string, piped: boolean): boolean {
-  const own = rest.split(/[)`]/)[0] ?? '';
-  // Sin el contenido de comillas: `-m "-l"` no es la opción.
-  const bare = own.replace(/"[^"]*"|'[^']*'/g, '""');
+  let read = false;
+  let positional = false;
+  let skip = false;
+  for (const raw of rest.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []) {
+    const unq = raw.replace(/"[^"]*"|'[^']*'/g, '');
+    const cut = unq.search(/[)`;]/);
+    if (cut === 0) break;
+    const tok = cut > 0 && raw === unq ? unq.slice(0, cut) : raw;
+    if (skip) {
+      skip = false;
+      continue;
+    }
+    if (raw !== unq || !tok.startsWith('-') || tok === '-') {
+      positional = true; // un nombre, un patrón o un valor: con `-m` ya sería creación
+    } else if (tok.startsWith('--')) {
+      const name = tok.split('=')[0] ?? tok;
+      if (TAG_READ_LONG.has(name)) read = true;
+      else if (TAG_VALUE_LONG.has(name)) skip = !tok.includes('=') && name !== '--color';
+      else if (!TAG_PLAIN_LONG.has(name) || TAG_WRITE_LONG.has(name)) return false;
+    } else {
+      // Grupo de cortas: `-l`, `-n5`, `-ln`, `-am`: cualquier letra que no sea de lectura crea.
+      const body = tok.slice(1).replace(/^n\d*/, 'n').replace(/n\d+/g, 'n');
+      if (!/^[lnvi]+$/.test(body)) return false;
+      if (/[lnv]/.test(body)) read = true;
+    }
+    if (cut > 0) break;
+  }
   // Con `xargs`/`parallel` delante, el nombre del tag llega por stdin: `git tag` sin argumentos crea.
-  return TAG_READ_FLAG.test(bare) || (!piped && TAG_LIST_ONLY.test(bare));
+  return read || (!piped && !positional);
 }
 
 /** `gh … release` que no es una lectura (`view`, `list`, `download`) ni la palabra dentro de `--workflow release-x.yml`. */

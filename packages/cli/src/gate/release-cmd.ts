@@ -180,6 +180,15 @@ function followTags(cwd: string, patterns: string[], remote: string | undefined)
 
 const TAG_VALUE_OPTS = new Set(['-m', '-F', '-u', '--message', '--file', '--local-user', '--cleanup', '--sort', '--format']);
 const TAG_NON_CREATE = new Set(['-l', '--list', '-d', '--delete', '-v', '--verify', '-n', '--contains', '--merged', '--no-merged', '--points-at']);
+/** `-l`, `-d`, `--contains`… entre las opciones de `git tag`, sin mirar el valor de `-m`/`-F`/`-u` (`-m -l` no lista). */
+function tagIsNonCreate(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (TAG_VALUE_OPTS.has(a) || (/^-[A-Za-z]+$/.test(a) && 'mFu'.includes(a[a.length - 1]!))) i += 1;
+    else if (TAG_NON_CREATE.has(a) || /^-n\d+$/.test(a)) return true;
+  }
+  return false;
+}
 const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 const GH_VALUE_OPTS = new Set([
   '-t', '--title', '-n', '--notes', '-F', '--notes-file', '--target', '-R', '--repo',
@@ -278,7 +287,7 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
         continue;
       }
       if (g.sub === 'tag') {
-        const create = !g.args.some((a) => TAG_NON_CREATE.has(a));
+        const create = !tagIsNonCreate(g.args);
         const [name, rev] = positionals(g.args, TAG_VALUE_OPTS, 'mFu');
         // Un nombre que se calcula (`$TAG`, `$(…)`) no se puede comparar con los patrones: cuenta (conservador).
         if (create && name && (DYNAMIC.test(name) || matchesAnyTag(patterns, name)))
