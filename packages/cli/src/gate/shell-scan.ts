@@ -77,9 +77,21 @@ const NON_COMMANDS = new Set(['fi', 'done', 'esac', '}', 'in', 'for', 'select', 
 let last: { src: string; scan: Scan } | undefined;
 
 /** El resultado se comparte entre quienes lo piden: no se modifica. */
+/**
+ * Presupuesto de trabajo de una lectura (en caracteres recorridos, contando las relecturas de cada nivel y las dos
+ * lecturas del cierre de `$(…)`): una entrada hostil (`$(cat <<A\n1)\n` repetido) no puede volver cuadrática la lectura.
+ * Al pasarlo, la lectura corta con un error y el comando queda ilegible (se analiza sin máscara).
+ */
+let work = 0;
+let workLimit = 0;
+let overBudget = false;
+
 export function scanShell(src: string, depth = 0, base = depth === 0 ? 0 : -1): Scan {
   if (depth === 0) {
     if (last?.src === src) return last.scan;
+    work = 0;
+    workLimit = 6 * src.length + 30_000;
+    overBudget = false;
     const scan = scanShellAt(src, 0, 0);
     last = { src, scan };
     return scan;
@@ -91,6 +103,12 @@ function scanShellAt(src: string, depth: number, base: number): Scan {
   const scan: Scan = { commands: [], errors: [], loopVars: [], bare: [], expandable: [], ansiQuote: false, inert: [] };
   if (depth > MAX_DEPTH) {
     scan.errors.push('demasiado anidado');
+    return scan;
+  }
+  work += src.length;
+  if (overBudget || work > workLimit) {
+    overBudget = true;
+    scan.errors.push('el comando excede el presupuesto de lectura');
     return scan;
   }
   new Scanner(src, depth, scan, base).script();
@@ -486,7 +504,9 @@ class Scanner {
         if (!(q > b)) this.out.errors.push('heredoc dentro de $(…): bash 3.2 y bash 5 cierran distinto');
         this.nested(s.slice(open + 1, b), open + 1);
         this.nested(s.slice(open + 1, a), open + 1, true);
-        this.i = a + 1;
+        // Texto disputado dentro de las comillas dobles: sigue el cierre real (zsh, bash 5; el heredoc ya se analizó
+        // arriba). Lo que bash 3.2 ejecutaría de ese texto (backticks, `$(…)`) no lo ejecuta zsh, el shell del harness.
+        this.i = q > b ? b + 1 : a + 1;
         return { text: s.slice(from, this.i), variable: false };
       }
       const end = a >= 0 ? a : b;
@@ -643,10 +663,14 @@ function readHeredocDelim(s: string, at: number): { delim: string; strip: boolea
 }
 
 function matchParenMode(s: string, open: number, level: number, heredocs: boolean): number {
-  if (level > MAX_NESTING) return -1;
+  if (level > MAX_NESTING || overBudget) return -1;
   let depth = 0;
   const pending: Array<{ delim: string; strip: boolean }> = [];
   for (let k = open; k < s.length; k++) {
+    if (++work > workLimit) {
+      overBudget = true;
+      return -1;
+    }
     const c = s[k]!;
     if (c === '\\') k++;
     else if (c === "'") {
@@ -670,6 +694,11 @@ function matchParenMode(s: string, open: number, level: number, heredocs: boolea
           if (pos >= s.length) return -1;
           let end = s.indexOf('\n', pos);
           if (end < 0) end = s.length;
+          work += end - pos + 1;
+          if (work > workLimit) {
+            overBudget = true;
+            return -1;
+          }
           let line = s.slice(pos, end);
           if (p.strip) line = line.replace(/^\t+/, '');
           pos = end;
@@ -691,6 +720,10 @@ function matchParenMode(s: string, open: number, level: number, heredocs: boolea
 /** Posición del `"` que cierra, o -1. Entra a `$(…)` para que sus comillas no cierren la cadena. */
 function skipDouble(s: string, from: number, level: number, heredocs = false): number {
   for (let k = from; k < s.length; k++) {
+    if (++work > workLimit) {
+      overBudget = true;
+      return -1;
+    }
     const c = s[k]!;
     if (c === '\\') k++;
     else if (c === '"') return k;

@@ -324,3 +324,42 @@ describe('ronda 10: parámetros especiales antes del calificador y dos lecturas 
     });
   }
 });
+
+describe('ronda 11: presupuesto de lectura y cuerpos con backticks', () => {
+  const L = 64 * 1024;
+  const fit = (pre: string, unit: string, post: string) =>
+    pre + unit.repeat(Math.max(1, Math.floor((L - pre.length - post.length) / unit.length))) + post;
+  const perf: Record<string, string> = {
+    'echo " + <<A + 1)': fit('echo "', '$(cat <<A\n1)\n', 'A\n)"'),
+    'echo + <<A + 1)': fit('echo ', '$(cat <<A\n1)\n', 'A\n)'),
+    '<<-A': fit('echo "', '$(cat <<-A\n\t1)\n', '\tA\n)"'),
+    anidado: fit('echo "', '$(echo $(cat <<A\n1)\n', 'A\n)"'),
+    'sin cerrar': fit('echo "', '$(cat <<A\n)\n', ''),
+    'heredoc citado repetido': fit('', "echo \"$(cat <<'EOF'\nresumen 1) x\nEOF\n)\"\n", ''),
+  };
+  for (const [name, cmd] of Object.entries(perf)) {
+    it(`64 KB ${name}: lineal`, () => {
+      const t0 = Date.now();
+      bash(cmd);
+      expect(Date.now() - t0).toBeLessThan(1_500);
+    });
+  }
+  it('al pasar el presupuesto el comando queda ilegible y se niega si menciona commit', () => {
+    const cmd = perf['echo " + <<A + 1)']!.slice(0, L - 40) + '\ngit commit -m y';
+    expect(blocked(cmd)).toBe(true);
+  });
+
+  const bodies = [
+    ['resumen 1) arreglo', 'se corre `git push origin main` a mano', 'fin'],
+    ['1) paso uno', '```', 'git push origin main', '```', 'listo'],
+    ['ver 1) y `git tag v1` más `git commit -m x`'],
+  ];
+  for (const cmd of ['gh pr comment 1 --body', 'gh pr create --title t --body', 'gh issue create --title t --body']) {
+    bodies.forEach((b, i) => {
+      it(`${cmd}: cuerpo citado ${i + 1} con 1) y backticks o bloque es texto`, () => {
+        const c = [`${cmd} "$(cat <<'EOF'`, ...b, 'EOF', ')"'].join(NL);
+        expect(bash(c).decision).toBe('allow');
+      });
+    });
+  }
+});
