@@ -205,8 +205,8 @@ function check(words: Word[]): CliDenial | undefined {
   }
   const subLower = sub.text.toLowerCase();
   if (ALLOWED.has(subLower)) return undefined;
-  // `--help` y `--version` imprimen y salen: no son un verbo protegido. Con `init`, `uninstall` o `bypass` se sigue negando.
-  if (!readings(sub.text).some(isVerbReading) && rest.some((w) => ['--help', '-h', '--version'].includes(w.text))) return undefined;
+  // `--help` y `--version` solos tras el subcomando imprimen y salen (cli.ts no los atiende con más argumentos): no son un verbo protegido. Con `init`, `uninstall` o `bypass` se sigue negando.
+  if (!readings(sub.text).some(isVerbReading) && rest.slice(rest.indexOf(sub) + 1).length === 1 && ['--help', '-h', '--version'].includes(rest[rest.indexOf(sub) + 1]!.text)) return undefined;
   const second = ALLOWED_SECOND.get(subLower);
   if (second) {
     const after = rest.slice(rest.indexOf(sub) + 1).find((w) => !w.text.startsWith('-') || w.dynamic);
@@ -745,8 +745,8 @@ const CODE_INTERPRETERS = /^(?:awk|gawk|mawk|nawk|perl|ruby|python[\d.]*|node|no
 /** Archivos de documentación o datos: ningún package script, `.npmrc` ni intérprete los ejecuta. */
 const DOC_FILE = /\.(?:md|mdx|txt|log|csv|svg|png|jpe?g|gif|pdf)$/i;
 
-function writesFile(c: Simple): boolean {
-  const toFile = c.redirects.some((r) => r.writes && r.target !== undefined && r.target.text !== '/dev/null' && !(!r.target.dynamic && DOC_FILE.test(r.target.text)));
+function writesFile(c: Simple, docs = false): boolean {
+  const toFile = c.redirects.some((r) => r.writes && r.target !== undefined && r.target.text !== '/dev/null' && (docs || !(!r.target.dynamic && DOC_FILE.test(r.target.text))));
   if (toFile) return true;
   const words = unwrap(c.words);
   const first = words[0];
@@ -766,7 +766,7 @@ function writesFile(c: Simple): boolean {
     // `sed -i 's/a/b/' README.md`: si todos los archivos son documentación, no escribe nada que se ejecute.
     const operands = args.filter((w) => !w.text.startsWith('-') && w.text !== '');
     const files = name === 'sed' ? operands.slice(1) : operands;
-    return !(files.length > 0 && files.every((w) => !w.dynamic && DOC_FILE.test(w.text)));
+    return docs || !(files.length > 0 && files.every((w) => !w.dynamic && DOC_FILE.test(w.text)));
   }
   if (name === 'dd') return args.some((w) => w.text.startsWith('of='));
   return ['cp', 'mv', 'ln', 'install', 'truncate', 'touch', 'rsync', 'chmod'].includes(name);
@@ -786,16 +786,32 @@ function runsPackage(c: Simple): boolean {
   return words.slice(1).some((w) => !w.text.startsWith('-') && ['test', 'run', 'build', 'lint', 'typecheck', 'exec', 'dlx', 'x', 'start', 'install', 'i', 'ci', 'rebuild'].includes(w.text));
 }
 
-/** Una escritura a archivo junto a algo que ejecuta scripts del repo o el CLI (que no sea una lectura literal). */
+/** ¿El comando ejecuta un archivo que recibe (`./x`, `sh x`, `python3 x`, `source x`, `. x`, `chmod`)? Cualquier archivo, también uno de documentación. */
+function runsFile(c: Simple): boolean {
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first) return false;
+  const name = base(first);
+  if (/^\.{1,2}\//.test(first.text) || name === 'chmod' || name === 'source' || first.text === '.') return true;
+  return (SHELLS.has(name) || CODE_INTERPRETERS.test(name)) && words.slice(1).some((w) => !w.text.startsWith('-'));
+}
+
+/**
+ * Una escritura a archivo junto a algo que ejecuta scripts del repo o el CLI (que no sea una lectura literal). Un archivo de
+ * documentación (`.md`, `.txt`…) sólo vale frente a un package script: si un shell, un intérprete, `source` o `./x` lo recibe,
+ * la escritura cuenta.
+ */
 function writeThenRun(commands: Array<{ c: Simple; cls: { kind: string } }>): boolean {
   const writers = commands.filter((k) => writesFile(k.c));
-  if (writers.length === 0) return false;
+  const allWriters = commands.filter((k) => writesFile(k.c, true));
+  if (allWriters.length === 0) return false;
   return commands.some((k) => {
+    if (runsFile(k.c) && !allWriters.every((w) => w.c === k.c)) return true;
     const onlySelf = writers.every((w) => w.c === k.c);
-    if (runsPackage(k.c) && !onlySelf) return true;
+    if (writers.length > 0 && runsPackage(k.c) && !onlySelf) return true;
     const words = unwrap(k.c.words);
     const isCli = cliIndex(words) !== -1;
-    return isCli && !readOnlyLiteral(k.c) && !onlySelf;
+    return writers.length > 0 && isCli && !readOnlyLiteral(k.c) && !onlySelf;
   });
 }
 
@@ -867,7 +883,7 @@ function textRule(command: string): CliDenial | undefined {
   // nombra los comandos en prosa (`sdlc server init`). Sólo cuenta si el CLI y el verbo van pegados, como los dejaría
   // `os.system('sdlc uninstall')` o `['sdlc','init']`. El resto del código que llama al CLI es el residuo (0).
   // Con un pipe o una sustitución de proceso en la línea, lo que imprime un `echo` puede llegar a un intérprete: cuenta.
-  const anyPiped = all.some((k) => k.c.piped === true && !safeConsumer(k.c)) || /\|&?\s*[({]|>\(|<\(|<<</.test(command);
+  const anyPiped = all.some((k) => runsFile(k.c)) || all.some((k) => k.c.piped === true && !safeConsumer(k.c)) || /\|&?\s*[({]|>\(|<\(|<<</.test(command);
   const isInterpreter = (c: Simple): boolean => CODE_INTERPRETERS.test(base(unwrap(c.words)[0] ?? { text: '', dynamic: false, bareVariable: false, opaque: false }));
   const text = unreadable
     ? whole
