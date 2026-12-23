@@ -183,6 +183,8 @@ class Scanner {
   /** `(` en posición de argumento (ya hay un comando) y que no es el `()` de una función. */
   private parenIsWord(): boolean {
     if (this.header || this.cur.words.length === 0) return false;
+    // Dentro de `[[ … ]]` el `(` agrupa (`=~ ^(a|b)`), no es un argumento.
+    if (this.cur.words[0]!.text === '[[') return false;
     let k = this.i + 1;
     while (k < this.s.length && SPACE.has(this.s[k]!)) k++;
     return this.s[k] !== ')';

@@ -100,11 +100,29 @@ const PM_RUNNERS = new Set(['pnpm', 'yarn', 'npm', 'bun', 'corepack', 'volta']);
 const PM_EXEC = new Set(['dlx', 'exec', 'x']);
 const ANY_POSITION = /^@nigav\/sdlc(?:@[^/\s]*)?$/i;
 
+/**
+ * ¿Esta palabra puede ser el CLI sin que se vea en el texto? Una palabra dinámica que no es una variable sola (`${X}dlc`,
+ * `$(printf s)$(printf dlc)`) o que no se resuelve del todo (`sd[l]c`) y cuyas letras literales caben en el nombre del CLI.
+ * Una variable sola (`$EDITOR`) no cuenta.
+ */
+function possibleCli(w: Word): boolean {
+  const expands = /[$`]/.test(w.text);
+  if (!expands && !readingsInfo(w.text).unknown) return false;
+  if (w.bareVariable) return false;
+  const literal = w.text
+    .replace(/\$\([^()]*\)|`[^`]*`|\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[@*#?$!0-9-]/g, '')
+    .replace(/[*?[\]{}(),!]/g, '')
+    .toLowerCase();
+  // Sin variable ni sustitución, una palabra que sólo es glob (`[`, `[[`, `*`) no es el CLI.
+  if (!expands && literal.length === 0) return false;
+  return literal.length <= 12 && /^[sdlcmjsi.]*$/.test(literal);
+}
+
 /** Índice de la palabra que es el CLI dentro de un comando ya sin envoltorios, o -1 si el comando no lo invoca. */
 function cliIndex(words: Word[]): number {
   const first = words[0];
   if (!first) return -1;
-  if (CLI_NAME.test(first.text)) return 0;
+  if (CLI_NAME.test(first.text) || possibleCli(first)) return 0;
   const runner = base(first);
   let from = 1;
   let byName = PACKAGE_RUNNERS.has(runner);
@@ -783,9 +801,14 @@ function hasEvalSurface(command: string): boolean {
 
 /** Primer problema de una invocación del CLI en el comando, o `undefined`. `depth` acota los `sh -c` anidados. */
 let memo: Map<string, CliDenial | undefined> | undefined;
-/** Relecturas que se permiten por llamada: pasado el tope se niega (nada legítimo anida tanto). */
-const MAX_REREADS = 24;
-let rereads = 0;
+/**
+ * Presupuesto de bytes que se pueden releer por llamada (un múltiplo del largo de la entrada con un piso): pasado el tope
+ * se NIEGA, sin saltear ni mirar sólo lo ya leído (nada legítimo anida tanto).
+ */
+let rereadBudget = 0;
+const REREAD_FLOOR = 32 * 1024;
+const REREAD_FACTOR = 6;
+const REREAD_CALL_COST = 256;
 
 /**
  * Primer problema de una invocación del CLI en el comando. Las relecturas (eval, sh -c, literales, sustituciones) pasan
@@ -795,7 +818,7 @@ let rereads = 0;
 export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   if (depth === 0) {
     memo = new Map();
-    rereads = 0;
+    rereadBudget = Math.max(REREAD_FLOOR, REREAD_FACTOR * command.length);
     try {
       return cliDenialOnce(command, 0);
     } finally {
@@ -804,7 +827,8 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   }
   const key = `${depth}\0${command}`;
   if (memo?.has(key)) return memo.get(key);
-  if (++rereads > MAX_REREADS) {
+  rereadBudget -= command.length + REREAD_CALL_COST;
+  if (rereadBudget < 0) {
     return { reason: 'el comando anida demasiadas relecturas (eval, sh -c, sustituciones) para que el gate lo analice', next: NEXT };
   }
   const r = cliDenialOnce(command, depth);
