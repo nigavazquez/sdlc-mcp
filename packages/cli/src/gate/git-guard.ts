@@ -892,6 +892,11 @@ function writesNaming(name: string, args: Word[]): boolean {
   if (!READ_ONLY.has(name)) return true;
   if (name === 'sed') return args.some((a) => /^-[A-Za-z]*i|^--in-place/.test(a.text));
   if (name === 'find') return args.some((a) => FIND_WRITES.has(a.text) || FIND_EXEC.has(a.text));
+  // Comandos de lectura con una salida a archivo: `sort -o f`, `tree -o f`, `xxd -r in out`, `uniq in out`.
+  if (name === 'sort') return args.some((a) => /^-[A-Za-z]*o|^--o/.test(a.text));
+  if (name === 'tree') return args.some((a) => /^-[A-Za-z]*o/.test(a.text));
+  if (name === 'xxd') return shortFlags(args).includes('r') || hasLong(args, '-revert') || positionals(args).length >= 2;
+  if (name === 'uniq') return positionals(args).length >= 2;
   return false;
 }
 

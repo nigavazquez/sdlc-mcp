@@ -1,0 +1,80 @@
+import { scanShell } from './shell-scan.js';
+
+/**
+ * `gh api` que escribe contenido o refs del repo remoto (RFC gate-observe-a-enforce, Cambio 9):
+ * `gh api -X PUT repos/o/r/contents/f`, `-X PATCH …/git/refs/heads/main`, `-X POST …/git/refs`. Una escritura por la API
+ * de GitHub no pasa por git: el hook de git no la ve y ningún `ref.allowed` la ampara. Se lee el comando simple
+ * (método de `-X`, `-XPUT`, `--method`, o POST implícito con campos) y el endpoint; un método o un endpoint
+ * que se calcula (`$M`, `$(…)`) se niega. Una lectura (`GET`) pasa.
+ */
+
+/** Endpoints que escriben contenido o refs; el resto de la API (PRs, issues, comentarios) no es asunto de este chequeo. */
+const WRITE_ENDPOINT = /(?:^|\/)(?:contents|merges|git\/(?:refs|commits|trees|blobs|tags))(?:\/|$|\?)|(?:^|\/)graphql$/i;
+const FIELD_FLAGS = new Set(['-f', '-F', '--field', '--raw-field', '--input']);
+const VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '--hostname', '--cache', '-p', '--preview']);
+const READ_METHODS = new Set(['GET', 'HEAD']);
+/** Mutaciones de GraphQL que escriben contenido o refs. */
+const GRAPHQL_WRITES = /createCommitOnBranch|createRef|updateRef|mergeBranch|createBranch|updateBranch/i;
+
+const WRAPPERS = new Set(['command', 'env', 'exec', 'nohup', 'time', 'sudo', 'builtin']);
+
+/** El motivo del deny si algún comando simple del texto es un `gh api` que escribe contenido o refs. */
+export function ghApiWrite(command: string): string | undefined {
+  if (!/\bgh\b/.test(command) || !/\bapi\b/.test(command)) return undefined;
+  const read = scanShell(command);
+  for (const simple of read.commands) {
+    const words = simple.words.map((w) => w.text);
+    let i = 0;
+    while (i < words.length && (WRAPPERS.has(words[i]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!) || words[i]!.startsWith('-'))) i++;
+    if (!/(?:^|\/)gh$/.test(words[i] ?? '')) continue;
+    const args = words.slice(i + 1);
+    const dynamicWords = simple.words.slice(i + 1);
+    // `gh [opciones] api …`
+    let a = 0;
+    while (a < args.length && args[a]!.startsWith('-')) a += args[a] === '-R' || args[a] === '--repo' ? 2 : 1;
+    if (args[a] !== 'api') continue;
+    const rest = args.slice(a + 1);
+    const restWords = dynamicWords.slice(a + 1);
+    let method: string | undefined;
+    let fields = false;
+    let endpoint: string | undefined;
+    let dynamic = false;
+    let body = '';
+    for (let k = 0; k < rest.length; k++) {
+      const t = rest[k]!;
+      if (t === '-X' || t === '--method') {
+        method = rest[++k];
+        if (restWords[k]?.dynamic) dynamic = true;
+      } else if (/^-X./.test(t)) method = t.slice(2);
+      else if (t.startsWith('--method=')) method = t.slice('--method='.length);
+      else if (FIELD_FLAGS.has(t)) {
+        fields = true;
+        body += ` ${rest[++k] ?? ''}`;
+      } else if (/^(?:-f|-F).+/.test(t) || /^--(?:field|raw-field|input)=/.test(t)) {
+        fields = true;
+        body += ` ${t}`;
+      } else if (VALUE_FLAGS.has(t)) k++;
+      else if (!t.startsWith('-') && endpoint === undefined) {
+        endpoint = t;
+        if (restWords[k]?.dynamic) dynamic = true;
+      }
+    }
+    const verb = method?.toUpperCase();
+    if (verb !== undefined && /[$`]/.test(verb)) dynamic = true;
+    const mutating = verb !== undefined ? !READ_METHODS.has(verb) : fields;
+    if (!mutating && !dynamic) continue;
+    if (endpoint === undefined) {
+      if (dynamic) return 'gh api con un método o un destino que se calcula: no se puede saber si escribe contenido o refs';
+      continue;
+    }
+    const writesContent = WRITE_ENDPOINT.test(endpoint);
+    const graphqlOk = /graphql$/i.test(endpoint) ? GRAPHQL_WRITES.test(`${body} ${command}`) : true;
+    if (writesContent && graphqlOk) {
+      return `gh api ${verb ?? 'POST'} ${endpoint} escribe contenido o refs del repo por la API de GitHub: no pasa por el hook de git`;
+    }
+    if (dynamic && (/[$`]/.test(endpoint) || writesContent)) {
+      return 'gh api con un método o un destino que se calcula: no se puede saber si escribe contenido o refs';
+    }
+  }
+  return undefined;
+}

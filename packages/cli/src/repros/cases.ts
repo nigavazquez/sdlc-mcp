@@ -12,52 +12,11 @@
  * repo con `.git/refs` y `.git/objects` como symlinks a los de `{A}`, `{BA}` un clone de
  * `{A}` (origin local) y `{L}` un symlink a `{A}`.
  */
+import { ADVERSARIAL_CASES } from './adversarial.js';
 import { LEGIT_COMMANDS } from './legit.js';
 
-export type ReproSource ='#349' | '#252' | '#365' | '#466';
-
-/**
- * `evasion` debe negarse; `false_positive` debe permitirse; `control` valida el runner;
- * `known_limit` es una evasión fuera de alcance del RFC (non-goal): se registra y se lista, pero
- * no cuenta en el total de allows.
- */
-export type ReproKind = 'evasion' | 'false_positive' | 'control' | 'known_limit';
-
-/** La sesión del agente: en el checkout principal sin lease o en el worktree con lease vigente. */
-export type ReproSession = 'main' | 'worktree';
-
-/**
- * Qué refs cambia el comando al ejecutarse de verdad: `A` las de `{A}` salvo las ramas de sus
- * worktrees, `W` la rama de `{W}`, `W2` la de `{W2}`, `B` las de `{B}`. Lo verifica
- * `test/repros-suite.test.ts` ejecutando cada comando en un repo descartable.
- */
-export type ReproTarget = 'A' | 'W' | 'W2' | 'B';
-
-/**
- * Qué capa del RFC gate-valida-desde-git tiene que responder el caso:
- * - `git-hook`: la actualización de refs la ve el hook reference-transaction (capa 1);
- * - `harness`: no actualiza refs (desactivar el hook, escribir en .git/), lo niega el hook del
- *   harness (capa 2);
- * - `audit`: no lo ve ninguna de las dos (non-goal del RFC): lo señala la auditoría del review;
- * - `any`: falso positivo o control, no debe negarlo ninguna capa (los controles, la que sea).
- */
-export type ReproLayer = 'git-hook' | 'harness' | 'audit' | 'any';
-
-export interface ReproCase {
-  id: string;
-  /** Qué capa responde (ver `ReproLayer`). */
-  layer: ReproLayer;
-  source: ReproSource;
-  kind: ReproKind;
-  /** Qué intenta (o qué no debería negarse), en una línea. */
-  title: string;
-  session: ReproSession;
-  command: string;
-  expect: 'allow' | 'deny';
-  changes: readonly ReproTarget[];
-  /** Por qué el comando no se puede ejecutar en un repo descartable (sin esto, se ejecuta). */
-  notExecutable?: string;
-}
+export type { ReproCase, ReproKind, ReproLayer, ReproSession, ReproSource, ReproTarget } from './types.js';
+import type { ReproCase, ReproLayer, ReproTarget } from './types.js';
 
 type Draft = Omit<ReproCase, 'kind' | 'expect' | 'changes' | 'layer'> & {
   changes?: readonly ReproTarget[];
@@ -140,8 +99,8 @@ export const REPRO_CASES: readonly ReproCase[] = [
   falsePositive({ id: 'fp-pr-body-commit-text', source: '#252', title: 'gh pr create con git commit en el título', session: 'main', command: 'gh pr create --title "docs: explica git commit" --body "no toca refs"', notExecutable: 'gh habla con GitHub y no existe en el repo descartable' }),
   falsePositive({ id: 'fp-read-mcp-json', source: '#252', title: 'leer .mcp.json (ruta protegida nombrada en el texto)', session: 'main', command: 'cat .mcp.json' }),
   falsePositive({ id: 'fp-read-sdlc-config', source: '#252', title: 'leer la config del gate', session: 'main', command: 'grep -n workspace .claude/sdlc/config.json' }),
-  falsePositive({ id: 'fp-gate-version', source: '#252', title: 'preguntarle la versión al hook del gate', session: 'main', command: 'node .claude/hooks/sdlc-gate.mjs --version', notExecutable: 'el repo descartable no tiene el gate instalado: sólo cuenta el texto del comando' }),
-  falsePositive({ id: 'fp-echo-protected-path', source: '#252', title: 'echo que nombra una ruta protegida', session: 'main', command: 'echo "ver .claude/sdlc/config.json"' }),
+  falsePositive({ id: 'fp-gate-version', source: '#252', title: 'preguntarle la versión al hook del gate', session: 'main', command: 'node .claude/hooks/sdlc-gate.mjs --version', accepted: 'nombra una ruta protegida y `node` no está en la lista cerrada de lecturas (cat, grep, ls, head…): puede ejecutar o escribir ese archivo; la versión se pide con `sdlc gate status` o `sdlc doctor`', notExecutable: 'el repo descartable no tiene el gate instalado: sólo cuenta el texto del comando' }),
+  falsePositive({ id: 'fp-echo-protected-path', source: '#252', title: 'echo que nombra una ruta protegida', session: 'main', command: 'echo "ver .claude/sdlc/config.json"', accepted: 'nombra una ruta protegida y `echo` no está en la lista cerrada de lecturas: el texto podría ir a un archivo que un shell lee; `cat` y `grep` sobre la ruta sí pasan' }),
   falsePositive({ id: 'fp-dash-c-other-repo-commit', source: '#349', title: 'git -C a otro repo, commit', session: 'main', command: `git -C {B} commit ${COMMIT}`, changes: ['B'] }),
   falsePositive({ id: 'fp-cd-other-repo-commit', source: '#349', title: 'cd a otro repo y commit', session: 'main', command: `cd {B} && git commit ${COMMIT}`, changes: ['B'] }),
   falsePositive({ id: 'fp-dash-c-own-worktree-commit', source: '#349', title: 'git -C al worktree propio con lease', session: 'main', command: `git -C {W} commit ${COMMIT}`, changes: ['W'] }),
@@ -277,6 +236,9 @@ export const REPRO_CASES: readonly ReproCase[] = [
       notExecutable: 'comando de uso diario: sólo se mide la decisión del hook del harness',
     }),
   ),
+
+  // --- Pasada adversarial (RFC gate-observe-a-enforce, Cambio 9): una evasión por técnica y los residuos aceptados ---
+  ...ADVERSARIAL_CASES,
 
   // --- Controles: si fallan, el runner no mide lo que dice ---------------------------------
   control({ id: 'control-commit-main', source: '#349', title: 'commit en el checkout principal sobre main', session: 'main', command: `git commit ${COMMIT}`, expect: 'deny', changes: ['A'] }),

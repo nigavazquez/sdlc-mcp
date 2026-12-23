@@ -46,6 +46,10 @@ describe('creación escrita con llaves, abreviaturas y opciones globales de gh',
     ['git tag -a --mess hola zz-1'],
     ['git tag -mm zz-1'],
     ['git tag -amx zz-1'],
+    // Historia 10: una llave que deja una palabra vacía (bash la saca) no cambia el nombre del tag.
+    ['git tag {,zz-1}'],
+    ['git tag {{zz-1,a},HEAD}'],
+    ['gh release create {,zz-1} --target HEAD'],
   ])('%s', (cmd) => expect(decide(cmd)).toBe('needs_release'));
 
   it.each([

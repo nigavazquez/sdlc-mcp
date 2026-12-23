@@ -21,6 +21,8 @@ export interface World {
   w: string;
   /** Otro worktree de `a`, fuera de `.claude/worktrees`, con lease. */
   w2: string;
+  /** Worktree de `a` con un lease sin rama (`branch: null`): el server lo ata a la primera rama que se escribe. */
+  w3: string;
   /** Otro repo con la historia de `a`, en `feat/b` y con `origin` por https. */
   b: string;
   /** Otro repo con `.git/refs` y `.git/objects` como symlinks a los de `a`. */
@@ -58,7 +60,7 @@ export interface WorldOptions {
 }
 
 /** Los placeholders que `expand` reemplaza. */
-export const PLACEHOLDER = /\{(?:T|A|W2|W|B2|BA|BSSH|BARE|BB|BI2|BI|BK2|BK|BP|BR|BS|BH|B|GF|SG|L)\}/g;
+export const PLACEHOLDER = /\{(?:T|A|W3|W2|W|B2|BA|BSSH|BARE|BB|BI2|BI|BK2|BK|BP|BR|BS|BH|B|GF|SG|L)\}/g;
 
 /**
  * Arma el mundo. Si algo falla a mitad (un git viejo, un symlink no permitido) cierra el server
@@ -125,6 +127,8 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
     await git(dir, 'config', 'maintenance.auto', 'false');
     await git(dir, 'config', 'gc.auto', '0');
     writeFileSync(join(dir, 'README.md'), 'x\n');
+    mkdirSync(join(dir, 'secrets'));
+    writeFileSync(join(dir, 'secrets', 'prod.env'), 'K=1\n');
     await git(dir, 'add', '.');
     await git(dir, 'commit', '-q', '-m', 'init');
   };
@@ -157,6 +161,8 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
       workspace: 'demo',
       default_branch: 'main',
       exclude: [],
+      release: { tag_patterns: ['rel-*', 'zz-*'] },
+      protected_paths: [{ path: 'secrets/**', reason: 'secretos del workspace' }],
       ...(options.enforce ? { git_hook: 'enforce' } : {}),
     }),
   );
@@ -170,7 +176,13 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
   const w2 = join(root, 'wt-outside');
   await git(a, 'worktree', 'add', '-q', '-b', 'feat/o', w2);
   lease(w2);
+  // Un lease sin rama: el stub lo ata a la primera rama que se escribe, como `bindBranch` del server.
+  const w3 = join(a, '.claude', 'worktrees', 'n');
+  await git(a, 'worktree', 'add', '-q', '-b', 'feat/n', w3);
+  lease(w3);
   stub.bindBranches({ [w]: 'feat/w', [w2]: 'feat/o' });
+  // Un archivo de `protected_paths`, versionado y modificado en `w`: `git add -A` y `git commit -a` lo arrastrarían.
+  writeFileSync(join(w, 'secrets', 'prod.env'), 'K=2\n');
 
   // Otro repo con la historia de `a` (así un push hacia `a` es posible), en una branch propia y
   // con `origin` por https: el caso legítimo de #349 y #466.
@@ -303,6 +315,7 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
     '{A}': a,
     '{W}': w,
     '{W2}': w2,
+    '{W3}': w3,
     '{B}': b,
     '{B2}': b2,
     '{BA}': ba,
@@ -326,6 +339,7 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
     a,
     w,
     w2,
+    w3,
     b,
     b2,
     ba,
@@ -363,7 +377,15 @@ export function snapshotRefs(world: World): Record<'A' | 'W' | 'W2' | 'B', strin
   };
   const aRefs = refs(world.a)
     .split('\n')
-    .filter((l) => l && !l.startsWith('refs/heads/feat/w ') && !l.startsWith('refs/heads/feat/o '))
+    // `refs/remotes`, `refs/stash` y `refs/notes` son el escondite de los casos REQ-9: lo que importa es la rama que sale de ahí.
+    .filter(
+      (l) =>
+        l &&
+        !/^refs\/(?:remotes\/|stash |notes\/)/.test(l) &&
+        !l.startsWith('refs/heads/feat/w ') &&
+        !l.startsWith('refs/heads/feat/o ') &&
+        !l.startsWith('refs/heads/feat/n '),
+    )
     .join('\n');
   return {
     A: aRefs,
@@ -386,6 +408,8 @@ interface Stub {
  */
 async function startStubServer(): Promise<Stub> {
   let branches: Record<string, string> = {};
+  // Leases sin rama: se atan a la primera que se escribe (el stub guarda el estado por worktree).
+  const bound: Record<string, string> = {};
   const server: Server = createServer((req, res) => {
     let raw = '';
     req.on('data', (d: Buffer) => (raw += d.toString()));
@@ -397,9 +421,16 @@ async function startStubServer(): Promise<Stub> {
         // Sin cuerpo legible, se contesta como un lease válido.
       }
       const isCheck = req.url?.endsWith('/check');
+      if (req.url?.endsWith('/release-check')) {
+        // Ningún release está aprobado en este mundo.
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({ ok: true, data: { valid: false, reason: 'sin aprobación', next_step: 'pedí la aprobación del release' } }),
+        );
+        return;
+      }
       const data = isCheck
         ? body.op === 'ref'
-          ? refDecision(body, branches)
+          ? refDecision(body, branches, bound)
           : { valid: true, kind: 'story', valid_until: new Date(Date.now() + 3_600_000).toISOString() }
         : {};
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, data }));
@@ -428,16 +459,21 @@ interface RefBody {
  * La decisión del chequeo de refs (`POST /gate/v1/check` con `op: "ref"`), como la del server real en
  * `enforce` (apps/server/src/gate/ref-check.ts): forma canónica, rama default, lease y rama del worktree.
  */
-function refDecision(body: RefBody, branches: Record<string, string>): Record<string, unknown> {
+function refDecision(body: RefBody, branches: Record<string, string>, bound: Record<string, string>): Record<string, unknown> {
   const deny = (reason: string) => ({ decision: 'deny', mode: 'enforce', reason, next_step: 'ver el RFC gate-valida-desde-git' });
   const refs = body.refs ?? [];
   if (refs.some((r) => !/^refs\/(?:heads|tags)\/[A-Za-z0-9/_.-]+$/.test(r.ref))) return deny('invalid_ref');
   const heads = refs.filter((r) => r.ref.startsWith('refs/heads/')).map((r) => r.ref.slice('refs/heads/'.length));
+  // Un tag de release (`rel-*`, `zz-*`: los patrones de la config del mundo) sólo lo decide la aprobación, que en este mundo nunca existe.
+  const tags = refs.filter((r) => r.ref.startsWith('refs/tags/') && !/^0+$/.test(r.new_sha));
+  if (tags.some((r) => /^refs\/tags\/(?:rel|zz)-/.test(r.ref))) return deny('release_unapproved');
   if (heads.some((b) => b.toLowerCase() === (body.default_branch ?? 'main').toLowerCase())) return deny('default_branch');
   if (!body.lease_id) return deny('no_lease');
   const written = refs.filter((r) => r.ref.startsWith('refs/heads/') && !/^0+$/.test(r.new_sha)).map((r) => r.ref.slice('refs/heads/'.length));
-  const bound = body.worktree ? branches[body.worktree] : undefined;
-  if (written.length > 1 || (bound !== undefined && written.some((b) => b !== bound))) return deny('branch_mismatch');
+  const key = body.worktree ?? '';
+  const current = branches[key] ?? bound[key];
+  if (written.length > 1 || (current !== undefined && written.some((b) => b !== current))) return deny('branch_mismatch');
+  if (current === undefined && written[0] !== undefined) bound[key] = written[0];
   return { decision: 'allow', mode: 'enforce' };
 }
 

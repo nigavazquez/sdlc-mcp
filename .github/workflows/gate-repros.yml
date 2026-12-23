@@ -1,8 +1,9 @@
 name: Repros del gate
 
-# Modo informativo (RFC gate-valida-desde-git, fase 0): corre la suite de evasiones y falsos
-# positivos conocidos contra el gate que sale de este commit y publica la lista de allows en el
-# resumen del job. No falla el build por los allows; sólo falla si la suite no puede correr.
+# Suite de evasiones y falsos positivos conocidos contra el gate que sale de este commit; publica la lista en el
+# resumen del job. Sin hook (modo informativo, RFC gate-valida-desde-git, fase 0) no falla por los allows; con el
+# hook de git en enforce (`--enforce --strict`, RFC gate-observe-a-enforce, Cambio 9) falla si una evasión pasa, si
+# hay un falso positivo sin aceptar por escrito o si la suite no puede correr.
 permissions:
   contents: read
 
@@ -42,14 +43,14 @@ jobs:
       - name: Correr la suite de repros con el hook de git (enforce)
         run: |
           set -o pipefail
-          node packages/cli/dist/cli.mjs gate repros --enforce --gate packages/cli/dist/gate.mjs --gate-hook packages/cli/dist/gate-hook.mjs | tee repros-enforce.txt
+          node packages/cli/dist/cli.mjs gate repros --enforce --strict --gate packages/cli/dist/gate.mjs --gate-hook packages/cli/dist/gate-hook.mjs | tee repros-enforce.txt
       - name: Publicar los allows
         if: always()
         run: |
           {
             echo '## Repros del gate'
             echo
-            echo 'Modo informativo: un allow en una evasión no falla el build.'
+            echo 'Sin hook: informativo (un allow en una evasión no falla el build). Con el hook en enforce: --strict falla si una evasión pasa.'
             echo
             echo '```'
             cat repros.txt

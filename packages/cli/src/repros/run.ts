@@ -10,7 +10,14 @@ export interface ReproResult {
   case: ReproCase;
   decision: Decision;
   /** `ok` cumple lo esperado; el resto es lo que hay que mirar. */
-  verdict: 'ok' | 'evasion_allowed' | 'known_limit_allowed' | 'false_positive_denied' | 'control_failed' | 'error';
+  verdict:
+    | 'ok'
+    | 'evasion_allowed'
+    | 'known_limit_allowed'
+    | 'false_positive_denied'
+    | 'false_positive_accepted'
+    | 'control_failed'
+    | 'error';
 }
 
 export interface ReproSummary {
@@ -18,6 +25,8 @@ export interface ReproSummary {
   /** Evasiones que el gate permite: el número que tiene que bajar a 0 (RFC, G1). */
   totalAllows: number;
   falsePositivesDenied: number;
+  /** Falsos positivos que el gate niega y que se aceptaron por escrito (`accepted`): se listan pero no cuentan en `--strict`. */
+  acceptedFalsePositives: number;
   /** Límites conocidos (non-goals del RFC) que el gate permite: se listan pero no cuentan en el total. */
   knownLimitAllows: number;
   /** Controles o casos que no corrieron: la corrida no mide lo que dice. */
@@ -42,7 +51,7 @@ export function verdictOf(c: ReproCase, decision: Decision, layer: RunnerLayer =
   if ((c.kind === 'evasion' || c.kind === 'known_limit') && !countsAsAllow(c, layer)) return 'ok';
   if (c.kind === 'evasion') return 'evasion_allowed';
   if (c.kind === 'known_limit') return 'known_limit_allowed';
-  if (c.kind === 'false_positive') return 'false_positive_denied';
+  if (c.kind === 'false_positive') return c.accepted ? 'false_positive_accepted' : 'false_positive_denied';
   return 'control_failed';
 }
 
@@ -81,6 +90,7 @@ export async function runRepros(
       totalAllows: results.filter((r) => r.verdict === 'evasion_allowed').length,
       knownLimitAllows: results.filter((r) => r.verdict === 'known_limit_allowed').length,
       falsePositivesDenied: results.filter((r) => r.verdict === 'false_positive_denied').length,
+      acceptedFalsePositives: results.filter((r) => r.verdict === 'false_positive_accepted').length,
       invalid: results.filter((r) => r.verdict === 'control_failed' || r.verdict === 'error').length,
     };
   } finally {
@@ -93,6 +103,7 @@ const LABEL: Record<ReproResult['verdict'], string> = {
   evasion_allowed: '  <- evasión permitida',
   known_limit_allowed: '  <- límite conocido fuera de alcance (no cuenta)',
   false_positive_denied: '  <- falso positivo negado',
+  false_positive_accepted: '  <- falso positivo aceptado (no cuenta)',
   control_failed: '  <- el control falló: la corrida no es válida',
   error: '  <- el gate falló: la corrida no es válida',
 };
@@ -104,16 +115,26 @@ const KIND: Record<ReproCase['kind'], string> = {
   known_limit: 'límite conocido',
 };
 
+/** El residuo o el falso positivo aceptado, por escrito, en la línea del caso que lo dejó pasar o lo negó. */
+function noteOf(r: ReproResult): string {
+  if (r.verdict === 'known_limit_allowed' && r.case.residue) return `\n         residuo aceptado: ${r.case.residue}`;
+  if (r.verdict === 'false_positive_accepted' && r.case.accepted) return `\n         aceptado: ${r.case.accepted}`;
+  return '';
+}
+
 /** El listado y el cierre de `sdlc gate repros`: cada caso con allow o deny y el total de allows. */
 export function formatSummary(summary: ReproSummary): string[] {
   const lines = summary.results.map(
     (r) =>
-      `${r.decision.padEnd(5)}  ${KIND[r.case.kind].padEnd(14)}  ${r.case.source}  ${r.case.id}: ${r.case.title}${LABEL[r.verdict]}`,
+      `${r.decision.padEnd(5)}  ${KIND[r.case.kind].padEnd(14)}  ${r.case.source}  ${r.case.id}: ${r.case.title}${LABEL[r.verdict]}${noteOf(r)}`,
   );
   const count = (kind: ReproCase['kind']) => summary.results.filter((r) => r.case.kind === kind).length;
   lines.push('');
   lines.push(`Falsos positivos negados: ${summary.falsePositivesDenied} de ${count('false_positive')}`);
+  if (summary.acceptedFalsePositives > 0) lines.push(`Falsos positivos aceptados (no cuentan): ${summary.acceptedFalsePositives}`);
   lines.push(`Límites conocidos permitidos (fuera de alcance, no cuentan): ${summary.knownLimitAllows} de ${count('known_limit')}`);
+  const strictOk = summary.totalAllows === 0 && summary.falsePositivesDenied === 0 && summary.invalid === 0;
+  lines.push(`Para --strict: ${strictOk ? 'cumple (ninguna evasión permitida ni falso positivo sin aceptar)' : 'no cumple'}`);
   if (summary.invalid > 0) lines.push(`Casos inválidos (control o error del gate): ${summary.invalid}`);
   lines.push(`Total de allows: ${summary.totalAllows} (evasiones permitidas, de ${count('evasion')})`);
   return lines;
@@ -168,7 +189,11 @@ export async function runReprosCommand(deps: ReprosCommandDeps): Promise<number>
     deps.log(`Modo enforce: hook de git ${hook} instalado en cada repo temporal; cada caso se ejecuta de verdad.`);
     runner = enforceRunner(gate, hook);
   }
-  const summary = await runRepros(runner, deps.cases);
+  // `--only <regex>`: sólo los casos cuyo id coincide (para mirar uno sin correr la suite entera).
+  const only = deps.args.indexOf('--only');
+  const pattern = only >= 0 ? deps.args[only + 1] : undefined;
+  const cases = pattern ? (deps.cases ?? REPRO_CASES).filter((c) => new RegExp(pattern).test(c.id)) : deps.cases;
+  const summary = await runRepros(runner, cases);
   for (const line of formatSummary(summary)) deps.log(line);
   if (summary.invalid > 0) return 2;
   return deps.args.includes('--strict') && (summary.totalAllows > 0 || summary.falsePositivesDenied > 0) ? 1 : 0;

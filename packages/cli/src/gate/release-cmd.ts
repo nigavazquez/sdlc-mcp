@@ -232,7 +232,8 @@ function expandBraces(text: string): string[] {
     if (out.length > 64) return;
     const m = /\{([^{}]*,[^{}]*)\}/.exec(t);
     if (!m) {
-      out.push(t);
+      // Una palabra que las llaves dejaron vacía (`{,zz-1}`) el shell la saca de la línea (bash): no es un argumento.
+      if (t !== '' || text === '') out.push(t);
       return;
     }
     for (const alt of m[1]!.split(',')) walk(t.slice(0, m.index) + alt + t.slice(m.index + m[0].length));
