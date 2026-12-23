@@ -338,14 +338,15 @@ class Scanner {
     }
   }
 
-  private nested(src: string, at: number): void {
-    const inner = scanShell(src, this.depth + 1, this.abs(at));
+  /** `quiet`: la lectura alternativa de un cierre (bash 3.2): sus comandos cuentan, no sus errores ni sus tramos inertes. */
+  private nested(src: string, at: number, quiet = false): void {
+    const inner = scanShell(src, this.depth + 1, quiet ? -1 : this.abs(at));
     this.out.bare.push(...inner.bare);
     this.out.expandable.push(...inner.expandable);
     if (inner.ansiQuote) this.out.ansiQuote = true;
     this.out.inert.push(...inner.inert);
     this.out.commands.push(...inner.commands);
-    this.out.errors.push(...inner.errors);
+    if (!quiet) this.out.errors.push(...inner.errors);
     this.out.loopVars.push(...inner.loopVars);
   }
 
@@ -466,12 +467,29 @@ class Scanner {
         this.i = close + 1;
         return { text: s.slice(from, this.i), variable: false };
       }
-      const end = matchParen(s, open);
-      if (end < 0) {
+      // Con un heredoc adentro, la lectura de bash 3.2 y la que entiende heredocs (zsh, bash 5) pueden cerrar distinto
+      // (`1)` en el cuerpo). Si difieren se analizan los comandos de las dos y se sigue desde el cierre de bash 3.2 (la
+      // más estricta): lo que queda después de ese `)` lo lee el lector externo, que lo toma como texto si sigue dentro de
+      // unas comillas dobles (el cuerpo de un `--body "$(…)"`) y como comandos si no (`)"; git commit …`).
+      const a = matchParenMode(s, open, 0, false);
+      const b = s.indexOf('<<', open) >= 0 ? matchParenMode(s, open, 0, true) : -1;
+      if (a < 0 && b < 0) {
         this.out.errors.push('sustitución sin cerrar');
         this.i = s.length;
         return { text: s.slice(from), variable: false };
       }
+      if (a >= 0 && b >= 0 && a !== b) {
+        // Inofensivo sólo si el `)` que bash 3.2 toma como cierre queda dentro de unas comillas dobles que siguen abiertas
+        // hasta pasado el cierre real (un `--body "$(cat <<'EOF' … 1) … EOF)"`): lo disputado es texto. Si la comilla
+        // cierra antes (`)"; git commit …`), bash 3.2 ejecutaría lo que sigue: ilegible.
+        const q = this.inDouble ? s.indexOf('"', a + 1) : -1;
+        if (!(q > b)) this.out.errors.push('heredoc dentro de $(…): bash 3.2 y bash 5 cierran distinto');
+        this.nested(s.slice(open + 1, b), open + 1);
+        this.nested(s.slice(open + 1, a), open + 1, true);
+        this.i = a + 1;
+        return { text: s.slice(from, this.i), variable: false };
+      }
+      const end = a >= 0 ? a : b;
       this.nested(s.slice(open + 1, end), open + 1);
       this.i = end + 1;
       return { text: s.slice(from, this.i), variable: false };

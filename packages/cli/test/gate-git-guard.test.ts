@@ -172,7 +172,11 @@ describe('scanBash con enforce', () => {
 
   it('un heredoc dentro de $(…) con un ) en el cuerpo se lee distinto en bash 3.2 y 5: se niega', () => {
     const exploit = 'git -C /w commit -m "$(cat <<\'EOF\'\nfeat: x\n)"; git commit --allow-empty -m x; echo "\nEOF\n)"';
-    expect(denied(exploit)?.reason).toMatch(/heredoc sin cerrar/);
+    // bash 3.2 ejecuta el segundo commit: el lector lo ve como un comando más (la lectura más estricta).
+    const gitCmds = scanShell(exploit).commands.filter((c) => c.words[0]?.text === 'git');
+    expect(gitCmds.length).toBeGreaterThanOrEqual(2);
+    expect(scanShell(exploit).errors.length).toBeGreaterThan(0);
+    expect(denied(exploit)?.reason).toBeTruthy();
     const normal = 'git -C /w commit -m "$(cat <<\'EOF\'\nfeat: x (con paréntesis)\nEOF\n)"';
     expect(denied(normal)).toBeUndefined();
   });

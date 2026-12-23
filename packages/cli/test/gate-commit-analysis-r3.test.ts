@@ -296,3 +296,31 @@ describe('ronda 9: rango numérico antes del calificador y github no es git', ()
     expect(blocked(c)).toBe(true);
   });
 });
+
+describe('ronda 10: parámetros especiales antes del calificador y dos lecturas del cierre', () => {
+  for (const pre of ['x$$', '*$$', 'x$#', 'x$?', 'x$1', 'x$_', 'x$!', 'x$-']) {
+    for (const v of ['git tag v9', 'git commit -qam y', 'git push origin main']) {
+      it(`echo ${pre}(eZ${v}Z) no se escapa`, () => {
+        expect(blocked(`echo ${pre}(eZ${v}Z)`)).toBe(true);
+      });
+    }
+  }
+  for (const v of ['git tag v9', 'git commit -qam y', 'git push origin main']) {
+    it(`echo x(N+fn) ${v} no se escapa`, () => expect(blocked(`echo x(N+fn) ${v}`)).toBe(true));
+  }
+  it('$(…) solo no cuenta como calificador', () => {
+    expect(bash('git log $(echo hi) --grep commit').decision).toBe('allow');
+  });
+
+  const body = ['resumen 1) arreglo', 'git push origin main', 'ver 2) y git commit -m x'];
+  for (const cmd of ['gh pr comment 1 --body', 'gh issue create --title t --body']) {
+    it(`${cmd} con cuerpo citado y 1) en main es texto`, () => {
+      const c = [`${cmd} "$(cat <<'EOF'`, ...body, 'EOF', ')"'].join(NL);
+      expect(bash(c).decision).toBe('allow');
+    });
+    it(`${cmd}: un git commit real después del cierre sigue negado`, () => {
+      const c = [`${cmd} "$(cat <<'EOF'`, ...body, 'EOF', ')"', 'git commit -qam y'].join(NL);
+      expect(blocked(c)).toBe(true);
+    });
+  }
+});
