@@ -553,9 +553,19 @@ function unescapeBacktick(src: string): string {
   return src.replace(/\\([`$\\])/g, '$1');
 }
 
+/**
+ * Lee como bash 3.2 (un `)` o una comilla del cuerpo de un heredoc cuenta). Si así no cierra (una comilla suelta en el
+ * cuerpo: bash 3.2 falla y zsh no), se reintenta entendiendo heredocs: nada se ejecuta de más, sólo se lee lo que zsh lee.
+ */
 function matchParen(s: string, open: number, level = 0): number {
+  const r = matchParenMode(s, open, level, false);
+  return r >= 0 ? r : matchParenMode(s, open, level, true);
+}
+
+function matchParenMode(s: string, open: number, level: number, heredocs: boolean): number {
   if (level > MAX_NESTING) return -1;
   let depth = 0;
+  const pending: Array<{ delim: string; strip: boolean }> = [];
   for (let k = open; k < s.length; k++) {
     const c = s[k]!;
     if (c === '\\') k++;
@@ -564,8 +574,32 @@ function matchParen(s: string, open: number, level = 0): number {
       if (end < 0) return -1;
       k = end;
     } else if (c === '"') {
-      k = skipDouble(s, k + 1, level + 1);
+      k = skipDouble(s, k + 1, level + 1, heredocs);
       if (k < 0) return -1;
+    } else if (heredocs && c === '<' && s[k + 1] === '<' && s[k + 2] !== '<') {
+      const m = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z0-9_.-]+))/.exec(s.slice(k, k + 200));
+      if (m) {
+        pending.push({ delim: m[2] ?? m[3] ?? m[4] ?? '', strip: m[1] === '-' });
+        k += m[0].length - 1;
+      } else {
+        k++;
+      }
+    } else if (heredocs && c === '\n' && pending.length > 0) {
+      for (const p of pending) {
+        let pos = k + 1;
+        for (;;) {
+          if (pos >= s.length) return -1;
+          let end = s.indexOf('\n', pos);
+          if (end < 0) end = s.length;
+          let line = s.slice(pos, end);
+          if (p.strip) line = line.replace(/^\t+/, '');
+          pos = end;
+          if (line === p.delim) break;
+          pos = end + 1;
+        }
+        k = pos;
+      }
+      pending.length = 0;
     } else if (c === '(') depth++;
     else if (c === ')') {
       depth--;
@@ -576,13 +610,13 @@ function matchParen(s: string, open: number, level = 0): number {
 }
 
 /** Posición del `"` que cierra, o -1. Entra a `$(…)` para que sus comillas no cierren la cadena. */
-function skipDouble(s: string, from: number, level: number): number {
+function skipDouble(s: string, from: number, level: number, heredocs = false): number {
   for (let k = from; k < s.length; k++) {
     const c = s[k]!;
     if (c === '\\') k++;
     else if (c === '"') return k;
     else if (c === '$' && s[k + 1] === '(') {
-      const end = matchParen(s, k + 1, level + 1);
+      const end = matchParenMode(s, k + 1, level + 1, heredocs);
       if (end < 0) return -1;
       k = end;
     }

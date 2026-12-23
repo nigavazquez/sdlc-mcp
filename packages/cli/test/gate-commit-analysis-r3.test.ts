@@ -132,3 +132,27 @@ describe('el análisis de git es lineal con comandos repetidos', () => {
     });
   }
 });
+
+describe('ronda 5: la puerta de release lee comandos del lector de shell', () => {
+  const prefixes: Array<(c: string) => string> = [
+    (c) => ["# it's", c].join(NL),
+    (c) => ["echo x # '", c].join(NL),
+    (c) => ["echo a;# it's", c].join(NL),
+    (c) => ["cat <<'A'", "$'", 'A', c].join(NL),
+    (c) => ["cat <<-'A'", "\t'", '\tA', c].join(NL),
+    (c) => [`echo $(cat <<'A'`, "'", 'A', `); ${c}`].join(NL),
+  ];
+  for (const real of ['git tag v9', 'git push origin v9', 'gh release create v9']) {
+    prefixes.forEach((pre, i) => {
+      it(`${real}: caso ${i + 1} tras comilla suelta no se escapa`, () => {
+        expect(bash(pre(real)).decision).toBe('needs_release');
+      });
+    });
+  }
+  it('un cuerpo citado con apóstrofe es texto (gh pr comment)', () => {
+    for (const text of ["Don't panic, luego git commit", "git tag v1.2.3\nDon't panic", "it's git push origin v1.2.3"]) {
+      const cmd = ['gh pr comment 1 --body "$(cat <<\'EOF\'', text, 'EOF', ')"'].join(NL);
+      expect(bash(cmd).decision).toBe('allow');
+    }
+  });
+});

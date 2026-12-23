@@ -1,14 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { NESTED, segments } from './commit-files.js';
-import { mentionsCommitOrPush } from './git-guard.js';
+import { NESTED } from './commit-files.js';
+import { mentionsCommitOrPush, mentionsRelease as mentionsAnyRelease } from './git-guard.js';
+import { scanShell } from './shell-scan.js';
 
 /**
  * Detección de releases en comandos de Bash (historia #431, RFC playbook-metricas-evals-puertas):
  * `git tag <nombre>` (crear), `git push` de tags (`refs/tags/…`, `--tags`, `--follow-tags`, `tag <n>`
  * o un nombre que coincide con `release.tag_patterns`) y `gh release create <tag>`.
  *
- * Tokeniza como un shell básico (`segments` de commit-files: comillas, `;`, `&&`, `||`, `|`, subshells)
- * y lee cada segmento cuyo comando sea `git` o `gh` (también `command git`, `/usr/bin/git`, `env X=1 git`).
+ * Lee los comandos simples que da el lector de shell (`scanShell`: comillas, comentarios y cuerpos de heredoc
+ * citado ya descartados; cada `$(…)` y backtick, un comando más) y lee cada segmento cuyo comando sea `git` o `gh` (también `command git`, `/usr/bin/git`, `env X=1 git`).
  * Los intérpretes anidados (`sh -c`, `bash -c`, `eval`, `xargs`) se leen recursivamente. Ante la duda,
  * un tag que coincide cuenta; lo que no se puede leer se deniega (`unresolved`).
  */
@@ -46,7 +47,7 @@ const SIMPLE_ONLY =
 
 /** Un segmento que nombra `git push` o `gh release` y que el parser directo no resolvió. */
 function mentionsRelease(raw: string): boolean {
-  return chain(raw, /\bgit\b/, /\bpush\b/) || chain(raw, /\bgh\b/, /\brelease\b/);
+  return chain(raw, /\bgit\b/, /\b(?:push|tag)\b/) || chain(raw, /\bgh\b/, /\brelease\b/);
 }
 const MAX_DEPTH = 4;
 /** Una palabra que el shell calcula (variable, sustitución, backtick): su valor no se conoce. */
@@ -260,7 +261,11 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
   const out = empty();
   // `alias g=git; g tag v1`: tras un alias, un nombre que no es git puede serlo.
   let aliasSeen = false;
-  for (const seg of segments(command)) {
+  const read = scanShell(command);
+  // Algo que el lector no pudo cerrar: ante un texto que nombra tag, push o release, el gate deniega.
+  if (read.errors.length > 0 && mentionsAnyRelease(command)) out.unresolved ??= SIMPLE_ONLY;
+  for (const simple of read.commands) {
+    const seg = [...simple.assigns.map((a) => `${a.name}=${a.value.text}`), ...simple.words.map((w) => w.text)];
     const c = commandOf(seg);
     const raw = seg.join(' ');
     if (!c) {

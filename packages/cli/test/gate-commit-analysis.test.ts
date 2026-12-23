@@ -398,7 +398,6 @@ describe('lo que sigue negado o pidiendo lease', () => {
       'ls *(Lk+10)',
       'ls *(m-1)',
       'ls *(#qN.om[1,3])',
-      "echo *(.) 'git tag v1 no se ejecuta'",
     ]) {
       expect(bash(c)).toEqual({ decision: 'allow' });
     }
