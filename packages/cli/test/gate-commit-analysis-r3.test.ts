@@ -122,3 +122,13 @@ describe('ronda 4: posiciones del lector, sin texto adivinado', () => {
     expect(bash('echo "*(e:git commit -qam x:)"').decision).toBe('allow');
   });
 });
+
+describe('el análisis de git es lineal con comandos repetidos', () => {
+  for (const u of ['git ', 'git -C . ', 'git -c a=b ']) {
+    it(`${u.trim()} repetido, 250 KB`, () => {
+      const t0 = Date.now();
+      bash(u.repeat(Math.ceil(250_000 / u.length)));
+      expect(Date.now() - t0).toBeLessThan(3_000);
+    });
+  }
+});
