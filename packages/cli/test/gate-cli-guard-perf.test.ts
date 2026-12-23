@@ -22,7 +22,7 @@ describe('rendimiento del guard con entradas patológicas', () => {
   const units = [
     '${(', '${X[', "$'", '\\\\', '"', '(', ';', '{', '}', 'sdlc ', 'sdlc -a ', 'sdlc init ', '${X:-', '${${', '$(', '`', '|', '<<', '&&',
     // Envoltorios repetidos.
-    '-sdlc ', 'sdlc@', "sd$X''lc ", '{i,}', '\\i', '{a,b}{c,d}', 'sdlc {i,}nit ', 'sdlc init ', '$X ', 'git ', 'git -C . ', 'git -c a=b ', 'env ', 'env -i ', 'env A=1 ', 'xargs ', 'sudo ', 'nohup ', 'command ', 'exec ', 'nice ', 'timeout 1 ', 'time ',
+    'eval ', 'eval "$X" ', "X='a b' ", '${(e)X} ', '${(', 'f() { ', 'alias x=y ', 'trap "a b" EXIT ', 'sh -c "a" ', '. ', '<(a) ', '-sdlc ', 'sdlc@', "sd$X''lc ", '{i,}', '\\i', '{a,b}{c,d}', 'sdlc {i,}nit ', 'sdlc init ', '$X ', 'git ', 'git -C . ', 'git -c a=b ', 'env ', 'env -i ', 'env A=1 ', 'xargs ', 'sudo ', 'nohup ', 'command ', 'exec ', 'nice ', 'timeout 1 ', 'time ',
   ];
   let worst = { ms: 0, what: '' };
 

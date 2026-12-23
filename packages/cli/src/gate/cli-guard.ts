@@ -583,12 +583,47 @@ function opaqueExecution(commands: Array<{ c: Simple; cls: { kind: string } }>):
   });
 }
 
+const EVAL_WORDS = /\b(?:eval|alias|trap|sched|source|bindkey|zle|fc)\b|\bprint\s+-z\b|\(e:|\(\+|functions\[|=\(|<\(|>\(|\(\)|(?:^|[\s;&|])\.\s|\b(?:sh|bash|zsh|dash|ksh)\s+-\w*c\b/;
+
+/**
+ * ¿La línea tiene algo que evalúa texto como código? Palabras que lo hacen, `()` de una definición de función y los flags
+ * `e` de `${(…)X}` de zsh (se mira una ventana corta de cada `${(`, así el costo no crece con la entrada).
+ */
+function hasEvalSurface(command: string): boolean {
+  if (EVAL_WORDS.test(command)) return true;
+  let at = command.indexOf('${(');
+  while (at !== -1) {
+    const flags = command.slice(at + 3, at + 3 + 40).split(')')[0]!;
+    if (flags.includes('e')) return true;
+    at = command.indexOf('${(', at + 3);
+  }
+  return false;
+}
+
 /** Primer problema de una invocación del CLI en el comando, o `undefined`. `depth` acota los `sh -c` anidados. */
 export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   const scan = scanShell(command);
   const mentions = mentionsCli(command);
   if (scan.errors.length > 0 && mentions) {
     return { reason: 'el comando menciona el CLI de sdlc y no se puede leer entero (comillas o paréntesis sin cerrar)', next: NEXT };
+  }
+  // Si la línea tiene una superficie de evaluación (eval, `${(e)X}`, alias, trap, funciones, `sh -c`, `source`…), cualquier
+  // string de la línea puede acabar ejecutándose: los literales (palabras y valores de asignaciones) se leen como código,
+  // uno por uno y todos juntos (`a=sdlc b='in\\it'; eval $a $b`). Sin superficie no se leen (los mensajes de commit y de PR
+  // que nombran los comandos siguen pasando).
+  if (depth === 0 && hasEvalSurface(command)) {
+    const lits: string[] = [];
+    for (const c of scan.commands) {
+      for (const a of c.assigns) lits.push(a.value.text);
+      for (const w of c.words) lits.push(w.text);
+    }
+    for (const t of lits) {
+      if (!/[\s$`]/.test(t)) continue;
+      const d = cliDenial(t, 1);
+      if (d) return d;
+    }
+    const d = cliDenial(lits.join(' '), 1);
+    if (d) return d;
   }
   for (const c of scan.commands) {
     const words = unwrap(c.words);
