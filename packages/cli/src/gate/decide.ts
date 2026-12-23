@@ -1,4 +1,3 @@
-import { ghApiWrite } from './gh-api.js';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
@@ -7,6 +6,7 @@ import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-
 import { commitFiles } from './commit-files.js';
 import { mentionsCommitOrPush, mentionsRelease, scanBash, stripHeredocBodies } from './git-guard.js';
 import { cliDenial, cliThenVerb, decodeEscapes, wordsOfText } from './cli-guard.js';
+import { ghApiWrite } from './gh-api.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';

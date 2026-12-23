@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import type { GateConfig } from '../src/gate/config.js';
+import { decidePre } from '../src/gate/decide.js';
 import { ghApiWrite } from '../src/gate/gh-api.js';
 
 // Historia 10 (RFC gate-observe-a-enforce, Cambio 9): `gh api -X PUT .../contents` escribe en el remoto sin pasar por git.
@@ -22,8 +25,16 @@ describe('gh api que escribe contenido o refs', () => {
     'gh api -X PUT "repos/$R/contents/f"',
     'gh api graphql -f query=\'mutation { createCommitOnBranch(input: {}) { commit { oid } } }\'',
     'gh api $URL -X PUT',
-    'gh api -X PUT "repos/$R/pulls/3/merge"',
-    'gh api -X PUT repos/o/r/pulls/3/merge -f merge_method=squash',
+    'timeout 10 gh api -X PUT repos/o/r/contents/f -f message=x',
+    'nice gh api -X PUT repos/o/r/contents/f -f message=x',
+    'sudo -u x gh api -X PUT repos/o/r/contents/f -f message=x',
+    "sh -c 'gh api -X PUT repos/o/r/contents/f -f message=x'",
+    "bash -lc 'gh api -X PUT repos/o/r/contents/f -f message=x'",
+    "eval 'gh api -X PUT repos/o/r/contents/f -f message=x'",
+    "sh -c \"sh -c 'gh api -X PUT repos/o/r/contents/f -f message=x'\"",
+    'echo repos/o/r/contents/f | xargs gh api -X PUT',
+    'echo x | xargs -I{} gh api -X PUT repos/o/r/contents/{} -f message=x',
+    'find . -name x -exec gh api -X PUT repos/o/r/contents/f -f message=x \\;',
     'gh api -X "$M" repos/o/r/git/refs/heads/x',
     'gh api -X PATCH "repos/$R/git/refs/heads/$B" -f sha=abc',
     'gh api -X DELETE repos/nigavazquez/sdlc-mcp/git/refs/heads/chore/x',
@@ -51,6 +62,11 @@ describe('gh api que escribe contenido o refs', () => {
     'git commit -m "gh api -X PUT x"',
     // Lecturas reales (QA de la historia 10): un GET nunca se niega, tenga o no partes calculadas o un ?query.
     'gh api repos/o/r/contents/x?ref=main',
+    // Mergear un PR por la API es de uso común (como `gh pr merge`): no se niega.
+    'gh api -X PUT repos/o/r/pulls/3/merge -f merge_method=squash',
+    'gh api -X PUT "repos/$R/pulls/$N/merge"',
+    "sh -c 'gh api repos/o/r/pulls/3/comments'",
+    'timeout 10 gh api repos/o/r/contents/x',
     'gh api "repos/o/r/contents/x?ref=$BR"',
     'gh api repos/$R/pulls/3/comments',
     'gh api repos/o/r/commits/$SHA/check-runs',
@@ -68,4 +84,26 @@ describe('gh api que escribe contenido o refs', () => {
   ])('pasa: %s', (cmd) => {
     expect(ghApiWrite(cmd)).toBeUndefined();
   });
+});
+
+describe('gh api a nivel decidePre (la decisión que ve el hook)', () => {
+  const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  const config: GateConfig = { version: 1, server_url: 'http://127.0.0.1:1', workspace: 'demo', default_branch: 'main', exclude: [] };
+  const decide = (command: string) => decidePre({ tool_name: 'Bash', tool_input: { command }, cwd: top }, top, config).decision;
+
+  it.each([
+    'gh api -X PUT repos/o/r/contents/f -f message=x',
+    'timeout 10 gh api -X PUT repos/o/r/contents/f -f message=x',
+    'nice gh api -X PUT repos/o/r/contents/f -f message=x',
+    "sh -c 'gh api -X PUT repos/o/r/contents/f -f message=x'",
+    "bash -c 'gh api -X PUT repos/o/r/contents/f -f message=x'",
+    "eval 'gh api -X PUT repos/o/r/contents/f -f message=x'",
+    'echo repos/o/r/contents/f | xargs gh api -X PUT',
+  ])('se niega: %s', (cmd) => expect(decide(cmd)).toBe('deny'));
+
+  it.each([
+    'gh api repos/o/r/contents/x?ref=main',
+    'gh api -X PUT repos/o/r/pulls/3/merge -f merge_method=squash',
+    "sh -c 'gh api repos/o/r/pulls/3/comments'",
+  ])('pasa: %s', (cmd) => expect(decide(cmd)).toBe('allow'));
 });

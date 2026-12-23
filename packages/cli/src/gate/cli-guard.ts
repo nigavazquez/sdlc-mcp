@@ -77,7 +77,7 @@ const NEXT =
 const base = (w: Word) => w.text.split('/').pop() ?? w.text;
 
 /** Saca los envoltorios (`env A=1`, `timeout 5`, `sudo -u x`…) del principio. */
-function unwrap(words: Word[]): Word[] {
+export function unwrap(words: Word[]): Word[] {
   let i = 0;
   while (i < words.length) {
     const name = base(words[i]!);
@@ -541,7 +541,7 @@ const PROGRAM_AFTER = new Set(['-exec', '-execdir', '-ok', '-okdir', 'exec', 'co
  * las palabras de `PROGRAM_AFTER`. Una palabra dinámica FUERA de esas posiciones es un argumento (el valor de `-U $USER`,
  * `--comment "…"`), no el CLI.
  */
-function commandPositions(words: Word[]): Set<number> {
+export function commandPositions(words: Word[]): Set<number> {
   const pos = new Set<number>([0]);
   const off = words.length - unwrap(words).length;
   pos.add(off);
