@@ -448,8 +448,20 @@ function fedCli(words: Word[]): CliDenial | undefined {
     if (k !== -1) args = words.slice(k + 1);
   }
   if (!args) return undefined;
-  for (let i = 0; i < args.length; i++) {
-    const rest = args.slice(i);
+  // Dónde puede empezar la invocación del CLI: el primer nombre del CLI o del paquete, y el lanzador (`npx`, `node`, `pnpm`…)
+  // más cercano antes de él. Unos pocos candidatos y cada uno se lee una vez (probar cada posición sería cuadrático).
+  const k = args.findIndex((w) => CLI_NAME.test(w.text) || CLI_PACKAGE.test(w.text) || ANY_POSITION.test(w.text) || (w.text.startsWith('--package=') && /sdlc/i.test(w.text)));
+  if (k === -1) return undefined;
+  let runner = -1;
+  for (let j = k - 1; j >= 0; j--) {
+    const b = base(args[j]!);
+    if (PACKAGE_RUNNERS.has(b) || PM_RUNNERS.has(b) || RUNNERS.has(b)) {
+      runner = j;
+      break;
+    }
+  }
+  for (const j of new Set([0, runner, k].filter((x) => x >= 0))) {
+    const rest = args.slice(j);
     const at = cliIndex(rest);
     if (at === -1) continue;
     const sub = rest.slice(at + 1).find((w) => !w.text.startsWith('-') || w.dynamic);

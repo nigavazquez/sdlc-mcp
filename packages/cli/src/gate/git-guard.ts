@@ -42,6 +42,7 @@ const HAZARD_ENV =
 const HOME_ENV = new Set(['HOME', 'XDG_CONFIG_HOME']);
 const HAZARD_ENV_IN_TEXT = /(?:^|\s)(?:GIT_(?:DIR|COMMON_DIR|NAMESPACE|WORK_TREE|EXEC_PATH|CONFIG[A-Z_0-9]*))=/;
 
+const MAX_WRAPPERS = 32;
 const WRAPPERS = new Set([
   'env', 'command', 'exec', 'sudo', 'doas', 'nice', 'nohup', 'time', 'timeout', 'xargs', 'setsid',
   'stdbuf', 'ionice', 'caffeinate', 'builtin', 'unbuffer', 'watch', 'parallel', 'script', 'noglob',
@@ -355,7 +356,14 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
 
   // 3. Wrappers (`env`, `sudo`, `timeout`, `xargs`…): el comando real viene después.
   let ws = sc.words;
+  // Tope de envoltorios apilados: cada vuelta revisa el resto de las palabras, así que una cadena larga (`env env env …`)
+  // sería cuadrática. Ningún uso real apila más de unos pocos; más de esto se niega, en cualquier modo (si no, un `git commit` detrás de 40 `env` pasaría sin lease).
+  let peeled = 0;
   for (;;) {
+    if (++peeled > MAX_WRAPPERS) {
+      deny(ctx, `más de ${MAX_WRAPPERS} envoltorios apilados (env, sudo, xargs…): el gate no puede leer el comando`, AMBIGUOUS_NEXT);
+      return;
+    }
     const w = ws[0]!;
     if (!staticName(w)) {
       if (ctx.enforce) deny(ctx, `el nombre del comando no se puede resolver a un literal (${clip(w.text)})`, AMBIGUOUS_NEXT);

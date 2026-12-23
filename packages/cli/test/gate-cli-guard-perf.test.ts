@@ -1,0 +1,58 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { cliDenial } from '../src/gate/cli-guard.js';
+import { decidePre, MAX_COMMAND_LENGTH } from '../src/gate/decide.js';
+
+// Entradas patológicas de ~100 KB (una unidad repetida que dispara cada regex o lazo nuevo del guard y del lector): el costo
+// tiene que ser lineal. Un hook que pasa del timeout (60 s) deja pasar o traba la sesión. Umbral holgado: con la máquina
+// quieta cada llamada completa de decidePre tarda unas decenas de ms.
+const LIMIT_MS = 3000;
+
+describe('rendimiento del guard con entradas patológicas', () => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-perf-')));
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  writeFileSync(join(repo, 'a'), 'x');
+  const config = { version: 1, server_url: 'http://x', workspace: 'w', default_branch: 'main', exclude: [] };
+  const pre = (command: string) => decidePre({ tool_name: 'Bash', tool_input: { command }, cwd: repo }, repo, config as never);
+
+  const units = [
+    '${(', '${X[', "$'", '\\\\', '"', '(', ';', '{', '}', 'sdlc ', 'sdlc -a ', 'sdlc init ', '${X:-', '${${', '$(', '`', '|', '<<', '&&',
+    // Envoltorios repetidos.
+    'env ', 'env -i ', 'env A=1 ', 'xargs ', 'sudo ', 'nohup ', 'command ', 'exec ', 'nice ', 'timeout 1 ', 'time ',
+  ];
+  let worst = { ms: 0, what: '' };
+
+  it.each(units)('100 KB de %j', (unit) => {
+    const cmd = unit.repeat(Math.ceil(100_000 / unit.length));
+    for (const [name, run] of [
+      ['cliDenial', () => cliDenial(cmd)],
+      ['decidePre', () => pre(cmd)],
+    ] as const) {
+      const t = performance.now();
+      run();
+      const ms = performance.now() - t;
+      if (ms > worst.ms) worst = { ms, what: `${JSON.stringify(unit)} ${name}` };
+      expect(ms, `${JSON.stringify(unit)} ${name}`).toBeLessThan(LIMIT_MS);
+    }
+  }, 30_000);
+
+  it('informa el peor tiempo medido', () => {
+    if (process.env.SDLC_BENCH === '1') console.log(`peor tiempo: ${worst.what} ${Math.round(worst.ms)} ms`);
+    expect(worst.ms).toBeLessThan(LIMIT_MS);
+  });
+
+  it('un comando de más de 256 KB se niega sin analizarlo', () => {
+    const d = pre(' '.repeat(MAX_COMMAND_LENGTH + 1) + 'echo hola');
+    expect(d.decision).toBe('deny');
+    expect(JSON.stringify(d)).toMatch(/demasiado largo/);
+    expect(pre(' '.repeat(1000) + 'echo hola').decision).not.toBe('deny');
+  });
+
+  it('más de 32 envoltorios apilados con un commit se niegan en cualquier modo', () => {
+    expect(pre(`${'env '.repeat(40)}git commit -m x`).decision).toBe('deny');
+    expect(pre('env env git status').decision).not.toBe('deny');
+  });
+});

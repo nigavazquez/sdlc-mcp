@@ -169,12 +169,22 @@ export function decidePre(
   );
 }
 
+/** Largo máximo (en caracteres) de un comando que el gate analiza. */
+export const MAX_COMMAND_LENGTH = 256 * 1024;
+
 function decideBash(
   command: string,
   cwd: string,
   project: GitTree,
   config: GateConfig,
 ): PreDecision {
+  // Tope de tamaño: ningún comando real se acerca; analizar uno enorme sólo sirve para trabar el hook.
+  if (command.length > MAX_COMMAND_LENGTH) {
+    return deny(
+      'comando demasiado largo para que el gate lo analice',
+      'partilo en comandos más cortos (un archivo con el script, o varios pasos)',
+    );
+  }
   // 2. Protegidos, con o sin lease.
   if (mentionsProtected(command, PROTECTED_IN_COMMANDS)) {
     return deny(
