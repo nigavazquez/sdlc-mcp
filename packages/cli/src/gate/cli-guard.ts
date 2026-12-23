@@ -197,7 +197,42 @@ function check(words: Word[]): CliDenial | undefined {
 }
 
 /** Lo que nombra al CLI en un texto ya sin comillas. `sdlc-mcp` (el nombre del repo) no cuenta. */
-const CLI_MENTION = /(?<![A-Za-z0-9_-])sdlc(?![A-Za-z0-9_-])|@nigav\/|(?<![A-Za-z0-9_-])cli\.(?:mjs|ts)(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_-])gate(?:-hook)?\.mjs(?![A-Za-z0-9_-])/i;
+const CLI_MENTION = /(?<![A-Za-z0-9_-])sdlc(?![A-Za-z0-9_-])|@nigav\/|(?<![A-Za-z0-9_-])cli\.(?:mjs|ts)(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_-])gate(?:-hook)?\.mjs(?![A-Za-z0-9_-])/gi;
+
+/** Lo que antecede a un valor de opción que suele llevar un usuario, una base o un nombre (`psql -U sdlc -d sdlc`). */
+const VALUE_OPTION_BEFORE = /(?:^|\s)(?:-[UudD]|--(?:name|user|username|dbname|database|project))\s+$/;
+/** Subcomandos del gestor de paquetes que nombran un paquete sin ejecutarlo (`npm view @nigav/sdlc`, `npm add @nigav/sdlc`). */
+const PACKAGE_NAMED_BEFORE = /(?:^|[\s;&|(])(?:view|info|show|add|remove|rm|update|up|ls|list|outdated|publish|pack|dist-tag|deprecate|uninstall|install|i)\s+(?:-\S+\s+)*$/;
+
+/**
+ * ¿Esta aparición nombra al CLI como algo que se puede ejecutar? Dejan de contar las que son parte de otra cosa: el ámbito
+ * `@sdlc/core`, la carpeta `~/.sdlc/`, un host o archivo (`sdlc.example.com`, `sdlc.config.yaml`), un
+ * `usuario:clave@host` o una imagen (`sdlc:local`), el valor de `-U`/`-d`/`--name`, `X=sdlc`, y el paquete `@nigav/sdlc`
+ * cuando lo nombra `npm view`, `add` o `install` (con `--filter` sí cuenta: corre los scripts del paquete). Mira sólo unos caracteres a cada lado: el costo es lineal.
+ */
+function executableMention(text: string, at: number, hit: string): boolean {
+  const before = text.slice(Math.max(0, at - 60), at);
+  const after = text[at + hit.length] ?? '';
+  if (/^sdlc$/i.test(hit)) {
+    // El `sdlc` de `@nigav/sdlc` es el paquete: lo decide la misma regla que para `@nigav/`.
+    if (/@nigav\/$/i.test(text.slice(Math.max(0, at - 7), at))) return !PACKAGE_NAMED_BEFORE.test(text.slice(Math.max(0, at - 67), at - 7));
+    const prev = text[at - 1] ?? '';
+    if (prev === '@' || prev === '.' || prev === '=') return false;
+    if (after === ':' && /^:[A-Za-z0-9]/.test(text.slice(at + hit.length, at + hit.length + 2))) return false;
+    if (after === '.' && !/^\.mjs(?![A-Za-z0-9_-])/i.test(text.slice(at + hit.length, at + hit.length + 6))) return false;
+    if (VALUE_OPTION_BEFORE.test(before)) return false;
+    return true;
+  }
+  if (hit.toLowerCase() === '@nigav/') {
+    return !PACKAGE_NAMED_BEFORE.test(before);
+  }
+  return true;
+}
+
+function mentionsIn(text: string): boolean {
+  for (const m of text.matchAll(CLI_MENTION)) if (executableMention(text, m.index!, m[0])) return true;
+  return false;
+}
 
 /**
  * Resuelve los escapes que un `printf`, `echo -e`, `$'…'` o un JSON dejan en el texto (`\n \t \r \\ \" \' \xNN \NNN`)
@@ -260,7 +295,7 @@ export function textViews(text: string): string[] {
   return [text, decoded, expandDefaults(text), expandDefaults(decoded), stripExpansions(text), stripExpansions(decoded)];
 }
 
-const mentionsCli = (text: string): boolean => textViews(text).some((t) => CLI_MENTION.test(t));
+const mentionsCli = (text: string): boolean => textViews(text).some(mentionsIn);
 const VERB_TOKENS = new Set(['uninstall', 'init', 'bypass']);
 
 const isVerbReading = (r: string): boolean => VERB_TOKENS.has(r) || r.startsWith('--git-hook');
@@ -381,9 +416,133 @@ export const readings = (text: string): string[] => readingsInfo(text).list;
 
 const isDynamicWord = (w: Word): boolean => w.dynamic || w.text.includes('$') || w.text.includes('`');
 
-/** Una palabra que no se resolvió con certeza cuenta como verbo posible salvo que sea una ruta, un archivo o una opción. */
-const couldBeVerb = (text: string): boolean =>
-  !text.includes('/') && !text.startsWith('-') && !/\.[A-Za-z0-9]/.test(text.replace(/\{[^{}]*\}/g, ''));
+/** Lo que el shell resuelve en ejecución (glob, variable, sustitución) pasa a ser este comodín. */
+const WILDCARD = '\u0000';
+const NEGATION = '\u0001';
+
+/** Reemplaza `$(…)`, `$((…))` y `` `…` `` (paréntesis apareados) por un comodín; lo sin cerrar llega hasta el final. */
+function wildcardSubstitutions(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '$' && text[i + 1] === '(') {
+      let depth = 1;
+      i += 2;
+      for (; i < text.length && depth > 0; i++) {
+        if (text[i] === '(') depth++;
+        else if (text[i] === ')') depth--;
+      }
+      i--;
+      out += WILDCARD;
+    } else if (c === '`') {
+      const end = text.indexOf('`', i + 1);
+      i = end === -1 ? text.length : end;
+      out += WILDCARD;
+    } else out += c;
+  }
+  return out;
+}
+
+/** Opciones cuyo valor es un nombre, no un comando. */
+const VALUE_OPTION_WORDS = new Set(['-U', '-u', '-d', '-D', '--name', '--user', '--username', '--dbname', '--database', '--project']);
+
+const VERB_SAMPLES = ['init', 'uninstall', 'bypass', '--git-hook', '--git-hook=off'];
+
+/**
+ * ¿La palabra, que no se resolvió con certeza, puede acabar siendo EXACTAMENTE un verbo protegido? Se arma una expresión
+ * con lo literal de la palabra y un comodín por cada glob, variable o sustitución, y se prueba contra los verbos: así
+ * `select count(*) from t` o `Hecha (PR #645)` no cuentan, y `i?it`, `$(printf un)install` o `(i)nit` sí.
+ */
+export function couldBeVerb(text: string): boolean {
+  const { list } = braceExpand(text);
+  for (const b of list.length > 0 ? list : [text]) {
+    let t = wildcardSubstitutions(expandDefaults(b.toLowerCase()));
+    t = t.replace(/\$\{[^{}]*\}?|\$[A-Za-z_][A-Za-z0-9_]*|\$[@*#?$!0-9-]/g, WILDCARD).replace(/\$\{[\s\S]*$/, WILDCARD);
+    // Flags `(#i)` de zsh, y los prefijos de grupo de ksh: `@(a|b)`, `?(…)`, `*(…)`, `+(…)` son un grupo; `!(…)` es cualquier cosa.
+    t = t.replace(/\(#[^()]*\)/g, '').replace(/[@?*+]\(/g, '(').replace(/!\(/g, `${NEGATION}(`);
+    // Paréntesis que abren y cierran: sólo ésos son un grupo de glob; los demás son literales.
+    const close = new Map<number, number>();
+    const stack: number[] = [];
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] === '(') stack.push(i);
+      else if (t[i] === ')' && stack.length > 0) close.set(stack.pop()!, i);
+    }
+    const closers = new Set(close.values());
+    let re = '';
+    let groups = 0;
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i]!;
+      if (c === NEGATION && t[i + 1] === '(' && close.has(i + 1)) {
+        re += '.*';
+        i = close.get(i + 1)!;
+      } else if (c === '(' && close.has(i)) {
+        re += '(?:';
+        groups++;
+      } else if (c === ')' && groups > 0 && closers.has(i)) {
+        re += ')';
+        groups--;
+      } else if (c === '|' && groups > 0) re += '|';
+      else if (c === WILDCARD || c === '*') re += '.*';
+      else if (c === '?') re += '.';
+      else if (c === '[') {
+        const end = t.indexOf(']', i + 2);
+        if (end === -1) re += '\\[';
+        else {
+          let cls = t.slice(i + 1, end);
+          if (cls.startsWith('!')) cls = `^${cls.slice(1)}`;
+          re += `[${cls.replace(/[\\\]]/g, '\\$&')}]`;
+          i = end;
+        }
+      } else if (c === '{' || c === '}') re += '.?';
+      else re += c.replace(/[.+^$|()\\\]]/g, '\\$&');
+    }
+    re = re.replace(/(?:\.\*)+/g, '.*');
+    // Con tantos caracteres propios no cabe en ningún verbo (el más largo tiene 14); con tantos comodines el retroceso no se acota, así que se cuenta como posible.
+    if ((re.match(/\\.|[^.*?\\]/g)?.length ?? 0) > 40) continue;
+    if ((re.match(/\.\*/g)?.length ?? 0) > 12) return true;
+    try {
+      const r = new RegExp(`^${re}$`, 'is');
+      if (VERB_SAMPLES.some((v) => r.test(v))) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Opciones de xargs y parallel que toman el valor en la palabra siguiente. */
+const FEED_VALUE_OPTS_POS = new Set(['-I', '-n', '-P', '-L', '-s', '-d', '-a', '-E', '-j', '-S', '-N', '--max-args', '--max-procs', '--delimiter', '--arg-file', '--jobs', '--max-lines', '--max-chars', '--replace', '--eof']);
+/** Palabras tras las cuales viene un programa: lo que ejecutan o lo que sigue sin opciones. */
+const PROGRAM_AFTER = new Set(['-exec', '-execdir', '-ok', '-okdir', 'exec', 'coproc', 'nohup', 'noglob', 'nocorrect', 'builtin', 'command', 'time', 'env', 'sudo', 'doas', '-', 'repeat', 'then', 'do', 'else', 'if', 'while', 'until', '!', '{', '(']);
+
+/**
+ * Posiciones donde puede empezar un programa dentro de un comando simple: el principio, lo que sigue a los envoltorios
+ * (`env A=1`, `timeout 5`, `sudo -u x`), a los prefijos del shell, a `xargs`/`parallel` con sus opciones, a `find -exec` y a
+ * las palabras de `PROGRAM_AFTER`. Una palabra dinámica FUERA de esas posiciones es un argumento (el valor de `-U $USER`,
+ * `--comment "…"`), no el CLI.
+ */
+function commandPositions(words: Word[]): Set<number> {
+  const pos = new Set<number>([0]);
+  const off = words.length - unwrap(words).length;
+  pos.add(off);
+  for (let i = 0; i < words.length; i++) {
+    const b = base(words[i]!);
+    if (PROGRAM_AFTER.has(b) || WRAPPERS.has(b) || SHELL_PREFIXES.has(b)) {
+      let j = i + 1;
+      // opciones y asignaciones del envoltorio
+      while (j < words.length && (/^-/.test(words[j]!.text) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[j]!.text) || /^\d+(?:\.\d+)?[smhd]?$/.test(words[j]!.text))) j++;
+      pos.add(j);
+      pos.add(i + 1);
+    }
+    if (b === 'xargs' || b === 'parallel') {
+      let j = i + 1;
+      while (j < words.length && words[j]!.text.startsWith('-') && words[j]!.text !== '--') j += FEED_VALUE_OPTS_POS.has(words[j]!.text) ? 2 : 1;
+      if (words[j]?.text === '--') j++;
+      pos.add(j);
+    }
+  }
+  return pos;
+}
 
 /**
  * La regla, sin mirar posiciones ni envoltorios: en un mismo comando simple, si una palabra puede ser el CLI (o se arma
@@ -404,15 +563,18 @@ export function cliThenVerb(words: Word[], skip?: ReadonlySet<number>, dynamicCo
     if (at !== -1) handled = words.length - un.length + at; // esa la resuelve `check()`
   }
   let shaped = false;
+  const positions = commandPositions(words);
   for (let i = 0; i < words.length; i++) {
     if (skip?.has(i)) continue;
     const w = words[i]!;
     const info = readingsInfo(w.text);
-    const rs = info.list;
+    // El valor de `-U`, `-d`, `--name`… (`psql -U sdlc -d sdlc`) es un nombre de usuario o de base, no el CLI.
+    const isValue = i > 0 && VALUE_OPTION_WORDS.has(words[i - 1]!.text);
+    const rs = isValue ? info.list.filter((r) => !isCliReading(r)) : info.list;
     if (armed && (rs.some(isVerbReading) || (info.unknown && couldBeVerb(w.text)))) return true;
-    if (shaped && isDynamicWord(w) && couldBeVerb(w.text) && /^[uninstalbypgho-]*$/i.test(pureLiteral(w.text))) return true;
-    if (!armed && ((dynamicCounts && isDynamicWord(w)) || rs.some(isCliReading))) armed = true;
-    if (!shaped && dynamicCounts && i !== handled && (rs.some(isCliReading) || qualifiesAsCli(w))) shaped = true;
+    if (shaped && isDynamicWord(w) && couldBeVerb(w.text) && /^[uninstalbypgho-]+$/i.test(pureLiteral(w.text))) return true;
+    if (!armed && ((dynamicCounts && isDynamicWord(w) && positions.has(i) && (/[$`]/.test(w.text) || possibleCli(w))) || rs.some(isCliReading))) armed = true;
+    if (!shaped && dynamicCounts && i !== handled && (rs.some(isCliReading) || (!isValue && qualifiesAsCli(w)))) shaped = true;
   }
   return false;
 }
@@ -473,8 +635,15 @@ function safeConsumer(c: Simple): boolean {
   // necesita otro comando (`sh f`, `./f`) y ése no está en la lista blanca (`knownCommand`).
   if (['pnpm', 'npm', 'yarn'].includes(base(first))) return packageScriptOnly(words.slice(1));
   const name = base(first);
-  if (!SAFE_CONSUMERS.has(name)) return false;
   const args = words.slice(1);
+  // `sed -n 1,60p`: sólo imprime o borra rangos de líneas (sin `-i`, `-f`, `e`, `w`, `r`): no ejecuta lo que lee.
+  if (name === 'sed') {
+    const opts = args.filter((w) => w.text.startsWith('-') && w.text !== '-');
+    const scripts = args.filter((w) => !w.text.startsWith('-') && !w.dynamic);
+    const lineScript = /^(?:(?:\d+|\$)(?:,(?:\d+|\$))?[pPdq];?)+$/;
+    return opts.every((w) => /^-[nEsr]+$/.test(w.text) && !w.text.includes('s') ) && scripts.length >= 1 && lineScript.test(scripts[0]!.text);
+  }
+  if (!SAFE_CONSUMERS.has(name)) return false;
   if (args.some((w) => /^--pre(=|$)/.test(w.text))) return false;
   // `sort --compress-program=sh` y sus abreviaturas getopt (`--co`, `--compress=…`).
   if (args.some((w) => w.text.startsWith('--co') && '--compress-program'.startsWith(w.text.split('=')[0]!))) return false;
@@ -515,8 +684,15 @@ function receivers(command: string, commands: Array<{ c: Simple; cls: { kind: st
 }
 
 /** ¿Alguien que recibe entrada de otro comando de la línea no es un consumidor seguro conocido? */
+/** El CLI y un verbo protegido pegados (sólo comillas, comas, corchetes, espacios o `+` entre ambos), en cualquiera de las lecturas del texto. */
+const ADJACENT_PAIR = /(?:(?<![A-Za-z0-9_-])sdlc|@nigav\/sdlc(?:@[^\s'"`,;)\]]*)?|(?<![A-Za-z0-9_-])cli\.(?:mjs|ts)|(?<![A-Za-z0-9_-])gate(?:-hook)?\.mjs)(?:[\s'"`,;()[\]+\\]|\.mjs)*(?:uninstall|init|bypass|--git-hook)(?![A-Za-z0-9_-])/i;
+const adjacentPair = (text: string): boolean => textViews(text).some((t) => ADJACENT_PAIR.test(t));
+
 function feedsUnsafeConsumer(command: string, commands: Array<{ c: Simple; cls: { kind: string } }>): boolean {
-  return receivers(command, commands).some((c) => !safeConsumer(c));
+  // Un intérprete de otro lenguaje (`python3 -`, `node -`) que lee código no es un shell: su texto se mira con la regla de
+  // pares pegados (`textRule`), no se niega por recibirlo.
+  const interpreter = (c: Simple): boolean => CODE_INTERPRETERS.test(base(unwrap(c.words)[0] ?? { text: '', dynamic: false, bareVariable: false, opaque: false }));
+  return receivers(command, commands).some((c) => !safeConsumer(c) && !interpreter(c));
 }
 
 /** `sh -c`, `eval` y similares cuyo cuerpo menciona el CLI y usa sintaxis que fragmenta palabras. */
@@ -556,6 +732,8 @@ function writesFile(c: Simple): boolean {
   const args = words.slice(1);
   // `uniq ENTRADA SALIDA`: el segundo operando es un archivo que se escribe.
   if (name === 'uniq' && args.filter((w) => !w.text.startsWith('-') || w.text === '-').length >= 2) return true;
+  // `node dist/cli.mjs --version`: una invocación literal permitida del CLI no es código en línea que escriba nada.
+  if (cliIndex(words) !== -1 && check(c.words) === undefined) return false;
   // Un intérprete con código en línea o un programa awk puede escribir lo que quiera (`print > "package.json"`, `open(…,"w")`).
   if (CODE_INTERPRETERS.test(name)) return true;
   if (name === 'tee') return args.some((w) => !w.text.startsWith('-') && !w.text.startsWith('>(') && w.text !== '/dev/null');
@@ -597,7 +775,12 @@ function textRule(command: string): CliDenial | undefined {
   const scan = scanShell(command);
   const unquoted = command.replace(/["'\\]/g, '');
   const decoded = scan.commands.map((c) => textOf(c, { kind: 'other' })).join('\n');
-  const whole = `${command}\n${unquoted}\n${decoded}\n${decodeEscapes(command)}`;
+  // Si el lector entiende la línea entera, el texto libre (`git commit -m`, `gh --body`, su heredoc) no cuenta: nombra el CLI
+  // sin correrlo. Sus sustituciones `$(…)` sí: son comandos aparte del lector. Si no la entiende, cuenta todo el texto.
+  const readable = scan.errors.length === 0 && scan.loopVars.length === 0;
+  const whole = readable
+    ? scan.commands.map((c) => textOf(c, classify(c))).join('\n')
+    : `${command}\n${unquoted}\n${decoded}\n${decodeEscapes(command)}`;
   if (!mentionsCli(whole)) return undefined;
   // Los comandos que no son lecturas seguras ni texto libre cuentan enteros, también las invocaciones permitidas del CLI:
   // sus argumentos pueden llevar otro comando (`eval --server-cmd "…"`).
@@ -630,7 +813,18 @@ function textRule(command: string): CliDenial | undefined {
       next: NEXT,
     };
   }
-  const text = unreadable ? whole : (readsStdin || hasUnknown ? all : cands).map((k) => textOf(k.c, k.cls)).join('\n');
+  // El código de un intérprete (`python3 - <<'EOF'`, `node -e`, `perl -e`) es de otro lenguaje, y un script que edita documentos
+  // nombra los comandos en prosa (`sdlc server init`). Sólo cuenta si el CLI y el verbo van pegados, como los dejaría
+  // `os.system('sdlc uninstall')` o `['sdlc','init']`. El resto del código que llama al CLI es el residuo (0).
+  const isInterpreter = (c: Simple): boolean => CODE_INTERPRETERS.test(base(unwrap(c.words)[0] ?? { text: '', dynamic: false, bareVariable: false, opaque: false }));
+  const text = unreadable
+    ? whole
+    : (readsStdin || hasUnknown ? all : cands)
+        .map((k) => {
+          const t = textOf(k.c, k.cls);
+          return isInterpreter(k.c) && !adjacentPair(t) ? '' : t;
+        })
+        .join('\n');
   if (hasVerb(text)) {
     return {
       reason: 'el comando menciona el CLI de sdlc junto con init, uninstall, bypass o --git-hook: no se puede leer qué hace',
@@ -642,6 +836,10 @@ function textRule(command: string): CliDenial | undefined {
   const dynamic = cands.some((k) => {
     if (!(k.c.words.some((w) => w.dynamic) || k.c.assigns.some((a) => a.value.dynamic))) return false;
     if (readOnlyLiteral(k.c)) return false;
+    // Un programa de datos o un intérprete escrito tal cual (`cat >> f <<EOF`, `python3 - <<EOF`) no ejecuta sus palabras como
+    // comandos: una variable ahí no arma el subcomando del CLI.
+    const prog = unwrap(k.c.words)[0];
+    if (prog && !prog.dynamic && (benignProgram(unwrap(k.c.words)) !== -1 || CODE_INTERPRETERS.test(base(prog)))) return false;
     return mentionsCli(textOf(k.c, { kind: 'other' })) || Boolean(k.c.words[0]?.dynamic);
   });
   if (dynamic) {
@@ -1006,12 +1204,23 @@ function cliDenialBody(command: string, depth: number): CliDenial | undefined {
   if (depth === 0 && hasEvaluatedExpansion(command)) {
     return { reason: 'el gate no analiza las expansiones evaluadas de zsh (`${(e)…}` o `(Q)` anidada): escribí el comando sin ellas', next: NEXT };
   }
-  if (depth === 0) {
-    const lits: string[] = [];
-    for (const c of scan.commands) {
-      for (const a of c.assigns) lits.push(a.value.text);
-      for (const w of c.words) lits.push(w.text);
+  // Los literales de la línea. `codeLits` deja afuera el texto con espacios de una lectura segura o del texto libre
+  // (`git commit -m "…"`, `gh --body "…"`): no se ejecuta. Las sustituciones `$(…)` de ese texto sí se leen (van en `lits`).
+  const lits: string[] = [];
+  const codeLits: string[] = [];
+  for (const c of scan.commands) {
+    const cls = classify(c);
+    for (const a of c.assigns) {
+      lits.push(a.value.text);
+      codeLits.push(a.value.text);
     }
+    c.words.forEach((w, i) => {
+      lits.push(w.text);
+      const isText = cls.kind === 'safe' || (cls.kind === 'free' && cls.values.has(i));
+      if (!isText || !/\s/.test(w.text)) codeLits.push(w.text);
+    });
+  }
+  if (depth === 0) {
     // Un string que guarda `$(…)` sólo existe para que alguien lo ejecute después: el contenido se lee siempre como código.
     // Si además nombra el CLI, se relee entero como código ajeno (`git -c alias.x='!sdlc $(printf in)it' x`,
     // `python3 -c 'os.system("sdlc $(printf in)it")'`); con backticks sólo si la línea tiene un `-c`, `alias` o `config`.
@@ -1026,31 +1235,26 @@ function cliDenialBody(command: string, depth: number): CliDenial | undefined {
           if (d) return d;
         }
       }
-      if (mentionsCli(plain)) {
+      if (mentionsCli(plain) && codeLits.includes(t)) {
         const code = plain.replace(/=!/g, ' ').replace(/^\s*!/, '').replace(/(^|[\s;&|("'`])!(?=\S)/g, '$1');
         const words = code
           .split(/[\s;&|<>"']+/)
           .filter((x) => x.length > 0)
           .map((x) => ({ text: x, dynamic: x.includes('$') || x.includes('`'), bareVariable: false, opaque: false }));
-        if (cliThenVerb(words) || cliDenial(code, 1)) {
+        if (cliThenVerb(words, undefined, false) || cliDenial(code, 1)) {
           return { reason: 'un string con una sustitución se puede correr como código y nombra el CLI de sdlc con un verbo que no se resuelve', next: NEXT };
         }
       }
     }
   }
   if (depth === 0 && hasEvalSurface(command)) {
-    const lits: string[] = [];
-    for (const c of scan.commands) {
-      for (const a of c.assigns) lits.push(a.value.text);
-      for (const w of c.words) lits.push(w.text);
-    }
-    for (const t of lits) {
+    for (const t of codeLits) {
       if (!/[\s$`]/.test(t)) continue;
       const d = cliDenial(t, 1);
       if (d) return d;
     }
-    const d = cliDenial(lits.join(' '), 1);
-    if (d) return d;
+    // Unir los literales de comandos distintos en uno solo (`a=sdlc b=init; eval $a $b`) arma el CLI en tiempo de ejecución con
+    // variables: es residuo aceptado y daba falsos positivos con cualquier línea que tuviera una superficie de evaluación.
   }
   for (const c of scan.commands) {
     const words = unwrap(c.words);
