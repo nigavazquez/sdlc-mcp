@@ -170,7 +170,7 @@ export function decidePre(
 }
 
 /** Largo máximo (en caracteres) de un comando que el gate analiza. */
-export const MAX_COMMAND_LENGTH = 256 * 1024;
+export const MAX_COMMAND_LENGTH = 64 * 1024;
 
 function decideBash(
   command: string,
@@ -181,8 +181,8 @@ function decideBash(
   // Tope de tamaño: ningún comando real se acerca; analizar uno enorme sólo sirve para trabar el hook.
   if (command.length > MAX_COMMAND_LENGTH) {
     return deny(
-      'comando demasiado largo para que el gate lo analice',
-      'partilo en comandos más cortos (un archivo con el script, o varios pasos)',
+      'comando demasiado largo para que el gate lo analice (más de 64 KB)',
+      'partilo en comandos más cortos; los archivos grandes se escriben con Write, no con un heredoc',
     );
   }
   // 2. Protegidos, con o sin lease.

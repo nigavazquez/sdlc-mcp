@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { cliDenial } from '../src/gate/cli-guard.js';
 import { decidePre, MAX_COMMAND_LENGTH } from '../src/gate/decide.js';
 
-// Entradas patológicas de ~100 KB (una unidad repetida que dispara cada regex o lazo nuevo del guard y del lector): el costo
+// Entradas patológicas de ~60 KB (el tope es 64 KB) (una unidad repetida que dispara cada regex o lazo nuevo del guard y del lector): el costo
 // tiene que ser lineal. Un hook que pasa del timeout (60 s) deja pasar o traba la sesión. Umbral holgado: con la máquina
 // quieta cada llamada completa de decidePre tarda unas decenas de ms.
 const LIMIT_MS = 3000;
@@ -21,12 +21,12 @@ describe('rendimiento del guard con entradas patológicas', () => {
   const units = [
     '${(', '${X[', "$'", '\\\\', '"', '(', ';', '{', '}', 'sdlc ', 'sdlc -a ', 'sdlc init ', '${X:-', '${${', '$(', '`', '|', '<<', '&&',
     // Envoltorios repetidos.
-    'env ', 'env -i ', 'env A=1 ', 'xargs ', 'sudo ', 'nohup ', 'command ', 'exec ', 'nice ', 'timeout 1 ', 'time ',
+    'git ', 'git -C . ', 'git -c a=b ', 'env ', 'env -i ', 'env A=1 ', 'xargs ', 'sudo ', 'nohup ', 'command ', 'exec ', 'nice ', 'timeout 1 ', 'time ',
   ];
   let worst = { ms: 0, what: '' };
 
-  it.each(units)('100 KB de %j', (unit) => {
-    const cmd = unit.repeat(Math.ceil(100_000 / unit.length));
+  it.each(units)('60 KB de %j', (unit) => {
+    const cmd = unit.repeat(Math.ceil(60_000 / unit.length));
     for (const [name, run] of [
       ['cliDenial', () => cliDenial(cmd)],
       ['decidePre', () => pre(cmd)],
@@ -44,7 +44,7 @@ describe('rendimiento del guard con entradas patológicas', () => {
     expect(worst.ms).toBeLessThan(LIMIT_MS);
   });
 
-  it('un comando de más de 256 KB se niega sin analizarlo', () => {
+  it('un comando de más de 64 KB se niega sin analizarlo', () => {
     const d = pre(' '.repeat(MAX_COMMAND_LENGTH + 1) + 'echo hola');
     expect(d.decision).toBe('deny');
     expect(JSON.stringify(d)).toMatch(/demasiado largo/);
