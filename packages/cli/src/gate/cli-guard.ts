@@ -321,7 +321,9 @@ export function readingsInfo(text: string): { list: string[]; unknown: boolean }
     add(stripVars(d));
     // Llaves que no abren (`{i}nit`): el shell las deja, pero se lee también sin ellas.
     add(stripVars(d).replace(/[{}]/g, ''));
+    add(stripVars(d).replace(/\(#[^)]*\)/g, ''));
     if (/[*?[]/.test(b) || /\$\{/.test(stripVars(b))) unknown = true;
+    if (/\(#[^)]*\)/.test(b)) unknown = true;
   }
   return { list: [...out], unknown };
 }
@@ -644,6 +646,46 @@ function opaqueExecution(commands: Array<{ c: Simple; cls: { kind: string } }>):
 
 const EVAL_WORDS = /\b(?:eval|alias|trap|sched|source|bindkey|zle|fc|emulate)\b|\bprint\s+-z\b|\(e:|\(\+|functions\[|=\(|<\(|>\(|\(\)|(?:^|[\s;&|])\.\s|\b(?:sh|bash|zsh|dash|ksh)\s+-\w*c\b|\bprompt_?(?:subst|bang)\b|\bset\s+-o\s+prompt|\bprint\s+-[a-zA-Z]*[Pv]\b|\b(?:PS[1-4]|PROMPT[2-4]?|RPROMPT|RPS1)\+?=|\$\{\(%/i;
 
+/**
+ * ¿Hay una expansión de parámetro de zsh que evalúa texto (`${(e)…}`, `${(Le)…}`, `${(%e)…}`) o una `(Q)` anidada dentro de
+ * otra expansión? Se mira fuera de las comillas simples y de los heredocs con delimitador citado. El gate no modela esas
+ * expansiones: se niegan (un agente legítimo no las usa).
+ */
+export function hasEvaluatedExpansion(command: string): boolean {
+  if (!command.includes('${(')) return false;
+  // Heredocs con delimitador citado: el cuerpo es texto.
+  const text = command.replace(/<<-?\s*(?:'([^'\n]*)'|"([^"\n]*)"|\\(\w+))[^\n]*\n[\s\S]*?\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g, ' ');
+  const open: boolean[] = []; // por cada `${` abierta, ¿es de primer nivel?
+  let inDouble = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '\\') {
+      i++;
+    } else if (c === "'" && !inDouble) {
+      const end = text.indexOf("'", i + 1);
+      if (end === -1) break;
+      i = end;
+    } else if (c === '"') {
+      inDouble = !inDouble;
+    } else if (c === '$' && text[i + 1] === '{') {
+      const nested = open.length > 0;
+      open.push(nested);
+      i++;
+      if (text[i + 1] === '(') {
+        const close = text.indexOf(')', i + 2);
+        const flags = close === -1 ? text.slice(i + 2, i + 42) : text.slice(i + 2, close);
+        if (flags.includes('e') || (nested && flags.includes('Q'))) return true;
+      }
+    } else if (c === '}' && open.length > 0) {
+      open.pop();
+    }
+  }
+  return false;
+}
+
+/** Flag de glob de zsh `(#i)`, `(#a1)`, `(#q…)` (no `(#123)`, una referencia a un PR). */
+const GLOB_FLAG = /\(#(?!\d+\))[A-Za-z][^)\s]*\)/;
+
 /** Programas cuyo `-c` no evalúa un argumento como código de shell. */
 const HARMLESS_DASH_C = new Set([
   'git', 'gh', 'pnpm', 'npm', 'npx', 'yarn', 'node', 'nodejs', 'deno', 'bun', 'tsx', 'python', 'python3', 'psql', 'mysql', 'sqlite3',
@@ -709,6 +751,13 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   // string de la línea puede acabar ejecutándose: los literales (palabras y valores de asignaciones) se leen como código,
   // uno por uno y todos juntos (`a=sdlc b='in\\it'; eval $a $b`). Sin superficie no se leen (los mensajes de commit y de PR
   // que nombran los comandos siguen pasando).
+  // Flags de glob de zsh (`(#i)INIT`): el lector no ve la palabra; con el CLI o algo dinámico en la línea, se niega.
+  if (depth === 0 && GLOB_FLAG.test(command) && (mentions || /[$`]/.test(command))) {
+    return { reason: 'el comando usa flags de glob de zsh (`(#i)`…) junto al CLI de sdlc o una palabra dinámica: no se puede leer qué corre', next: NEXT };
+  }
+  if (depth === 0 && hasEvaluatedExpansion(command)) {
+    return { reason: 'el gate no analiza las expansiones evaluadas de zsh (`${(e)…}` o `(Q)` anidada): escribí el comando sin ellas', next: NEXT };
+  }
   if (depth === 0) {
     const lits: string[] = [];
     for (const c of scan.commands) {
