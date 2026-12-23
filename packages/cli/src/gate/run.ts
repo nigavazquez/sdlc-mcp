@@ -6,6 +6,7 @@ import { branchKeyWarning } from './branch-key.js';
 import { resolveLease } from './lease.js';
 import { resolveRelease } from './release.js';
 import { resolveSessionLease } from './lease-index.js';
+import { outdatedHookHint } from './hook-installed.js';
 import { denyOutput, warnOutput } from './output.js';
 import { handlePost, postWarning, type PostToolUseEvent } from './post.js';
 import { repoId } from './remote.js';
@@ -57,6 +58,12 @@ async function main(): Promise<string> {
   const config = readConfig(projectDir);
   const decision = decidePre(event as PreToolUseEvent, projectDir, config);
   if (decision.decision === 'allow') return '';
+  // Si el hook de git del repo es de una versión anterior el harness no confía en él: el deny lo dice.
+  const withHint = (next: string): string => {
+    const p = gitTree(projectDir);
+    const hint = p ? outdatedHookHint(p.top, p.commonDir) : undefined;
+    return hint ? `${next}\nAdemás: ${hint}.` : next;
+  };
   const projectTree = () => {
     const project = gitTree(projectDir);
     if (!project) throw new Error('el proyecto no es un repo git');
@@ -75,7 +82,7 @@ async function main(): Promise<string> {
         })
         .catch(() => undefined);
     }
-    return denyOutput(reason, next);
+    return denyOutput(reason, withHint(next));
   };
   if (decision.decision === 'deny') return denied(decision.reason, decision.next, decision.event);
   const project = projectTree();
@@ -89,7 +96,7 @@ async function main(): Promise<string> {
     return released.allow ? '' : denied(released.reason, released.next, 'event' in released ? released.event : undefined);
   }
   const outcome = await resolveLease(decision, deps);
-  if (!outcome.allow) return denyOutput(outcome.reason, outcome.next);
+  if (!outcome.allow) return denyOutput(outcome.reason, withHint(outcome.next));
   // Un commit con lease de Jira en una rama sin la clave del ticket: avisa, no niega.
   if (decision.action !== 'commit') return '';
   const warning = branchKeyWarning(decision.branch, sessionLease(decision.root)?.branch_name);
