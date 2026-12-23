@@ -5,10 +5,12 @@ import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
 import { mentionsCommitOrPush, mentionsRelease, scanBash, stripHeredocBodies } from './git-guard.js';
+import { cliDenial, cliThenVerb, decodeEscapes, wordsOfText } from './cli-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
-import { mentionsProtected } from './protected-read.js';
+import { classify, mentionsProtected } from './protected-read.js';
+import { scanShell } from './shell-scan.js';
 import { scanRelease, type ReleaseOp } from './release-cmd.js';
 import { resolveSessionLease } from './lease-index.js';
 import { triggerSegment } from './trigger.js';
@@ -101,8 +103,22 @@ const PROTECTED_IN_COMMANDS = [
   '.mcp.json',
 ];
 
-/** `sdlc bypass` es para personas en una terminal: el agente no puede pedirlo (RFC § Security). */
-const BYPASS_COMMAND = /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b/;
+/**
+ * El bypass, `init` y `uninstall` son para personas en una terminal: el agente no puede pedirlos (RFC § Security).
+ * Se mira por palabras (`cliThenVerb`, lineal): una palabra que puede ser el CLI y, después, una que puede ser exactamente
+ * el verbo. El texto libre (`git commit -m`, `gh --body`) y las lecturas seguras (`grep -rn "sdlc uninstall" docs/`) nombran
+ * los comandos sin correrlos. Si el comando no se puede leer entero, se parte el texto en palabras sueltas.
+ */
+function isBypassCommand(s: string): boolean {
+  const scan = scanShell(s);
+  if (scan.errors.length > 0 || scan.loopVars.length > 0) {
+    return cliThenVerb(wordsOfText(s), undefined, false) || cliThenVerb(wordsOfText(decodeEscapes(s)), undefined, false);
+  }
+  return scan.commands.some((c) => {
+    const cls = classify(c);
+    return cls.kind !== 'safe' && cliThenVerb(c.words, cls.kind === 'free' ? cls.values : undefined, false);
+  });
+}
 
 export function decidePre(
   event: PreToolUseEvent,
@@ -127,12 +143,22 @@ export function decidePre(
   );
 }
 
+/** Largo máximo (en caracteres) de un comando que el gate analiza. */
+export const MAX_COMMAND_LENGTH = 64 * 1024;
+
 function decideBash(
   command: string,
   cwd: string,
   project: GitTree,
   config: GateConfig,
 ): PreDecision {
+  // Tope de tamaño: ningún comando real se acerca; analizar uno enorme sólo sirve para trabar el hook.
+  if (command.length > MAX_COMMAND_LENGTH) {
+    return deny(
+      'comando demasiado largo para que el gate lo analice (más de 64 KB)',
+      'partilo en comandos más cortos; los archivos grandes se escriben con Write, no con un heredoc',
+    );
+  }
   // 2. Protegidos, con o sin lease.
   if (mentionsProtected(command, PROTECTED_IN_COMMANDS)) {
     return deny(
@@ -141,13 +167,15 @@ function decideBash(
       textEvent(project, command, (s) => PROTECTED_IN_COMMANDS.some((p) => s.includes(p))),
     );
   }
-  if (BYPASS_COMMAND.test(command)) {
+  if (isBypassCommand(command)) {
     return deny(
-      '`sdlc bypass` no se puede correr desde el agente',
-      'si hace falta un bypass, pedile a la persona que lo corra en su terminal',
-      textEvent(project, command, (s) => BYPASS_COMMAND.test(s)),
+      'el bypass, `sdlc init` y `sdlc uninstall` no se pueden correr desde el agente',
+      'si hace falta un bypass, un init o un uninstall, pedile a la persona que lo corra en su terminal',
+      textEvent(project, command, (s) => isBypassCommand(s)),
     );
   }
+  const cli = cliDenial(command);
+  if (cli) return deny(cli.reason, cli.next, textEvent(project, command, (s) => cliDenial(s) !== undefined));
   // 2a. La capa de git (RFC gate-valida-desde-git, capa 2): escribir bajo `.git/` en cualquier modo; con el
   // hook de git en `enforce`, además no desactivarlo ni redirigir el repo, y el harness deja de leer `commit`.
   const enforce = harnessTrustsGitHook(config, project.top, project.commonDir);

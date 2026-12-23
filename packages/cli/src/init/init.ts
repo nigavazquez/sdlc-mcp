@@ -27,6 +27,7 @@ import {
   type InstallInput,
 } from './plan.js';
 import {
+  commonDirOf,
   gitTooOld,
   gitVersion,
   installGitHook,
@@ -34,6 +35,9 @@ import {
   readGitHookState,
   uninstallGitHook,
 } from './git-hook.js';
+import { FROM_TERMINAL } from '../gate/agent-session.js';
+import { rawOriginId } from '../gate/git-hook/tree.js';
+import { MODE_RANK, modeOrEnforce, readModeFile, readRepoFile, writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
 
 export const DEFAULT_SERVER = 'http://localhost:3100';
 
@@ -78,6 +82,10 @@ export interface InitDeps {
   /** Workspaces de la persona en ese server (vía `whoami`). */
   listWorkspaces: (serverUrl: string, token: string) => Promise<string[]>;
   flags?: InitFlags;
+  /** Hay una persona del otro lado (TTY). Bajar el modo del hook de git sin eso se niega; `undefined` (tests) cuenta como sí. */
+  isTTY?: boolean;
+  /** Agente de la sesión en la que corre el CLI (`cliAgentSession`); bajar el modo del hook de git se niega con uno. */
+  agentSession?: string | undefined;
   env?: Env;
   /** Versión y origen del CLI que instala; quedan en config.json para `doctor`. */
   installedWith?: { version: string; origin: 'npm' | 'monorepo' };
@@ -145,6 +153,9 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     return applyChanges(deps, root, plan.changes, plan.warnings, flags);
   }
   const previous = readPrevious(root);
+  // El modo RESUELTO (git viejo o ausente lo baja a off) es el que se compara con el vigente, antes de escribir nada.
+  const gitHook = resolveGitHookMode(deps, root, flags, previous);
+  requireTtyToLower(deps, root, gitHook, previous);
   const previousMcpName = previous?.mcp_name ?? DEFAULT_MCP_NAME;
   const mcpName = (flags.mcpName ?? previousMcpName).trim();
   if (!MCP_NAME_PATTERN.test(mcpName))
@@ -156,6 +167,7 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   )
     .trim()
     .replace(/\/+$/, '');
+  requireTerminalToRepoint(deps, root, server, previous);
 
   let token: string;
   try {
@@ -199,7 +211,6 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
     flags.exclude ??
     (await askExclude(deps, previous && previous.workspace === workspace ? previous.exclude : []));
 
-  const gitHook = resolveGitHookMode(deps, flags, previous);
   const agentMarks = flags.agents ?? previous?.agent_marks ?? (['claude'] as AgentMark[]);
   for (const a of agentMarks) {
     if (!AGENT_MARKS.includes(a)) throw new Error(`--agent "${a}" no es un agente conocido (${AGENT_MARKS.join(', ')})`);
@@ -270,13 +281,96 @@ export async function runInit(deps: InitDeps): Promise<InitResult> {
   return { root, written: changes.map((c) => c.path), applied: true };
 }
 
+/**
+ * En una sesión de agente (`!sdlc init` dentro de Claude Code también lo es) `init` puede refrescar el repo, pero no
+ * apuntar el gate a otro server ni cambiar la identidad fijada en `sdlc/repo`: apuntar el hook a otro server sería un
+ * bypass completo. Esos cambios se hacen desde una terminal fuera de la sesión del agente.
+ */
+function requireTerminalToRepoint(
+  deps: InitDeps,
+  root: string,
+  server: string,
+  previous: GateConfig | undefined,
+): void {
+  if (!deps.agentSession) return;
+  const norm = (u: string) => u.trim().replace(/\/+$/, '');
+  if (previous?.server_url && norm(previous.server_url) !== norm(server)) {
+    throw new Error(
+      `cambiar la URL del server (${previous.server_url} → ${server}) no se hace desde una sesión de agente (${deps.agentSession}): ${FROM_TERMINAL}`,
+    );
+  }
+  const pinned = readRepoFile(commonDirOf(root));
+  const origin = rawOriginId(commonDirOf(root));
+  if (pinned !== undefined && origin !== pinned) {
+    throw new Error(
+      `cambiar la identidad del repo fijada por init (${pinned} → ${origin ?? 'sin origin'}) no se hace desde una sesión de agente (${deps.agentSession}): ${FROM_TERMINAL}`,
+    );
+  }
+}
+
+/** Modo del archivo `sdlc/mode`: `enforce` si no se lee, `undefined` si no existe. */
+function fileGitHookMode(root: string): GitHookMode | undefined {
+  try {
+    const read = readModeFile(commonDirOf(root));
+    return read.kind === 'missing' ? undefined : modeOrEnforce(read);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Modo vigente del hook de git: el archivo `<git dir común>/sdlc/mode`; sin archivo (repo instalado antes de que
+ * existiera) el `git_hook` de la config, y con el archivo ilegible `enforce`.
+ */
+export function currentGitHookMode(root: string, previous: GateConfig | undefined): GitHookMode {
+  let read;
+  try {
+    read = readModeFile(commonDirOf(root));
+  } catch {
+    return previous?.git_hook ?? 'off';
+  }
+  // Sin archivo (repo instalado antes de que existiera) NO vale enforce aunque el hook esté instalado: el rollout migra
+  // los repos que hoy están en observe con `sdlc init` en el modo que ya tenía la config, y con enforce de acá ese init
+  // contaría como "bajar" y se negaría dentro de Claude Code. Quien manda hasta entonces es el `git_hook` de la config.
+  if (read.kind === 'missing') return previous?.git_hook ?? 'off';
+  return modeOrEnforce(read);
+}
+
+/** Bajar el modo (incluido `--git-hook off`) lo pide una persona en una terminal, igual que el bypass. */
+function requireTtyToLower(
+  deps: InitDeps,
+  root: string,
+  requested: GitHookMode | undefined,
+  previous: GateConfig | undefined,
+): void {
+  if (requested === undefined) return;
+  const current = currentGitHookMode(root, previous);
+  const lowering = MODE_RANK[requested] < MODE_RANK[current];
+  if (lowering && deps.agentSession) {
+    throw new Error(
+      `bajar el modo del hook de git (de ${current} a ${requested}) no se hace desde una sesión de agente (${deps.agentSession}): ${FROM_TERMINAL}. ` +
+        'Subir o mantener el modo sí se puede',
+    );
+  }
+  if (deps.isTTY !== false) return;
+  if (lowering) {
+    throw new Error(
+      `bajar el modo del hook de git (de ${current} a ${requested}) necesita una terminal interactiva: lo hace una persona, no un agente. ` +
+        'Subir el modo (observe, enforce) sí se puede sin terminal',
+    );
+  }
+}
+
 /** Modo del hook de git: la flag, o el que ya tenía la config. Con git viejo queda en `off` y avisa. */
 function resolveGitHookMode(
   deps: InitDeps,
+  root: string,
   flags: InitFlags,
   previous: GateConfig | undefined,
 ): 'off' | 'observe' | 'enforce' | undefined {
-  const mode = flags.gitHook ?? previous?.git_hook;
+  // Sin la flag manda el ARCHIVO de modo si existe (un checkout de la config versionada a observe no baja el modo);
+  // la config sólo cuenta cuando no hay archivo (la migración de un repo instalado antes).
+  const mode = flags.gitHook ?? fileGitHookMode(root) ?? previous?.git_hook;
   if (mode === undefined || mode === 'off') return mode;
   if (gitTooOld(gitVersion())) {
     deps.log(
@@ -299,6 +393,7 @@ function applyGitHook(
   if (mode === 'off') {
     if (flags.gitHook === undefined && previous?.git_hook === 'off') return;
     const r = uninstallGitHook(root);
+    writeModeFiles(commonDirOf(root), 'off', undefined);
     if (r.removed || flags.gitHook === 'off') {
       deps.log(
         r.restored === undefined
@@ -314,11 +409,15 @@ function applyGitHook(
     deps.log('Atención: este CLI no trae el bundle gate-hook.mjs: no se instaló el hook de git.');
     return;
   }
+  const origin = rawOriginId(commonDirOf(root));
   const r = installGitHook({
     root,
     node: runtime.node,
     entry: runtime.entry,
     ...(previous?.agents ? { agents: previous.agents } : {}),
+    mode,
+    // La misma lectura cruda del config que hace el hook (no `git remote get-url`, que expande insteadOf).
+    ...(origin ? { repo: origin } : {}),
   });
   deps.log(`Hook de git (${mode}): instalado en ${r.hooksDir}.`);
   if (r.previous !== undefined) {

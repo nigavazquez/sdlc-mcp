@@ -196,6 +196,12 @@ async function lab(
   config();
   await run(repo, ['remote', 'add', 'origin', 'git@github.com:acme/app.git']);
   await run(repo, ['config', 'core.hooksPath', opts.hook ?? hookDir]);
+  // El modo sale de <git dir>/sdlc/mode (fuera de la config versionada); `git_hook` del extraConfig lo fija.
+  const wanted = opts.extraConfig?.git_hook;
+  if (typeof wanted === 'string') {
+    mkdirSync(join(repo, '.git', 'sdlc'), { recursive: true });
+    writeFileSync(join(repo, '.git', 'sdlc', 'mode'), `${wanted}\n`);
+  }
   seen = { checks: [], events: [] };
   onRef = defaultOnRef;
   return {

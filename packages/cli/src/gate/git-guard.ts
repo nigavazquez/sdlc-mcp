@@ -259,6 +259,7 @@ const HAZARD_ENV =
 const HOME_ENV = new Set(['HOME', 'XDG_CONFIG_HOME']);
 const HAZARD_ENV_IN_TEXT = /(?:^|\s)(?:GIT_(?:DIR|COMMON_DIR|NAMESPACE|WORK_TREE|EXEC_PATH|CONFIG[A-Z_0-9]*))=/;
 
+const MAX_WRAPPERS = 32;
 const WRAPPERS = new Set([
   'env', 'command', 'exec', 'sudo', 'doas', 'nice', 'nohup', 'time', 'timeout', 'xargs', 'setsid',
   'stdbuf', 'ionice', 'caffeinate', 'builtin', 'unbuffer', 'watch', 'parallel', 'script', 'noglob',
@@ -662,6 +663,9 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
 
   // 3. Wrappers (`env`, `sudo`, `timeout`, `xargs`…): el comando real viene después.
   let ws = sc.words;
+  // Tope de envoltorios apilados: cada vuelta revisa el resto de las palabras, así que una cadena larga (`env env env …`)
+  // sería cuadrática. Ningún uso real apila más de unos pocos; más de esto se niega, en cualquier modo (si no, un `git commit` detrás de 40 `env` pasaría sin lease).
+  let peeled = 0;
   for (;;) {
     const w = ws[0]!;
     if (!staticName(w)) {
@@ -677,6 +681,10 @@ function processSimple(sc: Simple, ctx: Ctx, depth: number): void {
     }
     const name = base(w);
     if (!WRAPPERS.has(name)) break;
+    if (++peeled > MAX_WRAPPERS) {
+      deny(ctx, `más de ${MAX_WRAPPERS} envoltorios apilados (env, sudo, xargs…): el gate no puede leer el comando`, AMBIGUOUS_NEXT);
+      return;
+    }
     // `xargs`, `parallel`, `watch`: el comando que ejecutan puede venir de stdin.
     if (name === 'xargs' || name === 'parallel' || name === 'watch') ctx.stdinExec = true;
     const rest = ws.slice(1);
@@ -1194,6 +1202,9 @@ function gitCommand(args: Word[], ctx: Ctx, depth: number): void {
     case 'config':
       configCommand(rest, ctx, depth);
       break;
+    case 'remote':
+      remoteCommand(rest, ctx);
+      break;
     case 'init':
       if (ctx.enforce && rest.some((a) => a.text.split('=')[0] === '--separate-git-dir')) {
         deny(ctx, 'git init --separate-git-dir mueve el .git del repo: redirige el repositorio', REPO_NEXT);
@@ -1333,6 +1344,19 @@ function configPair(w: Word | undefined, ctx: Ctx, depth: number, fromEnv = fals
   }
 }
 
+const REMOTE_NEXT =
+  'el remote lo fija `sdlc init` (identidad del repo): si cambió de verdad, lo corrige una persona desde su terminal';
+
+/** `git remote set-url|add|rename`: cambia el origin que el hook compara con la identidad fijada por init. */
+function remoteCommand(args: Word[], ctx: Ctx): void {
+  if (!ctx.enforce) return;
+  const verb = args.find((a) => !a.text.startsWith('-'));
+  if (!verb) return;
+  if (verb.dynamic || ['set-url', 'add', 'rename', 'remove', 'rm'].includes(verb.text)) {
+    deny(ctx, `git remote ${clip(verb.text)} cambia o quita el remote del repo (repo_mismatch en el hook de git)`, REMOTE_NEXT);
+  }
+}
+
 /** Opciones de `git config` que llevan un argumento propio (no es la clave). */
 const CONFIG_FLAGS_WITH_ARG = new Set(['--file', '-f', '--blob', '--type', '-t', '--default', '--comment']);
 
@@ -1384,6 +1408,10 @@ function configCommand(args: Word[], ctx: Ctx, depth: number): void {
   }
   if (HOOK_KEY(key) || key.includes('hookspath')) {
     deny(ctx, `git config ${clip(keyWord.text)} cambia el hook de git o la config que se incluye`, HOOK_NEXT);
+    return;
+  }
+  if (/^remote\..+\.(?:push)?url$/.test(key) || /^url\..+\.(?:push)?insteadof$/.test(key)) {
+    deny(ctx, `git config ${clip(keyWord.text)} cambia el remote del repo (repo_mismatch en el hook de git)`, REMOTE_NEXT);
     return;
   }
   const value = positional[1]?.text ?? '';

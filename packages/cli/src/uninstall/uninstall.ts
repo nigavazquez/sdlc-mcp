@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { FROM_TERMINAL } from '../gate/agent-session.js';
 import { gitTree } from '../gate/git.js';
 import { isCatalogHookEntry, LEGACY_PRE_SDLC_MATCHER } from '../hooks.js';
 import { managedAgentPaths } from '../init/agents.js';
@@ -105,6 +106,10 @@ export interface UninstallDeps {
   confirm: (question: string) => Promise<boolean>;
   log: (line: string) => void;
   only?: UninstallOnly;
+  /** Hay una persona del otro lado (TTY). La desinstalación completa saca el gate: sin eso se niega; `undefined` (tests) cuenta como sí. */
+  isTTY?: boolean;
+  /** Agente de la sesión en la que corre el CLI; la desinstalación completa se niega con uno. */
+  agentSession?: string | undefined;
 }
 
 export async function runUninstall(
@@ -114,6 +119,16 @@ export async function runUninstall(
   if (!tree) throw new Error('no es un repo git');
   if (tree.top !== tree.mainRoot)
     throw new Error(`corré \`sdlc uninstall\` desde el checkout principal (${tree.mainRoot})`);
+  if (deps.only === undefined && deps.agentSession) {
+    throw new Error(
+      `\`sdlc uninstall\` no se hace desde una sesión de agente (${deps.agentSession}): ${FROM_TERMINAL}`,
+    );
+  }
+  if (deps.only === undefined && deps.isTTY === false) {
+    throw new Error(
+      '`sdlc uninstall` necesita una terminal interactiva: saca el gate del repo y lo hace una persona, no un agente',
+    );
+  }
   const catalogOnly = deps.only === 'catalog';
   const agentsOnly = deps.only === 'agents';
   const plan = planUninstall(tree.mainRoot, deps.only);

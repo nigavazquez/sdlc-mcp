@@ -12,6 +12,7 @@ import {
   type BackgroundJob,
   type RefCheckDeps,
 } from './ref-check.js';
+import { readModeFile, readRepoFile } from './mode-file.js';
 import { runBackgroundJob, type RecordDeps } from './record.js';
 import {
   fastRepoId,
@@ -222,6 +223,8 @@ function realDeps(): RefCheckDeps {
     tree: hookTree,
     sequencer: sequencerState,
     repoId: (t) => fastRepoId(t.commonDir, t.mainRoot),
+    readMode: readModeFile,
+    readRepo: readRepoFile,
     peel: peelCommit,
     commits: newCommits,
     isNewCommit,

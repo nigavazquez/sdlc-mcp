@@ -56,6 +56,8 @@ function fake(opts: {
     tree: () => ('tree' in opts ? opts.tree : tree),
     sequencer: () => ({ rebasing: false, merging: false }),
     repoId: () => 'github.com/acme/app',
+    readMode: () => ({ kind: 'ok', mode: opts.mode ?? 'enforce' }),
+    readRepo: () => undefined,
     peel: (_t, s) => s,
     commits: () => [],
     isNewCommit: () => false,

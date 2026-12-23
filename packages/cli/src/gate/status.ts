@@ -2,7 +2,8 @@ import { gitTree } from './git.js';
 import { readConfig } from './config.js';
 import { DEFAULT_AGENTS, detectAgent, lookupProc } from './git-hook/agent.js';
 import { readGitHookState } from '../init/git-hook.js';
-import { resolveSessionLease } from './lease-index.js';
+import { modeReport } from './git-hook/mode-report.js';
+import { readIndex, resolveSessionLease } from './lease-index.js';
 
 export interface GateStatusDeps {
   cwd: string;
@@ -17,14 +18,16 @@ export interface GateStatusDeps {
 function hookStatus(deps: GateStatusDeps, root: string): void {
   let mode: string = 'sin configurar';
   let agents: readonly string[] = DEFAULT_AGENTS;
+  let config;
   try {
-    const config = readConfig(root);
+    config = readConfig(root);
     mode = config.git_hook ?? 'off';
     agents = config.agents ?? DEFAULT_AGENTS;
   } catch {
     // Sin config: el hook de git tampoco está.
   }
   deps.log(`Hook de git: ${mode}`);
+  for (const line of modeReport(root, config).lines) deps.log(line);
   try {
     const st = readGitHookState(root);
     deps.log(
@@ -69,6 +72,19 @@ export function runGateStatus(deps: GateStatusDeps): number {
     deps.log(`Lease ilegible (${err instanceof Error ? err.message : String(err)}).`);
     deps.log('Próximo paso: reclamá la historia de nuevo con claim_story.');
     return 1;
+  }
+
+  const now0 = (deps.now ?? (() => new Date()))();
+  const entries = readIndex(tree.commonDir);
+  if (entries.length > 0) {
+    deps.log(`Índice de leases (${entries.length}):`);
+    for (const e of entries) {
+      const live = Date.parse(e.expires_at) > now0.getTime();
+      deps.log(
+        `  - ${e.story_id ?? '(sin id)'} · rama ${e.branch ?? '(ninguna)'} · vence ${e.expires_at}${live ? '' : ' (vencido)'}` +
+          (lease && e.lease_id === lease.lease_id ? ' ← el de este worktree' : ''),
+      );
+    }
   }
 
   if (!lease) {

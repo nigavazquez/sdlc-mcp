@@ -114,14 +114,23 @@ function currentBranch(gitDir: string): string {
  * (ahorra ~15 ms); si no la encuentra cae a `repoId` (que también cubre repos sin remote).
  */
 export function fastRepoId(commonDir: string, mainRoot: string): string {
+  return rawOriginId(commonDir) ?? repoId(mainRoot);
+}
+
+/**
+ * Identidad (`host/owner/repo`) de la URL cruda de `remote.origin.url` en `<commonDir>/config`, sin expandir
+ * `url.<base>.insteadOf` ni mirar `pushurl`. La usan el hook y `sdlc init`/`status`/`doctor`: comparan la
+ * misma lectura. `undefined` si no hay origin o el config no se lee.
+ */
+export function rawOriginId(commonDir: string): string | undefined {
   try {
     const text = readFileSync(join(commonDir, 'config'), 'utf8');
     const m = /\[remote "origin"\][^\[]*?^\s*url\s*=\s*(\S+)\s*$/m.exec(text);
     if (m) return normalizeRemote(m[1]!);
   } catch {
-    // Sin config legible: se pregunta a git.
+    // Sin config legible.
   }
-  return repoId(mainRoot);
+  return undefined;
 }
 
 /** Operaciones de varios pasos en curso, por los archivos de estado de git. */

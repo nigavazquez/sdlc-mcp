@@ -38,10 +38,12 @@ export interface Heredoc {
 }
 
 export interface Simple {
-  assigns: Array<{ name: string; value: Word }>;
+  assigns: Array<{ name: string; value: Word; append?: boolean }>;
   words: Word[];
   redirects: Redirect[];
   heredocs: Heredoc[];
+  /** Sigue a un `|` o `|&`: recibe como entrada la salida del comando anterior. */
+  piped?: boolean;
 }
 
 export interface Scan {
@@ -172,11 +174,18 @@ class Scanner {
         while (this.i < s.length && s[this.i] !== '\n') this.i++;
         // `*(#qe:…:)`: zsh lo lee como calificador de glob y no como comentario; el texto cuenta para `bare`.
         if (s[from - 1] === '(') this.log(s.slice(from, this.i));
+      } else if (c === '(' && this.parenIsWord()) {
+        this.addWord(this.word());
       } else if (c === ';' || c === '|' || c === '(' || c === ')') {
         this.i++;
-        if ((c === ';' || c === '|') && (s[this.i] === c || s[this.i] === '&')) this.i++;
+        let pipe = c === '|';
+        if ((c === ';' || c === '|') && (s[this.i] === c || s[this.i] === '&')) {
+          if (c === '|' && s[this.i] === '|') pipe = false;
+          this.i++;
+        }
         this.log(s.slice(from, this.i));
         this.flush();
+        if (pipe) this.cur.piped = true;
       } else if (c === '&') {
         if (s[this.i + 1] === '>') this.redirect();
         else {
@@ -207,6 +216,8 @@ class Scanner {
   private flush(): void {
     if (this.header === 'for') this.header = undefined;
     const c = this.cur;
+    // Un `|` seguido de salto de línea o de `(`: el próximo comando sigue siendo el que recibe la entrada.
+    if (c.piped && c.words.length === 0 && c.assigns.length === 0 && c.redirects.length === 0) return;
     this.cur = emptySimple();
     if (c.words.length === 0 && c.assigns.length === 0 && c.redirects.length === 0) return;
     this.out.commands.push(c);
@@ -237,11 +248,21 @@ class Scanner {
       if (!w.dynamic && NON_COMMANDS.has(w.text)) return;
       const m = ASSIGN.exec(w.text);
       if (m && !w.bareVariable) {
-        cur.assigns.push({ name: m[1]!, value: { ...w, text: w.text.slice(m[0].length) } });
+        cur.assigns.push({ name: m[1]!, value: { ...w, text: w.text.slice(m[0].length) }, append: m[0].endsWith('+=') });
         return;
       }
     }
     cur.words.push(w);
+  }
+
+  /** `(` en posición de argumento (ya hay un comando) y que no es el `()` de una función. */
+  private parenIsWord(): boolean {
+    if (this.header || this.cur.words.length === 0) return false;
+    // Dentro de `[[ … ]]` el `(` agrupa (`=~ ^(a|b)`), no es un argumento.
+    if (this.cur.words[0]!.text === '[[') return false;
+    let k = this.i + 1;
+    while (k < this.s.length && SPACE.has(this.s[k]!)) k++;
+    return this.s[k] !== ')';
   }
 
   private header: 'case' | 'for' | undefined;
@@ -293,6 +314,23 @@ class Scanner {
   }
 
   private lastWordQuoted = false;
+
+  /** Hasta acá ninguna `{` abre una expansión de llaves (ya se miró la tanda y no había). */
+  private braceFreeUntil = 0;
+
+  /**
+   * `{a,b}` o `{1..3}` en `this.i`: una tanda de caracteres sin `}` ni espacio con una coma o `..`, y la `}` que la cierra.
+   * Lineal: si la tanda no cierra en expansión, ninguna `{` de la misma tanda lo hace (la incluye), y no se vuelve a mirar.
+   */
+  private braceExpansionAt(): boolean {
+    const s = this.s;
+    let e = this.i + 1;
+    while (e < s.length && s[e] !== '}' && !SPACE.has(s[e]!) && s[e] !== '\n') e++;
+    const body = s.slice(this.i + 1, e);
+    if (s[e] === '}' && (body.includes(',') || body.includes('..'))) return true;
+    this.braceFreeUntil = e;
+    return false;
+  }
 
   private readHeredocs(): void {
     const s = this.s;
@@ -381,6 +419,18 @@ class Scanner {
     while (this.i < s.length) {
       const c = s[this.i]!;
       // `<(` y `>(` son sustituciones de proceso, no redirecciones.
+      // zsh: un `(` en posición de argumento es un grupo de glob (`sdlc (i)nit`), parte de la palabra hasta su `)`.
+      if (c === '(' && this.parenIsWord()) {
+        const close = matchParen(s, this.i);
+        const body = close < 0 ? s.slice(this.i + 1) : s.slice(this.i + 1, close);
+        if (close < 0) this.out.errors.push('paréntesis sin cerrar');
+        // zsh ejecuta el cuerpo en `=(…)` y en `repeat N (…)`: se lee siempre como comandos.
+        this.nested(body, this.abs(this.i + 1));
+        text += close < 0 ? s.slice(this.i) : s.slice(this.i, close + 1);
+        dynamic = opaque = sawLiteral = true;
+        this.i = close < 0 ? s.length : close + 1;
+        continue;
+      }
       if (SPACE.has(c) || (OPERATOR_CHARS.has(c) && !((c === '<' || c === '>') && s[this.i + 1] === '('))) break;
       if (c === '\\') {
         const n = s[this.i + 1];
@@ -444,7 +494,7 @@ class Scanner {
         // zsh: `=git` es la ruta de git; `~user`, `~+` y `~-` se expanden.
         if (this.i === start && c === '=' && s[this.i + 1] !== undefined && !SPACE.has(s[this.i + 1]!) && !OPERATOR_CHARS.has(s[this.i + 1]!)) dynamic = opaque = true;
         if (this.i === start && c === '~' && /^~[A-Za-z0-9_+-]/.test(s.slice(this.i, this.i + 2))) dynamic = opaque = true;
-        if (c === '{' && /^\{[^}\s]*(,|\.\.)[^}\s]*\}/.test(s.slice(this.i))) dynamic = true;
+        if (c === '{' && this.i >= this.braceFreeUntil && this.braceExpansionAt()) dynamic = true;
         text += c;
         this.log(c);
         sawLiteral = true;
@@ -525,14 +575,19 @@ class Scanner {
       // `${x:-$(…)}`: el valor por defecto se ejecuta.
       this.expansionsIn(s.slice(this.i + 2, end), this.i + 2);
       this.i = end + 1;
+      // Una variable sola es `${X}` o `${X:-lit}`; con modificador o subíndice (`${X%q}`, `${X:0:4}`, `${X[1,4]}`) no.
+      const inner = s.slice(from + 2, end);
+      const plain = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])(?::?-[^${}()`]*)?$/.test(inner);
       this.log(s.slice(from, this.i));
-      return { text: s.slice(from, this.i), variable: true };
+      return { text: s.slice(from, this.i), variable: plain };
     }
     const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])/.exec(s.slice(this.i, this.i + 80));
     if (m) {
       this.i += m[0].length;
+      // `$X` se devuelve delimitado (`${X}`): pegado a lo que sigue (`$Y''it`) no se confunde con `$Yit`.
+      const named = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(m[0]);
       this.log(m[0]);
-      return { text: m[0], variable: true };
+      return { text: named ? `\${${named[1]}}` : m[0], variable: true };
     }
     this.i++;
     this.log('$');

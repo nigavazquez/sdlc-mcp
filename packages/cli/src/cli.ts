@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { SDLC_VERSION, originOf } from './version.js';
 import { createInterface } from 'node:readline/promises';
+import { cliAgentSession } from './gate/agent-session.js';
 import { runBypass } from './bypass/bypass.js';
 import { runAgent } from './agent/run.js';
 import { runDoctor } from './doctor/doctor.js';
@@ -192,6 +193,8 @@ export async function main(argv: string[]): Promise<number> {
     const { applied } = await runUninstall({
       ...(only === 'catalog' || only === 'agents' ? { only } : {}),
       cwd: process.cwd(),
+      isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+      agentSession: cliAgentSession(process.cwd()),
       confirm: async (q) =>
         args.includes('--yes') || /^(s|si|sí|y|yes)$/i.test((await ask(`${q} (s/N) `)).trim()),
       log,
@@ -280,6 +283,8 @@ export async function main(argv: string[]): Promise<number> {
       cwd: process.cwd(),
       prompter: unattended ? noPrompts : terminalPrompter(),
       log,
+      isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+      agentSession: cliAgentSession(process.cwd()),
       gateSource: bundledGate(),
       ...(bundledGateHook() !== undefined
         ? { gitHookRuntime: { node: process.execPath, entry: fileURLToPath(new URL('./gate-hook.mjs', import.meta.url)) } }

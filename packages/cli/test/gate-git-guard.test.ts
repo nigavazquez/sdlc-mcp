@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
@@ -32,7 +32,7 @@ describe('lector de shell', () => {
     const s = scanShell('x=$(git -c a=b push) && $c y "${d}" `git tag`');
     const names = s.commands.map((c) => c.words[0]?.text);
     expect(names).toContain('git');
-    const dyn = s.commands.find((c) => c.words[0]?.text === '$c');
+    const dyn = s.commands.find((c) => c.words[0]?.text === '${c}');
     expect(dyn?.words[0]).toMatchObject({ dynamic: true, bareVariable: true });
   });
 
@@ -572,6 +572,8 @@ describe('decidePre', () => {
     writeFileSync(entry, '// bundle');
     writeFileSync(join(hooks, 'reference-transaction'), referenceTransactionHook({ entry }), { mode: 0o755 });
     git(repo, 'config', 'core.hooksPath', hooks);
+    // Lo que deja `sdlc init --git-hook enforce`: el harness sólo confía en un hook con el archivo de modo.
+    writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'enforce\n');
   };
   const uninstall = () => {
     try {
@@ -635,14 +637,107 @@ describe('decidePre', () => {
     });
   });
 
-  describe('rollback: off, observe o sin hook instalado rigen por texto como hoy', () => {
-    it.each([undefined, 'off', 'observe'] as const)('git_hook %s: git commit sin lease en main se niega', (mode) => {
+  describe('identidad del repo y comandos de la persona (enforce)', () => {
+    it.each([
+      'git remote set-url origin git@evil.example:x/y.git',
+      'git remote add origin git@evil.example:x/y.git',
+      'git remote rename origin up',
+      'git config remote.origin.url git@evil.example:x/y.git',
+      'git config --local remote.origin.pushurl git@evil.example:x/y.git',
+      'git remote remove origin',
+      'git remote rm origin',
+      'git config url.git@evil.example:.insteadOf git@github.com:',
+    ])('niega: %s', (cmd) => {
       install();
-      expect(bash('git commit --allow-empty -m x', config(mode)).decision).toBe('deny');
-      // Nombrar `git commit` en el texto de un `echo` no es un commit (Cambio 5); un intérprete que puede ejecutarlo sí.
-      expect(bash('echo "git commit"', config(mode)).decision).toBe('allow');
-      expect(bash('sh -c "git commit"', config(mode)).decision).toBe('deny');
-      expect(bash('git status', config(mode)).decision).toBe('allow');
+      expect(bash(cmd, config('enforce'), worktree)).toMatchObject({ decision: 'deny', reason: expect.stringMatching(/remote/) });
+    });
+
+    it.each(['git remote -v', 'git remote get-url origin', 'git config --get remote.origin.url', 'git remote show origin'])(
+      'permite leer: %s',
+      (cmd) => {
+        install();
+        expect(bash(cmd, config('enforce'), worktree).decision).not.toBe('deny');
+      },
+    );
+
+    it.each([
+      'sdlc init --git-hook off',
+      'sdlc uninstall --yes',
+      'node cli.mjs init --git-hook observe',
+      'sdlc -v init',
+      'npx @nigav/sdlc@0.3.1 init --git-hook off',
+      'npx -y @nigav/sdlc@latest uninstall',
+      'sdlc "init" --git-hook off',
+      "sdlc 'uninstall'",
+      'sdl\\c init',
+    ])(
+      'el agente no corre: %s',
+      (cmd) => {
+        expect(bash(cmd, config('enforce'), worktree)).toMatchObject({ decision: 'deny' });
+      },
+    );
+
+    it('no niega comandos parecidos que no son del CLI', () => {
+      expect(bash('sdlc doctor', config('enforce'), worktree).decision).not.toBe('deny');
+      expect(bash('echo init', config('enforce'), worktree).decision).not.toBe('deny');
+    });
+  });
+
+  describe('rollback: off, observe o sin hook instalado rigen por texto como hoy', () => {
+    it.each(['off', 'observe'] as const)('archivo de modo %s: git commit sin lease en main se niega', (mode) => {
+      install();
+      writeFileSync(join(repo, '.git', 'sdlc', 'mode'), `${mode}\n`);
+      try {
+        expect(bash('git commit --allow-empty -m x', config(mode)).decision).toBe('deny');
+        // Nombrar `git commit` en el texto de un `echo` no es un commit; un intérprete que puede ejecutarlo sí.
+        expect(bash('echo "git commit"', config(mode)).decision).toBe('allow');
+        expect(bash('sh -c "git commit"', config(mode)).decision).toBe('deny');
+        expect(bash('git status', config(mode)).decision).toBe('allow');
+      } finally {
+        rmSync(join(repo, '.git', 'sdlc', 'mode'), { force: true });
+      }
+    });
+
+    it('la config versionada no baja el modo: con archivo enforce el harness confía, con observe rige el texto', () => {
+      install();
+      writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'enforce\n');
+      try {
+        for (const mode of [undefined, 'off', 'observe'] as const) {
+          expect(bash('git commit --allow-empty -m x', config(mode), worktree).decision).toBe('allow');
+        }
+        writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'observe\n');
+        expect(bash('git commit --allow-empty -m x', config('enforce'), worktree)).toMatchObject({ decision: 'needs_lease' });
+      } finally {
+        rmSync(join(repo, '.git', 'sdlc', 'mode'), { force: true });
+      }
+    });
+
+    it('migración a medias: sin archivo de modo (o ilegible) el harness no confía en el hook y pide lease', () => {
+      install();
+      rmSync(join(repo, '.git', 'sdlc', 'mode'), { force: true });
+      for (const text of [undefined, 'observe\nbasura\n', '']) {
+        if (text !== undefined) writeFileSync(join(repo, '.git', 'sdlc', 'mode'), text);
+        try {
+          expect(bash('git commit --allow-empty -m x', config('enforce'), worktree)).toMatchObject({ decision: 'needs_lease' });
+          expect(bash('git commit --allow-empty -m x', config('enforce')).decision).toBe('deny');
+        } finally {
+          rmSync(join(repo, '.git', 'sdlc', 'mode'), { force: true });
+        }
+      }
+    });
+
+    it('migración a medias: archivo enforce pero un hook de una versión anterior (sin la marca) tampoco es de fiar', () => {
+      install();
+      const file = join(hooks, 'reference-transaction');
+      const old = readFileSync(file, 'utf8').split('\n').filter((l) => !l.includes('modo en sdlc/mode')).join('\n');
+      writeFileSync(file, old, { mode: 0o755 });
+      writeFileSync(join(repo, '.git', 'sdlc', 'mode'), 'enforce\n');
+      try {
+        expect(bash('git commit --allow-empty -m x', config('enforce'), worktree)).toMatchObject({ decision: 'needs_lease' });
+      } finally {
+        rmSync(join(repo, '.git', 'sdlc', 'mode'), { force: true });
+        install();
+      }
     });
 
     it('enforce sin el hook en core.hooksPath también cae al texto', () => {
