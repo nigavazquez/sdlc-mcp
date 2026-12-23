@@ -35,6 +35,9 @@ export interface HookScriptOptions {
   previousHooksDir?: string;
 }
 
+/** `env` del sistema (ruta absoluta: el PATH lo arma quien corre git) sin las variables de entorno que cambian a node. */
+export const CLEAN_NODE_ENV = '/usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS';
+
 const AGENT_NAME = /^[a-z0-9-]+$/;
 
 /** Entre comillas simples para sh. */
@@ -56,7 +59,9 @@ export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
   const cli = shQuote(opts.cli ?? 'sdlc');
   const entry = opts.entry ? shQuote(opts.entry) : undefined;
   const node = shQuote(opts.node ?? 'node');
-  const run = entry ? `${node} ${entry} --stdin` : `${cli} gate ref-check --stdin`;
+  // Node corre sin las variables que cargan código o certificados de quien lanzó git: `NODE_OPTIONS=--require=x.js`
+  // podía hacer que el hook saliera 0 sin decidir (RFC gate-observe-a-enforce, cambio 9).
+  const run = `${CLEAN_NODE_ENV} ${entry ? `${node} ${entry} --stdin` : `${cli} gate ref-check --stdin`}`;
   const present = entry
     ? `[ -f ${entry} ] && command -v ${node} >/dev/null 2>&1`
     : `command -v ${cli} >/dev/null 2>&1`;

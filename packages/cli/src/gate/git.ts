@@ -14,8 +14,25 @@ export interface GitTree {
   branch: string;
 }
 
+/**
+ * Memo de `gitTree` por directorio, sólo dentro de una corrida del hook del harness (`memoizeGitTree`): el gate
+ * lo pedía 2 a 4 veces por chequeo (decide, lease, run), cada una con 2-3 procesos git. Fuera del hook no hay
+ * memo: un comando que cambia de rama a mitad de camino tiene que ver la rama nueva.
+ */
+let treeMemo: Map<string, GitTree | undefined> | undefined;
+
+export function memoizeGitTree(): void {
+  treeMemo = new Map();
+}
+
 /** `undefined` si `dir` no está dentro de un repo git. */
 export function gitTree(dir: string): GitTree | undefined {
+  if (!treeMemo) return computeGitTree(dir);
+  if (!treeMemo.has(dir)) treeMemo.set(dir, computeGitTree(dir));
+  return treeMemo.get(dir);
+}
+
+function computeGitTree(dir: string): GitTree | undefined {
   let out: string;
   try {
     out = git(dir, ['rev-parse', '--show-toplevel', '--git-common-dir']);

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GateConfig } from './config.js';
-import { HOOK_MODE_MARK } from './git-hook/hook-script.js';
+import { CLEAN_NODE_ENV, HOOK_MODE_MARK } from './git-hook/hook-script.js';
 import { readModeFile } from './git-hook/mode-file.js';
 
 /** La marca que `referenceTransactionHook` (hook-script.ts) escribe en la segunda línea del hook. */
@@ -42,7 +42,11 @@ export function harnessTrustsGitHook(_config: GateConfig, projectTop: string, co
     if (!head.some((l) => l.startsWith(HOOK_MODE_MARK))) return false;
     // El hook corre la copia del bundle que `init --git-hook` deja en `<git dir común>/sdlc/gate-hook.mjs` (el sha
     // lo verifica `doctor`): un hook que corre otro archivo (uno que el agente pueda escribir) no es el nuestro.
-    const m = /^'(?:[^']|'\\'')*' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
+    // Y con node limpio de NODE_OPTIONS y compañía: un hook sin el prefijo `env -u` no es de fiar.
+    const m = new RegExp(
+      `^${CLEAN_NODE_ENV.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} '(?:[^']|'\\\\'')*' '((?:[^']|'\\\\'')*)' --stdin(?: <|$)`,
+      'm',
+    ).exec(script);
     if (!m) return false;
     if (realpathSync(m[1]!.replace(/'\\''/g, "'")) !== realpathSync(join(commonDir, 'sdlc', 'gate-hook.mjs'))) return false;
     // Sin archivo de modo (repo migrado a medias: el harness nuevo llegó por pull y `init` no corrió) o ilegible, el

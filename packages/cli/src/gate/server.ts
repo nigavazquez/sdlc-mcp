@@ -41,9 +41,13 @@ export interface RefCheckRequestBody {
     old_sha: string;
     new_sha: string;
     op: 'commit' | 'tag' | 'branch' | 'reset' | 'merge' | 'rebase' | 'receive' | 'other';
-    /** Commits que la actualización hace alcanzables (`git rev-list old..new`, hasta 200): el server los registra como `ref.allowed`. */
-    commits?: string[];
+    /** Commits que la actualización hace alcanzables (`rev-list new --not old --branches --tags --remotes`, hasta 200): el server los registra como `ref.allowed`. `null`: no se pudo calcular (no es "sin commits"). */
+    commits?: string[] | null;
+    /** `refs/remotes/*` que contienen `new_sha` (hasta 5; primero la del mismo nombre que la rama y la default). `sha` es `new_sha`. */
+    remote_refs?: Array<{ ref: string; sha: string }>;
   }>;
+  /** Modo del archivo `<git-common-dir>/sdlc/mode`; el server aplica max(local_mode, modo del workspace). */
+  local_mode?: 'off' | 'observe' | 'enforce';
   agent?: string;
   agent_source?: 'env' | 'ancestry';
 }

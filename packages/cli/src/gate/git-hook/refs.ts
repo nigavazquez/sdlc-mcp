@@ -25,6 +25,9 @@ const SKIP_PREFIXES = [
   'refs/rewritten/',
   'refs/worktree/',
   'refs/prefetch/',
+  // Namespaces que `git fetch origin pull/N/head:refs/qa/N` o el refspec de PRs de GitHub escriben: no son ramas ni tags.
+  'refs/pull/',
+  'refs/qa/',
 ] as const;
 
 /**

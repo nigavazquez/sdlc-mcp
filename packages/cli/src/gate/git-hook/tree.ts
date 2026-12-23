@@ -159,8 +159,9 @@ export const MAX_COMMITS_PER_REF = 200;
  * rehechos; en un commit, uno), sin lo que ya alcanza otra rama, tag o remote. La auditoría busca cada commit del PR por sha: sin esto, los intermedios de un rebase o un
  * cherry-pick (que mueven HEAD desacoplado y la rama una sola vez al final) quedarían "sin registrar".
  * Con más de `MAX_COMMITS_PER_REF` se mandan los más nuevos y el resto queda sin registrar (la auditoría lo avisa).
+ * `null` si git falla: el pedido lo manda así, para que la auditoría no confunda "falló" con "sin commits".
  */
-export function newCommits(top: string, oldSha: string, newSha: string): string[] {
+export function newCommits(top: string, oldSha: string, newSha: string): string[] | null {
   // Sin lo que ya alcanzan otras refs: un rebase sobre origin/main no re-registra los commits de main.
   const base = [
     '--not',
@@ -176,8 +177,44 @@ export function newCommits(top: string, oldSha: string, newSha: string): string[
       .filter((l) => /^[0-9a-f]{40}$/.test(l))
       .slice(0, MAX_COMMITS_PER_REF);
   } catch {
+    return null;
+  }
+}
+
+/** Tope de `remote_refs` por ref (el del server). */
+export const MAX_REMOTE_REFS = 5;
+const REMOTE_REF_MAX_LEN = 300;
+
+/**
+ * `refs/remotes/*` que contienen `sha` (`for-each-ref --contains`), hasta `MAX_REMOTE_REFS`: primero la rama
+ * del mismo nombre que la escrita y la default, después el resto en orden alfabético. Es evidencia para que el
+ * server la confirme con el remoto: no se confía en ella. `[]` si git falla (sin evidencia no se confirma nada).
+ */
+export function remoteRefsContaining(
+  top: string,
+  sha: string,
+  branch: string | undefined,
+  defaultBranch: string | undefined,
+): Array<{ ref: string; sha: string }> {
+  let out: string;
+  try {
+    out = git(top, ['for-each-ref', '--format=%(refname)', '--contains', sha, 'refs/remotes/']);
+  } catch {
     return [];
   }
+  const rank = (ref: string): number => {
+    const name = /^refs\/remotes\/[^/]+\/(.+)$/.exec(ref)?.[1];
+    if (name !== undefined && name === branch) return 0;
+    if (name !== undefined && name === defaultBranch) return 1;
+    return 2;
+  };
+  return out
+    .split('\n')
+    .filter((ref) => ref.length > 0 && ref.length <= REMOTE_REF_MAX_LEN && !/\/HEAD$/.test(ref))
+    .map((ref, i) => ({ ref, i }))
+    .sort((a, b) => rank(a.ref) - rank(b.ref) || a.i - b.i)
+    .slice(0, MAX_REMOTE_REFS)
+    .map(({ ref }) => ({ ref, sha }));
 }
 
 /**

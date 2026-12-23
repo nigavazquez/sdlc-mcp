@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { readConfig, type GateConfig } from './config.js';
 import { decidePre, type DenyEvent, type PreToolUseEvent } from './decide.js';
-import { gitTree } from './git.js';
+import { gitTree, memoizeGitTree } from './git.js';
 import { branchKeyWarning } from './branch-key.js';
 import { resolveLease } from './lease.js';
 import { resolveRelease } from './release.js';
@@ -33,6 +33,8 @@ async function main(): Promise<string> {
   if (mode !== 'pre' && mode !== 'post') {
     throw new Error(`modo desconocido: ${String(mode)}`);
   }
+  // Una corrida del hook de pre calcula el árbol de cada directorio una sola vez.
+  if (mode === 'pre') memoizeGitTree();
   const event: unknown = JSON.parse(readFileSync(0, 'utf8'));
   if (typeof event !== 'object' || event === null) {
     throw new Error('el evento del hook no es un objeto');

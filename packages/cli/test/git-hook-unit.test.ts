@@ -38,6 +38,8 @@ describe('refs: lista exacta de refs que el hook no manda', () => {
     'refs/rewritten/abc',
     'refs/worktree/x',
     'refs/prefetch/origin/main',
+    'refs/qa/686',
+    'refs/pull/686/head',
     'ORIG_HEAD',
     'FETCH_HEAD',
     'AUTO_MERGE',
