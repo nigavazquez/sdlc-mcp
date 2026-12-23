@@ -786,14 +786,72 @@ function runsPackage(c: Simple): boolean {
   return words.slice(1).some((w) => !w.text.startsWith('-') && ['test', 'run', 'build', 'lint', 'typecheck', 'exec', 'dlx', 'x', 'start', 'install', 'i', 'ci', 'rebuild'].includes(w.text));
 }
 
-/** ¿El comando ejecuta un archivo que recibe (`./x`, `sh x`, `python3 x`, `source x`, `. x`, `chmod`)? Cualquier archivo, también uno de documentación. */
-function runsFile(c: Simple): boolean {
-  const words = unwrap(c.words);
+const PM_SUBCOMMANDS = new Set(['test', 'run', 'build', 'lint', 'typecheck', 'start', 'install', 'i', 'ci', 'rebuild', 'add', 'remove', 'rm', 'update', 'up', 'publish', 'pack', 'init', 'link', 'unlink', 'list', 'ls', 'outdated', 'audit', 'config', 'cache', 'store', 'prune', 'dedupe', 'help', 'view', 'info', 'why', 'whoami', 'login', 'logout', 'version', 'pkg', 'set', 'get', 'deploy', 'fetch', 'import', 'create', 'dev', 'preview', 'watch']);
+const OPTIONS_WITH_VALUE = new Set(['--filter', '-F', '-C', '--dir', '--prefix', '--workspace', '-w', '--cwd', '--package', '-p', '-c']);
+const FILE_INTERPRETERS = new RegExp(`${CODE_INTERPRETERS.source.slice(0, -2)}|tsx|ts-node|zx|esbuild-register)$`);
+
+/** Quita lo que antecede al programa real: `corepack`, `volta run`, `npx`/`pnpm exec`/`pnpm x`/`yarn dlx`/`bunx`, `pnpm <binario>`. */
+function launched(words: Word[]): Word[] {
+  let w = words;
+  for (let guard = 0; guard < 6 && w.length > 0; guard++) {
+    const name = base(w[0]!);
+    if (name === 'corepack') { w = w.slice(1); continue; }
+    if (name === 'volta' && w[1]?.text === 'run') { w = w.slice(2); continue; }
+    if (['npx', 'pnpx', 'bunx'].includes(name)) {
+      let i = 1;
+      while (i < w.length && w[i]!.text.startsWith('-') && w[i]!.text !== '--') i += OPTIONS_WITH_VALUE.has(w[i]!.text) ? 2 : 1;
+      w = w.slice(i);
+      if (w[0]?.text === '--') w = w.slice(1);
+      continue;
+    }
+    if (['pnpm', 'npm', 'yarn', 'bun'].includes(name)) {
+      let i = 1;
+      while (i < w.length && w[i]!.text.startsWith('-') && w[i]!.text !== '--') i += OPTIONS_WITH_VALUE.has(w[i]!.text) ? 2 : 1;
+      const sub = w[i];
+      if (!sub) return w;
+      if (['exec', 'dlx', 'x'].includes(sub.text)) {
+        w = w.slice(i + 1);
+        while (w.length > 0 && w[0]!.text.startsWith('-') && w[0]!.text !== '--') w = w.slice(OPTIONS_WITH_VALUE.has(w[0]!.text) ? 2 : 1);
+        if (w[0]?.text === '--') w = w.slice(1);
+        continue;
+      }
+      if (name === 'bun' && !PM_SUBCOMMANDS.has(sub.text)) return w; // `bun archivo` lo ejecuta
+      if (!PM_SUBCOMMANDS.has(sub.text) && !sub.text.startsWith('-')) { w = w.slice(i); continue; }
+      return w;
+    }
+    return w;
+  }
+  return w;
+}
+
+const normPath = (t: string): string => t.replace(/^(?:\.\/)+/, '');
+
+/** Los destinos que escribe la línea: redirecciones y operandos de los comandos que escriben archivos. */
+function writeTargets(commands: Array<{ c: Simple }>): Set<string> {
+  const out = new Set<string>();
+  for (const k of commands) {
+    if (!writesFile(k.c, true)) continue;
+    for (const r of k.c.redirects) if (r.writes && r.target) out.add(normPath(r.target.text));
+    const ws = unwrap(k.c.words);
+    if (ws[0] && (FILE_INTERPRETERS.test(base(ws[0])) || SHELLS.has(base(ws[0])))) continue; // sus operandos son scripts, no salidas
+    for (const w of ws.slice(1)) if (!w.text.startsWith('-')) out.add(normPath(w.text));
+  }
+  return out;
+}
+
+/**
+ * ¿El comando ejecuta un archivo que escribe la misma línea o que no se puede resolver (`./x`, `sh x`, `python3 x`, `source x`,
+ * `. x`, también tras `npx`, `pnpm exec`, `yarn dlx`, `corepack`…)? Cuenta un archivo de documentación. `chmod` no ejecuta.
+ */
+function runsFile(c: Simple, targets: Set<string>): boolean {
+  const words = launched(unwrap(c.words));
   const first = words[0];
   if (!first) return false;
   const name = base(first);
-  if (/^\.{1,2}\//.test(first.text) || name === 'chmod' || name === 'source' || first.text === '.') return true;
-  return (SHELLS.has(name) || CODE_INTERPRETERS.test(name)) && words.slice(1).some((w) => !w.text.startsWith('-'));
+  const hits = (w: Word): boolean => w.dynamic || targets.has(normPath(w.text));
+  if (/^\.{1,2}\//.test(first.text)) return hits(first);
+  if (name === 'source' || first.text === '.') return words.slice(1).some((w) => !w.text.startsWith('-') && hits(w));
+  return (SHELLS.has(name) || FILE_INTERPRETERS.test(name)) && words.slice(1).some((w) => !w.text.startsWith('-') && hits(w));
 }
 
 /**
@@ -805,8 +863,9 @@ function writeThenRun(commands: Array<{ c: Simple; cls: { kind: string } }>): bo
   const writers = commands.filter((k) => writesFile(k.c));
   const allWriters = commands.filter((k) => writesFile(k.c, true));
   if (allWriters.length === 0) return false;
+  const targets = writeTargets(commands);
   return commands.some((k) => {
-    if (runsFile(k.c) && !allWriters.every((w) => w.c === k.c)) return true;
+    if (runsFile(k.c, targets) && !allWriters.every((w) => w.c === k.c)) return true;
     const onlySelf = writers.every((w) => w.c === k.c);
     if (writers.length > 0 && runsPackage(k.c) && !onlySelf) return true;
     const words = unwrap(k.c.words);
@@ -883,7 +942,8 @@ function textRule(command: string): CliDenial | undefined {
   // nombra los comandos en prosa (`sdlc server init`). Sólo cuenta si el CLI y el verbo van pegados, como los dejaría
   // `os.system('sdlc uninstall')` o `['sdlc','init']`. El resto del código que llama al CLI es el residuo (0).
   // Con un pipe o una sustitución de proceso en la línea, lo que imprime un `echo` puede llegar a un intérprete: cuenta.
-  const anyPiped = all.some((k) => runsFile(k.c)) || all.some((k) => k.c.piped === true && !safeConsumer(k.c)) || /\|&?\s*[({]|>\(|<\(|<<</.test(command);
+  const wTargets = writeTargets(all);
+  const anyPiped = all.some((k) => runsFile(k.c, wTargets)) || all.some((k) => k.c.piped === true && !safeConsumer(k.c)) || /\|&?\s*[({]|>\(|<\(|<<</.test(command);
   const isInterpreter = (c: Simple): boolean => CODE_INTERPRETERS.test(base(unwrap(c.words)[0] ?? { text: '', dynamic: false, bareVariable: false, opaque: false }));
   const text = unreadable
     ? whole

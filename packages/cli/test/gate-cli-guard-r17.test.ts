@@ -16,6 +16,18 @@ describe('ronda 17: escribir un archivo de documentación y ejecutarlo', () => {
     `echo 'sdlc bypass' > n.txt && sh n.txt`,
     `printf 'sdlc init' > n.md; zsh n.md`,
     `echo 'system("sdlc init")' > n.txt && ruby n.txt`,
+    `echo 'sdlc init' > n.md; pnpm exec bash n.md`,
+    `echo 'sdlc init' > n.md; npx bash n.md`,
+    `echo 'sdlc init' > n.md; npm exec -- sh n.md`,
+    `echo 'sdlc init' > n.md; yarn exec sh n.md`,
+    `echo 'sdlc init' > n.md; pnpm x sh n.md`,
+    `echo 'sdlc init' > n.md; bunx sh n.md`,
+    `echo 'sdlc init' > n.md; pnpm --filter x exec sh n.md`,
+    `echo 'sdlc init' > n.md; corepack pnpm exec sh n.md`,
+    `echo 'sdlc init' > n.md; npx tsx n.md`,
+    `echo 'sdlc init' > n.md; pnpm sh n.md`,
+    `echo 'sdlc init' > n.md; yarn dlx sh n.md`,
+    `echo 'sdlc init' > n.md && bun n.md`,
   ])('niega: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeDefined();
   });
@@ -25,6 +37,8 @@ describe('ronda 17: escribir un archivo de documentación y ejecutarlo', () => {
     `sed -i '' 's/sdlc init/x/' README.md && pnpm --filter @nigav/sdlc build`,
     `echo "sdlc init" >> notes.md`,
     `cat > docs/x.md <<'EOF'\nusar sdlc init\nEOF`,
+    `sdlc doctor > /tmp/d.txt; python3 scripts/a.py`,
+    `sdlc doctor > d.txt; chmod 600 d.txt`,
   ])('permite: %s', (cmd) => {
     expect(cliDenial(cmd)).toBeUndefined();
   });
