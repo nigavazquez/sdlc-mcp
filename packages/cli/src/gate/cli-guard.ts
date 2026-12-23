@@ -31,7 +31,8 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  * 4. Una palabra dinámica (variable, `$(…)`, backticks) en el mismo comando que el CLI, que no sea la opción de un
  *    subcomando de sólo lectura (`doctor`, `gate status|report|repros`), también se niega.
  *
- * Residuo aceptado (el gate es una baranda, no un sandbox; va al runbook): (1) un ataque en dos pasos sin mencionar el
+ * Residuo aceptado (el gate es una baranda, no un sandbox; va al runbook): (0) otros intérpretes con una llamada a `system`
+ * (awk, perl, python3, ruby, osascript) y `git -c alias.x='!…' x`; (1) un ataque en dos pasos sin mencionar el
  * CLI en el mismo comando (copiar el binario en un comando y ejecutarlo con otro nombre en otro); (2) el verbo
  * fragmentado dentro de un intérprete (`node -e "'unin'+'stall'"`, `python3 -c`, `perl -e`), o dentro de un argumento de
  * una lectura segura cuando la línea sólo tiene comandos conocidos; (3) código arbitrario que edita `.git` o el harness
@@ -583,7 +584,28 @@ function opaqueExecution(commands: Array<{ c: Simple; cls: { kind: string } }>):
   });
 }
 
-const EVAL_WORDS = /\b(?:eval|alias|trap|sched|source|bindkey|zle|fc)\b|\bprint\s+-z\b|\(e:|\(\+|functions\[|=\(|<\(|>\(|\(\)|(?:^|[\s;&|])\.\s|\b(?:sh|bash|zsh|dash|ksh)\s+-\w*c\b/;
+const EVAL_WORDS = /\b(?:eval|alias|trap|sched|source|bindkey|zle|fc)\b|\bprint\s+-z\b|\(e:|\(\+|functions\[|=\(|<\(|>\(|\(\)|(?:^|[\s;&|])\.\s|\b(?:sh|bash|zsh|dash|ksh)\s+-\w*c\b|\bprompt_?(?:subst|bang)\b|\bset\s+-o\s+prompt|\bprint\s+-[a-zA-Z]*[Pv]\b|\b(?:PS[1-4]|PROMPT[2-4]?|RPROMPT|RPS1)\+?=|\$\{\(%/i;
+
+/** Contenidos de cada `$(…)` de un literal (apareamiento de paréntesis lineal). */
+function substitutionBodies(text: string): string[] {
+  const out: string[] = [];
+  let at = text.indexOf('$(');
+  while (at !== -1) {
+    let depth = 1;
+    let i = at + 2;
+    for (; i < text.length && depth > 0; i++) {
+      if (text[i] === '(') depth++;
+      else if (text[i] === ')') depth--;
+    }
+    if (depth !== 0) {
+      out.push(text.slice(at + 2));
+      break;
+    }
+    out.push(text.slice(at + 2, i - 1));
+    at = text.indexOf('$(', i);
+  }
+  return out;
+}
 
 /**
  * ¿La línea tiene algo que evalúa texto como código? Palabras que lo hacen, `()` de una definición de función y los flags
@@ -611,6 +633,21 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   // string de la línea puede acabar ejecutándose: los literales (palabras y valores de asignaciones) se leen como código,
   // uno por uno y todos juntos (`a=sdlc b='in\\it'; eval $a $b`). Sin superficie no se leen (los mensajes de commit y de PR
   // que nombran los comandos siguen pasando).
+  if (depth === 0) {
+    const lits: string[] = [];
+    for (const c of scan.commands) {
+      for (const a of c.assigns) lits.push(a.value.text);
+      for (const w of c.words) lits.push(w.text);
+    }
+    // Un string que guarda `$(…)` sólo existe para que alguien lo ejecute después: el contenido se lee siempre como código.
+    for (const t of lits) {
+      if (!t.includes('$(')) continue;
+      for (const body of substitutionBodies(t)) {
+        const d = cliDenial(body, 1);
+        if (d) return d;
+      }
+    }
+  }
   if (depth === 0 && hasEvalSurface(command)) {
     const lits: string[] = [];
     for (const c of scan.commands) {
