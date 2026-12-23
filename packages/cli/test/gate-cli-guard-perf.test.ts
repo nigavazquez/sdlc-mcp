@@ -9,7 +9,8 @@ import { decidePre, MAX_COMMAND_LENGTH } from '../src/gate/decide.js';
 // Entradas patológicas de ~60 KB (el tope es 64 KB) (una unidad repetida que dispara cada regex o lazo nuevo del guard y del lector): el costo
 // tiene que ser lineal. Un hook que pasa del timeout (60 s) deja pasar o traba la sesión. Umbral holgado: con la máquina
 // quieta cada llamada completa de decidePre tarda unas decenas de ms.
-const LIMIT_MS = 3000;
+// En CI los tests corren en paralelo con otros paquetes: el umbral sube (sigue lejos del timeout de 60 s del hook).
+const LIMIT_MS = process.env.CI ? 15_000 : 3000;
 
 describe('rendimiento del guard con entradas patológicas', () => {
   const repo = realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-perf-')));
