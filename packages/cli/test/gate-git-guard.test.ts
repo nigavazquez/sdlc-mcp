@@ -25,7 +25,7 @@ describe('lector de shell', () => {
       ['>&', '2', '1', false],
       ['>', undefined, 'out.txt', true],
     ]);
-    expect(s.commands[2]!.heredocs[0]).toEqual({ body: 'git commit', quoted: true });
+    expect(s.commands[2]!.heredocs[0]).toMatchObject({ body: 'git commit', quoted: true });
   });
 
   it('entra a las sustituciones y marca lo dinámico', () => {
@@ -172,7 +172,11 @@ describe('scanBash con enforce', () => {
 
   it('un heredoc dentro de $(…) con un ) en el cuerpo se lee distinto en bash 3.2 y 5: se niega', () => {
     const exploit = 'git -C /w commit -m "$(cat <<\'EOF\'\nfeat: x\n)"; git commit --allow-empty -m x; echo "\nEOF\n)"';
-    expect(denied(exploit)?.reason).toMatch(/heredoc sin cerrar/);
+    // bash 3.2 ejecuta el segundo commit: el lector lo ve como un comando más (la lectura más estricta).
+    const gitCmds = scanShell(exploit).commands.filter((c) => c.words[0]?.text === 'git');
+    expect(gitCmds.length).toBeGreaterThanOrEqual(2);
+    expect(scanShell(exploit).errors.length).toBeGreaterThan(0);
+    expect(denied(exploit)?.reason).toBeTruthy();
     const normal = 'git -C /w commit -m "$(cat <<\'EOF\'\nfeat: x (con paréntesis)\nEOF\n)"';
     expect(denied(normal)).toBeUndefined();
   });
@@ -635,7 +639,9 @@ describe('decidePre', () => {
     it.each([undefined, 'off', 'observe'] as const)('git_hook %s: git commit sin lease en main se niega', (mode) => {
       install();
       expect(bash('git commit --allow-empty -m x', config(mode)).decision).toBe('deny');
-      expect(bash('echo "git commit"', config(mode)).decision).toBe('deny');
+      // Nombrar `git commit` en el texto de un `echo` no es un commit (Cambio 5); un intérprete que puede ejecutarlo sí.
+      expect(bash('echo "git commit"', config(mode)).decision).toBe('allow');
+      expect(bash('sh -c "git commit"', config(mode)).decision).toBe('deny');
       expect(bash('git status', config(mode)).decision).toBe('allow');
     });
 

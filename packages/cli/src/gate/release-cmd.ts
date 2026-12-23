@@ -1,13 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { NESTED, segments } from './commit-files.js';
+import { NESTED } from './commit-files.js';
+import { mentionsCommitOrPush, mentionsRelease, normalizeTagArgs, tagListsOnly } from './git-guard.js';
+import { scanShell } from './shell-scan.js';
 
 /**
  * Detección de releases en comandos de Bash (historia #431, RFC playbook-metricas-evals-puertas):
  * `git tag <nombre>` (crear), `git push` de tags (`refs/tags/…`, `--tags`, `--follow-tags`, `tag <n>`
  * o un nombre que coincide con `release.tag_patterns`) y `gh release create <tag>`.
  *
- * Tokeniza como un shell básico (`segments` de commit-files: comillas, `;`, `&&`, `||`, `|`, subshells)
- * y lee cada segmento cuyo comando sea `git` o `gh` (también `command git`, `/usr/bin/git`, `env X=1 git`).
+ * Lee los comandos simples que da el lector de shell (`scanShell`: comillas, comentarios y cuerpos de heredoc
+ * citado ya descartados; cada `$(…)` y backtick, un comando más) y lee cada segmento cuyo comando sea `git` o `gh` (también `command git`, `/usr/bin/git`, `env X=1 git`).
  * Los intérpretes anidados (`sh -c`, `bash -c`, `eval`, `xargs`) se leen recursivamente. Ante la duda,
  * un tag que coincide cuenta; lo que no se puede leer se deniega (`unresolved`).
  */
@@ -35,17 +37,13 @@ export interface ReleaseScan {
   unresolved?: string;
 }
 
-const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
-const GIT_PUSH = /\bgit\b[\s\S]*\bpush\b/;
-const GH_RELEASE = /\bgh\b[\s\S]*\brelease\b/;
 const SIMPLE_ONLY =
   'la puerta de release necesita el comando simple (`git push …` / `gh release create …` directo, sin `timeout`, `env -u`, `sudo -u`, `$(…)` ni backticks)';
 
-/** Un segmento que nombra `git push` o `gh release` y que el parser directo no resolvió. */
-function mentionsRelease(raw: string): boolean {
-  return GIT_PUSH.test(raw) || GH_RELEASE.test(raw);
-}
 const MAX_DEPTH = 4;
+/** Una palabra que el shell calcula (variable, sustitución, backtick): su valor no se conoce. */
+const DYNAMIC = /[$`]/;
+const GH_RELEASE_VERBS = new Set(['create', 'upload', 'edit', 'delete']);
 
 /** Globs de tags: `*` es cualquier tramo y `?` un carácter. Igual que `tagMatches` del server. */
 export function tagMatches(pattern: string, tag: string): boolean {
@@ -176,8 +174,7 @@ function followTags(cwd: string, patterns: string[], remote: string | undefined)
   return annotatedMerged(cwd, patterns);
 }
 
-const TAG_VALUE_OPTS = new Set(['-m', '-F', '-u', '--message', '--file', '--local-user', '--cleanup', '--sort', '--format']);
-const TAG_NON_CREATE = new Set(['-l', '--list', '-d', '--delete', '-v', '--verify', '-n', '--contains', '--merged', '--no-merged', '--points-at']);
+const TAG_VALUE_OPTS = new Set(['-m', '-F', '-u', '--message', '--file', '--local-user', '--cleanup', '--sort', '--format', '--trailer']);
 const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 const GH_VALUE_OPTS = new Set([
   '-t', '--title', '-n', '--notes', '-F', '--notes-file', '--target', '-R', '--repo',
@@ -191,8 +188,16 @@ function positionals(args: string[], valueOpts: Set<string>, shortValue = ''): s
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
+    if (a === '--') {
+      out.push(...args.slice(i + 1));
+      break;
+    }
     if (valueOpts.has(a)) i += 1;
-    else if (shortValue && /^-[A-Za-z]+$/.test(a) && shortValue.includes(a[a.length - 1]!)) i += 1;
+    else if (shortValue && /^-[A-Za-z]+$/.test(a)) {
+      // `-am msg` lleva el valor en el argumento siguiente; `-mmsg` o `-mm` lo llevan pegado.
+      const k = [...a.slice(1)].findIndex((ch) => shortValue.includes(ch));
+      if (k >= 0 && k === a.length - 2) i += 1;
+    }
     else if (!a.startsWith('-')) out.push(a);
   }
   return out;
@@ -218,6 +223,22 @@ function optValue(args: string[], name: string): string | undefined {
     if (a.startsWith(`${name}=`)) return a.slice(name.length + 1);
   }
   return undefined;
+}
+
+/** Expansión de llaves `{a,b}` del shell (sin rangos). Con más de 64 resultados queda como palabra dinámica (`$…`). */
+function expandBraces(text: string): string[] {
+  const out: string[] = [];
+  const walk = (t: string): void => {
+    if (out.length > 64) return;
+    const m = /\{([^{}]*,[^{}]*)\}/.exec(t);
+    if (!m) {
+      out.push(t);
+      return;
+    }
+    for (const alt of m[1]!.split(',')) walk(t.slice(0, m.index) + alt + t.slice(m.index + m[0].length));
+  };
+  walk(text);
+  return out.length > 64 ? [`$${text}`] : out;
 }
 
 function isTagRef(cwd: string, name: string): boolean {
@@ -252,11 +273,27 @@ export function scanRelease(command: string, cwd: string, patterns: string[]): R
 
 function scan(command: string, cwd: string, patterns: string[], depth: number): Found {
   const out = empty();
-  for (const seg of segments(command)) {
+  // `alias g=git; g tag v1`: tras un alias, un nombre que no es git puede serlo.
+  let aliasSeen = false;
+  const read = scanShell(command);
+  // Algo que el lector no pudo cerrar: ante un texto que nombra tag, push o release, el gate deniega.
+  if (read.errors.length > 0 && mentionsRelease(command)) out.unresolved ??= SIMPLE_ONLY;
+  for (const simple of read.commands) {
+    // `{a,b}` se expande como lo hace el shell (`git tag {zz-1,HEAD}` son dos argumentos); lo que sigue dinámico
+    // (glob, `{1..3}`) se recuerda en `dyn` para contarlo como nombre que se calcula.
+    const dyn = new Set<string>();
+    const words: string[] = [];
+    for (const [wi, w] of simple.words.entries()) {
+      // El nombre del comando no se expande: `{git,x} tag` sigue siendo un comando que se calcula.
+      const parts = w.dynamic && wi > 0 ? expandBraces(w.text) : [w.text];
+      if (w.dynamic && parts.length === 1 && parts[0] === w.text) dyn.add(w.text);
+      words.push(...parts);
+    }
+    const seg = [...simple.assigns.map((a) => `${a.name}=${a.value.text}`), ...words];
     const c = commandOf(seg);
     const raw = seg.join(' ');
     if (!c) {
-      if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+      if (mentionsCommitOrPush(raw)) out.needsLease = true;
       if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
       continue;
     }
@@ -265,14 +302,17 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
       out.sawGit = true;
       const g = parseGit(c.args);
       if (!g) {
-        if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+        if (mentionsCommitOrPush(raw)) out.needsLease = true;
         if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
         continue;
       }
       if (g.sub === 'tag') {
-        const create = !g.args.some((a) => TAG_NON_CREATE.has(a));
-        const [name, rev] = positionals(g.args, TAG_VALUE_OPTS, 'mFu');
-        if (create && name && matchesAnyTag(patterns, name))
+        const targs = normalizeTagArgs(g.args);
+        const create = !tagListsOnly(targs);
+        const [name, rev] = positionals(targs, TAG_VALUE_OPTS, 'mFu');
+        // Un nombre que se calcula (`$TAG`, `$(…)`, glob) no se puede comparar con los patrones: cuenta (conservador).
+        // Con `-` delante (sólo posible tras `--`) tampoco se compara: cuenta, falla cerrado.
+        if (create && name && (DYNAMIC.test(name) || dyn.has(name) || name.startsWith('-') || matchesAnyTag(patterns, name)))
           out.ops.push({ tag: name, via: 'tag', ...(rev ? { rev } : {}) });
       } else if (g.sub === 'push') {
         const p = scanPush(g, cwd, patterns);
@@ -284,12 +324,21 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
     }
     if (base === 'gh') {
       out.sawGit = true;
-      if (c.args[0] === 'release' && c.args[1] === 'create') {
-        const rest = c.args.slice(2);
+      // `create`, y también `upload`, `edit` y `delete`: tocan un release publicado igual que crearlo.
+      // Las opciones globales (`-R o/r`) pueden ir antes de `release` y antes del verbo.
+      const skipOpts = (from: number): number => {
+        let j = from;
+        while (j < c.args.length && c.args[j]!.startsWith('-')) j += c.args[j] === '-R' || c.args[j] === '--repo' ? 2 : 1;
+        return j;
+      };
+      const ri = skipOpts(0);
+      const vi = c.args[ri] === 'release' ? skipOpts(ri + 1) : -1;
+      if (vi >= 0 && GH_RELEASE_VERBS.has(c.args[vi] ?? '')) {
+        const rest = c.args.slice(vi + 1);
         const [name] = positionals(rest, GH_VALUE_OPTS);
         const target = optValue(rest, '--target');
-        const repo = ghRepo(rest) ?? c.env.GH_REPO;
-        if (name && matchesAnyTag(patterns, name))
+        const repo = ghRepo(c.args) ?? c.env.GH_REPO;
+        if (name && (DYNAMIC.test(name) || dyn.has(name) || matchesAnyTag(patterns, name)))
           out.ops.push({ tag: name, via: 'gh', ...(target ? { target } : {}), ...(repo ? { repo } : {}) });
       }
       continue;
@@ -318,7 +367,14 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
       if (mentions && !sub.sawGit) out.unresolved ??= `no se puede leer el comando anidado (${base})`;
       continue;
     }
-    if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+    if (base === 'alias' && c.args.some((a) => a.includes('='))) aliasSeen = true;
+    // Un nombre de comando que no es literal (`$GIT commit`), o cualquiera tras un alias: si los argumentos
+    // nombran el subcomando, cuenta como git (conservador).
+    if (DYNAMIC.test(c.name) || aliasSeen) {
+      if (c.args.some((a) => /^(?:commit|push)$/.test(a))) out.needsLease = true;
+      if (c.args.some((a) => /^(?:tag|push|release)$/.test(a))) out.unresolved ??= SIMPLE_ONLY;
+    }
+    if (mentionsCommitOrPush(raw)) out.needsLease = true;
     // `timeout 60 git push …`, `env -u X git push …`, `sudo -u u git push …`, `"$(git push …)"`: el
     // comando real no es `git`/`gh`; no se puede leer con certeza y no pasa sin release-check.
     if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;

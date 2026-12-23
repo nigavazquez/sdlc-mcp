@@ -4,7 +4,7 @@ import { DEFAULT_EXCLUDE, PROTECTED, type GateConfig } from './config.js';
 import { committedOnBranch, gitTree, nearestExistingDir, type GitTree } from './git.js';
 import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-dir.js';
 import { commitFiles } from './commit-files.js';
-import { scanBash } from './git-guard.js';
+import { mentionsCommitOrPush, mentionsRelease, scanBash, stripHeredocBodies } from './git-guard.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
@@ -101,14 +101,8 @@ const PROTECTED_IN_COMMANDS = [
   '.mcp.json',
 ];
 
-/**
- * Conservador a propósito: cualquier `git … commit|push` cuenta, aunque la palabra sea
- * un argumento. Pedir lease de más es seguro; pedirlo de menos dejaría commitear sin él.
- */
 /** `sdlc bypass` es para personas en una terminal: el agente no puede pedirlo (RFC § Security). */
 const BYPASS_COMMAND = /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b/;
-
-const COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
 
 export function decidePre(
   event: PreToolUseEvent,
@@ -174,13 +168,25 @@ function decideBash(
     }
   }
   // 2b. Releases: sólo con `release` en la config; sin él, el comportamiento es el de siempre.
-  if (config.release) {
+  // Un comando que sólo tiene comandos inertes (`cat > f <<EOF …`, `echo "…"`) no ejecuta nada: lo que menciona es texto.
+  if (config.release && gitScan.nonInert) {
     const { dashC, dir, tree: t, same } = commandTree(command, cwd, project);
     if (t && same) {
       const scan = scanRelease(command, dir, config.release.tag_patterns);
-      if (scan.unresolved) {
+      // `echo v1 | xargs git tag`, `echo '…' | sh`: lo que se ejecuta llega por stdin y el gate no lo lee.
+      const unresolved =
+        scan.unresolved ??
+        // `cd "$(git tag v1)"`, `git -c core.pager='git tag v1' log`, `difftool -x '…'`: un release dentro de un texto que
+        // se evalúa o que git ejecuta; la puerta lee el comando, no ese texto.
+        (gitScan.relNested || substitutionMentionsRelease(command)
+          ? 'un release dentro de una sustitución o de un texto que git ejecuta'
+          : undefined) ??
+        ((gitScan.stdinExec || gitScan.evalSurface) && scan.ops.length === 0 && mentionsRelease(command)
+          ? 'el comando recibe por stdin, o evalúa después, un texto con un tag o un release'
+          : undefined);
+      if (unresolved) {
         return deny(
-          `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${scan.unresolved}`,
+          `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${unresolved}`,
           'corré `git push`/`git tag`/`gh release create` como comando simple (sin `sh -c`/`eval`/`timeout`/`env -u`/`sudo -u`/`$(…)`/variables) para que el gate verifique la aprobación del release',
           {
             kind: 'release.blocked',
@@ -218,7 +224,11 @@ function decideBash(
     if (!gitScan.push && !gitScan.commit) return { decision: 'allow' };
     return withTrigger(commitDecision(command, cwd, project, config, gitScan.push), command);
   }
-  if (!COMMIT_OR_PUSH.test(command)) return { decision: 'allow' };
+  // Sin el hook de git, el commit se lee del comando (RFC gate-observe-a-enforce, Cambio 5): un segmento cuyo comando
+  // efectivo es `git commit|push`; sólo lo que el lector no puede leer (intérpretes, scripts, alias, `xargs`) sigue
+  // con la regla de texto de siempre, y un comando que no se pudo recorrer vuelve entero a ella.
+  const commitLike = gitScan.commit || gitScan.push || gitScan.textual || (gitScan.unreadable && mentionsCommitOrPush(command, false));
+  if (!commitLike) return { decision: 'allow' };
   return withTrigger(commitDecision(command, cwd, project, config), command);
 }
 
@@ -226,6 +236,16 @@ function sharesRefsWithProject(dir: string, cwd: string, project: GitTree): bool
   const abs = isAbsolute(dir) ? dir : resolve(cwd, dir);
   const tree = gitTree(nearestExistingDir(abs));
   return !!tree && sameRepo(tree.commonDir, project.commonDir) !== true && sharesRefs(tree.commonDir, project.commonDir);
+}
+
+/** Cuerpos de `$(…)` y de backticks, un nivel de paréntesis. */
+const SUBSTITUTION = /\$\(((?:[^()]|\([^()]*\))*)\)|(?<!\\)`((?:[^`\\]|\\.)*)`/g;
+
+function substitutionMentionsRelease(command: string): boolean {
+  for (const m of stripHeredocBodies(command).matchAll(SUBSTITUTION)) {
+    if (mentionsRelease(m[1] ?? m[2] ?? '')) return true;
+  }
+  return false;
 }
 
 /** Segmentos que huelen a crear o pushear un tag de release (para el `trigger` de `release_scan`). */
@@ -249,7 +269,7 @@ function textEvent(
 /** Un `needs_lease` de commit lleva el segmento que activó `COMMIT_OR_PUSH` (`commit_regex`). */
 function withTrigger<T extends PreDecision>(d: T, command: string): T {
   if (d.decision !== 'needs_lease' || d.action !== 'commit') return d;
-  return { ...d, trigger: triggerSegment(command, (s) => COMMIT_OR_PUSH.test(s)) };
+  return { ...d, trigger: triggerSegment(command, (s) => mentionsCommitOrPush(s, false)) };
 }
 
 /** Rama de commit/push: repo del comando, ubicación, lock del repro y rutas protegidas. */
