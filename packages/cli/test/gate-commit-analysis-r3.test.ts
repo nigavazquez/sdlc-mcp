@@ -118,9 +118,9 @@ describe('ronda 4: posiciones del lector, sin texto adivinado', () => {
     expect(blocked('echo "`echo *(e:git commit -qam x:)`"')).toBe(true);
     expect(blocked('echo "a $(echo "b $(echo *(e:git push origin main:))")"')).toBe(true);
   });
-  it('un glob con código entre comillas que menciona commit se trata como superficie (regla sobre el texto crudo, conservadora)', () => {
-    expect(blocked("echo '*(e:git commit -qam x:)'")).toBe(true);
-    expect(blocked('echo "*(e:git commit -qam x:)"')).toBe(true);
+  it('un glob con código entre comillas (texto inerte) no es superficie', () => {
+    expect(bash("echo '*(e:git commit -qam x:)'").decision).toBe('allow');
+    expect(bash('echo "*(e:git commit -qam x:)"').decision).toBe('allow');
   });
   it('un glob con código entre comillas sin mención no pide nada', () => {
     expect(bash("echo '*(e:ls:)'").decision).toBe('allow');
@@ -213,4 +213,41 @@ describe('git-tag como parte de un nombre no es git tag', () => {
     it(`permite ${c}`, () => expect(bash(c).decision).toBe('allow'));
   }
   it('git tag con espacio sigue pidiendo la puerta', () => expect(bash('git tag v9').decision).toBe('needs_release'));
+});
+
+describe('ronda 7: la regla cruda deja pasar la prosa con (e…) en tramos inertes', () => {
+  const prose = [
+    'git commit -m "fix(e2e): no hace git push"',
+    'git commit -m "docs: explica git tag (e.g. v1)"',
+    'gh pr create --title "fix: git push (e.g. force)" --body x',
+    'gh pr comment 3 --body "usar gh release (el tag lo crea la persona)"',
+    "git commit -m 'fix: git push (e.g. force)'",
+  ];
+  for (const c of prose) {
+    it(`no se trata como calificador: ${c}`, () => {
+      // La decisión es la de la misma línea sin el paréntesis: nunca por el glob.
+      const plain = c.replace(/\(e[^)]*\)?/g, '');
+      expect(bash(c).decision).toBe(bash(plain).decision);
+    });
+  }
+  it('heredoc citado con (e.g.) y git tag en un archivo', () => {
+    const cmd = ["cat > /private/tmp/release-notes.md <<'EOF'", 'git tag v1 (e.g. v1.2)', 'EOF'].join(NL);
+    expect(bash(cmd).decision).toBe('allow');
+    const cmd2 = ["gh pr create --title t --body-file - <<'EOF'", 'Fix (e2e) de git tag', 'EOF'].join(NL);
+    expect(bash(cmd2).decision).toBe('allow');
+  });
+  it('una comilla simple o doble con (e…) y mención no hace superficie', () => {
+    expect(bash("echo 'git push (e.g. force)'").decision).toBe('allow');
+    expect(bash('echo "git tag (el tag lo crea la persona)"').decision).toBe('allow');
+  });
+  for (const c of [
+    'echo $(echo README)(e:"git commit -qam y":)',
+    'echo `echo README`(e:"git commit -qam y":)',
+    'echo \\.(e:"git commit -qam y":)',
+    'echo "$(echo *(e:git commit -qam y:))"',
+    'echo *(eZgit commit -qam yZ)',
+    'echo x(e2e) git push origin main',
+  ]) {
+    it(`sigue negado: ${c}`, () => expect(blocked(c)).toBe(true));
+  }
 });

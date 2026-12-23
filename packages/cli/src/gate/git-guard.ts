@@ -473,7 +473,7 @@ function scanInto(command: string, ctx: Ctx): void {
   if (
     scan.ansiQuote ||
     scan.bare.some((t) => GLOB_CODE.test(t)) ||
-    RAW_GLOB_CODE.test(command) ||
+    RAW_GLOB_CODE.test(maskInert(command, scan.inert)) ||
     scan.expandable.some((t) => evaluatingExpansion(t))
   ) {
     ctx.surface = true;
@@ -960,7 +960,21 @@ const GLOB_CODE = /(?:[^\s$(|&;<>]\((?:#q\s*)?|\(#q\s*)[^()\s]*?(?:e[^)]|\+[A-Za
  * `(+nombre`, `(#q`. Un `$(…)`, un backtick o una barra delante de `(e:…:)` no dejan marca en el texto por niveles. Sólo
  * pesa si el comando menciona commit, push, tag o release (la superficie evaluable no hace más que eso).
  */
-const RAW_GLOB_CODE = /\(e[^)]|\(\+[A-Za-z_]|\(#q/;
+const RAW_GLOB_CODE = /\S\((?:e[^)]|\+[A-Za-z_]|#q)/;
+
+/**
+ * El texto con los tramos inertes (que dio el lector) reemplazados por un relleno que no es espacio, del mismo largo:
+ * `(e.g.` en una comilla simple, un heredoc citado o el texto de unas comillas dobles no es un calificador de glob. Lo que
+ * hay dentro de `$(…)` y backticks en comillas dobles no está en la lista (se ejecuta).
+ */
+function maskInert(text: string, ranges: Array<[number, number]>): string {
+  if (ranges.length === 0) return text;
+  const cut = new Uint8Array(text.length);
+  for (const [a, b] of ranges) cut.fill(1, Math.max(0, a), Math.min(text.length, b));
+  let out = '';
+  for (let i = 0; i < text.length; i++) out += cut[i] ? 'x' : text[i];
+  return out;
+}
 
 /** `${NOMBRE}` y `${NOMBRE:-palabra}` con una palabra literal: las únicas expansiones `${` que no evalúan nada. */
 const SIMPLE_EXPANSION = /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-[^$`'"\\{}()]*)?\}/;

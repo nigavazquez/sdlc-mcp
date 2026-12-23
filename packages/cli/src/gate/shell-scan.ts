@@ -60,6 +60,8 @@ export interface Scan {
   expandable: string[];
   /** Hay un `$'…'` o `$"…"` fuera de comillas. */
   ansiQuote: boolean;
+  /** Tramos inertes (comillas simples, `$'…'`, texto literal de comillas dobles, heredocs citados) en el texto del nivel superior: `[desde, hasta)`. */
+  inert: Array<[number, number]>;
 }
 
 const MAX_DEPTH = 8;
@@ -86,7 +88,7 @@ export function scanShell(src: string, depth = 0, base = depth === 0 ? 0 : -1): 
 }
 
 function scanShellAt(src: string, depth: number, base: number): Scan {
-  const scan: Scan = { commands: [], errors: [], loopVars: [], bare: [], expandable: [], ansiQuote: false };
+  const scan: Scan = { commands: [], errors: [], loopVars: [], bare: [], expandable: [], ansiQuote: false, inert: [] };
   if (depth > MAX_DEPTH) {
     scan.errors.push('demasiado anidado');
     return scan;
@@ -122,6 +124,11 @@ class Scanner {
   private log(text: string): void {
     this.exp += text;
     if (!this.inDouble) this.bare += text;
+  }
+
+  /** Marca `[from, to)` de `this.s` como texto inerte (sólo si se sabe dónde está en el texto del nivel superior). */
+  private mask(from: number, to: number): void {
+    if (this.base >= 0 && to > from) this.out.inert.push([this.base + from, this.base + to]);
   }
 
   private abs(at: number): number {
@@ -293,6 +300,7 @@ class Scanner {
       // Dentro de un `$(…)`, un `)` del cuerpo lo cierra en bash 3.2 y no en bash 5: el heredoc queda sin cerrar.
       if (!found) this.out.errors.push(`heredoc sin cerrar (falta la línea ${p.delim})`);
       const body = lines.join('\n');
+      if (p.quoted) this.mask(bodyStart, bodyEnd);
       p.owner.heredocs.push({ body, quoted: p.quoted, start: this.abs(bodyStart), end: this.abs(bodyEnd) });
       // Un cuerpo sin comillas en el delimitador se expande: sus `$(…)` se ejecutan y sus `${…}` se evalúan.
       if (!p.quoted) {
@@ -335,6 +343,7 @@ class Scanner {
     this.out.bare.push(...inner.bare);
     this.out.expandable.push(...inner.expandable);
     if (inner.ansiQuote) this.out.ansiQuote = true;
+    this.out.inert.push(...inner.inert);
     this.out.commands.push(...inner.commands);
     this.out.errors.push(...inner.errors);
     this.out.loopVars.push(...inner.loopVars);
@@ -374,6 +383,7 @@ class Scanner {
           break;
         }
         text += s.slice(this.i + 1, end);
+        this.mask(this.i + 1, end);
         // Sólo las comillas, sin el contenido: en `*(e'cmd')` son el delimitador del calificador de zsh.
         this.log("''");
         sawLiteral = true;
@@ -394,6 +404,7 @@ class Scanner {
         const end = findAnsiEnd(s, this.i + 2);
         const body = end < 0 ? s.slice(this.i + 2) : s.slice(this.i + 2, end);
         this.out.ansiQuote = true;
+        this.mask(this.i + 2, end < 0 ? s.length : end);
         if (end < 0) this.out.errors.push('comilla $\'…\' sin cerrar');
         text += decodeAnsi(body);
         sawLiteral = true;
@@ -499,16 +510,25 @@ class Scanner {
     let dynamic = false;
     let literal = false;
     let vars = 0;
+    // Tramo de texto literal (inerte): se corta en cada expansión, que sí ejecuta o evalúa.
+    let run = -1;
+    const flush = (): void => {
+      if (run >= 0) this.mask(run, this.i);
+      run = -1;
+    };
     for (;;) {
       if (this.i >= s.length) {
         this.out.errors.push('comilla doble sin cerrar');
+        flush();
         break;
       }
       const c = s[this.i]!;
       if (c === '"') {
+        flush();
         this.i++;
         break;
       }
+      if (c !== '$' && c !== '`' && run < 0) run = this.i;
       if (c === '\\') {
         const n = s[this.i + 1];
         if (n === '\n') {
@@ -523,6 +543,7 @@ class Scanner {
           this.i++;
         }
       } else if (c === '$' || c === '`') {
+        flush();
         const r = this.expansion();
         text += r.text;
         dynamic = true;
