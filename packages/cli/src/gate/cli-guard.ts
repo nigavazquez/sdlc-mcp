@@ -786,7 +786,7 @@ function runsPackage(c: Simple): boolean {
   return words.slice(1).some((w) => !w.text.startsWith('-') && ['test', 'run', 'build', 'lint', 'typecheck', 'exec', 'dlx', 'x', 'start', 'install', 'i', 'ci', 'rebuild'].includes(w.text));
 }
 
-const PM_SUBCOMMANDS = new Set(['test', 'run', 'build', 'lint', 'typecheck', 'start', 'install', 'i', 'ci', 'rebuild', 'add', 'remove', 'rm', 'update', 'up', 'publish', 'pack', 'init', 'link', 'unlink', 'list', 'ls', 'outdated', 'audit', 'config', 'cache', 'store', 'prune', 'dedupe', 'help', 'view', 'info', 'why', 'whoami', 'login', 'logout', 'version', 'pkg', 'set', 'get', 'deploy', 'fetch', 'import', 'create', 'dev', 'preview', 'watch']);
+const PM_SUBCOMMANDS = new Set(['test', 'run', 'build', 'lint', 'typecheck', 'start', 'install', 'i', 'ci', 'rebuild', 'add', 'remove', 'rm', 'update', 'up', 'publish', 'pack', 'init', 'link', 'unlink', 'list', 'ls', 'outdated', 'audit', 'config', 'cache', 'store', 'prune', 'dedupe', 'help', 'view', 'info', 'why', 'whoami', 'login', 'logout', 'version', 'pkg', 'set', 'get', 'deploy', 'fetch', 'create', 'dev', 'preview', 'watch']);
 const OPTIONS_WITH_VALUE = new Set(['--filter', '-F', '-C', '--dir', '--prefix', '--workspace', '-w', '--cwd', '--package', '-p', '-c']);
 const FILE_INTERPRETERS = new RegExp(`${CODE_INTERPRETERS.source.slice(0, -2)}|tsx|ts-node|zx|esbuild-register)$`);
 
