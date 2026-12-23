@@ -331,7 +331,8 @@ class Scanner {
         const close = matchParen(s, this.i);
         const body = close < 0 ? s.slice(this.i + 1) : s.slice(this.i + 1, close);
         if (close < 0) this.out.errors.push('paréntesis sin cerrar');
-        this.expansionsIn(body);
+        // zsh ejecuta el cuerpo en `=(…)` y en `repeat N (…)`: se lee siempre como comandos.
+        this.nested(body);
         text += close < 0 ? s.slice(this.i) : s.slice(this.i, close + 1);
         dynamic = opaque = sawLiteral = true;
         this.i = close < 0 ? s.length : close + 1;

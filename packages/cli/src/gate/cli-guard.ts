@@ -34,7 +34,7 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  *    subcomando de sólo lectura (`doctor`, `gate status|report|repros`), también se niega.
  *
  * Residuo aceptado (el gate es una baranda, no un sandbox; va al runbook): (0) otros intérpretes con una llamada a `system`
- * (awk, perl, python3, ruby, osascript) y `git -c alias.x='!…' x`; (1) un ataque en dos pasos sin mencionar el
+ * o con backticks (awk, perl, python3, ruby, osascript) y `git -c alias.x='!…' x`; (1) un ataque en dos pasos sin mencionar el
  * CLI en el mismo comando (copiar el binario en un comando y ejecutarlo con otro nombre en otro); (2) el verbo
  * fragmentado dentro de un intérprete (`node -e "'unin'+'stall'"`, `python3 -c`, `perl -e`), o dentro de un argumento de
  * una lectura segura cuando la línea sólo tiene comandos conocidos; (3) código arbitrario que edita `.git` o el harness
@@ -324,6 +324,8 @@ export function readingsInfo(text: string): { list: string[]; unknown: boolean }
     add(stripVars(d).replace(/\(#[^()\n]*\)/g, ''));
     if (/[*?[]/.test(b) || /\$\{/.test(stripVars(b))) unknown = true;
     // Un `(` en la palabra es un grupo de glob (`(i)nit`, `(#i)INIT`) y un `$(`/backtick arma texto que no se conoce.
+    // Letras pegadas a una sustitución (`$(printf in)it`, `s$(…)dlc`): el resultado puede armar un verbo.
+    if ((b.includes('$(') || b.includes('`')) && /[A-Za-z]/.test(b.replace(/\$\([^()]*\)|`[^`]*`/g, ''))) unknown = true;
     if (/[()`]/.test(b)) {
       if (/(?:^|[^$<>={])\(/.test(b)) unknown = true;
       add(stripVars(d).replace(/[()`]/g, ''));
@@ -780,7 +782,37 @@ function hasEvalSurface(command: string): boolean {
 }
 
 /** Primer problema de una invocación del CLI en el comando, o `undefined`. `depth` acota los `sh -c` anidados. */
+let memo: Map<string, CliDenial | undefined> | undefined;
+/** Relecturas que se permiten por llamada: pasado el tope se niega (nada legítimo anida tanto). */
+const MAX_REREADS = 24;
+let rereads = 0;
+
+/**
+ * Primer problema de una invocación del CLI en el comando. Las relecturas (eval, sh -c, literales, sustituciones) pasan
+ * por una memoria de texto y profundidad dentro de una misma llamada: el mismo texto no se analiza dos veces, así que
+ * las anidaciones que se repiten no multiplican el costo.
+ */
 export function cliDenial(command: string, depth = 0): CliDenial | undefined {
+  if (depth === 0) {
+    memo = new Map();
+    rereads = 0;
+    try {
+      return cliDenialOnce(command, 0);
+    } finally {
+      memo = undefined;
+    }
+  }
+  const key = `${depth}\0${command}`;
+  if (memo?.has(key)) return memo.get(key);
+  if (++rereads > MAX_REREADS) {
+    return { reason: 'el comando anida demasiadas relecturas (eval, sh -c, sustituciones) para que el gate lo analice', next: NEXT };
+  }
+  const r = cliDenialOnce(command, depth);
+  memo?.set(key, r);
+  return r;
+}
+
+function cliDenialOnce(command: string, depth: number): CliDenial | undefined {
   const scan = scanShell(command);
   const mentions = mentionsCli(command);
   if (scan.errors.length > 0 && mentions) {
