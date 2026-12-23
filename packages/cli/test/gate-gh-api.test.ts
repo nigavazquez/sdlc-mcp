@@ -21,8 +21,20 @@ describe('gh api que escribe contenido o refs', () => {
     'gh api -X "$M" repos/o/r/contents/f',
     'gh api -X PUT "repos/$R/contents/f"',
     'gh api graphql -f query=\'mutation { createCommitOnBranch(input: {}) { commit { oid } } }\'',
+    'gh api $URL -X PUT',
+    'gh api -X PUT "repos/$R/pulls/3/merge"',
+    'gh api -X PUT repos/o/r/pulls/3/merge -f merge_method=squash',
+    'gh api -X "$M" repos/o/r/git/refs/heads/x',
+    'gh api -X PATCH "repos/$R/git/refs/heads/$B" -f sha=abc',
+    'gh api -X DELETE repos/nigavazquez/sdlc-mcp/git/refs/heads/chore/x',
   ])('se niega: %s', (cmd) => {
     expect(ghApiWrite(cmd)).toBeTypeOf('string');
+  });
+
+  it('el mensaje dice el método real y no confunde un GET con un POST', () => {
+    expect(ghApiWrite('gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=a')).toContain('gh api PATCH ');
+    expect(ghApiWrite('gh api repos/o/r/git/refs -f ref=x -f sha=a')).toContain('gh api POST ');
+    expect(ghApiWrite('gh api -X "$M" repos/o/r/contents/f')).toContain('método que se calcula');
   });
 
   it.each([
@@ -37,6 +49,22 @@ describe('gh api que escribe contenido o refs', () => {
     'gh release create v1 --notes x',
     'echo "gh api -X PUT repos/o/r/contents/f"',
     'git commit -m "gh api -X PUT x"',
+    // Lecturas reales (QA de la historia 10): un GET nunca se niega, tenga o no partes calculadas o un ?query.
+    'gh api repos/o/r/contents/x?ref=main',
+    'gh api "repos/o/r/contents/x?ref=$BR"',
+    'gh api repos/$R/pulls/3/comments',
+    'gh api repos/o/r/commits/$SHA/check-runs',
+    'gh api repos/o/r/git/trees/main?recursive=1',
+    'gh api $URL',
+    'gh api "$R/compare/heads/main...$A?per_page=1" --jq .status',
+    'gh api repos/$r/releases/latest -q .tag_name',
+    'gh api repos/o/r/contents/x?ref=main -q .content | base64 -d',
+    'gh api -i repos/o/r/branches/main',
+    // Un no-GET cuyo destino no puede ser contenido ni refs.
+    'gh api repos/o/r/issues/$N/comments -f body=hi',
+    'gh api repos/$R/issues/$N/comments -X POST -f body=hi',
+    'gh api -X POST repos/$R/pulls/3/comments -f body=x',
+    'gh api -X "$M" repos/o/r/issues/3/comments',
   ])('pasa: %s', (cmd) => {
     expect(ghApiWrite(cmd)).toBeUndefined();
   });

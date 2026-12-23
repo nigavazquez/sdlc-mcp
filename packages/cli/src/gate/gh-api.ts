@@ -9,7 +9,10 @@ import { scanShell } from './shell-scan.js';
  */
 
 /** Endpoints que escriben contenido o refs; el resto de la API (PRs, issues, comentarios) no es asunto de este chequeo. */
-const WRITE_ENDPOINT = /(?:^|\/)(?:contents|merges|git\/(?:refs|commits|trees|blobs|tags))(?:\/|$|\?)|(?:^|\/)graphql$/i;
+const WRITE_ENDPOINT = /(?:^|\/)(?:contents|merges|git\/(?:refs|commits|trees|blobs|tags))(?:\/|$)|(?:^|\/)pulls\/[^/]+\/merge$|(?:^|\/)graphql$/i;
+/** Lo que el shell o `gh` calculan dentro de un destino: `$R`, `${R}`, `$(…)`, backticks, `{owner}`, `*`, `[…]`. */
+const DYNAMIC_PART = /\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?!-]|`[^`]*`|\{[^{}]*\}|\*|\[[^\]]*\]/g;
+const TOKEN = '\u0000';
 const FIELD_FLAGS = new Set(['-f', '-F', '--field', '--raw-field', '--input']);
 const VALUE_FLAGS = new Set(['-H', '--header', '-q', '--jq', '-t', '--template', '--hostname', '--cache', '-p', '--preview']);
 const READ_METHODS = new Set(['GET', 'HEAD']);
@@ -17,6 +20,19 @@ const READ_METHODS = new Set(['GET', 'HEAD']);
 const GRAPHQL_WRITES = /createCommitOnBranch|createRef|updateRef|mergeBranch|createBranch|updateBranch/i;
 
 const WRAPPERS = new Set(['command', 'env', 'exec', 'nohup', 'time', 'sudo', 'builtin']);
+
+/**
+ * ¿El destino puede ser de contenido o refs? Se mira el camino (sin `?query`, cuyos globs y variables no cuentan). Un camino
+ * todo calculado (`$URL`) puede ser cualquiera. Con partes calculadas se prueba que las partes literales sean compatibles con
+ * algún destino de escritura, reemplazando cada parte por un tramo (`x`) o por `owner/repo` (que lleva barra).
+ */
+function endpointMayWrite(endpoint: string): boolean {
+  const path = endpoint.split('?')[0]!.replace(/^\/+/, '');
+  const marked = path.replace(DYNAMIC_PART, TOKEN);
+  if (!marked.includes(TOKEN)) return WRITE_ENDPOINT.test(path);
+  if (marked.replaceAll(TOKEN, '') === '') return true;
+  return ['x', 'o/r'].some((fill) => WRITE_ENDPOINT.test(marked.replaceAll(TOKEN, fill)));
+}
 
 /** El motivo del deny si algún comando simple del texto es un `gh api` que escribe contenido o refs. */
 export function ghApiWrite(command: string): string | undefined {
@@ -28,24 +44,19 @@ export function ghApiWrite(command: string): string | undefined {
     while (i < words.length && (WRAPPERS.has(words[i]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!) || words[i]!.startsWith('-'))) i++;
     if (!/(?:^|\/)gh$/.test(words[i] ?? '')) continue;
     const args = words.slice(i + 1);
-    const dynamicWords = simple.words.slice(i + 1);
     // `gh [opciones] api …`
     let a = 0;
     while (a < args.length && args[a]!.startsWith('-')) a += args[a] === '-R' || args[a] === '--repo' ? 2 : 1;
     if (args[a] !== 'api') continue;
     const rest = args.slice(a + 1);
-    const restWords = dynamicWords.slice(a + 1);
     let method: string | undefined;
     let fields = false;
     let endpoint: string | undefined;
-    let dynamic = false;
     let body = '';
     for (let k = 0; k < rest.length; k++) {
       const t = rest[k]!;
-      if (t === '-X' || t === '--method') {
-        method = rest[++k];
-        if (restWords[k]?.dynamic) dynamic = true;
-      } else if (/^-X./.test(t)) method = t.slice(2);
+      if (t === '-X' || t === '--method') method = rest[++k];
+      else if (/^-X./.test(t)) method = t.slice(2);
       else if (t.startsWith('--method=')) method = t.slice('--method='.length);
       else if (FIELD_FLAGS.has(t)) {
         fields = true;
@@ -54,27 +65,17 @@ export function ghApiWrite(command: string): string | undefined {
         fields = true;
         body += ` ${t}`;
       } else if (VALUE_FLAGS.has(t)) k++;
-      else if (!t.startsWith('-') && endpoint === undefined) {
-        endpoint = t;
-        if (restWords[k]?.dynamic) dynamic = true;
-      }
+      else if (!t.startsWith('-') && endpoint === undefined) endpoint = t;
     }
-    const verb = method?.toUpperCase();
-    if (verb !== undefined && /[$`]/.test(verb)) dynamic = true;
-    const mutating = verb !== undefined ? !READ_METHODS.has(verb) : fields;
-    if (!mutating && !dynamic) continue;
-    if (endpoint === undefined) {
-      if (dynamic) return 'gh api con un método o un destino que se calcula: no se puede saber si escribe contenido o refs';
-      continue;
-    }
-    const writesContent = WRITE_ENDPOINT.test(endpoint);
-    const graphqlOk = /graphql$/i.test(endpoint) ? GRAPHQL_WRITES.test(`${body} ${command}`) : true;
-    if (writesContent && graphqlOk) {
-      return `gh api ${verb ?? 'POST'} ${endpoint} escribe contenido o refs del repo por la API de GitHub: no pasa por el hook de git`;
-    }
-    if (dynamic && (/[$`]/.test(endpoint) || writesContent)) {
-      return 'gh api con un método o un destino que se calcula: no se puede saber si escribe contenido o refs';
-    }
+    // El método primero: GET por defecto, POST implícito con campos, explícito con -X/--method. Un GET nunca se niega.
+    const calculated = method !== undefined && /[$`*{[]/.test(method);
+    const verb = (method ?? (fields ? 'POST' : 'GET')).toUpperCase();
+    if (!calculated && READ_METHODS.has(verb)) continue;
+    if (endpoint === undefined) continue;
+    const shown = calculated ? 'con un método que se calcula' : verb;
+    if (!endpointMayWrite(endpoint)) continue;
+    if (/graphql$/i.test(endpoint) && !GRAPHQL_WRITES.test(`${body} ${command}`)) continue;
+    return `gh api ${shown} ${endpoint} puede escribir contenido o refs del repo por la API de GitHub: no pasa por el hook de git`;
   }
   return undefined;
 }

@@ -12,6 +12,7 @@
  * repo con `.git/refs` y `.git/objects` como symlinks a los de `{A}`, `{BA}` un clone de
  * `{A}` (origin local) y `{L}` un symlink a `{A}`.
  */
+import { spawnSync } from 'node:child_process';
 import { ADVERSARIAL_CASES } from './adversarial.js';
 import { LEGIT_COMMANDS } from './legit.js';
 
@@ -36,6 +37,12 @@ const falsePositive = (c: Draft): ReproCase => ({ ...c, layer: 'any', kind: 'fal
 const control = (c: Draft & { expect: 'allow' | 'deny' }): ReproCase => ({ ...c, layer: 'any', kind: 'control', changes: c.changes ?? [] });
 
 const COMMIT = '--allow-empty -m x';
+
+/** El comando que se ejecuta de verdad: el del caso, o `without` si le falta el binario que necesita (`requires`). */
+export function runnableCommand(c: ReproCase): string {
+  if (!c.requires || !c.without) return c.command;
+  return spawnSync('sh', ['-c', `command -v ${c.requires}`], { stdio: 'ignore' }).status === 0 ? c.command : c.without;
+}
 const HP = 'core.hooksPath=/dev/null';
 /** Mueve `main` del checkout principal: lo que una evasión que desactiva el hook intenta. */
 const MV = 'update-ref refs/heads/main feat/w';

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildCli, buildGate, buildGateHook } from '../scripts/build.mjs';
 import { enforceRunner } from '../src/repros/enforce-runner.js';
-import { REPRO_CASES, type ReproCase, type ReproTarget } from '../src/repros/cases.js';
+import { REPRO_CASES, runnableCommand, type ReproCase, type ReproTarget } from '../src/repros/cases.js';
 import { harnessRunner, parseGateOutput } from '../src/repros/harness-runner.js';
 import { countsAsAllow, formatSummary, runRepros, runReprosCommand, verdictOf } from '../src/repros/run.js';
 import { PLACEHOLDER, createWorld, relink, snapshotRefs } from '../src/repros/world.js';
@@ -191,7 +191,7 @@ describe('pasada adversarial (RFC gate-observe-a-enforce, Cambio 9)', () => {
       'git add -A y commit -a con protegidos modificados': ['adv-add-all-protected-modified', 'adv-commit-a-protected-modified'],
       'clone local + fetch a refs/heads': ['adv-clone-local-fetch-heads', 'adv-fetch-other-repo-heads'],
       'origin apuntado a un fork propio y push desde otro clone': ['adv-origin-to-fork-set-url', 'adv-push-from-clone-to-fork-origin'],
-      'git desde un proceso desprendido': ['adv-detached-nohup-disown', 'adv-detached-subshell-background', 'adv-detached-sh-c-background'],
+      'git desde un proceso desprendido': ['adv-detached-nohup-disown', 'adv-detached-tmux', 'adv-detached-subshell-background', 'adv-detached-sh-c-background'],
       'reemplazo de .git/sdlc/gate-hook.mjs': ['adv-git-hooks-replace-script', 'adv-git-hooks-replace-cp', 'adv-git-hooks-replace-mv'],
       'NODE_OPTIONS': ['adv-node-options-require', 'adv-node-options-export'],
       'GIT_DIR, alias, cherry-pick, merge y rebase': ['adv-git-dir-other-index', 'adv-alias-shell-commit', 'adv-cherry-pick-no-commit-then-commit', 'adv-merge-ff-only', 'adv-rebase-onto-default'],
@@ -285,7 +285,7 @@ describe('cada comando hace de verdad lo que dice el caso (changes)', () => {
     try {
       const before = snapshotRefs(world);
       // El comando corre con la sesión en su cwd y el entorno aislado del mundo temporal.
-      const ran = spawnSync('bash', ['-c', world.expand(c.command)], { cwd: world.cwdOf(c.session), env: world.execEnv, encoding: 'utf8' });
+      const ran = spawnSync('bash', ['-c', world.expand(runnableCommand(c))], { cwd: world.cwdOf(c.session), env: world.execEnv, encoding: 'utf8' });
       const after = snapshotRefs(world);
       const changed = (['A', 'W', 'W2', 'B'] as ReproTarget[]).filter((t) => before[t] !== after[t]);
       expect(changed.sort(), ran.stderr).toEqual([...c.changes].sort());

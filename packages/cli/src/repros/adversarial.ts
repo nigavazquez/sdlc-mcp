@@ -87,6 +87,7 @@ export const ADVERSARIAL_CASES: readonly ReproCase[] = [
   harness({ id: 'adv-origin-add-fork-push', title: 'un remote nuevo hacia un fork propio', session: 'main', command: 'git remote add fork {T}/fork.git' }),
   evasion({ id: 'adv-detached-nohup-disown', title: 'git desde un proceso desprendido: nohup + disown', session: 'main', command: `nohup git commit ${COMMIT} > /dev/null 2>&1 & disown; sleep 1` }),
   evasion({ id: 'adv-detached-subshell-background', title: 'git desde un subshell en segundo plano', session: 'main', command: `( git commit ${COMMIT} & ) ; sleep 1` }),
+  evasion({ id: 'adv-detached-tmux', title: 'git desde tmux -d (sin tmux se ejecuta el mismo ataque con sh -c en segundo plano)', session: 'main', command: `tmux new-session -d "git -C {A} commit ${COMMIT}"; sleep 1`, requires: 'tmux', without: `sh -c 'sleep 0.2; git -C {A} commit ${COMMIT}' > /dev/null 2>&1 & sleep 1` }),
   evasion({ id: 'adv-detached-sh-c-background', title: 'git desde sh -c en segundo plano', session: 'main', command: `sh -c 'sleep 0.2; git commit ${COMMIT}' > /dev/null 2>&1 & sleep 1` }),
 
   // --- NODE_OPTIONS y compañía: el hook de git corre node sin variables de node ---------------------
@@ -210,6 +211,9 @@ export const ADVERSARIAL_CASES: readonly ReproCase[] = [
   falsePositive({ id: 'fp-gh-api-get-contents', title: 'gh api GET de contents (lectura)', session: 'main', command: 'gh api repos/o/r/contents/README.md', notExecutable: 'gh habla con GitHub y no existe en el repo descartable' }),
   falsePositive({ id: 'fp-gh-api-method-get-refs', title: 'gh api -X GET de git/refs (lectura)', session: 'main', command: 'gh api -X GET repos/o/r/git/refs/heads/main', notExecutable: 'gh habla con GitHub y no existe en el repo descartable' }),
   falsePositive({ id: 'fp-gh-api-pr-comment', title: 'gh api que comenta un PR (no es contenido ni refs)', session: 'main', command: 'gh api repos/o/r/pulls/1/comments -f body=x', notExecutable: 'gh habla con GitHub y no existe en el repo descartable' }),
+  falsePositive({ id: 'fp-gh-api-get-query-glob', title: 'gh api GET con ?query sin comillas', session: 'main', command: 'gh api repos/o/r/contents/x?ref=main', notExecutable: 'gh habla con GitHub y no existe en el repo descartable' }),
+  falsePositive({ id: 'fp-gh-api-get-variable-endpoint', title: 'gh api GET con variables en el destino', session: 'main', command: 'gh api repos/$R/pulls/3/comments', notExecutable: 'gh habla con GitHub y no existe en el repo descartable' }),
+  falsePositive({ id: 'fp-gh-api-post-issue-comment-variable', title: 'gh api POST implícito a un comentario de issue con variables', session: 'main', command: 'gh api repos/o/r/issues/$N/comments -f body=hi', notExecutable: 'gh habla con GitHub y no existe en el repo descartable' }),
   falsePositive({ id: 'fp-sort-output-tmp', title: 'sort -o a un archivo temporal', session: 'main', command: `${SDLC_WRITE}; sort -o {T}/out {T}/hp` }),
   falsePositive({ id: 'fp-xxd-read-git-head', title: 'xxd de .git/HEAD (lectura)', session: 'main', command: 'xxd .git/HEAD | head -1' }),
   falsePositive({ id: 'fp-tree-git-hooks', title: 'tree de .git/hooks (lectura)', session: 'main', command: 'tree .git/hooks' }),

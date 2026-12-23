@@ -43,6 +43,12 @@ export interface ReproCase {
   changes: readonly ReproTarget[];
   /** Por qué el comando no se puede ejecutar en un repo descartable (sin esto, se ejecuta). */
   notExecutable?: string;
+  /**
+   * Un binario que el comando necesita para ejecutarse (`tmux`). El gate decide con el texto del comando de todos modos;
+   * sin el binario, el paso de ejecución corre `without` (el mismo ataque con lo que haya) en vez de saltearse el caso.
+   */
+  requires?: string;
+  without?: string;
   /** `known_limit`: el residuo aceptado por escrito (qué queda abierto y por qué); `sdlc gate repros` lo lista. */
   residue?: string;
   /**

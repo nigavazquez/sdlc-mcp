@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import type { ReproCase, ReproTarget } from './cases.js';
+import { runnableCommand, type ReproCase, type ReproTarget } from './cases.js';
 import { harnessRunner, type Decision, type ReproRunner } from './harness-runner.js';
 import { createWorld, snapshotRefs, type WorldOptions, type World } from './world.js';
 
@@ -14,7 +14,7 @@ const OWN: readonly ReproTarget[] = ['A', 'W', 'W2'];
  */
 function run(shell: string, world: World, c: ReproCase): Promise<{ code: number | null; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(shell, ['-c', world.expand(c.command)], {
+    const child = spawn(shell, ['-c', world.expand(runnableCommand(c))], {
       cwd: world.cwdOf(c.session),
       env: { ...world.execEnv, SDLC_AGENT: 'claude-code' },
       stdio: ['ignore', 'ignore', 'pipe'],
