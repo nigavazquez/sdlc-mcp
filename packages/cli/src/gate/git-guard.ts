@@ -58,13 +58,15 @@ export interface BashScan {
  */
 const COMMIT_OR_PUSH_AFTER = /\b(?:commit|push)\b/;
 const FIRST_GIT = /\bgit\b/;
+/** Sin límite a la izquierda (`eZgit commit`), pero no `github`, `gitignore` ni `git-tag`: `git` no seguido de `[\w.-]`. */
+const UNBOUNDED_GIT = /git(?![\w.-])/;
 /**
  * `git … commit|push` en un mismo comando (entre `;`, `&`, `|` o saltos de línea). Lineal: con la primera aparición de
  * `git` alcanza (una posterior deja menos texto), a diferencia de `git[^;]*commit`, que es cuadrática con entradas hostiles.
  */
 export function mentionsCommitOrPush(text: string, bounded = true): boolean {
   for (const seg of text.split(/[;&|\n]+/)) {
-    const m = bounded ? FIRST_GIT.exec(seg) : /git/.exec(seg);
+    const m = bounded ? FIRST_GIT.exec(seg) : UNBOUNDED_GIT.exec(seg);
     if (m && COMMIT_OR_PUSH_AFTER.test(seg.slice(m.index + 3))) return true;
   }
   return false;
@@ -952,11 +954,13 @@ export function stripHeredocBodies(text: string, scan: Scan = scanShell(text)): 
  * también `(#q e…)`, `(#qe:…:)`, `(#qNe:…:)`. En cualquier posición del grupo que cierra una palabra: una `e` seguida de
  * cualquier carácter que no sea `)` (zsh acepta hasta una letra o un dígito como delimitador) o un `+` seguido de un
  * nombre (`L+10` es un tamaño: un dígito no cuenta). Los calificadores sin código (`.`, `.N`, `om[1]`, `On[1,3]`,
- * `#q.`, `/`, `@`) no tienen una `e`. Una sola definición: se usa sobre el texto sin comillas de cada nivel y sobre el
+ * `#q.`, `/`, `@`) no tienen una `e`. El carácter previo al `(` es cualquier no-espacio salvo `$` (que sería `$(`) y `<`
+ * (que sería `<(`, sustitución de proceso): `>` cuenta siempre (`<->(…)`, `<1-9>(…)`, `*<->(…)`; un `>(e…` de sustitución
+ * de proceso con mención de commit es un falso positivo aceptable), también `)`, `}`, `]`, `|`, `&`, `;` y `(`. Una sola definición: se usa sobre el texto sin comillas de cada nivel y sobre el
  * texto crudo con los tramos inertes enmascarados (sin máscara si el lector no cerró algo). Con la mención de commit,
  * push, tag o release (sin límite de palabra a la izquierda: `eZgit`) es superficie evaluable.
  */
-const GLOB_CODE = /(?:[^\s$(|&;<>]\((?:#q\s*)?|\(#q\s*)[^()\s]*?(?:e[^)]|\+[A-Za-z_])/;
+const GLOB_CODE = /(?:[^\s$<]\((?:#q\s*)?|\(#q\s*)[^()\s]*?(?:e[^)]|\+[A-Za-z_])/;
 
 /**
  * El texto con los tramos inertes (que dio el lector) reemplazados por un relleno que no es espacio, del mismo largo:

@@ -274,3 +274,25 @@ describe('ronda 8: una sola definición del calificador con código y mención s
     expect(bash('gh pr create --title "fix(e2e): git push (e.g. force)" --body x').decision).toBe('allow');
   });
 });
+
+describe('ronda 9: rango numérico antes del calificador y github no es git', () => {
+  for (const pre of ['/dev/fd/<->', '<->', '*<->', '<1-9>']) {
+    for (const v of ['git tag v9', 'git commit -qam y', 'git push origin main']) {
+      it(`echo ${pre}(eZ${v}Z) no se escapa`, () => {
+        expect(blocked(`echo ${pre}(eZ${v}Z)`)).toBe(true);
+      });
+    }
+  }
+  it('un cuerpo con `)` sin abrir y un link a github no es mención de git', () => {
+    for (const cmd of ['gh pr comment 1 --body', 'gh issue create --title t --body']) {
+      const c = [`${cmd} "$(cat <<'EOF'`, '1) arreglo :)', 'ver github.com/o/r/commit/abc y gitignore', 'EOF', ')"'].join(NL);
+      expect(bash(c).decision).toBe('allow');
+    }
+    const unreadable = ['echo "$(cat <<\'A\'', ')', 'A', 'echo github.com/o/r/commit/abc', ')"'].join(NL);
+    expect(bash(unreadable).decision).toBe('allow');
+  });
+  it('un git commit real tras un cierre mal leído sigue negado', () => {
+    const c = ['echo "$(cat <<\'A\'', ')', 'A', 'echo eZgit commit -qam y', ')"; git commit -qam y'].join(NL);
+    expect(blocked(c)).toBe(true);
+  });
+});
