@@ -24,10 +24,12 @@ import { scanShell, type Simple, type Word } from './shell-scan.js';
  *    puede fragmentar con sintaxis de shell. Lo mismo con `sh -c`/`eval` cuyo cuerpo menciona el CLI y tiene `\`, `$`,
  *    comillas vacías o `%s`.
  * 3. Si en el texto contado hay una palabra suelta `uninstall`, `init`, `bypass` o `--git-hook`, se niega.
- *    Antes de todo, y sin mirar posiciones ni envoltorios (`cliThenVerb`): en un mismo comando simple, una palabra que puede
+ * 3b. Antes de todo, y sin mirar posiciones ni envoltorios (`cliThenVerb`): en un mismo comando simple, una palabra que puede
  *    ser el CLI o que no se resuelve (`$X`, `$(…)`, una llave, un glob) seguida de una palabra que puede ser exactamente
- *    un verbo prohibido. Cada palabra tiene un conjunto acotado de lecturas (`readings`: minúsculas, `{a,b}` abierta,
- *    valores por defecto de `${X:-v}`, variables quitadas). Igualdad exacta: `init.ts` o `install` no cuentan.
+ *    un verbo prohibido. Cada palabra tiene un conjunto acotado de lecturas (`readingsInfo`: minúsculas, `{a,b}` y `{a..e}`
+ *    abiertas hasta punto fijo, valores por defecto de `${X:-v}`, variables quitadas, llaves sueltas quitadas). Si algo no se
+ *    resuelve con certeza (rango que no abre, tope de lecturas o de largo, glob) la palabra queda `unknown` y, si no es una
+ *    ruta, un archivo ni una opción, cuenta como verbo posible. Igualdad exacta: `init.ts` o `install` no cuentan.
  * 4. Una palabra dinámica (variable, `$(…)`, backticks) en el mismo comando que el CLI, que no sea la opción de un
  *    subcomando de sólo lectura (`doctor`, `gate status|report|repros`), también se niega.
  *
@@ -229,55 +231,108 @@ const isCliReading = (r: string): boolean => CLI_NAME.test(r) || CLI_PACKAGE.tes
 
 const MAX_READINGS = 32;
 
-/** Abre cada `{a,b}` (no las `${…}`) en sus alternativas, con tope. */
-function braceExpand(text: string): string[] {
+const MAX_BRACE_WORD = 512;
+
+/** `{a..e}` o `{1..9}` abierto con tope; `undefined` si no se puede abrir con certeza (paso, rango grande, mezcla). */
+function openRange(body: string): string[] | undefined {
+  const m = /^([A-Za-z]|\d{1,3})\.\.([A-Za-z]|\d{1,3})$/.exec(body);
+  if (!m) return undefined;
+  const isNum = /^\d/.test(m[1]!);
+  if (isNum !== /^\d/.test(m[2]!)) return undefined;
+  const from = isNum ? Number(m[1]) : m[1]!.charCodeAt(0);
+  const to = isNum ? Number(m[2]) : m[2]!.charCodeAt(0);
+  if (Math.abs(to - from) >= MAX_READINGS) return undefined;
+  const step = from <= to ? 1 : -1;
+  const out: string[] = [];
+  for (let v = from; ; v += step) {
+    out.push(isNum ? String(v) : String.fromCharCode(v));
+    if (v === to) break;
+  }
+  return out;
+}
+
+/**
+ * Abre cada `{a,b}` y `{a..b}` (no las `${…}`) hasta que no quede ninguna, sin repetidos y con tope de lecturas y de largo.
+ * `unknown`: algo no se pudo resolver con certeza (rango que no abre, tope alcanzado, palabra demasiado larga).
+ */
+function braceExpand(text: string): { list: string[]; unknown: boolean } {
+  if (text.length > MAX_BRACE_WORD) return { list: [text], unknown: text.includes('{') };
   let results = [text];
-  for (let pass = 0; pass < 4; pass++) {
-    const next: string[] = [];
+  let unknown = false;
+  for (let pass = 0; pass < 64; pass++) {
+    const next = new Set<string>();
     let changed = false;
     for (const s of results) {
+      let expanded = false;
       let open = s.indexOf('{');
-      let done = false;
-      while (open !== -1) {
+      while (open !== -1 && !expanded) {
         let j = open + 1;
         while (j < s.length && s[j] !== '{' && s[j] !== '}') j++;
-        if (s[j] === '}' && (open === 0 || s[open - 1] !== '$') && s.slice(open + 1, j).includes(',')) {
-          for (const a of s.slice(open + 1, j).split(',')) {
-            if (next.length < MAX_READINGS) next.push(s.slice(0, open) + a + s.slice(j + 1));
+        if (s[j] === '}' && (open === 0 || s[open - 1] !== '$')) {
+          const body = s.slice(open + 1, j);
+          let alts: string[] | undefined;
+          if (body.includes(',')) alts = body.split(',');
+          else if (body.includes('..')) {
+            alts = openRange(body);
+            if (!alts) unknown = true;
           }
-          changed = done = true;
-          break;
+          if (alts) {
+            for (const a of alts) next.add(s.slice(0, open) + a + s.slice(j + 1));
+            expanded = changed = true;
+          }
         }
         open = s.indexOf('{', open + 1);
       }
-      if (!done && next.length < MAX_READINGS) next.push(s);
+      if (!expanded) next.add(s);
     }
-    results = next;
+    if (next.size > MAX_READINGS) {
+      unknown = true;
+      results = [...next].slice(0, MAX_READINGS);
+      break;
+    }
+    results = [...next];
     if (!changed) break;
+    if (pass === 63) unknown = true;
   }
-  return results;
+  return { list: results, unknown };
 }
 
 /** Las variables quitadas del todo (`sd$Xlc` → `sdlc`, `${X}install` → `install`). */
 const stripVars = (s: string): string => s.replace(/\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[@*#?$!0-9-]/g, '');
 
-/** Qué puede ser la palabra (minúsculas, sin repetidos, a lo sumo `MAX_READINGS`). */
-export function readings(text: string): string[] {
+/**
+ * Qué puede ser la palabra (minúsculas, sin repetidos, a lo sumo `MAX_READINGS`), y si algo no se pudo resolver con
+ * certeza (`unknown`: rango que no abre, tope alcanzado, glob, `${` sin cerrar).
+ */
+export function readingsInfo(text: string): { list: string[]; unknown: boolean } {
   const out = new Set<string>();
+  let unknown = false;
   const add = (s: string): void => {
     if (out.size < MAX_READINGS) out.add(s.toLowerCase());
+    else unknown = true;
   };
-  for (const b of braceExpand(text)) {
+  const expanded = braceExpand(text);
+  if (expanded.unknown) unknown = true;
+  for (const b of expanded.list) {
     const d = expandDefaults(b);
     add(b);
     add(d);
     add(stripVars(b));
     add(stripVars(d));
+    // Llaves que no abren (`{i}nit`): el shell las deja, pero se lee también sin ellas.
+    add(stripVars(d).replace(/[{}]/g, ''));
+    if (/[*?[]/.test(b) || /\$\{/.test(stripVars(b))) unknown = true;
   }
-  return [...out];
+  return { list: [...out], unknown };
 }
 
+export const readings = (text: string): string[] => readingsInfo(text).list;
+
 const isDynamicWord = (w: Word): boolean => w.dynamic || w.text.includes('$') || w.text.includes('`');
+
+/** Una palabra que no se resolvió con certeza cuenta como verbo posible salvo que sea una ruta, un archivo o una opción. */
+const couldBeVerb = (text: string): boolean =>
+  !text.includes('/') && !text.startsWith('-') && !/\.[A-Za-z0-9]/.test(text.replace(/\{[^{}]*\}/g, ''));
 
 /**
  * La regla, sin mirar posiciones ni envoltorios: en un mismo comando simple, si una palabra puede ser el CLI (o se arma
@@ -290,8 +345,9 @@ export function cliThenVerb(words: Word[], skip?: ReadonlySet<number>, dynamicCo
   for (let i = 0; i < words.length; i++) {
     if (skip?.has(i)) continue;
     const w = words[i]!;
-    const rs = readings(w.text);
-    if (armed && rs.some(isVerbReading)) return true;
+    const info = readingsInfo(w.text);
+    const rs = info.list;
+    if (armed && (rs.some(isVerbReading) || (info.unknown && couldBeVerb(w.text)))) return true;
     if (!armed && ((dynamicCounts && isDynamicWord(w)) || rs.some(isCliReading))) armed = true;
   }
   return false;
@@ -309,7 +365,9 @@ export function wordsOfText(text: string): Word[] {
 }
 
 const hasVerb = (text: string): boolean =>
-  [text, decodeEscapes(text)].some((v) => v.split(/[\s'"`;,()&|<>{}=\\]+/).some((t) => t.length > 0 && readings(t).some(isVerbReading)));
+  [text, decodeEscapes(text), text.replace(/\\/g, '')].some((v) =>
+    [/[\s'"`;,()&|<>=]+/, /[\s'"`;()&|<>=]+/].some((sep) => v.split(sep).some((t) => t.length > 0 && readings(t).some(isVerbReading))),
+  );
 
 /**
  * Consumidores seguros de un pipe: no ejecutan lo que leen. La lista es de permitidos (un ejecutor de stdin nuevo
@@ -584,7 +642,24 @@ function opaqueExecution(commands: Array<{ c: Simple; cls: { kind: string } }>):
   });
 }
 
-const EVAL_WORDS = /\b(?:eval|alias|trap|sched|source|bindkey|zle|fc)\b|\bprint\s+-z\b|\(e:|\(\+|functions\[|=\(|<\(|>\(|\(\)|(?:^|[\s;&|])\.\s|\b(?:sh|bash|zsh|dash|ksh)\s+-\w*c\b|\bprompt_?(?:subst|bang)\b|\bset\s+-o\s+prompt|\bprint\s+-[a-zA-Z]*[Pv]\b|\b(?:PS[1-4]|PROMPT[2-4]?|RPROMPT|RPS1)\+?=|\$\{\(%/i;
+const EVAL_WORDS = /\b(?:eval|alias|trap|sched|source|bindkey|zle|fc|emulate)\b|\bprint\s+-z\b|\(e:|\(\+|functions\[|=\(|<\(|>\(|\(\)|(?:^|[\s;&|])\.\s|\b(?:sh|bash|zsh|dash|ksh)\s+-\w*c\b|\bprompt_?(?:subst|bang)\b|\bset\s+-o\s+prompt|\bprint\s+-[a-zA-Z]*[Pv]\b|\b(?:PS[1-4]|PROMPT[2-4]?|RPROMPT|RPS1)\+?=|\$\{\(%/i;
+
+/** Programas cuyo `-c` no evalúa un argumento como código de shell. */
+const HARMLESS_DASH_C = new Set([
+  'git', 'gh', 'pnpm', 'npm', 'npx', 'yarn', 'node', 'nodejs', 'deno', 'bun', 'tsx', 'python', 'python3', 'psql', 'mysql', 'sqlite3',
+  'grep', 'egrep', 'fgrep', 'rg', 'wc', 'head', 'tail', 'cut', 'uniq', 'sort', 'tar', 'cp', 'curl', 'ls', 'docker', 'make',
+]);
+
+/** Cualquier `<nombre> -c` (o `-xc`) de un programa que no es de los inofensivos: el argumento siguiente puede ser código. */
+function hasDashC(command: string): boolean {
+  const re = /(?<![\w./-])([\w./-]+)\s+-[A-Za-z]*c(?![\w-])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(command)) !== null) {
+    const name = m[1]!.split('/').pop()!.toLowerCase();
+    if (!HARMLESS_DASH_C.has(name)) return true;
+  }
+  return false;
+}
 
 /** Contenidos de cada `$(…)` de un literal (apareamiento de paréntesis lineal). */
 function substitutionBodies(text: string): string[] {
@@ -613,6 +688,7 @@ function substitutionBodies(text: string): string[] {
  */
 function hasEvalSurface(command: string): boolean {
   if (EVAL_WORDS.test(command)) return true;
+  if (hasDashC(command)) return true;
   let at = command.indexOf('${(');
   while (at !== -1) {
     const flags = command.slice(at + 3, at + 3 + 40).split(')')[0]!;

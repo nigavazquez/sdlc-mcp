@@ -32,7 +32,7 @@ describe('lector de shell', () => {
     const s = scanShell('x=$(git -c a=b push) && $c y "${d}" `git tag`');
     const names = s.commands.map((c) => c.words[0]?.text);
     expect(names).toContain('git');
-    const dyn = s.commands.find((c) => c.words[0]?.text === '$c');
+    const dyn = s.commands.find((c) => c.words[0]?.text === '${c}');
     expect(dyn?.words[0]).toMatchObject({ dynamic: true, bareVariable: true });
   });
 

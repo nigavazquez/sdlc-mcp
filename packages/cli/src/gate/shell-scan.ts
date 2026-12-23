@@ -438,7 +438,9 @@ class Scanner {
     const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])/.exec(s.slice(this.i, this.i + 80));
     if (m) {
       this.i += m[0].length;
-      return { text: m[0], variable: true };
+      // `$X` se devuelve delimitado (`${X}`): pegado a lo que sigue (`$Y''it`) no se confunde con `$Yit`.
+      const named = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(m[0]);
+      return { text: named ? `\${${named[1]}}` : m[0], variable: true };
     }
     this.i++;
     return { text: '$', variable: false };
