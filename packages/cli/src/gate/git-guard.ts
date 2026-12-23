@@ -136,14 +136,49 @@ const KNOWN_SUBS = new Set([
   'commit-graph', 'verify-commit', 'verify-tag', 'maintenance',
 ]);
 
-/** `git … tag|push` o `gh … release` en un mismo comando. Lineal (la primera aparición alcanza). */
+/** Opciones de `git tag` que listan o verifican: no crean nada. */
+const TAG_READ_FLAG = /(?:^|\s)(?:-l|-n\d*|--list|--contains|--no-contains|--points-at|--merged|--no-merged|-v|--verify)(?=\s|$|=)/;
+/** Con sólo estas opciones (sin nombre de tag) `git tag` lista. */
+const TAG_LIST_ONLY = /^(?:\s*(?:--sort=\S*|--format=\S*|--column|--no-column|--color(?:=\S*)?|-i|--ignore-case))*\s*$/;
+
+/** `git tag` en forma de lectura (`-l`, `--list`, `--contains`, sin argumentos…): no crea ni mueve un tag. */
+function tagIsRead(rest: string): boolean {
+  const own = rest.split(/[)`]/)[0] ?? '';
+  // Sin el contenido de comillas: `-m "-l"` no es la opción.
+  const bare = own.replace(/"[^"]*"|'[^']*'/g, '""');
+  return TAG_READ_FLAG.test(bare) || TAG_LIST_ONLY.test(bare);
+}
+
+/** `gh … release` que no es una lectura (`view`, `list`, `download`) ni la palabra dentro de `--workflow release-x.yml`. */
+function ghReleaseIsWrite(rest: string): boolean {
+  const re = /(?<![\w.\/-])release(?![\w.\/-])/g;
+  for (let m = re.exec(rest); m; m = re.exec(rest)) {
+    const before = rest.slice(0, m.index);
+    if (/(?:^|\s)(?:-w|--workflow)(?:\s+|=)["']?$/.test(before)) continue;
+    const after = rest.slice(m.index + 7).trimStart();
+    if (/^["']?(?:view|list|ls|download)(?![\w-])/.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * `git … tag|push` o `gh … release` en un mismo comando. Las formas de lectura (`git tag -l`, `gh release view`,
+ * `--workflow release-cli.yml`) no cuentan. Lineal (la primera aparición de `git` alcanza).
+ */
 export function mentionsRelease(text: string): boolean {
   for (const seg of text.split(/[;&|\n]+/)) {
     // Sin `\b` delante: un delimitador alfanumérico de zsh pega la palabra (`*(eZgit tag v1Z)`).
     const g = /git\b/.exec(seg);
-    if (g && /\s(?:tag|push)\b/.test(seg.slice(g.index + 3))) return true;
+    if (g) {
+      const after = seg.slice(g.index + 3);
+      const re = /\s(tag|push)\b/g;
+      for (let m = re.exec(after); m; m = re.exec(after)) {
+        if (m[1] === 'push' || !tagIsRead(after.slice(m.index + m[0].length))) return true;
+      }
+    }
     const h = /gh\b/.exec(seg);
-    if (h && /\brelease\b/.test(seg.slice(h.index + 2))) return true;
+    if (h && ghReleaseIsWrite(seg.slice(h.index + 2))) return true;
   }
   return false;
 }

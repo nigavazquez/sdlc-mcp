@@ -238,9 +238,8 @@ function sharesRefsWithProject(dir: string, cwd: string, project: GitTree): bool
   return !!tree && sameRepo(tree.commonDir, project.commonDir) !== true && sharesRefs(tree.commonDir, project.commonDir);
 }
 
-/** Texto de release en un comando cuyo código llega por stdin (conservador: cualquier push, tag o `gh release`). */
 /** Cuerpos de `$(…)` y de backticks, un nivel de paréntesis. */
-const SUBSTITUTION = /\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`/g;
+const SUBSTITUTION = /\$\(((?:[^()]|\([^()]*\))*)\)|(?<!\\)`((?:[^`\\]|\\.)*)`/g;
 
 function substitutionMentionsRelease(command: string): boolean {
   for (const m of stripHeredocBodies(command).matchAll(SUBSTITUTION)) {

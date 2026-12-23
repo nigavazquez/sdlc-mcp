@@ -37,17 +37,12 @@ export interface ReleaseScan {
   unresolved?: string;
 }
 
-/** `a … b` en cualquier parte del texto. Lineal: con la primera aparición de `a` alcanza. */
-function chain(text: string, a: RegExp, b: RegExp): boolean {
-  const m = a.exec(text);
-  return !!m && b.test(text.slice(m.index + m[0].length));
-}
 const SIMPLE_ONLY =
   'la puerta de release necesita el comando simple (`git push …` / `gh release create …` directo, sin `timeout`, `env -u`, `sudo -u`, `$(…)` ni backticks)';
 
 /** Un segmento que nombra `git push` o `gh release` y que el parser directo no resolvió. */
 function mentionsRelease(raw: string): boolean {
-  return chain(raw, /\bgit\b/, /\s(?:push|tag)\b/) || chain(raw, /\bgh\b/, /\brelease\b/);
+  return mentionsAnyRelease(raw);
 }
 const MAX_DEPTH = 4;
 /** Una palabra que el shell calcula (variable, sustitución, backtick): su valor no se conoce. */
