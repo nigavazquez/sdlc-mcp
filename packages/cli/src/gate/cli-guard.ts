@@ -104,6 +104,23 @@ const ANY_POSITION = /^@nigav\/sdlc(?:@[^/\s]*)?$/i;
 let taintedVars: ReadonlySet<string> = new Set();
 /** Todas las variables que la línea asigna. */
 let assignedVars: ReadonlySet<string> = new Set();
+/** Los valores (texto) que la línea le asigna a cada variable. */
+let assignedValues: ReadonlyMap<string, readonly string[]> = new Map();
+
+/**
+ * ¿Una palabra dinámica en posición de comando puede ser el CLI? Si nombra el CLI (`$(which sdlc)`) sí. Si usa una variable que
+ * la misma línea asigna, sólo si algún valor asignado nombra el CLI; con una variable que la línea no asigna (`$X init`) no se
+ * sabe y cuenta. Lo que se arma al ejecutar sin nombrar el CLI (`BIN=$(which node); $BIN x.js`) es residuo y no cuenta.
+ */
+function couldBeCliWord(text: string): boolean {
+  if (/sdlc|cli\.mjs|@nigav\//i.test(text)) return true;
+  const refs = [...text.matchAll(/\$\{?(?:\([^)]*\))?[=~^#+@]*([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]!);
+  if (refs.length === 0) return true;
+  return refs.some((r) => {
+    const values = assignedValues.get(r);
+    return values === undefined || values.some((v) => /sdlc|cli\.mjs|@nigav\//i.test(v));
+  });
+}
 
 /** ¿La palabra se arma con una variable que la misma línea asigna? */
 const referencesAssigned = (text: string): boolean => {
@@ -112,7 +129,7 @@ const referencesAssigned = (text: string): boolean => {
 };
 
 /** Una palabra con forma de CLI que cuenta como armador: tiene letras propias o se arma con una variable asignada en la línea. */
-const qualifiesAsCli = (w: Word): boolean => possibleCli(w) && ((/[sdlc]/i.test(pureLiteral(w.text)) && !pureLiteral(w.text).startsWith('.')) || referencesAssigned(w.text) || /[$`]/.test(w.text) && /`|\$\(/.test(w.text) && taintedVars.size > 0);
+const qualifiesAsCli = (w: Word): boolean => possibleCli(w) && ((/[sdlc]/i.test(pureLiteral(w.text)) && !pureLiteral(w.text).startsWith('.') && 'sdlc'.includes(pureLiteral(w.text).toLowerCase()) && pureLiteral(w.text).length >= 2) || referencesAssigned(w.text) || /[$`]/.test(w.text) && /`|\$\(/.test(w.text) && taintedVars.size > 0);
 
 /**
  * ¿Esta palabra puede ser el CLI sin que se vea en el texto? Una palabra dinámica que no es una variable sola (`${X}dlc`,
@@ -172,21 +189,24 @@ function check(words: Word[]): CliDenial | undefined {
   if (at === -1) return undefined;
   const rest = args.slice(at + 1);
   const sub = rest.find((w) => !w.text.startsWith('-') || w.dynamic);
-  // Sin subcomando: uso o versión. Las opciones solas (`--help`, `--version`) no hacen nada en el gate. Una palabra que
-  // puede ser el CLI sin verlo (`${a%q}`) puede expandirse a el CLI y su verbo.
-  if (!sub) {
-    const w = args[at]!;
-    if (!CLI_NAME.test(w.text) && possibleCli(w) && rest.length === 0 && referencesAssigned(w.text)) {
-      return { reason: 'la palabra del comando se arma con una variable o una sustitución y puede ser el CLI de sdlc con un verbo', next: NEXT };
-    }
-    return undefined;
+  // Una palabra que sólo PUEDE ser el CLI (`$X`, `$(which node)`, `${a%q}`) cuenta como el CLI únicamente si la sigue un verbo
+  // protegido escrito: nunca por un subcomando desconocido (`$ADB devices`, `$G build`, `$KC get pods`).
+  const viaDynamic = !CLI_NAME.test(args[at]!.text) && !CLI_PACKAGE.test(args[at]!.text) && !ANY_POSITION.test(args[at]!.text) && possibleCli(args[at]!);
+  if (viaDynamic) {
+    const written = rest.find((w) => readings(w.text).some(isVerbReading));
+    if (!written || !couldBeCliWord(args[at]!.text)) return undefined;
+    return { reason: 'la palabra del comando puede ser el CLI de sdlc y le sigue init, uninstall, bypass o --git-hook', next: NEXT };
   }
+  // Sin subcomando: uso o versión. Las opciones solas (`--help`, `--version`) no hacen nada en el gate.
+  if (!sub) return undefined;
   const shown = sub.text.length > 40 ? `${sub.text.slice(0, 37)}...` : sub.text;
   if (sub.dynamic) {
     return { reason: `el subcomando del CLI de sdlc no se puede resolver a un literal (${shown})`, next: NEXT };
   }
   const subLower = sub.text.toLowerCase();
   if (ALLOWED.has(subLower)) return undefined;
+  // `--help` y `--version` imprimen y salen: no son un verbo protegido. Con `init`, `uninstall` o `bypass` se sigue negando.
+  if (!readings(sub.text).some(isVerbReading) && rest.some((w) => ['--help', '-h', '--version'].includes(w.text))) return undefined;
   const second = ALLOWED_SECOND.get(subLower);
   if (second) {
     const after = rest.slice(rest.indexOf(sub) + 1).find((w) => !w.text.startsWith('-') || w.dynamic);
@@ -573,7 +593,7 @@ export function cliThenVerb(words: Word[], skip?: ReadonlySet<number>, dynamicCo
     const rs = isValue ? info.list.filter((r) => !isCliReading(r)) : info.list;
     if (armed && (rs.some(isVerbReading) || (info.unknown && couldBeVerb(w.text)))) return true;
     if (shaped && isDynamicWord(w) && couldBeVerb(w.text) && /^[uninstalbypgho-]+$/i.test(pureLiteral(w.text))) return true;
-    if (!armed && ((dynamicCounts && isDynamicWord(w) && positions.has(i) && (/[$`]/.test(w.text) || possibleCli(w))) || rs.some(isCliReading))) armed = true;
+    if (!armed && ((dynamicCounts && isDynamicWord(w) && positions.has(i) && (/[$`]/.test(w.text) || possibleCli(w)) && couldBeCliWord(w.text)) || rs.some(isCliReading))) armed = true;
     if (!shaped && dynamicCounts && i !== handled && (rs.some(isCliReading) || (!isValue && qualifiesAsCli(w)))) shaped = true;
   }
   return false;
@@ -722,8 +742,11 @@ function readOnlyLiteral(c: Simple): boolean {
 const CODE_INTERPRETERS = /^(?:awk|gawk|mawk|nawk|perl|ruby|python[\d.]*|node|nodejs|deno|bun|php|lua|tclsh|osascript)$/;
 
 /** ¿El comando escribe un archivo (que otro comando de la línea puede ejecutar o leer como configuración)? */
+/** Archivos de documentación o datos: ningún package script, `.npmrc` ni intérprete los ejecuta. */
+const DOC_FILE = /\.(?:md|mdx|txt|log|csv|svg|png|jpe?g|gif|pdf)$/i;
+
 function writesFile(c: Simple): boolean {
-  const toFile = c.redirects.some((r) => r.writes && r.target !== undefined && r.target.text !== '/dev/null');
+  const toFile = c.redirects.some((r) => r.writes && r.target !== undefined && r.target.text !== '/dev/null' && !(!r.target.dynamic && DOC_FILE.test(r.target.text)));
   if (toFile) return true;
   const words = unwrap(c.words);
   const first = words[0];
@@ -738,7 +761,13 @@ function writesFile(c: Simple): boolean {
   if (CODE_INTERPRETERS.test(name)) return true;
   if (name === 'tee') return args.some((w) => !w.text.startsWith('-') && !w.text.startsWith('>(') && w.text !== '/dev/null');
   if (name === 'sort') return args.some((w) => /^-[a-zA-Z]*o/.test(w.text) || (w.text.startsWith('--o') && '--output'.startsWith(w.text.split('=')[0]!)));
-  if (name === 'sed' || name === 'perl' || name === 'ruby') return args.some((w) => /^-[a-zA-Z]*i/.test(w.text) || w.text.startsWith('--in-place'));
+  if (name === 'sed' || name === 'perl' || name === 'ruby') {
+    if (!args.some((w) => /^-[a-zA-Z]*i/.test(w.text) || w.text.startsWith('--in-place'))) return false;
+    // `sed -i 's/a/b/' README.md`: si todos los archivos son documentación, no escribe nada que se ejecute.
+    const operands = args.filter((w) => !w.text.startsWith('-') && w.text !== '');
+    const files = name === 'sed' ? operands.slice(1) : operands;
+    return !(files.length > 0 && files.every((w) => !w.dynamic && DOC_FILE.test(w.text)));
+  }
   if (name === 'dd') return args.some((w) => w.text.startsWith('of='));
   return ['cp', 'mv', 'ln', 'install', 'truncate', 'touch', 'rsync', 'chmod'].includes(name);
 }
@@ -768,6 +797,27 @@ function writeThenRun(commands: Array<{ c: Simple; cls: { kind: string } }>): bo
     const isCli = cliIndex(words) !== -1;
     return isCli && !readOnlyLiteral(k.c) && !onlySelf;
   });
+}
+
+/**
+ * Un comando que sólo imprime o escribe texto (`echo`, `printf`, `cat`, `tee` con sus heredocs, `sed -i 's/a/b/'`): ese texto no
+ * se ejecuta por sí. Que otro comando de la línea lo ejecute (`| sh`, `sh -c`, `eval`, `sh archivo`, `./archivo`) lo niegan sus
+ * propias reglas antes de mirar el verbo (receptor no seguro, ejecución opaca, escribir y correr).
+ */
+function inertWriter(c: Simple): boolean {
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first || first.dynamic || /[$`]/.test(first.text)) return false;
+  const name = base(first);
+  if (['echo', 'printf', 'cat', 'tee'].includes(name)) return true;
+  if (name === 'sed') {
+    const args = words.slice(1);
+    const inPlace = args.some((w) => /^-[A-Za-z]*i/.test(w.text) || w.text.startsWith('--in-place'));
+    const scripts = args.filter((w) => !w.text.startsWith('-') && /^s(.).*\1.*\1[gIiMmp0-9]*$/s.test(w.text));
+    // Sin el flag `e` (ejecuta el resultado) ni `w` (escribe donde quiere): sólo reemplaza texto.
+    return inPlace && scripts.length >= 1 && scripts.every((w) => !/^s(.).*\1.*\1[A-Za-z0-9]*[ew]/s.test(w.text));
+  }
+  return false;
 }
 
 /** La regla de texto: ver el comentario de arriba. */
@@ -816,12 +866,15 @@ function textRule(command: string): CliDenial | undefined {
   // El código de un intérprete (`python3 - <<'EOF'`, `node -e`, `perl -e`) es de otro lenguaje, y un script que edita documentos
   // nombra los comandos en prosa (`sdlc server init`). Sólo cuenta si el CLI y el verbo van pegados, como los dejaría
   // `os.system('sdlc uninstall')` o `['sdlc','init']`. El resto del código que llama al CLI es el residuo (0).
+  // Con un pipe o una sustitución de proceso en la línea, lo que imprime un `echo` puede llegar a un intérprete: cuenta.
+  const anyPiped = all.some((k) => k.c.piped === true && !safeConsumer(k.c)) || /\|&?\s*[({]|>\(|<\(|<<</.test(command);
   const isInterpreter = (c: Simple): boolean => CODE_INTERPRETERS.test(base(unwrap(c.words)[0] ?? { text: '', dynamic: false, bareVariable: false, opaque: false }));
   const text = unreadable
     ? whole
     : (readsStdin || hasUnknown ? all : cands)
         .map((k) => {
           const t = textOf(k.c, k.cls);
+          if (!anyPiped && inertWriter(k.c)) return '';
           return isInterpreter(k.c) && !adjacentPair(t) ? '' : t;
         })
         .join('\n');
@@ -1179,6 +1232,10 @@ function cliDenialOnce(command: string, depth: number): CliDenial | undefined {
   const savedAssigned = assignedVars;
   taintedVars = names;
   assignedVars = new Set(pre.commands.flatMap((c) => c.assigns.map((a) => a.name)));
+  const values = new Map<string, string[]>();
+  for (const c of pre.commands) for (const a of c.assigns) (values.get(a.name) ?? values.set(a.name, []).get(a.name)!).push(a.value.text);
+  const savedValues = assignedValues;
+  assignedValues = values;
   try {
     const d = cliDenialBody(command, depth);
     if (d) return d;
@@ -1188,6 +1245,7 @@ function cliDenialOnce(command: string, depth: number): CliDenial | undefined {
   } finally {
     taintedVars = saved;
     assignedVars = savedAssigned;
+    assignedValues = savedValues;
   }
 }
 
@@ -1208,16 +1266,23 @@ function cliDenialBody(command: string, depth: number): CliDenial | undefined {
   // (`git commit -m "…"`, `gh --body "…"`): no se ejecuta. Las sustituciones `$(…)` de ese texto sí se leen (van en `lits`).
   const lits: string[] = [];
   const codeLits: string[] = [];
+  const evalLits: string[] = [];
   for (const c of scan.commands) {
     const cls = classify(c);
     for (const a of c.assigns) {
       lits.push(a.value.text);
       codeLits.push(a.value.text);
     }
+    const un = unwrap(c.words);
+    const printsOnly = benignProgram(un) !== -1 && ['echo', 'printf', 'cat'].includes(base(un[0]!));
+    const interp = CODE_INTERPRETERS.test(base(un[0] ?? { text: '', dynamic: false, bareVariable: false, opaque: false }));
     c.words.forEach((w, i) => {
       lits.push(w.text);
-      const isText = cls.kind === 'safe' || (cls.kind === 'free' && cls.values.has(i));
+      // El texto con espacios de `echo`, `printf` y `cat` tampoco es código: lo que imprimen sólo se ejecuta si va a un shell.
+      const isText = cls.kind === 'safe' || (cls.kind === 'free' && cls.values.has(i)) || (i > 0 && printsOnly);
       if (!isText || !/\s/.test(w.text)) codeLits.push(w.text);
+      // El programa de un intérprete (`node -e '…eval(…)…'`) no es shell: la superficie de evaluación de la línea no lo vuelve código.
+      if (!(isText && /\s/.test(w.text)) && !(interp && i > 0 && /\s/.test(w.text))) evalLits.push(w.text);
     });
   }
   if (depth === 0) {
@@ -1248,7 +1313,7 @@ function cliDenialBody(command: string, depth: number): CliDenial | undefined {
     }
   }
   if (depth === 0 && hasEvalSurface(command)) {
-    for (const t of codeLits) {
+    for (const t of evalLits) {
       if (!/[\s$`]/.test(t)) continue;
       const d = cliDenial(t, 1);
       if (d) return d;
