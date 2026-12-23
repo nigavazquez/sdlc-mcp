@@ -139,7 +139,7 @@ export function mentionsRelease(text: string): boolean {
   for (const seg of text.split(/[;&|\n]+/)) {
     // Sin `\b` delante: un delimitador alfanumérico de zsh pega la palabra (`*(eZgit tag v1Z)`).
     const g = /git\b/.exec(seg);
-    if (g && /\b(?:tag|push)\b/.test(seg.slice(g.index + 3))) return true;
+    if (g && /\s(?:tag|push)\b/.test(seg.slice(g.index + 3))) return true;
     const h = /gh\b/.exec(seg);
     if (h && /\brelease\b/.test(seg.slice(h.index + 2))) return true;
   }
@@ -473,6 +473,7 @@ function scanInto(command: string, ctx: Ctx): void {
   if (
     scan.ansiQuote ||
     scan.bare.some((t) => GLOB_CODE.test(t)) ||
+    RAW_GLOB_CODE.test(command) ||
     scan.expandable.some((t) => evaluatingExpansion(t))
   ) {
     ctx.surface = true;
@@ -953,6 +954,13 @@ export function stripHeredocBodies(text: string, scan: Scan = scanShell(text)): 
  * `#q.`, `/`, `@`) no tienen una `e`. Se mira el texto sin comillas.
  */
 const GLOB_CODE = /(?:[^\s$(|&;<>]\((?:#q\s*)?|\(#q\s*)[^()\s]*?(?:e[^)]|\+[A-Za-z_])/;
+
+/**
+ * La misma clase sobre el texto crudo completo (sin quitar comillas, heredocs ni niveles): `(e` + algo que no sea `)`,
+ * `(+nombre`, `(#q`. Un `$(…)`, un backtick o una barra delante de `(e:…:)` no dejan marca en el texto por niveles. Sólo
+ * pesa si el comando menciona commit, push, tag o release (la superficie evaluable no hace más que eso).
+ */
+const RAW_GLOB_CODE = /\(e[^)]|\(\+[A-Za-z_]|\(#q/;
 
 /** `${NOMBRE}` y `${NOMBRE:-palabra}` con una palabra literal: las únicas expansiones `${` que no evalúan nada. */
 const SIMPLE_EXPANSION = /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-[^$`'"\\{}()]*)?\}/;

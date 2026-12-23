@@ -47,7 +47,7 @@ const SIMPLE_ONLY =
 
 /** Un segmento que nombra `git push` o `gh release` y que el parser directo no resolvió. */
 function mentionsRelease(raw: string): boolean {
-  return chain(raw, /\bgit\b/, /\b(?:push|tag)\b/) || chain(raw, /\bgh\b/, /\brelease\b/);
+  return chain(raw, /\bgit\b/, /\s(?:push|tag)\b/) || chain(raw, /\bgh\b/, /\brelease\b/);
 }
 const MAX_DEPTH = 4;
 /** Una palabra que el shell calcula (variable, sustitución, backtick): su valor no se conoce. */

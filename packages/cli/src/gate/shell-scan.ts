@@ -296,14 +296,16 @@ class Scanner {
       p.owner.heredocs.push({ body, quoted: p.quoted, start: this.abs(bodyStart), end: this.abs(bodyEnd) });
       // Un cuerpo sin comillas en el delimitador se expande: sus `$(…)` se ejecutan y sus `${…}` se evalúan.
       if (!p.quoted) {
-        this.exp += body;
-        this.expansionsIn(body, this.abs(bodyStart));
+        // El texto crudo (con las tabulaciones de `<<-`): los desplazamientos de las sustituciones salen de una sola fuente.
+        const raw = s.slice(bodyStart, bodyEnd);
+        this.exp += raw;
+        this.expansionsIn(raw, bodyStart);
       }
     }
     this.pending = [];
   }
 
-  /** `$(…)` y backticks dentro de un texto que el shell expande (cuerpo de heredoc, comillas dobles). */
+  /** `$(…)` y backticks dentro de un texto que el shell expande; `at` es la posición de `text` en `this.s` (-1 si no se sabe). */
   private expansionsIn(text: string, at: number): void {
     for (let k = 0; k < text.length; k++) {
       const c = text[k]!;
@@ -449,7 +451,7 @@ class Scanner {
           this.i = s.length;
           return { text: s.slice(from), variable: false };
         }
-        this.expansionsIn(s.slice(this.i + 3, close - 1), this.abs(this.i + 3));
+        this.expansionsIn(s.slice(this.i + 3, close - 1), this.i + 3);
         this.i = close + 1;
         return { text: s.slice(from, this.i), variable: false };
       }
@@ -472,7 +474,7 @@ class Scanner {
         return { text: s.slice(from), variable: true };
       }
       // `${x:-$(…)}`: el valor por defecto se ejecuta.
-      this.expansionsIn(s.slice(this.i + 2, end), this.abs(this.i + 2));
+      this.expansionsIn(s.slice(this.i + 2, end), this.i + 2);
       this.i = end + 1;
       this.log(s.slice(from, this.i));
       return { text: s.slice(from, this.i), variable: true };
@@ -562,6 +564,45 @@ function matchParen(s: string, open: number, level = 0): number {
   return r >= 0 ? r : matchParenMode(s, open, level, true);
 }
 
+/**
+ * El delimitador de un `<<` como lo lee zsh: partes con y sin comillas concatenadas, sin las comillas
+ * (`<<'A'B` y `<<A'B'` son `AB`). `undefined` si trae una expansión (`$`, backtick) o no cierra.
+ */
+function readHeredocDelim(s: string, at: number): { delim: string; strip: boolean; end: number } | undefined {
+  let k = at + 2;
+  const strip = s[k] === '-';
+  if (strip) k++;
+  while (s[k] === ' ' || s[k] === '\t') k++;
+  let delim = '';
+  const start = k;
+  while (k < s.length && !/[\s;&|()<>]/.test(s[k]!)) {
+    const c = s[k]!;
+    if (c === "'") {
+      const e = s.indexOf("'", k + 1);
+      if (e < 0) return undefined;
+      delim += s.slice(k + 1, e);
+      k = e + 1;
+    } else if (c === '"') {
+      const e = s.indexOf('"', k + 1);
+      if (e < 0) return undefined;
+      const part = s.slice(k + 1, e);
+      if (/[$`\\]/.test(part)) return undefined;
+      delim += part;
+      k = e + 1;
+    } else if (c === '\\') {
+      if (k + 1 >= s.length) return undefined;
+      delim += s[k + 1];
+      k += 2;
+    } else if (c === '$' || c === '`') {
+      return undefined;
+    } else {
+      delim += c;
+      k++;
+    }
+  }
+  return k > start ? { delim, strip, end: k } : undefined;
+}
+
 function matchParenMode(s: string, open: number, level: number, heredocs: boolean): number {
   if (level > MAX_NESTING) return -1;
   let depth = 0;
@@ -576,14 +617,13 @@ function matchParenMode(s: string, open: number, level: number, heredocs: boolea
     } else if (c === '"') {
       k = skipDouble(s, k + 1, level + 1, heredocs);
       if (k < 0) return -1;
-    } else if (heredocs && c === '<' && s[k + 1] === '<' && s[k + 2] !== '<') {
-      const m = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z0-9_.-]+))/.exec(s.slice(k, k + 200));
-      if (m) {
-        pending.push({ delim: m[2] ?? m[3] ?? m[4] ?? '', strip: m[1] === '-' });
-        k += m[0].length - 1;
-      } else {
-        k++;
-      }
+    } else if (heredocs && c === '<' && s[k + 1] === '<' && s[k + 2] === '<') {
+      k += 2; // `<<<` (herestring)
+    } else if (heredocs && c === '<' && s[k + 1] === '<') {
+      const d = readHeredocDelim(s, k);
+      if (!d) return -1; // un delimitador que no se puede leer con certeza: el comando no cierra
+      pending.push({ delim: d.delim, strip: d.strip });
+      k = d.end - 1;
     } else if (heredocs && c === '\n' && pending.length > 0) {
       for (const p of pending) {
         let pos = k + 1;

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GateConfig } from '../src/gate/config.js';
 import { decidePre, type PreDecision } from '../src/gate/decide.js';
+import { stripHeredocBodies } from '../src/gate/git-guard.js';
 
 // Ronda 3 del review de #693: heredocs citados por el lector (no por regex), calificadores de glob con delimitador
 // alfanumérico, texto entre comillas y expansiones `$~x`, `$=x`, `$^x`.
@@ -117,9 +118,12 @@ describe('ronda 4: posiciones del lector, sin texto adivinado', () => {
     expect(blocked('echo "`echo *(e:git commit -qam x:)`"')).toBe(true);
     expect(blocked('echo "a $(echo "b $(echo *(e:git push origin main:))")"')).toBe(true);
   });
-  it('un glob con código entre comillas (texto) no es superficie', () => {
-    expect(bash("echo '*(e:git commit -qam x:)'").decision).toBe('allow');
-    expect(bash('echo "*(e:git commit -qam x:)"').decision).toBe('allow');
+  it('un glob con código entre comillas que menciona commit se trata como superficie (regla sobre el texto crudo, conservadora)', () => {
+    expect(blocked("echo '*(e:git commit -qam x:)'")).toBe(true);
+    expect(blocked('echo "*(e:git commit -qam x:)"')).toBe(true);
+  });
+  it('un glob con código entre comillas sin mención no pide nada', () => {
+    expect(bash("echo '*(e:ls:)'").decision).toBe('allow');
   });
 });
 
@@ -155,4 +159,58 @@ describe('ronda 5: la puerta de release lee comandos del lector de shell', () =>
       expect(bash(cmd).decision).toBe('allow');
     }
   });
+});
+
+describe('ronda 6: clase de glob con código sobre el texto crudo, delimitador de heredoc y rangos', () => {
+  for (const mention of ['git commit -qam y', 'git tag v9', 'git push origin main']) {
+    for (const pre of ['$(echo README)', '`echo README`', '\\.', '$(echo a)$(echo b)']) {
+      it(`${pre}(e:"${mention}":) no se escapa`, () => {
+        expect(blocked(`echo ${pre}(e:"${mention}":)`)).toBe(true);
+      });
+    }
+  }
+  it('(e2e), (+x) y (#q) en texto sin mención de commit o release no piden nada', () => {
+    expect(bash('gh pr create --title "test(e2e): agrega pruebas" --body-file /private/tmp/x.md').decision).toBe('allow');
+    expect(bash('echo "feat(e2e): ok"').decision).toBe('allow');
+  });
+  it('un git commit con (e2e) en el mensaje decide igual que sin él', () => {
+    expect(bash('git commit -m "fix(e2e): ajusta"').decision).toBe(bash('git commit -m "fix: ajusta"').decision);
+  });
+
+  it("delimitador con partes con y sin comillas: <<'A'B es AB", () => {
+    const cmd = ['echo "$(cat <<\'A\'B', "it's", 'AB', ')" ; git commit -qam x ; echo "', 'A', ')"'].join(NL);
+    expect(blocked(cmd)).toBe(true);
+    const cmd2 = ['echo "$(cat <<A\'B\'', "it's", 'AB', ')" ; git commit -qam x ; echo "', 'A', ')"'].join(NL);
+    expect(blocked(cmd2)).toBe(true);
+  });
+  it('un delimitador con expansión no se puede leer: se niega si menciona commit', () => {
+    const cmd = ['echo "$(cat <<$X', "it's", 'EOF', ')" ; git commit -qam x'].join(NL);
+    expect(blocked(cmd)).toBe(true);
+  });
+
+  const BODY = 'BODYTEXT';
+  const ranges: Record<string, string> = {
+    'sustitución dentro de ${x:-…}': `y=$(: \${x:-$(cat <<'A'${NL}${BODY}${NL}A${NL})})${NL}echo after`,
+    'aritmética': `echo $(( 1 + $(cat <<'A'${NL}${BODY}${NL}A${NL}) ))${NL}echo after`,
+    'heredoc dentro de heredoc': `cat <<EOF${NL}$(cat <<'B'${NL}${BODY}${NL}B${NL})${NL}EOF${NL}echo after`,
+    'heredoc con <<-': `cat <<-EOF${NL}\t$(cat <<'B'${NL}${BODY}${NL}B${NL})${NL}\tEOF${NL}echo after`,
+    'cuerpo citado con <<-': `cat <<-'B'${NL}\t${BODY}${NL}\tB${NL}echo after`,
+    'segundo nivel': `echo "$(echo "$(cat <<'A'${NL}${BODY}${NL}A${NL})")"${NL}echo after`,
+  };
+  for (const [name, cmd] of Object.entries(ranges)) {
+    it(`stripHeredocBodies quita el cuerpo exacto: ${name}`, () => {
+      const out = stripHeredocBodies(cmd);
+      expect(out).not.toContain(BODY);
+      expect(out).toContain('echo after');
+      expect(out.length).toBeGreaterThanOrEqual(cmd.length - BODY.length - 1);
+      expect(out.length).toBeLessThanOrEqual(cmd.length - BODY.length);
+    });
+  }
+});
+
+describe('git-tag como parte de un nombre no es git tag', () => {
+  for (const c of ['pnpm run git-tag', 'make git-tag', 'npm run git-tag-check']) {
+    it(`permite ${c}`, () => expect(bash(c).decision).toBe('allow'));
+  }
+  it('git tag con espacio sigue pidiendo la puerta', () => expect(bash('git tag v9').decision).toBe('needs_release'));
 });
