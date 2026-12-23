@@ -323,7 +323,11 @@ export function readingsInfo(text: string): { list: string[]; unknown: boolean }
     add(stripVars(d).replace(/[{}]/g, ''));
     add(stripVars(d).replace(/\(#[^()\n]*\)/g, ''));
     if (/[*?[]/.test(b) || /\$\{/.test(stripVars(b))) unknown = true;
-    if (/\(#[^()\n]*\)/.test(b)) unknown = true;
+    // Un `(` en la palabra es un grupo de glob (`(i)nit`, `(#i)INIT`) y un `$(`/backtick arma texto que no se conoce.
+    if (/[()`]/.test(b)) {
+      if (/(?:^|[^$<>={])\(/.test(b)) unknown = true;
+      add(stripVars(d).replace(/[()`]/g, ''));
+    }
   }
   return { list: [...out], unknown };
 }
@@ -647,14 +651,52 @@ function opaqueExecution(commands: Array<{ c: Simple; cls: { kind: string } }>):
 const EVAL_WORDS = /\b(?:eval|alias|trap|sched|source|bindkey|zle|fc|emulate)\b|\bprint\s+-z\b|\(e:|\(\+|functions\[|=\(|<\(|>\(|\(\)|(?:^|[\s;&|])\.\s|\b(?:sh|bash|zsh|dash|ksh)\s+-\w*c\b|\bprompt_?(?:subst|bang)\b|\bset\s+-o\s+prompt|\bprint\s+-[a-zA-Z]*[Pv]\b|\b(?:PS[1-4]|PROMPT[2-4]?|RPROMPT|RPS1)\+?=|\$\{\(%/i;
 
 /**
+ * Saca los cuerpos de los heredocs con delimitador citado (`<<'EOF'`, `<<"EOF"`, `<<\EOF`), que son texto. Un solo recorrido:
+ * si el delimitador no aparece, el cuerpo llega hasta el final (como en el shell).
+ */
+export function stripQuotedHeredocs(command: string): string {
+  let out = '';
+  let from = 0;
+  let at = command.indexOf('<<');
+  while (at !== -1) {
+    const m = /^<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\(\w+))/.exec(command.slice(at, at + 200));
+    if (!m) {
+      at = command.indexOf('<<', at + 2);
+      continue;
+    }
+    const delim = m[1] ?? m[2] ?? m[3] ?? '';
+    const lineEnd = command.indexOf('\n', at + m[0].length);
+    if (lineEnd === -1) break;
+    let pos = lineEnd + 1;
+    let end = command.length;
+    let after = command.length;
+    for (;;) {
+      let nl = command.indexOf('\n', pos);
+      if (nl === -1) nl = command.length;
+      if (command.slice(pos, nl).trim() === delim) {
+        end = pos;
+        after = nl;
+        break;
+      }
+      if (nl >= command.length) break;
+      pos = nl + 1;
+    }
+    out += command.slice(from, lineEnd + 1);
+    from = after;
+    at = command.indexOf('<<', Math.max(after, at + 2));
+    if (end === command.length) break;
+  }
+  return out + command.slice(from);
+}
+
+/**
  * ¿Hay una expansión de parámetro de zsh que evalúa texto (`${(e)…}`, `${(Le)…}`, `${(%e)…}`) o una `(Q)` anidada dentro de
  * otra expansión? Se mira fuera de las comillas simples y de los heredocs con delimitador citado. El gate no modela esas
  * expansiones: se niegan (un agente legítimo no las usa).
  */
 export function hasEvaluatedExpansion(command: string): boolean {
   if (!command.includes('${(')) return false;
-  // Heredocs con delimitador citado: el cuerpo es texto.
-  const text = command.replace(/<<-?\s*(?:'([^'\n]*)'|"([^"\n]*)"|\\(\w+))[^\n]*\n[\s\S]*?\n[ \t]*\1\2\3[ \t]*(?=\n|$)/g, ' ');
+  const text = stripQuotedHeredocs(command);
   const open: boolean[] = []; // por cada `${` abierta, ¿es de primer nivel?
   let inDouble = false;
   for (let i = 0; i < text.length; i++) {
@@ -682,9 +724,6 @@ export function hasEvaluatedExpansion(command: string): boolean {
   }
   return false;
 }
-
-/** Flag de glob de zsh `(#i)`, `(#a1)`, `(#q…)` (no `(#123)`, una referencia a un PR). */
-const GLOB_FLAG = /\(#(?!\d+\))[A-Za-z][^()\s]*\)/;
 
 /** Programas cuyo `-c` no evalúa un argumento como código de shell. */
 const HARMLESS_DASH_C = new Set([
@@ -751,10 +790,6 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   // string de la línea puede acabar ejecutándose: los literales (palabras y valores de asignaciones) se leen como código,
   // uno por uno y todos juntos (`a=sdlc b='in\\it'; eval $a $b`). Sin superficie no se leen (los mensajes de commit y de PR
   // que nombran los comandos siguen pasando).
-  // Flags de glob de zsh (`(#i)INIT`): el lector no ve la palabra; con el CLI o algo dinámico en la línea, se niega.
-  if (depth === 0 && GLOB_FLAG.test(command) && (mentions || /[$`]/.test(command))) {
-    return { reason: 'el comando usa flags de glob de zsh (`(#i)`…) junto al CLI de sdlc o una palabra dinámica: no se puede leer qué corre', next: NEXT };
-  }
   if (depth === 0 && hasEvaluatedExpansion(command)) {
     return { reason: 'el gate no analiza las expansiones evaluadas de zsh (`${(e)…}` o `(Q)` anidada): escribí el comando sin ellas', next: NEXT };
   }
@@ -765,11 +800,28 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
       for (const w of c.words) lits.push(w.text);
     }
     // Un string que guarda `$(…)` sólo existe para que alguien lo ejecute después: el contenido se lee siempre como código.
+    // Si además nombra el CLI, se relee entero como código ajeno (`git -c alias.x='!sdlc $(printf in)it' x`,
+    // `python3 -c 'os.system("sdlc $(printf in)it")'`); con backticks sólo si la línea tiene un `-c`, `alias` o `config`.
+    const foreignCode = /(?:^|\s)-[A-Za-z]*c(?:\s|$)|\balias\b|\bconfig\b/.test(command);
     for (const t of lits) {
-      if (!t.includes('$(')) continue;
-      for (const body of substitutionBodies(t)) {
-        const d = cliDenial(body, 1);
-        if (d) return d;
+      const subst = t.includes('$(');
+      if (!subst && !(foreignCode && t.includes('`'))) continue;
+      const plain = stripQuotedHeredocs(t);
+      if (subst) {
+        for (const body of substitutionBodies(plain)) {
+          const d = cliDenial(body, 1);
+          if (d) return d;
+        }
+      }
+      if (mentionsCli(plain)) {
+        const code = plain.replace(/=!/g, ' ').replace(/^\s*!/, '').replace(/(^|[\s;&|("'`])!(?=\S)/g, '$1');
+        const words = code
+          .split(/[\s;&|<>"']+/)
+          .filter((x) => x.length > 0)
+          .map((x) => ({ text: x, dynamic: x.includes('$') || x.includes('`'), bareVariable: false, opaque: false }));
+        if (cliThenVerb(words) || cliDenial(code, 1)) {
+          return { reason: 'un string con una sustitución se puede correr como código y nombra el CLI de sdlc con un verbo que no se resuelve', next: NEXT };
+        }
       }
     }
   }

@@ -103,6 +103,8 @@ class Scanner {
         this.readHeredocs();
       } else if (c === '#') {
         while (this.i < s.length && s[this.i] !== '\n') this.i++;
+      } else if (c === '(' && this.parenIsWord()) {
+        this.addWord(this.word());
       } else if (c === ';' || c === '|' || c === '(' || c === ')') {
         this.i++;
         let pipe = c === '|';
@@ -176,6 +178,14 @@ class Scanner {
       }
     }
     cur.words.push(w);
+  }
+
+  /** `(` en posición de argumento (ya hay un comando) y que no es el `()` de una función. */
+  private parenIsWord(): boolean {
+    if (this.header || this.cur.words.length === 0) return false;
+    let k = this.i + 1;
+    while (k < this.s.length && SPACE.has(this.s[k]!)) k++;
+    return this.s[k] !== ')';
   }
 
   private header: 'case' | 'for' | undefined;
@@ -316,6 +326,17 @@ class Scanner {
     while (this.i < s.length) {
       const c = s[this.i]!;
       // `<(` y `>(` son sustituciones de proceso, no redirecciones.
+      // zsh: un `(` en posición de argumento es un grupo de glob (`sdlc (i)nit`), parte de la palabra hasta su `)`.
+      if (c === '(' && this.parenIsWord()) {
+        const close = matchParen(s, this.i);
+        const body = close < 0 ? s.slice(this.i + 1) : s.slice(this.i + 1, close);
+        if (close < 0) this.out.errors.push('paréntesis sin cerrar');
+        this.expansionsIn(body);
+        text += close < 0 ? s.slice(this.i) : s.slice(this.i, close + 1);
+        dynamic = opaque = sawLiteral = true;
+        this.i = close < 0 ? s.length : close + 1;
+        continue;
+      }
       if (SPACE.has(c) || (OPERATOR_CHARS.has(c) && !((c === '<' || c === '>') && s[this.i + 1] === '('))) break;
       if (c === '\\') {
         const n = s[this.i + 1];

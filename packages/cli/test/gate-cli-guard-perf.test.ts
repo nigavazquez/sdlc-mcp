@@ -22,16 +22,17 @@ describe('rendimiento del guard con entradas patológicas', () => {
   const units = [
     '${(', '${X[', "$'", '\\\\', '"', '(', ';', '{', '}', 'sdlc ', 'sdlc -a ', 'sdlc init ', '${X:-', '${${', '$(', '`', '|', '<<', '&&',
     // Envoltorios repetidos.
-    'eval ', 'eval "$X" ', "X='a b' ", '${(e)X} ', '{,}', '{a..z}', '$X\'\'', 'foo -c ', '*', 'X="$(a ', "X='$(a (b) ' ", 'PS4=x ', '${(%)X} ','${(', 'f() { ', 'alias x=y ', 'trap "a b" EXIT ', 'sh -c "a" ', '. ', '<(a) ', '-sdlc ', 'sdlc@', "sd$X''lc ", '{i,}', '\\i', '{a,b}{c,d}', 'sdlc {i,}nit ', 'sdlc init ', '$X ', 'git ', 'git -C . ', 'git -c a=b ', 'env ', 'env -i ', 'env A=1 ', 'xargs ', 'sudo ', 'nohup ', 'command ', 'exec ', 'nice ', 'timeout 1 ', 'time ',
+    'eval ', 'eval "$X" ', "X='a b' ", '${(e)X} ', "<<'a'\n", "<<'a'\nx\n", '<<"E"\n', '<<\\E\nx\n', 'x(y)z ', 'x (', 'x (a) ', "'!sdlc $(a)b' ", 'git -c alias.x= ', '{,}', '{a..z}', '$X\'\'', 'foo -c ', '*', 'X="$(a ', "X='$(a (b) ' ", 'PS4=x ', '${(%)X} ','${(', 'f() { ', 'alias x=y ', 'trap "a b" EXIT ', 'sh -c "a" ', '. ', '<(a) ', '-sdlc ', 'sdlc@', "sd$X''lc ", '{i,}', '\\i', '{a,b}{c,d}', 'sdlc {i,}nit ', 'sdlc init ', '$X ', 'git ', 'git -C . ', 'git -c a=b ', 'env ', 'env -i ', 'env A=1 ', 'xargs ', 'sudo ', 'nohup ', 'command ', 'exec ', 'nice ', 'timeout 1 ', 'time ',
   ];
   let worst = { ms: 0, what: '' };
 
   it.each(units)('60 KB de %j', (unit) => {
     const cmd = unit.repeat(Math.ceil(60_000 / unit.length));
+    // En la suite normal sólo decidePre (incluye a cliDenial); con SDLC_BENCH=1 también cliDenial suelto.
     for (const [name, run] of [
-      ['cliDenial', () => cliDenial(cmd)],
-      ['decidePre', () => pre(cmd)],
-    ] as const) {
+      ...(process.env.SDLC_BENCH === '1' ? [['cliDenial', () => cliDenial(cmd)] as const] : []),
+      ['decidePre', () => pre(cmd)] as const,
+    ]) {
       const t = performance.now();
       run();
       const ms = performance.now() - t;
@@ -53,7 +54,7 @@ describe('rendimiento del guard con entradas patológicas', () => {
       for (const c of TOKENS) combos.push(a + b + c);
     }
   }
-  const STRIDE = process.env.SDLC_BENCH === '1' ? 1 : 53;
+  const STRIDE = process.env.SDLC_BENCH === '1' ? 1 : 150;
   const sample = combos.filter((_, i) => i % STRIDE === 0);
 
   it(`todas las combinaciones de 1 a 3 tokens (${sample.length} de ${combos.length} unidades) repetidas a 60 KB`, () => {

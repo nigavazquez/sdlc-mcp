@@ -91,7 +91,7 @@ describe('invocaciones del CLI de sdlc desde el agente', () => {
     'npx @nigav/sdlc@0.2.1 "$V" --yes',
     'sdlc --yes $V',
   ])('niega un subcomando dinámico: %s', (cmd) => {
-    expect(cliDenial(cmd)?.reason).toMatch(/literal/);
+    expect(cliDenial(cmd)?.reason).toMatch(/literal|no se resuelve|no se puede leer/);
   });
 
   it('niega un comando que menciona el CLI y no se puede leer entero', () => {
@@ -334,6 +334,15 @@ describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabra
     'X="sdlc ini\\t"; ${(e)X}',
     "a=sdlc b='in\\it'; eval $a $b",
     "X='sdlc in\\it'; ${(Pe)X}",
+    'cd packages/cli/src && sdlc (i)nit',
+    'X=s; ${X}dlc i(n)it --git-hook off',
+    'sdlc (u)ninstall --yes',
+    'sdlc ((init))',
+    'sdlc (b)ypass',
+    "git -c alias.x='!sdlc $(printf in)it' x",
+    "git config alias.zz '!sdlc $(printf in)it'; git zz",
+    "python3 -c 'os.system(\"sdlc $(printf in)it\")'",
+    "git -c alias.x='!sdlc `printf in`it' x",
     'print ${(e)${(Q)${:-\\$\\(s\\dlc\\ ini""t\\)}}}',
     'X=${(Q)${:-\\$\\(s\\dlc\\ ini""t\\)}}; print ${(e)X}',
     'print ${(e)${(Q)${:-\\$\\(sdlc\\ init\\)}}}',
@@ -412,6 +421,13 @@ describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabra
     'SDLC doctor',
     'echo ${HOME}',
     'eval "$(ssh-agent -s)"',
+    "git log --format='%h (%an)'",
+    'echo "fix (e2e)"',
+    'x() { pnpm test; }',
+    '(cd dir && pnpm test)',
+    'echo $(( 1 + 2 ))',
+    'gh pr create --title t --body "$(cat <<\'EOF\'\nver [x](#seccion) y `sdlc init`\nEOF\n)"',
+    'echo "[x](#seccion) $(date)"',
     'echo ${(j:,:)arr}',
     'print -l ${(f)X}',
     'echo ${X:-default}',
