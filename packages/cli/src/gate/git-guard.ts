@@ -142,11 +142,12 @@ const TAG_READ_FLAG = /(?:^|\s)(?:-l|-n\d*|--list|--contains|--no-contains|--poi
 const TAG_LIST_ONLY = /^(?:\s*(?:--sort=\S*|--format=\S*|--column|--no-column|--color(?:=\S*)?|-i|--ignore-case))*\s*$/;
 
 /** `git tag` en forma de lectura (`-l`, `--list`, `--contains`, sin argumentos…): no crea ni mueve un tag. */
-function tagIsRead(rest: string): boolean {
+function tagIsRead(rest: string, piped: boolean): boolean {
   const own = rest.split(/[)`]/)[0] ?? '';
   // Sin el contenido de comillas: `-m "-l"` no es la opción.
   const bare = own.replace(/"[^"]*"|'[^']*'/g, '""');
-  return TAG_READ_FLAG.test(bare) || TAG_LIST_ONLY.test(bare);
+  // Con `xargs`/`parallel` delante, el nombre del tag llega por stdin: `git tag` sin argumentos crea.
+  return TAG_READ_FLAG.test(bare) || (!piped && TAG_LIST_ONLY.test(bare));
 }
 
 /** `gh … release` que no es una lectura (`view`, `list`, `download`) ni la palabra dentro de `--workflow release-x.yml`. */
@@ -174,7 +175,7 @@ export function mentionsRelease(text: string): boolean {
       const after = seg.slice(g.index + 3);
       const re = /\s(tag|push)\b/g;
       for (let m = re.exec(after); m; m = re.exec(after)) {
-        if (m[1] === 'push' || !tagIsRead(after.slice(m.index + m[0].length))) return true;
+        if (m[1] === 'push' || !tagIsRead(after.slice(m.index + m[0].length), /\b(?:xargs|parallel)\b/.test(seg.slice(0, g.index)))) return true;
       }
     }
     const h = /gh\b/.exec(seg);

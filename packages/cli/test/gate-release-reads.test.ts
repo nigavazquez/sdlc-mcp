@@ -61,6 +61,7 @@ describe('mentionsRelease: lecturas no cuentan', () => {
     ['gh release delete v1'],
     ['eval "git tag -l; git tag v1"'],
     ['git log $(git tag v1)'],
+    ['echo v1 | xargs git tag'],
   ])('%s', (cmd) => expect(mentionsRelease(cmd)).toBe(true));
 });
 
