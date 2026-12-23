@@ -392,6 +392,8 @@ const couldBeVerb = (text: string): boolean =>
  * `skip`: posiciones de texto libre (el mensaje de `git commit -m`). `dynamicCounts: false` sólo mira el nombre del CLI.
  */
 export function cliThenVerb(words: Word[], skip?: ReadonlySet<number>, dynamicCounts = true): boolean {
+  // Un programa de datos (`echo`, `cp`, `grep`…) no ejecuta sus argumentos: lo dinámico que le siguen no es el CLI.
+  if (dynamicCounts && benignProgram(words) !== -1) dynamicCounts = false;
   let armed = false;
   // Una palabra con forma de CLI después de lo que `unwrap` no abre (`noglob`, `-`, `builtin exec`, `repeat 1`,
   // `find -exec`…) seguida de una palabra dinámica que puede ser el verbo.
@@ -655,6 +657,26 @@ function textRule(command: string): CliDenial | undefined {
  * `xargs`, `parallel` y `find -exec` con el CLI como comando: sus argumentos vienen de stdin o de un archivo y no se
  * pueden leer. Sólo pasa si lleva un subcomando literal permitido (`xargs sdlc doctor`).
  */
+
+/** Programas que sólo leen o mueven datos: no ejecutan ninguno de sus argumentos. */
+const DATA_PROGRAMS = new Set(['echo', 'printf', 'cp', 'mv', 'rm', 'ls', 'cat', 'grep', 'head', 'tail', 'wc', 'chmod', 'mkdir', 'touch', 'ln', 'diff', 'sort', 'basename', 'dirname', 'stat', 'du', 'tr', 'cut']);
+/** Prefijos del shell que no cambian qué programa corre (el siguiente literal es el programa). */
+const SHELL_PREFIXES = new Set(['noglob', 'nocorrect', 'builtin', 'command', 'time']);
+
+/** Índice del programa si es un programa de datos literal (tras prefijos sin opciones); -1 si no. */
+function benignProgram(words: Word[]): number {
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (w.dynamic || /[$`]/.test(w.text)) return -1;
+    if (SHELL_PREFIXES.has(w.text)) continue;
+    return DATA_PROGRAMS.has(w.text) ? i : -1;
+  }
+  return -1;
+}
+
+/** Opciones de xargs y parallel que toman el valor en la palabra siguiente. */
+const FEED_VALUE_OPTS = new Set(['-I', '-n', '-P', '-L', '-s', '-d', '-a', '-E', '-j', '-S', '-N', '--max-args', '--max-procs', '--delimiter', '--arg-file', '--jobs', '--max-lines', '--max-chars', '--replace', '--eof']);
+
 function fedCli(words: Word[]): CliDenial | undefined {
   const first = words[0];
   if (!first) return undefined;
@@ -666,6 +688,25 @@ function fedCli(words: Word[]): CliDenial | undefined {
     if (k !== -1) args = words.slice(k + 1);
   }
   if (!args) return undefined;
+  // El programa que alimentan: la primera palabra que no es opción de xargs/parallel (o la que sigue a `-exec`).
+  let prog = 0;
+  if (name !== 'find') {
+    while (prog < args.length && args[prog]!.text.startsWith('-') && args[prog]!.text !== '--') prog += FEED_VALUE_OPTS.has(args[prog]!.text) ? 2 : 1;
+    if (args[prog]?.text === '--') prog++;
+  }
+  // Si el programa es de datos (`cp`, `grep`…), lo que sigue son argumentos comunes: sólo cuenta el CLI escrito tal cual.
+  const dataProgram = benignProgram(args.slice(prog)) !== -1;
+  if (name === 'parallel') {
+    // `parallel 'sd{}c init' ::: l`: la plantilla se rellena con lo que viene después de `:::`.
+    const sep = args.findIndex((w) => w.text === ':::');
+    const tpl = args[prog];
+    if (sep !== -1 && tpl && /\{[^{}]*\}/.test(tpl.text)) {
+      for (const v of args.slice(sep + 1, sep + 9)) {
+        const d = cliDenial(tpl.text.replace(/\{[^{}]*\}/g, () => v.text), 1);
+        if (d) return { reason: `\`parallel\` ejecuta el CLI de sdlc con una plantilla que se arma con argumentos`, next: NEXT };
+      }
+    }
+  }
   // Dónde puede empezar la invocación del CLI: el primer nombre del CLI o del paquete, y el lanzador (`npx`, `node`, `pnpm`…)
   // más cercano antes de él. Unos pocos candidatos y cada uno se lee una vez (probar cada posición sería cuadrático).
   const k = args.findIndex(
@@ -674,7 +715,7 @@ function fedCli(words: Word[]): CliDenial | undefined {
       CLI_PACKAGE.test(w.text) ||
       ANY_POSITION.test(w.text) ||
       (w.text.startsWith('--package=') && /sdlc/i.test(w.text)) ||
-      qualifiesAsCli(w),
+      (!dataProgram && qualifiesAsCli(w)),
   );
   if (k === -1) return undefined;
   let runner = -1;
@@ -858,6 +899,32 @@ const REREAD_FACTOR = 6;
 const REREAD_CALL_COST = 256;
 
 /**
+ * Lo que `env -S` hace con la cadena antes de ejecutarla: `\_` es un espacio, `\t \n \v \f \r` también separan, `\\ \# \$ \" \'`
+ * son el carácter, `\c` corta (acá se lee como separador, para ver también lo que sigue). Un escape que no se conoce, o una
+ * barra al final, queda como una expansión que no se resuelve (`$u`); `#` también separa, por si abre un comentario.
+ */
+export function envSplitDecode(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '#') {
+      out += ' ';
+      continue;
+    }
+    if (ch !== '\\') {
+      out += ch;
+      continue;
+    }
+    const n = text[++i];
+    if (n === undefined) out += '$u';
+    else if ('_tnvfrc'.includes(n)) out += ' ';
+    else if ('\\#$"\''.includes(n)) out += n === '\\' ? '' : n;
+    else out += '$u';
+  }
+  return out;
+}
+
+/**
  * Primer problema de una invocación del CLI en el comando. Las relecturas (eval, sh -c, literales, sustituciones) pasan
  * por una memoria de texto y profundidad dentro de una misma llamada: el mismo texto no se analiza dos veces, así que
  * las anidaciones que se repiten no multiplican el costo.
@@ -883,6 +950,27 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
   return r;
 }
 
+/** Reemplaza `$X`, `${X}` y `${X:-d}` por el valor de las variables que la línea asigna siempre al mismo literal. */
+function fillLiteralVars(command: string, assigns: readonly { name: string; value: Word; append?: boolean }[]): string | undefined {
+  const values = new Map<string, Set<string>>();
+  const unknown = new Set<string>();
+  for (const a of assigns) {
+    if (a.append || a.value.dynamic || !/^[A-Za-z0-9_.@\/-]*$/.test(a.value.text)) unknown.add(a.name);
+    else (values.get(a.name) ?? values.set(a.name, new Set()).get(a.name)!).add(a.value.text);
+  }
+  const fill = new Map<string, string>();
+  for (const [name, vs] of values) if (!unknown.has(name) && vs.size === 1) fill.set(name, [...vs][0]!);
+  if (fill.size === 0) return undefined;
+  let changed = false;
+  const out = command.replace(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::?-[^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))/g, (m, braced: string | undefined, bare: string | undefined) => {
+    const v = fill.get(braced ?? bare ?? '');
+    if (v === undefined) return m;
+    changed = true;
+    return v;
+  });
+  return changed ? out : undefined;
+}
+
 function cliDenialOnce(command: string, depth: number): CliDenial | undefined {
   const saved = taintedVars;
   const names = new Set<string>();
@@ -894,7 +982,11 @@ function cliDenialOnce(command: string, depth: number): CliDenial | undefined {
   taintedVars = names;
   assignedVars = new Set(pre.commands.flatMap((c) => c.assigns.map((a) => a.name)));
   try {
-    return cliDenialBody(command, depth);
+    const d = cliDenialBody(command, depth);
+    if (d) return d;
+    // Las variables que la misma línea asigna a un literal se leen con su valor: `X=sdlc; V=in; W=it; command ${X} $V$W`.
+    const filled = fillLiteralVars(command, pre.commands.flatMap((c) => c.assigns));
+    return filled === undefined ? undefined : cliDenialBody(filled, depth);
   } finally {
     taintedVars = saved;
     assignedVars = savedAssigned;
@@ -979,7 +1071,7 @@ function cliDenialBody(command: string, depth: number): CliDenial | undefined {
           const attached = w.text.startsWith('--split-string=') ? w.text.slice(15) : /^-[A-Za-z]*S.+/.test(w.text) ? w.text.replace(/^-[A-Za-z]*S/, '') : undefined;
           const code = attached ?? c.words[j + 1]?.text;
           if (code) {
-            const d = cliDenial(code, depth + 1);
+            const d = cliDenial(envSplitDecode(code), depth + 1) ?? cliDenial(code, depth + 1);
             if (d) return d;
           }
         }

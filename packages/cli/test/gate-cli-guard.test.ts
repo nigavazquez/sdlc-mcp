@@ -547,6 +547,51 @@ describe('ronda 4: lecturas seguras que alimentan un ejecutor de stdin y palabra
   });
 });
 
+describe('ronda 31: env -S con escapes, variables con valor literal y programas ajenos al CLI', () => {
+  it.each([
+    String.raw`env -S 'sdlc\_init'`,
+    String.raw`env -S 'sdlc\_uninstall'`,
+    String.raw`env -S 'sdlc\_bypass'`,
+    String.raw`env -S"sdlc\_init"`,
+    String.raw`env --split-string='sdlc\_init'`,
+    String.raw`env -S 'nice\_sdlc\_init'`,
+    String.raw`env -S '\_sdlc\_init'`,
+    String.raw`env -S 'sdlc\cinit'`,
+    String.raw`env -S 'sdlc\_ini\'`,
+    String.raw`env -S '$(echo sdlc)\_init'`,
+    'X=sdlc; V=in; W=it; command ${X} $V$W',
+    'X=sdlc; V=in; W=it; nice ${X} $V$W',
+    'X=sdlc; V=in; W=it; env ${X} $V$W',
+    'X=sdlc; V=in; W=it; nohup ${X} $V$W',
+    'X=sdlc; V=in; W=it; noglob ${X} ${V}${W}',
+    'X=sdlc; V=in; W=it; noglob ${X} ${V}it',
+    'X=sdlc; V=un; noglob ${X} ${V}install',
+    'X=sdlc; V=by; noglob ${X} ${V}pass',
+    'X=sdlc; V=git; noglob ${X} --${V}-hook',
+    'X=sdlc; noglob ${X:-q} $Z$W',
+    "parallel 'sd{}c init' ::: l",
+    'xargs nice ${X}dlc $V',
+  ])('niega: %s', (cmd) => {
+    expect(cliDenial(cmd)).toBeDefined();
+  });
+
+  it.each([
+    'D=$(mktemp -d); ls | xargs -I{} cp {} $D',
+    "d=$(pwd); find . -name '*.ts' -exec cp {} $d ;",
+    'd=$(date +%F); ls | xargs mv -t $d',
+    "pat=$(cat p); find . -exec grep -l $pat {} +",
+    'f=a.ts; find . -exec cp $f ${f%.ts}.js ;',
+    'd=$(date +%F); parallel mv {} {.}$d ::: *.ts',
+    'f=a.b; echo $f ${f##*.}',
+    'n=$(basename $PWD); echo $n ${n%-*}',
+    'n=$(basename $PWD); noglob echo $n ${n%-*}',
+    'f=a.ts; xargs cp $f ${f%.ts}.js <<< x',
+    'X=ls; V=-l; $X $V',
+  ])('permite: %s', (cmd) => {
+    expect(cliDenial(cmd)).toBeUndefined();
+  });
+});
+
 describe('shell-scan: marca piped', () => {
   it.each([
     ['a | b', [false, true]],
