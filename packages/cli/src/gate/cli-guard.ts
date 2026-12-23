@@ -612,6 +612,35 @@ export function cliDenial(command: string, depth = 0): CliDenial | undefined {
       const d = cliDenial(words.slice(1).map((w) => w.text).join(' '), depth + 1);
       if (d) return d;
     }
+    // Texto que el shell ejecuta como código se lee como código: el valor de un alias, el cuerpo de `trap` y los
+    // argumentos de `sched`. Un alias cuyo valor es el CLI se niega directo (el agente no define alias del CLI).
+    if (first && depth < 4) {
+      const name = base(first);
+      const code: string[] = [];
+      if (name === 'alias') {
+        for (const w of words.slice(1)) {
+          const eq = w.text.indexOf('=');
+          if (w.text.startsWith('-') || eq === -1) continue;
+          const value = w.text.slice(eq + 1);
+          code.push(value);
+          if (scanShell(value).commands.some((k) => k.words.some((x) => readings(x.text).some(isCliReading)))) {
+            return { reason: 'el comando define un alias que apunta al CLI de sdlc', next: NEXT };
+          }
+        }
+      } else if (name === 'trap') {
+        const body = words.slice(1).find((w) => !w.text.startsWith('-'));
+        if (body) code.push(body.text);
+      } else if (name === 'sched') {
+        code.push(words.slice(1).map((w) => w.text).join(' '));
+      }
+      for (const text of code) {
+        const d = cliDenial(text, depth + 1);
+        if (d) return d;
+        if (scanShell(text).commands.some((k) => cliThenVerb(k.words))) {
+          return { reason: 'un alias, trap o sched ejecuta el CLI de sdlc con init, uninstall, bypass o --git-hook', next: NEXT };
+        }
+      }
+    }
     const lit = fedCli(words);
     if (lit) return lit;
     if (classify(c).kind !== 'other') continue;
