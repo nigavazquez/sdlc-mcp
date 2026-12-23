@@ -92,6 +92,11 @@ describe('decidePre: un valor de -m que parece opción no vuelve lectura a git t
     ['git tag -am "-l" v1'],
     ['git tag -F -l v1'],
     ['git tag -s v1 -m "-v"'],
+    ['git tag -m x -- -weird'],
+    ['git tag -a -m x -- -weird'],
+    ['git tag -l v1 -a -m x'],
+    ['git tag --list v1 --annotate --message x'],
+    ['git tag -f v1 --contains HEAD'],
   ])('%s', (cmd) => {
     expect(mentionsRelease(cmd)).toBe(true);
     expect(decide(cmd)).toBe('needs_release');

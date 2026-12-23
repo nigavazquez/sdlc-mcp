@@ -180,14 +180,28 @@ function followTags(cwd: string, patterns: string[], remote: string | undefined)
 
 const TAG_VALUE_OPTS = new Set(['-m', '-F', '-u', '--message', '--file', '--local-user', '--cleanup', '--sort', '--format']);
 const TAG_NON_CREATE = new Set(['-l', '--list', '-d', '--delete', '-v', '--verify', '-n', '--contains', '--merged', '--no-merged', '--points-at']);
-/** `-l`, `-d`, `--contains`… entre las opciones de `git tag`, sin mirar el valor de `-m`/`-F`/`-u` (`-m -l` no lista). */
+const TAG_WRITE_LONG = new Set(['--annotate', '--sign', '--message', '--file', '--force', '--local-user', '--edit']);
+/**
+ * `git tag` que sólo lista o verifica: tiene `-l`/`--list`/`-n`/`-v`/`--contains`… y ninguna opción que cree, mueva o borre
+ * (`-a -s -m -F -f -d -u -e` y sus formas largas), ni siquiera como valor de otra (`-m -l`). Tras `--` todo es un nombre.
+ */
 function tagIsNonCreate(args: string[]): boolean {
+  let read = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (TAG_VALUE_OPTS.has(a) || (/^-[A-Za-z]+$/.test(a) && 'mFu'.includes(a[a.length - 1]!))) i += 1;
-    else if (TAG_NON_CREATE.has(a) || /^-n\d+$/.test(a)) return true;
+    if (a === '--') break;
+    if (a.startsWith('--')) {
+      const name = a.split('=')[0]!;
+      if (TAG_WRITE_LONG.has(name)) return false;
+      if (['--sort', '--format', '--cleanup'].includes(name) && !a.includes('=')) i += 1;
+      else if (TAG_NON_CREATE.has(name)) read = true;
+    } else if (/^-[A-Za-z]/.test(a)) {
+      // `-d` borra un tag local: no crea nada (como `--delete`, que está entre las de lectura).
+      if (/[asmFfuUe]/.test(a.replace(/n\d+/g, 'n'))) return false;
+      if (/[lnvd]/.test(a)) read = true;
+    }
   }
-  return false;
+  return read;
 }
 const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 const GH_VALUE_OPTS = new Set([
@@ -202,6 +216,10 @@ function positionals(args: string[], valueOpts: Set<string>, shortValue = ''): s
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
+    if (a === '--') {
+      out.push(...args.slice(i + 1));
+      break;
+    }
     if (valueOpts.has(a)) i += 1;
     else if (shortValue && /^-[A-Za-z]+$/.test(a) && shortValue.includes(a[a.length - 1]!)) i += 1;
     else if (!a.startsWith('-')) out.push(a);
@@ -290,7 +308,8 @@ function scan(command: string, cwd: string, patterns: string[], depth: number): 
         const create = !tagIsNonCreate(g.args);
         const [name, rev] = positionals(g.args, TAG_VALUE_OPTS, 'mFu');
         // Un nombre que se calcula (`$TAG`, `$(…)`) no se puede comparar con los patrones: cuenta (conservador).
-        if (create && name && (DYNAMIC.test(name) || matchesAnyTag(patterns, name)))
+        // Con `-` delante (sólo posible tras `--`) tampoco se compara: cuenta, falla cerrado.
+        if (create && name && (DYNAMIC.test(name) || name.startsWith('-') || matchesAnyTag(patterns, name)))
           out.ops.push({ tag: name, via: 'tag', ...(rev ? { rev } : {}) });
       } else if (g.sub === 'push') {
         const p = scanPush(g, cwd, patterns);
