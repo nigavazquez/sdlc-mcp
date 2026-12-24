@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { CONFIG_PATH, readConfig } from '../config.js';
 import { removeIndexEntry, resolveSessionLease } from '../lease-index.js';
@@ -221,26 +221,37 @@ export function headRefs(cwd: string): ReadonlySet<string> | undefined {
   const out = new Set<string>();
   const repo = deriveRepo(cwd);
   if (!repo) return undefined;
-  const readRef = (ref: string): string | undefined => {
+  // Contenido de una ref como texto: `ref: <destino>` o un sha. Un symlink (`core.preferSymlinkRefs`, que git
+  // todavía respeta: 2.54) cuyo destino es `refs/…` vale `ref: <destino>`; otro destino no se entiende.
+  // `null` = no existe (rama sin nacer); `undefined` = existe pero no se pudo leer.
+  const readRef = (ref: string): string | null | undefined => {
     for (const dir of [repo.gitDir, repo.commonDir]) {
+      const path = join(dir, ref);
       try {
-        return readFileSync(join(dir, ref), 'utf8');
-      } catch {
-        // Probá el otro dir (refs por worktree viven en gitDir, el resto en commonDir).
+        if (lstatSync(path).isSymbolicLink()) {
+          const target = readlinkSync(path);
+          return target.startsWith('refs/') ? `ref: ${target}` : undefined;
+        }
+        return readFileSync(path, 'utf8');
+      } catch (err) {
+        // Probá el otro dir (refs por worktree viven en gitDir, el resto en commonDir); otro error no se entiende.
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
       }
     }
-    return undefined;
+    return null;
   };
   let content = readRef('HEAD');
-  if (content === undefined) return undefined;
-  for (let i = 0; i < 5 && content !== undefined; i++) {
-    const m = /^ref:\s*(\S+)/.exec(content);
-    if (!m) break;
-    if (m[1] === 'refs/heads/.invalid') return undefined;
+  // Sólo un sha válido (40 o 64 hex) es un HEAD detached; cualquier otro contenido que no se entienda es desconocido.
+  const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})\s*$/;
+  for (let i = 0; ; i++) {
+    if (content === null) return i === 0 ? undefined : out; // HEAD sin archivo no se entiende; una rama sin nacer termina la cadena
+    if (content === undefined || i >= 5) return undefined;
+    if (SHA_RE.test(content)) return out;
+    const m = /^ref:[ \t]*(refs\/\S+)[ \t]*\r?\n?$/.exec(content);
+    if (!m || m[1] === 'refs/heads/.invalid') return undefined;
     out.add(m[1]!);
     content = readRef(m[1]!);
   }
-  return out;
 }
 
 function realDeps(): RefCheckDeps {

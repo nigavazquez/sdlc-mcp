@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1261,6 +1262,18 @@ describe('HEAD en un namespace salteado: el commit se juzga como en cualquier ra
       seen.checks.length = 0;
       const res = await run(join(L.repo, '.git'), ['update-ref', 'refs/qa/x', next], { ...AGENT, GIT_DIR: '.' });
       noLeaseDeny(res);
+      expect(seen.checks.at(-1)?.refs[0]?.ref).toBe('refs/qa/x');
+      expect(await L.rev('refs/qa/x')).toBe(sha);
+    });
+
+    it('core.preferSymlinkRefs (git 2.54 todavía lo respeta; deprecado, sale en Git 3.0): HEAD queda como symlink a refs/qa/x y el commit se niega', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+      await run(L.repo, ['-c', 'core.preferSymlinkRefs=true', 'symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+      expect(lstatSync(join(L.repo, '.git', 'HEAD')).isSymbolicLink()).toBe(true);
+      seen.checks.length = 0;
+      noLeaseDeny(await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT));
       expect(seen.checks.at(-1)?.refs[0]?.ref).toBe('refs/qa/x');
       expect(await L.rev('refs/qa/x')).toBe(sha);
     });

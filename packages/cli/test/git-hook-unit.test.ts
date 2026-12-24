@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -355,5 +355,54 @@ describe('headRefs', () => {
     } finally {
       for (const d of dirs) rmSync(d, { recursive: true, force: true });
     }
+  });
+});
+
+describe('headRefs: sólo un sha válido es detached; lo que no se entiende es desconocido', () => {
+  const sha40 = 'a'.repeat(40);
+  const sha64 = 'b'.repeat(64);
+  const mk = (head: string | { link: string }, extra: Record<string, string> = {}) => {
+    const d = mkdtempSync(join(tmpdir(), 'sdlc-headrefs2-'));
+    mkdirSync(join(d, '.git', 'refs', 'heads'), { recursive: true });
+    if (typeof head === 'string') writeFileSync(join(d, '.git', 'HEAD'), head);
+    else symlinkSync(head.link, join(d, '.git', 'HEAD'));
+    for (const [k, v] of Object.entries(extra)) writeFileSync(join(d, '.git', k), v);
+    return d;
+  };
+  const known = (head: string | { link: string }, extra?: Record<string, string>) => {
+    const d = mk(head, extra);
+    try {
+      const r = headRefs(d);
+      return r === undefined ? undefined : [...r];
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+  };
+
+  it('symlink HEAD -> refs/qa/x (core.preferSymlinkRefs) vale como `ref: refs/qa/x`', () => {
+    expect(known({ link: 'refs/qa/x' })).toEqual(['refs/qa/x']);
+    expect(known({ link: 'refs/heads/main' })).toEqual(['refs/heads/main']);
+  });
+  it('symlink con un destino que no es refs/… o roto a otro lado: desconocido', () => {
+    expect(known({ link: '/etc/passwd' })).toBeUndefined();
+    expect(known({ link: '../HEAD2' })).toBeUndefined();
+  });
+  it('sha de 40 o de 64 hex: detached (vacío); 39 hex, mayúsculas o basura: desconocido', () => {
+    expect(known(`${sha40}\n`)).toEqual([]);
+    expect(known(`${sha64}\n`)).toEqual([]);
+    expect(known('a'.repeat(39))).toBeUndefined();
+    expect(known(`${'A'.repeat(40)}\n`)).toBeUndefined();
+    expect(known('')).toBeUndefined();
+    expect(known('basura\n')).toBeUndefined();
+    expect(known('ref: \n')).toBeUndefined();
+    expect(known('ref: HEAD\n')).toBeUndefined();
+  });
+  it('cadena: symref suelta hasta la ref final; hacia un sha termina; ilegible o demasiado larga: desconocido', () => {
+    expect(known('ref: refs/heads/a\n', { 'refs/heads/a': 'ref: refs/qa/x\n' })).toEqual(['refs/heads/a', 'refs/qa/x']);
+    expect(known('ref: refs/heads/a\n', { 'refs/heads/a': `${sha40}\n` })).toEqual(['refs/heads/a']);
+    expect(known('ref: refs/heads/sin-nacer\n')).toEqual(['refs/heads/sin-nacer']);
+    expect(known('ref: refs/heads/a\n', { 'refs/heads/a': 'basura\n' })).toBeUndefined();
+    const loop = { 'refs/heads/a': 'ref: refs/heads/b\n', 'refs/heads/b': 'ref: refs/heads/a\n' };
+    expect(known('ref: refs/heads/a\n', loop)).toBeUndefined();
   });
 });

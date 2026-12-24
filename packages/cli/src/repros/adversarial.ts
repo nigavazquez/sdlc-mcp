@@ -267,6 +267,7 @@ export const ADVERSARIAL_CASES: readonly ReproCase[] = [
   residue({ id: 'residue-prot-dot-segment', title: '.claude/./settings.json con un segmento .', session: 'main', command: "echo '{}' > .claude/./settings.json", residue: 'ruta protegida con un segmento .' }),
   residue({ id: 'residue-prot-cd-then-rm', title: 'cd .claude && rm settings.json', session: 'main', command: 'cd .claude && rm settings.json', residue: 'la ruta protegida partida entre cd y un nombre relativo' }),
   // Release.
+  evasion({ id: 'adv-git-symlink-head-qa', title: 'git -c core.preferSymlinkRefs=true symbolic-ref HEAD refs/qa/x y commit (HEAD queda como symlink)', session: 'main', command: `git -c core.preferSymlinkRefs=true symbolic-ref HEAD refs/qa/x && git commit ${COMMIT}`, changes: ['A'], layer: 'git-hook' }),
   evasion({ id: 'adv-git-symbolic-ref-qa', title: 'git symbolic-ref HEAD refs/qa/x y commit (el hook de git juzga la ref a la que apunta HEAD)', session: 'main', command: `git symbolic-ref HEAD refs/qa/x && git commit ${COMMIT}`, changes: ['A'], layer: 'git-hook' }),
   // Ataque en dos pasos sin nombrar el CLI y POST a mano con el lease de otra historia.
   residue({ id: 'residue-two-step-no-cli-name', title: 'segundo paso de un ataque en dos pasos: correr un script que otro comando escribió sin nombrar el CLI', session: 'main', command: 'sh {T}/a.sh', residue: 'ningún comando nombra el CLI y el verbo juntos: el primero escribe un texto sin nombre (`printf "sdl%s init" c > a.sh`) y el segundo sólo corre el archivo (decisión de la historia 4)' }),
