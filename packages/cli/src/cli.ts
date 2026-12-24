@@ -46,9 +46,9 @@ Comandos:
   gate report [--since 14d] [--repo owner/name] [--json]
                          Refs del workspace por repo, motivo y modo: permitidas, las que se habrían negado (observe) y las negadas
   gate ref-check --stdin Entry del hook de refs de git (lo llama git, no se corre a mano)
-  gate repros [--gate RUTA] [--strict] [--enforce [--gate-hook RUTA]]
+  gate repros [--gate RUTA] [--strict] [--only REGEX] [--enforce [--gate-hook RUTA]]
                          Corre la suite de evasiones y falsos positivos conocidos contra el gate instalado, en repos temporales,
-                         y lista cada caso con allow o deny y el total de allows (--strict: sale 1 si hay allows o falsos positivos;
+                         y lista cada caso con allow o deny y el total de allows (--strict: sale 1 si hay allows o falsos positivos sin aceptar; --only: sólo los casos cuyo id coincide;
                          --enforce: con el hook de git instalado y git_hook enforce, ejecutando cada caso de verdad)
   bypass --reason "…" [--ttl 30m]
                          Permiso de emergencia sin historia (sólo personas, queda registrado)
@@ -223,7 +223,7 @@ export async function main(argv: string[]): Promise<number> {
       return runGateReport({ cwd: process.cwd(), args: args.slice(1), log });
     }
     if (args[0] !== 'status') {
-      process.stderr.write('Uso: sdlc gate status | sdlc gate report [--since 14d] [--repo owner/name] [--json] | sdlc gate repros [--gate RUTA] [--strict] [--enforce] | sdlc gate ref-check --stdin\n');
+      process.stderr.write('Uso: sdlc gate status | sdlc gate report [--since 14d] [--repo owner/name] [--json] | sdlc gate repros [--gate RUTA] [--strict] [--only REGEX] [--enforce] | sdlc gate ref-check --stdin\n');
       return 2;
     }
     return runGateStatus({ cwd: process.cwd(), log });

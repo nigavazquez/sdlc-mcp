@@ -6,6 +6,7 @@ import { gitDashCDir, pushRemoteIsLocal, sameRepo, sharesRefs } from './command-
 import { commitFiles } from './commit-files.js';
 import { mentionsCommitOrPush, mentionsRelease, scanBash, stripHeredocBodies } from './git-guard.js';
 import { cliDenial, cliThenVerb, decodeEscapes, wordsOfText } from './cli-guard.js';
+import { ghApiWrite } from './gh-api.js';
 import { harnessTrustsGitHook } from './hook-installed.js';
 import { locationDeny } from './location.js';
 import { matchesAny, tryGlobToRegExp } from './glob.js';
@@ -176,6 +177,11 @@ function decideBash(
   }
   const cli = cliDenial(command);
   if (cli) return deny(cli.reason, cli.next, textEvent(project, command, (s) => cliDenial(s) !== undefined));
+  // 2a'. Escribir contenido o refs por la API de GitHub (`gh api -X PUT …/contents`) no pasa por el hook de git.
+  const api = ghApiWrite(command);
+  if (api) {
+    return deny(api, 'cambiá el repo con git (commit y push desde tu rama) y abrí un PR; la API de GitHub no se usa para escribir contenido ni refs');
+  }
   // 2a. La capa de git (RFC gate-valida-desde-git, capa 2): escribir bajo `.git/` en cualquier modo; con el
   // hook de git en `enforce`, además no desactivarlo ni redirigir el repo, y el harness deja de leer `commit`.
   const enforce = harnessTrustsGitHook(config, project.top, project.commonDir);

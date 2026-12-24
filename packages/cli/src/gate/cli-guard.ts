@@ -53,7 +53,7 @@ const CLI_NAME = /(^|\/)(?:sdlc|sdlc\.mjs|cli\.mjs)$/i;
 const CLI_PACKAGE = /^(?:@nigav\/sdlc|sdlc)(?:@[^/\s]*)?$/i;
 const RUNNERS = new Set(['node', 'nodejs', 'deno', 'tsx', 'bun']);
 const WRAPPERS = new Set(['env', 'timeout', 'sudo', 'nohup', 'nice', 'command', 'exec', 'time', 'doas', 'stdbuf', 'setsid', 'caffeinate']);
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+export const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 /** Opciones de los envoltorios que llevan un valor aparte. */
 const WRAPPER_VALUE_OPTS = new Set(['-u', '-g', '-n', '-s', '-k', '-C', '-p', '-h', '--user', '--group', '--signal']);
 
@@ -541,7 +541,7 @@ const PROGRAM_AFTER = new Set(['-exec', '-execdir', '-ok', '-okdir', 'exec', 'co
  * las palabras de `PROGRAM_AFTER`. Una palabra dinámica FUERA de esas posiciones es un argumento (el valor de `-U $USER`,
  * `--comment "…"`), no el CLI.
  */
-function commandPositions(words: Word[]): Set<number> {
+export function commandPositions(words: Word[]): Set<number> {
   const pos = new Set<number>([0]);
   const off = words.length - unwrap(words).length;
   pos.add(off);

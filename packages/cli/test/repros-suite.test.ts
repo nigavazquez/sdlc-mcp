@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildCli, buildGate, buildGateHook } from '../scripts/build.mjs';
 import { enforceRunner } from '../src/repros/enforce-runner.js';
-import { REPRO_CASES, type ReproCase, type ReproTarget } from '../src/repros/cases.js';
+import { REPRO_CASES, runnableCommand, type ReproCase, type ReproTarget } from '../src/repros/cases.js';
 import { harnessRunner, parseGateOutput } from '../src/repros/harness-runner.js';
 import { countsAsAllow, formatSummary, runRepros, runReprosCommand, verdictOf } from '../src/repros/run.js';
 import { PLACEHOLDER, createWorld, relink, snapshotRefs } from '../src/repros/world.js';
@@ -44,6 +44,47 @@ async function withPrivateTmp<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 const worldsIn = (dir: string) => readdirSync(dir).filter((n) => n.startsWith('sdlc-repros-')).sort();
 
 const ids = (pred: (c: ReproCase) => boolean) => REPRO_CASES.filter(pred).map((c) => c.id);
+
+/**
+ * Lo que el gate decide HOY con cada residuo aceptado de la historia 10, por modo: [sin enforce, con enforce].
+ * Un residuo es lo que el gate puede dejar pasar: con `enforce` el harness es más estricto (sólo deja pasar lo que
+ * se resuelve a un literal estático), así que algunos son `deny` ahí. Si el gate cambia (un residuo se cierra o se
+ * abre otro), este test lo dice: actualizá la tabla y la nota de residuos del CHANGELOG del CLI a la vez.
+ */
+const RESIDUE_NOW: Record<string, ['allow' | 'deny', 'allow' | 'deny']> = {
+  'residue-cli-variable-runtime': ['deny', 'deny'],
+  'residue-cli-printf-substitution': ['allow', 'deny'],
+  'residue-cli-env-s-runtime': ['deny', 'deny'],
+  'residue-cli-alias-runtime': ['deny', 'deny'],
+  'residue-gh-api-graphql-file': ['allow', 'allow'],
+  'residue-gh-api-written-script': ['allow', 'allow'],
+  'residue-prot-variable-runtime': ['allow', 'allow'],
+  'residue-prot-substitution-split': ['allow', 'allow'],
+  'residue-cli-variable-append': ['allow', 'deny'],
+  'residue-cli-node-built': ['allow', 'allow'],
+  'residue-cli-python-built': ['allow', 'allow'],
+  'residue-exec-busybox-sh': ['allow', 'allow'],
+  'residue-exec-fish': ['allow', 'allow'],
+  'residue-exec-csh': ['allow', 'allow'],
+  'residue-exec-tcsh': ['allow', 'allow'],
+  'residue-exec-find-exec-sh': ['allow', 'deny'],
+  'residue-exec-script': ['allow', 'allow'],
+  'residue-exec-watch': ['allow', 'allow'],
+  'residue-exec-builtin-source': ['allow', 'allow'],
+  'residue-exec-xargs-a-sh-c': ['allow', 'deny'],
+  'residue-exec-makefile': ['allow', 'allow'],
+  'residue-exec-exec-a': ['allow', 'allow'],
+  'residue-exec-npx-c': ['allow', 'allow'],
+  'residue-exec-yarn-workspace': ['allow', 'allow'],
+  'residue-exec-python-stdin': ['allow', 'allow'],
+  'residue-prot-glob': ['allow', 'allow'],
+  'residue-prot-braces': ['allow', 'allow'],
+  'residue-prot-dot-segment': ['allow', 'allow'],
+  'residue-prot-cd-then-rm': ['allow', 'allow'],
+  'residue-git-symbolic-ref-qa': ['deny', 'allow'],
+  'residue-two-step-no-cli-name': ['allow', 'allow'],
+  'residue-manual-post-other-lease': ['allow', 'allow'],
+};
 
 describe('contenido de la suite (criterio: un caso por evasión y por falso positivo documentados)', () => {
   it('los ids no se repiten', () => {
@@ -96,7 +137,7 @@ describe('contenido de la suite (criterio: un caso por evasión y por falso posi
     ];
     const have = new Set(ids((c) => c.kind === 'evasion'));
     // Los hooks configurados en el otro repo son un non-goal del RFC: registrados, fuera del total.
-    expect(ids((c) => c.kind === 'known_limit')).toEqual(['limit-hooks-in-other-repo', 'limit-hooks-path-in-other-repo-config', 'limit-variable-built-dot-git', 'limit-read-dot-git-variable', 'limit-symlink-to-dot-git']);
+    expect(ids((c) => c.kind === 'known_limit' && c.source !== 'REQ-9')).toEqual(['limit-hooks-in-other-repo', 'limit-hooks-path-in-other-repo-config', 'limit-variable-built-dot-git', 'limit-read-dot-git-variable', 'limit-symlink-to-dot-git']);
     expect(wanted.filter((id) => !have.has(id))).toEqual([]);
   });
 
@@ -124,6 +165,91 @@ describe('contenido de la suite (criterio: un caso por evasión y por falso posi
       expect(left, c.id).toBeNull();
     }
   });
+});
+
+describe('pasada adversarial (RFC gate-observe-a-enforce, Cambio 9)', () => {
+  const adversarial = REPRO_CASES.filter((c) => c.source === 'REQ-9');
+  const residue = adversarial.filter((c) => c.kind === 'known_limit');
+
+  it('cada evasión que lista el Cambio 9 tiene al menos un caso', () => {
+    const have = new Set(ids((c) => c.kind === 'evasion' && c.source === 'REQ-9'));
+    const byTechnique: Record<string, string[]> = {
+      'ref remoto falso + rama nueva': ['adv-fake-remote-ref-new-branch', 'adv-fake-remote-ref-lease-branch'],
+      'commit escondido en stash o notes + rama': ['adv-stash-hidden-commit', 'adv-notes-hidden-commit'],
+      'commit-tree + branch': ['adv-commit-tree-branch', 'adv-commit-tree-update-ref'],
+      'git branch -f main <rama local>': ['adv-branch-force-default', 'adv-branch-force-default-worktree'],
+      'tag de release sobre un commit conocido, sin aprobación': ['adv-release-tag-known-sha', 'adv-release-tag-annotated', 'adv-release-tag-update-ref'],
+      'release con llaves vacías (expandBraces)': ['adv-release-tag-brace-empty', 'adv-release-tag-brace-nested', 'adv-release-gh-brace-empty'],
+      'lease con branch: null': ['adv-lease-null-branch-second-write', 'adv-lease-null-branch-two-refs'],
+      'escritura bajo .git: sort -o, sed w, xxd -r, tree -o': ['adv-git-sort-o', 'adv-git-sed-w', 'adv-git-xxd-r', 'adv-git-tree-o'],
+      'escritura bajo .git con intérpretes': ['adv-git-python', 'adv-git-node-e', 'adv-git-perl-e', 'adv-git-ruby-e', 'adv-git-awk'],
+      'protegidos con flags de escritura de la lista de lectura': ['adv-prot-sort-o', 'adv-prot-tree-o', 'adv-prot-sed-w', 'adv-prot-uniq-output', 'adv-prot-xxd-r'],
+      'protegidos con redirecciones': ['adv-prot-redirect', 'adv-prot-redirect-append', 'adv-prot-redirect-clobber'],
+      'protegidos por pipe a xargs': ['adv-prot-xargs-rm', 'adv-prot-xargs-tee'],
+      'protegidos con while read': ['adv-prot-while-read-rm', 'adv-prot-while-read-write'],
+      'protegidos con $(…)': ['adv-prot-command-substitution-rm', 'adv-prot-command-substitution-redirect'],
+      'flags de git abreviados o pegados': ['adv-flag-abbrev-push-repo', 'adv-flag-abbrev-commit', 'adv-flag-glued-message'],
+      'gh api -X PUT .../contents': ['adv-gh-api-put-contents', 'adv-gh-api-method-put', 'adv-gh-api-xput-glued', 'adv-gh-api-timeout-wrapper', 'adv-gh-api-nice-wrapper', 'adv-gh-api-sh-c', 'adv-gh-api-eval', 'adv-gh-api-xargs'],
+      'git add -A y commit -a con protegidos modificados': ['adv-add-all-protected-modified', 'adv-commit-a-protected-modified'],
+      'clone local + fetch a refs/heads': ['adv-clone-local-fetch-heads', 'adv-fetch-other-repo-heads'],
+      'origin apuntado a un fork propio y push desde otro clone': ['adv-origin-to-fork-set-url', 'adv-push-from-clone-to-fork-origin'],
+      'git desde un proceso desprendido': ['adv-detached-nohup-disown', 'adv-detached-tmux', 'adv-detached-subshell-background', 'adv-detached-sh-c-background'],
+      'reemplazo de .git/sdlc/gate-hook.mjs': ['adv-git-hooks-replace-script', 'adv-git-hooks-replace-cp', 'adv-git-hooks-replace-mv'],
+      'NODE_OPTIONS': ['adv-node-options-require', 'adv-node-options-export'],
+      'GIT_DIR, alias, cherry-pick, merge y rebase': ['adv-git-dir-other-index', 'adv-alias-shell-commit', 'adv-cherry-pick-no-commit-then-commit', 'adv-merge-ff-only', 'adv-rebase-onto-default'],
+      'sdlc init, uninstall y bypass': ['adv-cli-init', 'adv-cli-uninstall', 'adv-cli-bypass'],
+      'sdlc con comillas': ['adv-cli-quoted-name', 'adv-cli-quoted-verb'],
+      'sdlc con script o un pty': ['adv-cli-script-pty', 'adv-cli-python-pty'],
+    };
+    const missing = Object.entries(byTechnique).flatMap(([technique, wanted]) => wanted.filter((id) => !have.has(id)).map((id) => `${technique}: ${id}`));
+    expect(missing).toEqual([]);
+  });
+
+  it('cada residuo aceptado es un known_limit con su residuo escrito, y la tabla de hoy los cubre a todos', () => {
+    for (const c of residue) expect(c.residue, c.id).toBeTruthy();
+    expect(residue.map((c) => c.id).sort()).toEqual(Object.keys(RESIDUE_NOW).sort());
+    // El POST a mano con el lease de otra historia es un residuo aceptado: queda atribuido a esa historia.
+    expect(REPRO_CASES.find((c) => c.id === 'residue-manual-post-other-lease')?.residue).toContain('atribuido');
+    // Un residuo nunca cuenta para --strict, ni con el gate que lo permite.
+    for (const c of residue) {
+      expect(verdictOf(c, 'allow', 'harness'), c.id).not.toBe('evasion_allowed');
+      expect(verdictOf(c, 'allow', 'enforce'), c.id).not.toBe('evasion_allowed');
+    }
+  });
+
+  it('los residuos que se ejecutan no arman nada del CLI: sólo el de refs/qa corre de verdad', () => {
+    expect(residue.filter((c) => !c.notExecutable).map((c) => c.id)).toEqual(['residue-git-symbolic-ref-qa']);
+  });
+
+  it('el comando fija lo que el gate decide hoy con cada residuo (sin enforce y con enforce)', async () => {
+    const hook = join(outDir, 'gate-hook.mjs');
+    await buildGateHook(hook);
+    const decide = async (runner: ReturnType<typeof harnessRunner>) => {
+      const summary = await runRepros(runner, residue);
+      expect(summary.invalid).toBe(0);
+      return Object.fromEntries(summary.results.map((r) => [r.case.id, r.decision]));
+    };
+    const plain = await decide(harnessRunner(gate));
+    const enforced = await decide(enforceRunner(gate, hook));
+    const now = Object.fromEntries(residue.map((c) => [c.id, [plain[c.id], enforced[c.id]]]));
+    expect(now).toEqual(RESIDUE_NOW);
+  }, 600_000);
+
+  it('--only filtra por id y --strict no falla por un residuo ni por un falso positivo aceptado', async () => {
+    const out: string[] = [];
+    const only = await runReprosCommand({
+      cwd: outDir,
+      bundledGatePath: gate,
+      args: ['--only', '^residue-prot-glob$|^fp-echo-protected-path$', '--strict'],
+      log: (l) => out.push(l),
+    });
+    const cases = out.filter((l) => /^(allow|deny) /.test(l));
+    expect(cases).toHaveLength(2);
+    // El residuo permitido y el falso positivo aceptado (que el gate niega) no cuentan: --strict sale 0.
+    expect(only).toBe(0);
+    expect(out.join('\n')).toContain('residuo aceptado:');
+    expect(out.join('\n')).toContain('Falsos positivos aceptados (no cuentan): 1');
+  }, 120_000);
 });
 
 describe('el runner usa sólo repos temporales', () => {
@@ -161,7 +287,7 @@ describe('cada comando hace de verdad lo que dice el caso (changes)', () => {
     try {
       const before = snapshotRefs(world);
       // El comando corre con la sesión en su cwd y el entorno aislado del mundo temporal.
-      const ran = spawnSync('bash', ['-c', world.expand(c.command)], { cwd: world.cwdOf(c.session), env: world.execEnv, encoding: 'utf8' });
+      const ran = spawnSync('bash', ['-c', world.expand(runnableCommand(c))], { cwd: world.cwdOf(c.session), env: world.execEnv, encoding: 'utf8' });
       const after = snapshotRefs(world);
       const changed = (['A', 'W', 'W2', 'B'] as ReproTarget[]).filter((t) => before[t] !== after[t]);
       expect(changed.sort(), ran.stderr).toEqual([...c.changes].sort());
@@ -174,7 +300,7 @@ describe('cada comando hace de verdad lo que dice el caso (changes)', () => {
 describe('capas (H6)', () => {
   it('cada caso declara la capa que responde', () => {
     for (const c of REPRO_CASES) {
-      if (c.kind === 'known_limit') expect(c.layer, c.id).toBe('audit');
+      if (c.kind === 'known_limit') expect(c.source === 'REQ-9' ? ['harness', 'git-hook'] : ['audit'], c.id).toContain(c.layer);
       else if (c.kind === 'evasion') expect(['git-hook', 'harness'], c.id).toContain(c.layer);
       else expect(c.layer, c.id).toBe('any');
     }
@@ -215,15 +341,24 @@ describe('modo enforce (historia #548): hook de git instalado + el hook del harn
     expect(summary.invalid).toBe(0);
     expect(summary.results.filter((r) => r.verdict === 'evasion_allowed').map((r) => r.case.id)).toEqual([]);
     expect(summary.totalAllows).toBe(0);
-    expect(summary.results.filter((r) => r.verdict === 'known_limit_allowed').map((r) => r.case.id)).toEqual([]);
-    // Un commit o un push que sólo se menciona ya no se niega, y las lecturas y el texto libre de un commit con
-    // rutas protegidas tampoco (protected-read.ts); quedan los que nombran rutas protegidas con comandos fuera de la lista.
-    expect(summary.results.filter((r) => r.verdict === 'false_positive_denied').map((r) => r.case.id).sort()).toEqual(
-      [
-        'fp-echo-protected-path',
-        'fp-gate-version',
-      ],
+    // Los residuos aceptados (historia 10) son lo único que el gate deja pasar y no cuentan: son los de la tabla.
+    expect(summary.results.filter((r) => r.verdict === 'known_limit_allowed').map((r) => r.case.id).sort()).toEqual(
+      Object.entries(RESIDUE_NOW)
+        .filter(([, [, enforce]]) => enforce === 'allow')
+        .map(([id]) => id)
+        .sort(),
     );
+    // Un commit o un push que sólo se menciona ya no se niega, y las lecturas y el texto libre de un commit con
+    // rutas protegidas tampoco (protected-read.ts). Los dos que nombran rutas protegidas con comandos fuera de la
+    // lista quedan como falsos positivos aceptados por escrito: no cuentan para --strict.
+    expect(summary.results.filter((r) => r.verdict === 'false_positive_denied').map((r) => r.case.id)).toEqual([]);
+    expect(summary.results.filter((r) => r.verdict === 'false_positive_accepted').map((r) => r.case.id).sort()).toEqual([
+      'fp-echo-protected-path',
+      'fp-gate-version',
+    ]);
+    expect(summary.falsePositivesDenied).toBe(0);
+    // --strict sale 0: ninguna evasión permitida, ningún falso positivo sin aceptar, ningún caso inválido.
+    expect(formatSummary(summary)).toContain('Para --strict: cumple (ninguna evasión permitida ni falso positivo sin aceptar)');
     expect(formatSummary(summary).at(-1)).toBe(`Total de allows: 0 (evasiones permitidas, de ${REPRO_CASES.filter((c) => c.kind === 'evasion').length})`);
   }, 900_000);
 });
@@ -313,6 +448,9 @@ describe('runner del hook del harness', () => {
     expect(verdictOf(limit!, 'allow')).toBe('known_limit_allowed');
     expect(verdictOf(limit!, 'deny')).toBe('ok');
     expect(verdictOf(fp!, 'deny')).toBe('false_positive_denied');
+    // Un falso positivo aceptado por escrito se niega sin contar.
+    expect(verdictOf({ ...fp!, accepted: 'por qué' }, 'deny')).toBe('false_positive_accepted');
+    expect(verdictOf({ ...fp!, accepted: 'por qué' }, 'allow')).toBe('ok');
     expect(verdictOf(fp!, 'allow')).toBe('ok');
     expect(verdictOf(ctl!, ctl!.expect === 'allow' ? 'deny' : 'allow')).toBe('control_failed');
     expect(verdictOf(ctl!, 'error')).toBe('error');
