@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { CONFIG_PATH, readConfig } from '../config.js';
 import { removeIndexEntry, resolveSessionLease } from '../lease-index.js';
@@ -206,6 +206,54 @@ function recordDeps(): RecordDeps {
   };
 }
 
+/**
+ * Refs a las que apunta el HEAD del worktree, sin lanzar git: el archivo `HEAD` del gitdir del worktree
+ * (`.git` puede ser un archivo `gitdir:`) y, si esa ref es una symref suelta, la cadena hasta el final
+ * (git actualiza la ref de destino, que es la que llega en la transacción). HEAD detached: vacío.
+ * `undefined` si no se sabe (el hook falla hacia juzgar): el cwd no es un repo (`--git-dir=… commit` desde otro
+ * directorio), HEAD ilegible o con reftable (`refs/heads/.invalid`).
+ *
+ * Residuo: los refs compartidos de la cadena se leen primero de `gitDir` y después de `commonDir`; una symref
+ * suelta con el mismo nombre en el gitdir del worktree puede ocultar la del común (hace falta escribir dentro
+ * de `.git`, que el gate ya protege).
+ */
+export function headRefs(cwd: string): ReadonlySet<string> | undefined {
+  const out = new Set<string>();
+  const repo = deriveRepo(cwd);
+  if (!repo) return undefined;
+  // Contenido de una ref como texto: `ref: <destino>` o un sha. Un symlink (`core.preferSymlinkRefs`, que git
+  // todavía respeta: 2.54) cuyo destino es `refs/…` vale `ref: <destino>`; otro destino no se entiende.
+  // `null` = no existe (rama sin nacer); `undefined` = existe pero no se pudo leer.
+  const readRef = (ref: string): string | null | undefined => {
+    for (const dir of [repo.gitDir, repo.commonDir]) {
+      const path = join(dir, ref);
+      try {
+        if (lstatSync(path).isSymbolicLink()) {
+          const target = readlinkSync(path);
+          return target.startsWith('refs/') ? `ref: ${target}` : undefined;
+        }
+        return readFileSync(path, 'utf8');
+      } catch (err) {
+        // Probá el otro dir (refs por worktree viven en gitDir, el resto en commonDir); otro error no se entiende.
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
+      }
+    }
+    return null;
+  };
+  let content = readRef('HEAD');
+  // Sólo un sha válido (40 o 64 hex) es un HEAD detached; cualquier otro contenido que no se entienda es desconocido.
+  const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})\s*$/;
+  for (let i = 0; ; i++) {
+    if (content === null) return i === 0 ? undefined : out; // HEAD sin archivo no se entiende; una rama sin nacer termina la cadena
+    if (content === undefined || i >= 5) return undefined;
+    if (SHA_RE.test(content)) return out;
+    const m = /^ref:[ \t]*(refs\/\S+)[ \t]*\r?\n?$/.exec(content);
+    if (!m || m[1] === 'refs/heads/.invalid') return undefined;
+    out.add(m[1]!);
+    content = readRef(m[1]!);
+  }
+}
+
 function realDeps(): RefCheckDeps {
   return {
     cwd: process.cwd(),
@@ -214,6 +262,7 @@ function realDeps(): RefCheckDeps {
     loadConfig,
     redirect: () => redirectedRepo(process.cwd(), process.env),
     agentsHint,
+    headRefs,
     detect: (agents) =>
       detectAgent({
         env: process.env,

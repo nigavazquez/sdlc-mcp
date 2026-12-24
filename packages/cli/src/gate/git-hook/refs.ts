@@ -75,18 +75,46 @@ export function isDetachedHeadUpdate(l: RefLine): boolean {
   return l.ref === 'HEAD' && !isSymbolic(l.new);
 }
 
+/** La actualización deja la ref como estaba (`git stash`, `reset --hard` al mismo commit, `worktree add`): no mueve nada. */
+const unchanged = (l: RefLine): boolean => l.old !== '' && l.old === l.new && !isSymbolic(l.new);
+
 /** Refs que el hook no manda a ningún lado. */
 export function isSafeRef(l: RefLine): boolean {
   if (SKIP_EXACT.has(l.ref)) return true;
   if (isSymbolicHeadUpdate(l)) return true;
-  // Una actualización que deja la ref como estaba (`git stash`, `reset --hard` al mismo commit, `worktree add`) no mueve nada.
-  if (l.old !== '' && l.old === l.new && !isSymbolic(l.new) && l.ref !== 'HEAD') return true;
-  return SKIP_PREFIXES.some((p) => l.ref.startsWith(p));
+  if (unchanged(l) && l.ref !== 'HEAD') return true;
+  return inSkippedPrefix(l);
 }
 
-/** Todo lo que no es seguro, salvo HEAD detached (que se decide con reglas locales). */
-export function refsForServer(lines: readonly RefLine[]): RefLine[] {
-  return lines.filter((l) => !isSafeRef(l) && !isDetachedHeadUpdate(l));
+/** ¿La ref cae en un namespace salteado (fetch de PRs, remotes…)? */
+const inSkippedPrefix = (l: RefLine): boolean => SKIP_PREFIXES.some((p) => l.ref.startsWith(p));
+
+/**
+ * Todo lo que no es seguro, salvo HEAD detached (que se decide con reglas locales).
+ *
+ * Una línea en un prefijo salteado deja de saltearse si es la ref a la que apunta el HEAD del worktree
+ * (`git symbolic-ref HEAD refs/qa/x && git commit`): ahí es una rama de hecho. `git fetch` no puede
+ * actualizar la rama checkouteada, así que el fetch de PRs sigue sin costo. `headRefs` se llama una vez
+ * y sólo si hay alguna línea salteada por prefijo. Si devuelve `undefined` (no se sabe a qué apunta HEAD:
+ * cwd que no es un repo, HEAD ilegible o reftable) falla hacia juzgar: toda línea salteada va al server.
+ */
+export function refsForServer(
+  lines: readonly RefLine[],
+  headRefs?: () => ReadonlySet<string> | undefined,
+): RefLine[] {
+  let heads: ReadonlySet<string> | undefined;
+  let asked = false;
+  return lines.filter((l) => {
+    if (isDetachedHeadUpdate(l)) return false;
+    if (!isSafeRef(l)) return true;
+    if (!headRefs || !inSkippedPrefix(l)) return false;
+    if (unchanged(l)) return false;
+    if (!asked) {
+      heads = headRefs();
+      asked = true;
+    }
+    return heads === undefined || heads.has(l.ref);
+  });
 }
 
 export type RefOp =

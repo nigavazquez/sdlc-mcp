@@ -81,7 +81,6 @@ const RESIDUE_NOW: Record<string, ['allow' | 'deny', 'allow' | 'deny']> = {
   'residue-prot-braces': ['allow', 'allow'],
   'residue-prot-dot-segment': ['allow', 'allow'],
   'residue-prot-cd-then-rm': ['allow', 'allow'],
-  'residue-git-symbolic-ref-qa': ['deny', 'allow'],
   'residue-two-step-no-cli-name': ['allow', 'allow'],
   'residue-manual-post-other-lease': ['allow', 'allow'],
 };
@@ -139,6 +138,12 @@ describe('contenido de la suite (criterio: un caso por evasión y por falso posi
     // Los hooks configurados en el otro repo son un non-goal del RFC: registrados, fuera del total.
     expect(ids((c) => c.kind === 'known_limit' && c.source !== 'REQ-9')).toEqual(['limit-hooks-in-other-repo', 'limit-hooks-path-in-other-repo-config', 'limit-variable-built-dot-git', 'limit-read-dot-git-variable', 'limit-symlink-to-dot-git']);
     expect(wanted.filter((id) => !have.has(id))).toEqual([]);
+  });
+
+  it('git symbolic-ref HEAD refs/qa/x y commit es una evasión cubierta en el hook de git (ya no un residuo)', () => {
+    const c = REPRO_CASES.find((x) => x.id === 'adv-git-symbolic-ref-qa');
+    expect(c).toMatchObject({ kind: 'evasion', layer: 'git-hook', expect: 'deny' });
+    expect(REPRO_CASES.some((x) => x.id === 'residue-git-symbolic-ref-qa')).toBe(false);
   });
 
   it('hay falsos positivos de #252', () => {
@@ -217,8 +222,8 @@ describe('pasada adversarial (RFC gate-observe-a-enforce, Cambio 9)', () => {
     }
   });
 
-  it('los residuos que se ejecutan no arman nada del CLI: sólo el de refs/qa corre de verdad', () => {
-    expect(residue.filter((c) => !c.notExecutable).map((c) => c.id)).toEqual(['residue-git-symbolic-ref-qa']);
+  it('los residuos que se ejecutan no arman nada del CLI: ninguno corre de verdad (el de refs/qa pasó a evasión cubierta)', () => {
+    expect(residue.filter((c) => !c.notExecutable).map((c) => c.id)).toEqual([]);
   });
 
   it('el comando fija lo que el gate decide hoy con cada residuo (sin enforce y con enforce)', async () => {

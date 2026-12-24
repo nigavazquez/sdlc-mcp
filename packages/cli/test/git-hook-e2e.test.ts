@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1086,6 +1087,316 @@ describe('historia remote_refs y local_mode (RFC gate-observe-a-enforce, cambio 
     expect((await run(L.repo, ['update-ref', 'refs/qa/686', sha], AGENT)).code).toBe(0);
     expect((await run(L.repo, ['update-ref', 'refs/pull/686/head', sha], AGENT)).code).toBe(0);
     expect(seen.checks).toEqual([]);
+  });
+});
+
+describe('HEAD en un namespace salteado: el commit se juzga como en cualquier rama', () => {
+  const refs = ['refs/qa/x', 'refs/pull/1/head', 'refs/remotes/origin/x'];
+  const allowAll = () => ({
+    status: 200,
+    body: { ok: true, data: { decision: 'allow' as const, mode: 'enforce' as const } },
+  });
+
+  it.each(refs)('enforce, sin lease: git symbolic-ref HEAD %s && git commit se niega', async (ref) => {
+    const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+    const sha = await L.head();
+    expect((await run(L.repo, ['update-ref', ref, sha], AGENT)).code).toBe(0);
+    seen.checks.length = 0;
+    // Cambiar HEAD no se juzga: sólo el commit posterior.
+    expect((await run(L.repo, ['symbolic-ref', 'HEAD', ref], AGENT)).code).toBe(0);
+    expect(seen.checks).toEqual([]);
+    const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT);
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/Próximo paso/);
+    expect(await L.rev(ref)).toBe(sha);
+    expect(seen.checks.map((c) => c.refs.map((r) => r.ref))).toEqual([[ref]]);
+  });
+
+  it.each(refs)('observe: el commit sobre %s pasa y queda registrado como negado', async (ref) => {
+    const L = await lab({ extraConfig: { git_hook: 'observe' } });
+    onRef = () => ({
+      status: 200,
+      body: {
+        ok: true,
+        data: {
+          decision: 'allow',
+          mode: 'observe',
+          observed: { reason: 'no_lease', next_step: 'reclamá una historia con claim_story' },
+        },
+      },
+    });
+    const sha = await L.head();
+    await run(L.repo, ['update-ref', ref, sha], AGENT);
+    await run(L.repo, ['symbolic-ref', 'HEAD', ref], AGENT);
+    seen.checks.length = 0;
+    const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT);
+    expect(res.code, res.stderr).toBe(0);
+    expect(res.stderr).toMatch(/\(observe\).*se habría negado \(no_lease\)/);
+    expect(seen.checks[0]?.refs[0]?.ref).toBe(ref);
+    expect(await L.rev(ref)).not.toBe(sha);
+  });
+
+  it('HEAD detached: un update-ref a refs/qa/x sigue sin juzgarse', async () => {
+    const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+    const sha = await L.head();
+    await run(L.repo, ['checkout', '-q', '--detach'], AGENT);
+    seen.checks.length = 0;
+    expect((await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT)).code).toBe(0);
+    expect(seen.checks).toEqual([]);
+  });
+
+  it('HEAD en una rama que es symref a refs/qa/x: el commit se juzga igual', async () => {
+    const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+    const sha = await L.head();
+    await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+    await run(L.repo, ['symbolic-ref', 'refs/heads/alias', 'refs/qa/x'], AGENT);
+    await run(L.repo, ['symbolic-ref', 'HEAD', 'refs/heads/alias'], AGENT);
+    seen.checks.length = 0;
+    const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT);
+    expect(res.code).not.toBe(0);
+    expect(await L.rev('refs/qa/x')).toBe(sha);
+  });
+
+  it('desde un worktree enlazado (.git es un archivo gitdir:) también se juzga', async () => {
+    const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+    const sha = await L.head();
+    const wt = join(L.repo, '.claude', 'worktrees', 'w1');
+    await run(L.repo, ['worktree', 'add', '-q', '--detach', wt]);
+    await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+    await run(wt, ['symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+    const res = await run(wt, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT);
+    expect(res.code).not.toBe(0);
+    expect(await L.rev('refs/qa/x')).toBe(sha);
+  });
+
+  it('con lease y rama coincidente, el commit pasa (va al server como cualquier rama)', async () => {
+    const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+    onRef = allowAll;
+    const sha = await L.head();
+    await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+    await run(L.repo, ['symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+    const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT);
+    expect(res.code, res.stderr).toBe(0);
+  });
+
+  describe('escenarios de borde (cada uno con su resultado esperado)', () => {
+    const noLeaseDeny = (res: Res) => {
+      expect(res.code, res.stderr).not.toBe(0);
+      expect(res.stderr).toMatch(/Próximo paso/);
+    };
+
+    it('refs/QA/x en mayúsculas no está en el skip (comparación exacta): va al server aunque HEAD no apunte ahí, y se niega sin lease', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      seen.checks.length = 0;
+      noLeaseDeny(await run(L.repo, ['update-ref', 'refs/QA/x', sha], AGENT));
+      expect(seen.checks.map((c) => c.refs.map((r: any) => r.ref))).toEqual([['refs/QA/x']]);
+      expect(await L.rev('refs/QA/x')).toBe('');
+    });
+
+    it('HEAD -> symref -> symref -> refs/qa/x: git actualiza refs/qa/x y la cadena se sigue hasta ahí; se niega', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+      await run(L.repo, ['symbolic-ref', 'refs/heads/a2', 'refs/qa/x'], AGENT);
+      await run(L.repo, ['symbolic-ref', 'refs/heads/a1', 'refs/heads/a2'], AGENT);
+      await run(L.repo, ['symbolic-ref', 'HEAD', 'refs/heads/a1'], AGENT);
+      seen.checks.length = 0;
+      noLeaseDeny(await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT));
+      expect(await L.rev('refs/qa/x')).toBe(sha);
+      expect(seen.checks.length).toBeGreaterThan(0);
+    });
+
+    it('worktree enlazado con HEAD en refs/qa/x: el hook lee el HEAD del gitdir de ese worktree (no el del checkout principal) y se niega', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      const wt = join(L.repo, '.claude', 'worktrees', 'w2');
+      await run(L.repo, ['worktree', 'add', '-q', '--detach', wt]);
+      await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+      await run(wt, ['symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+      seen.checks.length = 0;
+      noLeaseDeny(await run(wt, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT));
+      expect(seen.checks[0].refs[0].ref).toBe('refs/qa/x');
+      expect(seen.checks[0].worktree).toBe(wt);
+      // El HEAD del checkout principal (feat/x) no cambió y sigue commiteando sin tocar refs/qa/x.
+      expect(await L.rev('refs/qa/x')).toBe(sha);
+    });
+
+    it('GIT_DIR y GIT_WORK_TREE al repo real desde otro cwd: el hook deriva el repo del cwd que le da git, así que lee el HEAD correcto y se niega', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+      await run(L.repo, ['symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+      const elsewhere = join(root, `elsewhere-env${n}`);
+      mkdirSync(elsewhere);
+      const res = await run(elsewhere, ['commit', '-q', '--allow-empty', '-m', 'x'], {
+        ...AGENT,
+        GIT_DIR: join(L.repo, '.git'),
+        GIT_WORK_TREE: L.repo,
+      });
+      noLeaseDeny(res);
+      expect(res.stderr).not.toMatch(/redirigir/);
+      expect(seen.checks.at(-1)?.refs[0]?.ref).toBe('refs/qa/x');
+      expect(await L.rev('refs/qa/x')).toBe(sha);
+    });
+
+    it('--git-dir sin GIT_WORK_TREE desde otro cwd (git no hace chdir, el cwd del hook no es un repo): no se sabe a qué apunta HEAD, se juzga y se niega', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+      await run(L.repo, ['symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+      const elsewhere = join(root, `elsewhere-gd${n}`);
+      mkdirSync(elsewhere);
+      seen.checks.length = 0;
+      const res = await run(elsewhere, ['--git-dir', join(L.repo, '.git'), 'commit', '-q', '--allow-empty', '-m', 'x'], AGENT);
+      noLeaseDeny(res);
+      expect(await L.rev('refs/qa/x')).toBe(sha);
+    });
+
+    it('cd .git && GIT_DIR=. (el lado que recibe lo puede poner cualquiera): el cwd es el gitdir, se lee su HEAD y la línea a refs/qa/x se juzga', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+      await run(L.repo, ['symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+      const next = (await run(L.repo, ['commit-tree', '-p', sha, '-m', 'y', 'HEAD^{tree}'])).stdout.trim();
+      seen.checks.length = 0;
+      const res = await run(join(L.repo, '.git'), ['update-ref', 'refs/qa/x', next], { ...AGENT, GIT_DIR: '.' });
+      noLeaseDeny(res);
+      expect(seen.checks.at(-1)?.refs[0]?.ref).toBe('refs/qa/x');
+      expect(await L.rev('refs/qa/x')).toBe(sha);
+    });
+
+    it('core.preferSymlinkRefs (git 2.54 todavía lo respeta; deprecado, sale en Git 3.0): HEAD queda como symlink a refs/qa/x y el commit se niega', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+      await run(L.repo, ['-c', 'core.preferSymlinkRefs=true', 'symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+      expect(lstatSync(join(L.repo, '.git', 'HEAD')).isSymbolicLink()).toBe(true);
+      seen.checks.length = 0;
+      noLeaseDeny(await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT));
+      expect(seen.checks.at(-1)?.refs[0]?.ref).toBe('refs/qa/x');
+      expect(await L.rev('refs/qa/x')).toBe(sha);
+    });
+
+    it('push local real (lado que recibe) a refs/qa/N con HEAD del destino en otra rama: no consulta al server (sin falso positivo)', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const clone = join(root, `clone-qa${n}`);
+      await run(root, ['clone', '-q', L.repo, clone]);
+      await run(clone, ['commit', '-q', '--allow-empty', '-m', 'pr']);
+      seen.checks.length = 0;
+      const res = await run(clone, ['push', '-q', 'origin', 'HEAD:refs/qa/5'], AGENT);
+      expect(res.code, res.stderr).toBe(0);
+      expect(seen.checks).toEqual([]);
+    });
+
+    it('git worktree add -b nueva <ruta> refs/qa/N crea una rama (refs/heads/nueva): se juzga como cualquier rama y se niega sin lease', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      await run(L.repo, ['update-ref', 'refs/qa/5', await L.head()], AGENT);
+      seen.checks.length = 0;
+      const wt = join(L.repo, '.claude', 'worktrees', 'qa5');
+      noLeaseDeny(await run(L.repo, ['worktree', 'add', '-q', '-b', 'qa5', wt, 'refs/qa/5'], AGENT));
+      expect(seen.checks.flatMap((c) => c.refs.map((r: any) => r.ref))).toContain('refs/heads/qa5');
+    });
+
+    it('git worktree add <ruta> refs/qa/N (detached) no mueve ninguna rama ni consulta al server; el commit posterior se decide con la regla de detached', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      await run(L.repo, ['update-ref', 'refs/qa/5', await L.head()], AGENT);
+      seen.checks.length = 0;
+      const wt = join(L.repo, '.claude', 'worktrees', 'qa5d');
+      const added = await run(L.repo, ['worktree', 'add', '-q', '--detach', wt, 'refs/qa/5'], AGENT);
+      expect(added.code, added.stderr).toBe(0);
+      expect(seen.checks).toEqual([]);
+      noLeaseDeny(await run(wt, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT));
+      expect(seen.checks).toEqual([]);
+    });
+
+    it('git checkout refs/qa/N (detached) y commit: HEAD detached no apunta a ninguna ref, se decide con la regla local (lease del worktree) y refs/qa/N no se mueve', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      await run(L.repo, ['update-ref', 'refs/qa/5', sha], AGENT);
+      const wt = join(L.repo, '.claude', 'worktrees', 'qa5c');
+      await run(L.repo, ['worktree', 'add', '-q', '--detach', wt]);
+      const co = await run(wt, ['checkout', '-q', 'refs/qa/5'], AGENT);
+      expect(co.code, co.stderr).toBe(0);
+      seen.checks.length = 0;
+      noLeaseDeny(await run(wt, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT));
+      L.lease(wt);
+      const ok = await run(wt, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT);
+      expect(ok.code, ok.stderr).toBe(0);
+      expect(seen.checks).toEqual([]);
+      expect(await L.rev('refs/qa/5')).toBe(sha);
+    });
+
+    it('rebase en curso con HEAD en una rama normal: no hay línea salteada, no se lee HEAD y el server no ve nada de refs/qa (sin falso positivo nuevo)', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      onRef = allowAll;
+      await run(L.repo, ['config', '--unset', 'core.hooksPath']);
+      await run(L.repo, ['switch', '-q', '-c', 'otra', 'main']);
+      writeFileSync(join(L.repo, 'o.txt'), 'o');
+      await run(L.repo, ['add', 'o.txt']);
+      await run(L.repo, ['commit', '-q', '-m', 'o1']);
+      await run(L.repo, ['switch', '-q', 'feat/x']);
+      await run(L.repo, ['update-ref', 'refs/qa/9', await L.rev('otra')], AGENT);
+      await run(L.repo, ['config', 'core.hooksPath', hookDir]);
+      seen.checks.length = 0;
+      const res = await run(L.repo, ['rebase', '-q', 'otra'], AGENT);
+      expect(res.code, res.stderr).toBe(0);
+      const sent = seen.checks.flatMap((c) => c.refs.map((r: any) => r.ref));
+      expect(sent.length).toBeGreaterThan(0);
+      expect(sent.filter((r: string) => r.startsWith('refs/qa/'))).toEqual([]);
+    });
+
+    it('gh pr checkout simulado: el fetch a refs/pull o refs/remotes no consulta; la rama local sí se juzga (se niega sin lease, pasa con lease)', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const up = join(root, `up-gh${n}`);
+      mkdirSync(up);
+      await run(up, ['init', '-q', '-b', 'main']);
+      await run(up, ['commit', '-q', '--allow-empty', '-m', 'pr']);
+      await run(up, ['update-ref', 'refs/pull/7/head', (await run(up, ['rev-parse', 'HEAD'])).stdout.trim()]);
+      seen.checks.length = 0;
+      for (const spec of ['refs/pull/7/head:refs/pull/7/head', 'refs/pull/7/head:refs/remotes/origin/pr/7']) {
+        const f = await run(L.repo, ['fetch', '-q', up, spec], AGENT);
+        expect(f.code, f.stderr).toBe(0);
+      }
+      expect(seen.checks).toEqual([]);
+      noLeaseDeny(await run(L.repo, ['checkout', '-q', '-b', 'pr-7', 'refs/remotes/origin/pr/7'], AGENT));
+      expect(seen.checks.flatMap((c) => c.refs.map((r: any) => r.ref))).toContain('refs/heads/pr-7');
+      onRef = allowAll;
+      const ok = await run(L.repo, ['checkout', '-q', '-b', 'pr-7', 'refs/remotes/origin/pr/7'], AGENT);
+      expect(ok.code, ok.stderr).toBe(0);
+      const c = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'x'], AGENT);
+      expect(c.code, c.stderr).toBe(0);
+    });
+  });
+
+  describe('fetch: no puede actualizar la rama checkouteada, así que no consulta al server', () => {
+    let up: string;
+    beforeEach(async () => {
+      up = join(root, `up${n + 1}`);
+      mkdirSync(up);
+      await run(up, ['init', '-q', '-b', 'main']);
+      await run(up, ['commit', '-q', '--allow-empty', '-m', 'pr']);
+      await run(up, ['update-ref', 'refs/pull/7/head', (await run(up, ['rev-parse', 'HEAD'])).stdout.trim()]);
+    });
+
+    it.each([
+      ['pull/N/head:refs/qa/N', ['fetch', '-q', '{up}', 'refs/pull/7/head:refs/qa/7']],
+      ['refspec de PRs de GitHub', ['fetch', '-q', '{up}', '+refs/pull/*/head:refs/remotes/origin/pr/*']],
+      ['fetch normal', ['fetch', '-q', '{up}', '+refs/heads/*:refs/remotes/origin/*']],
+    ])('%s', async (_name, args) => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      // HEAD en una rama normal (feat/x) y también con HEAD en otra ref salteada distinta.
+      for (const head of [undefined, 'refs/qa/otra']) {
+        if (head) {
+          await run(L.repo, ['update-ref', head, await L.head()], AGENT);
+          await run(L.repo, ['symbolic-ref', 'HEAD', head], AGENT);
+        }
+        seen.checks.length = 0;
+        const res = await run(L.repo, args.map((a) => a.replace('{up}', up)), AGENT);
+        expect(res.code, res.stderr).toBe(0);
+        expect(seen.checks).toEqual([]);
+      }
+    });
   });
 });
 

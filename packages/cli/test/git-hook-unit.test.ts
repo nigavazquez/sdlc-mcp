@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,6 +12,7 @@ import {
   type ProcInfo,
   type VerdictCache,
 } from '../src/gate/git-hook/agent.js';
+import { headRefs } from '../src/gate/git-hook/main.js';
 import { ServerRejectedError, ServerUnavailableError } from '../src/gate/server.js';
 import { referenceTransactionHook, shQuote } from '../src/gate/git-hook/hook-script.js';
 import {
@@ -306,5 +307,102 @@ describe('script del hook', () => {
     expect(
       readFileSync(new URL('../src/gate/git-hook/ref-check.ts', import.meta.url), 'utf8'),
     ).toContain('EXIT_DENY = 3');
+  });
+});
+
+describe('refsForServer con HEAD: lo que no se sabe falla hacia juzgar', () => {
+  const qa = parseTransaction(line('refs/qa/x'));
+  it('HEAD en refs/qa/x: se juzga; HEAD en otra ref o detached: se saltea', () => {
+    expect(refsForServer(qa, () => new Set(['refs/qa/x']))).toHaveLength(1);
+    expect(refsForServer(qa, () => new Set(['refs/heads/main']))).toEqual([]);
+    expect(refsForServer(qa, () => new Set())).toEqual([]);
+  });
+  it('HEAD desconocido (undefined): toda línea salteada se juzga', () => {
+    expect(refsForServer(qa, () => undefined)).toHaveLength(1);
+    expect(refsForServer(parseTransaction(line('refs/remotes/origin/x')), () => undefined)).toHaveLength(1);
+  });
+  it('una línea que no mueve la ref no se juzga ni con HEAD desconocido, y ORIG_HEAD sigue siendo seguro', () => {
+    expect(refsForServer(parseTransaction(line('refs/qa/x', S, S)), () => undefined)).toEqual([]);
+    expect(refsForServer(parseTransaction(line('ORIG_HEAD')), () => undefined)).toEqual([]);
+  });
+  it('sin ninguna línea salteada no se lee HEAD', () => {
+    let calls = 0;
+    refsForServer(parseTransaction(line('refs/heads/main')), () => (calls++, undefined));
+    expect(calls).toBe(0);
+  });
+});
+
+describe('headRefs', () => {
+  const mk = (head: string) => {
+    const d = mkdtempSync(join(tmpdir(), 'sdlc-headrefs-'));
+    mkdirSync(join(d, '.git', 'refs'), { recursive: true });
+    writeFileSync(join(d, '.git', 'HEAD'), head);
+    return d;
+  };
+  it('rama, detached, reftable (.invalid), ilegible y cwd que no es un repo', () => {
+    const dirs = [
+      mk('ref: refs/qa/x\n'),
+      mk('0123456789012345678901234567890123456789\n'),
+      mk('ref: refs/heads/.invalid\n'),
+    ];
+    try {
+      expect([...(headRefs(dirs[0]!) ?? [])]).toEqual(['refs/qa/x']);
+      expect(headRefs(dirs[1]!)).toEqual(new Set());
+      expect(headRefs(dirs[2]!)).toBeUndefined();
+      rmSync(join(dirs[0]!, '.git', 'HEAD'));
+      expect(headRefs(dirs[0]!)).toBeUndefined();
+      expect(headRefs(tmpdir())).toBeUndefined();
+    } finally {
+      for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('headRefs: sólo un sha válido es detached; lo que no se entiende es desconocido', () => {
+  const sha40 = 'a'.repeat(40);
+  const sha64 = 'b'.repeat(64);
+  const mk = (head: string | { link: string }, extra: Record<string, string> = {}) => {
+    const d = mkdtempSync(join(tmpdir(), 'sdlc-headrefs2-'));
+    mkdirSync(join(d, '.git', 'refs', 'heads'), { recursive: true });
+    if (typeof head === 'string') writeFileSync(join(d, '.git', 'HEAD'), head);
+    else symlinkSync(head.link, join(d, '.git', 'HEAD'));
+    for (const [k, v] of Object.entries(extra)) writeFileSync(join(d, '.git', k), v);
+    return d;
+  };
+  const known = (head: string | { link: string }, extra?: Record<string, string>) => {
+    const d = mk(head, extra);
+    try {
+      const r = headRefs(d);
+      return r === undefined ? undefined : [...r];
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+  };
+
+  it('symlink HEAD -> refs/qa/x (core.preferSymlinkRefs) vale como `ref: refs/qa/x`', () => {
+    expect(known({ link: 'refs/qa/x' })).toEqual(['refs/qa/x']);
+    expect(known({ link: 'refs/heads/main' })).toEqual(['refs/heads/main']);
+  });
+  it('symlink con un destino que no es refs/… o roto a otro lado: desconocido', () => {
+    expect(known({ link: '/etc/passwd' })).toBeUndefined();
+    expect(known({ link: '../HEAD2' })).toBeUndefined();
+  });
+  it('sha de 40 o de 64 hex: detached (vacío); 39 hex, mayúsculas o basura: desconocido', () => {
+    expect(known(`${sha40}\n`)).toEqual([]);
+    expect(known(`${sha64}\n`)).toEqual([]);
+    expect(known('a'.repeat(39))).toBeUndefined();
+    expect(known(`${'A'.repeat(40)}\n`)).toBeUndefined();
+    expect(known('')).toBeUndefined();
+    expect(known('basura\n')).toBeUndefined();
+    expect(known('ref: \n')).toBeUndefined();
+    expect(known('ref: HEAD\n')).toBeUndefined();
+  });
+  it('cadena: symref suelta hasta la ref final; hacia un sha termina; ilegible o demasiado larga: desconocido', () => {
+    expect(known('ref: refs/heads/a\n', { 'refs/heads/a': 'ref: refs/qa/x\n' })).toEqual(['refs/heads/a', 'refs/qa/x']);
+    expect(known('ref: refs/heads/a\n', { 'refs/heads/a': `${sha40}\n` })).toEqual(['refs/heads/a']);
+    expect(known('ref: refs/heads/sin-nacer\n')).toEqual(['refs/heads/sin-nacer']);
+    expect(known('ref: refs/heads/a\n', { 'refs/heads/a': 'basura\n' })).toBeUndefined();
+    const loop = { 'refs/heads/a': 'ref: refs/heads/b\n', 'refs/heads/b': 'ref: refs/heads/a\n' };
+    expect(known('ref: refs/heads/a\n', loop)).toBeUndefined();
   });
 });

@@ -69,11 +69,11 @@ Cada fila trae las refs permitidas (por lease, `no_new_work`, `release_approved`
 ### Criterios de avance (observe a enforce)
 
 - En `gate report --since 14d`, el trabajo legítimo que se habría negado es ≤ 2 % de las decisiones sobre refs.
-- 0 comandos de lectura negados por rutas protegidas: la consulta SQL de arriba, filtrando `detail->>'rule' = 'protected_text'`, y revisar a mano que ningún trigger sea una lectura (`cat`, `ls`, `grep`…).
+- 0 comandos de lectura negados por rutas protegidas: la consulta SQL de arriba (para este criterio, corrida con 14 días y el workspace `nigav`), filtrando `detail->>'rule' = 'protected_text'`, y revisar a mano que ningún trigger sea una lectura (`cat`, `ls`, `grep`…).
 - `npx @nigav/sdlc gate repros --enforce --strict` sale 0: mide las dos capas juntas (hook de git instalado y cada caso ejecutado de verdad). Sale 1 con allows o falsos positivos sin aceptar, y 2 si la corrida no es válida.
 - Pasada adversarial documentada en la issue del track, sin evasiones altas abiertas.
 
-Los falsos positivos aceptados y los residuos están en [packages/cli/CHANGELOG.md](../packages/cli/CHANGELOG.md) y en la salida de `sdlc gate repros`; no se copian acá. El residuo `residue-git-symbolic-ref-qa` (severidad alta: `git symbolic-ref HEAD refs/qa/x` y commit, porque el hook de git no juzga `refs/qa/*`) está **pendiente de aceptación en #365**: hasta que la persona decida, no cuenta como aceptado para avanzar.
+Los falsos positivos aceptados y los residuos están en [packages/cli/CHANGELOG.md](../packages/cli/CHANGELOG.md) y en la salida de `sdlc gate repros`; no se copian acá. `git symbolic-ref HEAD refs/qa/x` y commit ya no es un residuo: el hook de git juzga la ref a la que apunta el HEAD del worktree aunque esté en `refs/qa/*`, `refs/pull/*` o `refs/remotes/*` (`adv-git-symbolic-ref-qa` en la suite).
 
 ### Después del corte
 
@@ -84,7 +84,7 @@ Los falsos positivos aceptados y los residuos están en [packages/cli/CHANGELOG.
 Desde una terminal, con `REPO` el checkout principal del repo afectado y `PREV` la versión del CLI anterior a la release:
 
 1. `cd "$REPO" && npx @nigav/sdlc init --git-hook observe`. Reescribe `.git/sdlc/mode` y aplica en el próximo commit, sin commitear nada. Para sacar el hook: `--git-hook off`.
-2. Verificá que el modo que aplica el server sea observe: hacé un commit nuevo y buscá en `npx @nigav/sdlc gate report --since 1d` una fila `observe` posterior (el reporte mezcla las filas `enforce` previas). Si sigue en enforce, es el piso del workspace: miralo con `sdlc server integrations export <workspace> --name <instancia>` y bajalo con `integrations apply` y `process.gate.git_hook: "observe"`.
+2. Verificá que el modo que aplica el server sea observe: hacé un commit nuevo y corré `npx @nigav/sdlc gate report --since 1h` y mirá que suba la cuenta de `observe` (el reporte agrupa por repo, motivo y modo, sin hora, y mezcla las filas `enforce` previas). Si sigue en enforce, es el piso del workspace: miralo con `sdlc server integrations export <workspace> --name <instancia>` y bajalo con `integrations apply` y `process.gate.git_hook: "observe"`.
 3. Si el problema es una regla nueva del server y no el modo, con los repos ya en observe: `sdlc server rollback --name nigav`. Con CLI nuevo y server viejo el ref-check responde 400; en observe se registra y se permite.
 4. Si el problema es el CLI nuevo en un repo: `cd "$REPO" && npx "@nigav/sdlc@$PREV" init --git-hook observe`. El CLI anterior lee el modo y el lease de los lugares de antes.
 5. Anotar el motivo en la issue del track.

@@ -116,28 +116,42 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// Dos caminos: commit en una rama normal (refs/heads, no lee HEAD) y con HEAD en refs/qa/x (la línea de la
+// transacción cae en un prefijo salteado, así que el hook lee el archivo HEAD del gitdir y la manda al server).
+const CASES: Array<{ name: string; head: string }> = [
+  { name: 'refs/heads (feat/x)', head: 'refs/heads/feat/x' },
+  { name: 'refs/qa/x (lee HEAD)', head: 'refs/qa/x' },
+];
+
 describe('benchmark del hook de git (sh + bundle + ref-check)', () => {
-  it(`el costo del hook en un commit de agente no pasa baseline (${BASELINE_P95_MS} ms) + 50 ms`, async () => {
-    const hooksPath = join(root, 'hooks');
-    const cost: number[] = [];
-    const agent = { SDLC_AGENT: 'claude-code' };
-    const time = async (extra: Record<string, string>) => {
-      const s = performance.now();
-      await git(['commit', '-q', '--allow-empty', '-m', 'x'], extra);
-      return performance.now() - s;
-    };
-    for (let i = 0; i < RUNS + 3; i++) {
-      await git(['config', 'core.hooksPath', hooksPath]);
-      const withHook = await time(agent);
+  it.each(CASES)(
+    `commit con HEAD en $name: el costo del hook no pasa baseline (${BASELINE_P95_MS} ms) + 50 ms`,
+    async ({ name, head }) => {
+      const hooksPath = join(root, 'hooks');
+      const cost: number[] = [];
+      const agent = { SDLC_AGENT: 'claude-code' };
       await git(['config', 'core.hooksPath', join(root, 'sin-hooks')]);
-      const without = await time(agent);
-      if (i >= 3) cost.push(withHook - without); // las 3 primeras calientan el disco
-    }
-    await git(['config', 'core.hooksPath', hooksPath]);
-    if (process.env.SDLC_BENCH_PRINT === '1') {
-      console.log(`bench hook: p95=${p95(cost).toFixed(1)} ms mediana=${median(cost).toFixed(1)} ms`);
-    }
-    if (process.env.SDLC_BENCH === '1') expect(p95(cost)).toBeLessThan(BASELINE_P95_MS + 50);
-    else expect(median(cost)).toBeLessThan(5000);
-  });
+      await git(['update-ref', 'refs/qa/x', 'refs/heads/feat/x']);
+      await git(['symbolic-ref', 'HEAD', head]);
+      const time = async (extra: Record<string, string>) => {
+        const s = performance.now();
+        await git(['commit', '-q', '--allow-empty', '-m', 'x'], extra);
+        return performance.now() - s;
+      };
+      for (let i = 0; i < RUNS + 3; i++) {
+        await git(['config', 'core.hooksPath', hooksPath]);
+        const withHook = await time(agent);
+        await git(['config', 'core.hooksPath', join(root, 'sin-hooks')]);
+        const without = await time(agent);
+        if (i >= 3) cost.push(withHook - without); // las 3 primeras calientan el disco
+      }
+      await git(['config', 'core.hooksPath', hooksPath]);
+      await git(['symbolic-ref', 'HEAD', 'refs/heads/feat/x']);
+      if (process.env.SDLC_BENCH_PRINT === '1') {
+        console.log(`bench hook [${name}]: p95=${p95(cost).toFixed(1)} ms mediana=${median(cost).toFixed(1)} ms`);
+      }
+      if (process.env.SDLC_BENCH === '1') expect(p95(cost)).toBeLessThan(BASELINE_P95_MS + 50);
+      else expect(median(cost)).toBeLessThan(5000);
+    },
+  );
 });
