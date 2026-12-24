@@ -1239,6 +1239,43 @@ describe('HEAD en un namespace salteado: el commit se juzga como en cualquier ra
       expect(await L.rev('refs/qa/x')).toBe(sha);
     });
 
+    it('--git-dir sin GIT_WORK_TREE desde otro cwd (git no hace chdir, el cwd del hook no es un repo): no se sabe a qué apunta HEAD, se juzga y se niega', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+      await run(L.repo, ['symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+      const elsewhere = join(root, `elsewhere-gd${n}`);
+      mkdirSync(elsewhere);
+      seen.checks.length = 0;
+      const res = await run(elsewhere, ['--git-dir', join(L.repo, '.git'), 'commit', '-q', '--allow-empty', '-m', 'x'], AGENT);
+      noLeaseDeny(res);
+      expect(await L.rev('refs/qa/x')).toBe(sha);
+    });
+
+    it('cd .git && GIT_DIR=. (el lado que recibe lo puede poner cualquiera): el cwd es el gitdir, se lee su HEAD y la línea a refs/qa/x se juzga', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const sha = await L.head();
+      await run(L.repo, ['update-ref', 'refs/qa/x', sha], AGENT);
+      await run(L.repo, ['symbolic-ref', 'HEAD', 'refs/qa/x'], AGENT);
+      const next = (await run(L.repo, ['commit-tree', '-p', sha, '-m', 'y', 'HEAD^{tree}'])).stdout.trim();
+      seen.checks.length = 0;
+      const res = await run(join(L.repo, '.git'), ['update-ref', 'refs/qa/x', next], { ...AGENT, GIT_DIR: '.' });
+      noLeaseDeny(res);
+      expect(seen.checks.at(-1)?.refs[0]?.ref).toBe('refs/qa/x');
+      expect(await L.rev('refs/qa/x')).toBe(sha);
+    });
+
+    it('push local real (lado que recibe) a refs/qa/N con HEAD del destino en otra rama: no consulta al server (sin falso positivo)', async () => {
+      const L = await lab({ extraConfig: { git_hook: 'enforce' } });
+      const clone = join(root, `clone-qa${n}`);
+      await run(root, ['clone', '-q', L.repo, clone]);
+      await run(clone, ['commit', '-q', '--allow-empty', '-m', 'pr']);
+      seen.checks.length = 0;
+      const res = await run(clone, ['push', '-q', 'origin', 'HEAD:refs/qa/5'], AGENT);
+      expect(res.code, res.stderr).toBe(0);
+      expect(seen.checks).toEqual([]);
+    });
+
     it('git worktree add -b nueva <ruta> refs/qa/N crea una rama (refs/heads/nueva): se juzga como cualquier rama y se niega sin lease', async () => {
       const L = await lab({ extraConfig: { git_hook: 'enforce' } });
       await run(L.repo, ['update-ref', 'refs/qa/5', await L.head()], AGENT);

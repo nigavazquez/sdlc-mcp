@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,6 +12,7 @@ import {
   type ProcInfo,
   type VerdictCache,
 } from '../src/gate/git-hook/agent.js';
+import { headRefs } from '../src/gate/git-hook/main.js';
 import { ServerRejectedError, ServerUnavailableError } from '../src/gate/server.js';
 import { referenceTransactionHook, shQuote } from '../src/gate/git-hook/hook-script.js';
 import {
@@ -306,5 +307,53 @@ describe('script del hook', () => {
     expect(
       readFileSync(new URL('../src/gate/git-hook/ref-check.ts', import.meta.url), 'utf8'),
     ).toContain('EXIT_DENY = 3');
+  });
+});
+
+describe('refsForServer con HEAD: lo que no se sabe falla hacia juzgar', () => {
+  const qa = parseTransaction(line('refs/qa/x'));
+  it('HEAD en refs/qa/x: se juzga; HEAD en otra ref o detached: se saltea', () => {
+    expect(refsForServer(qa, () => new Set(['refs/qa/x']))).toHaveLength(1);
+    expect(refsForServer(qa, () => new Set(['refs/heads/main']))).toEqual([]);
+    expect(refsForServer(qa, () => new Set())).toEqual([]);
+  });
+  it('HEAD desconocido (undefined): toda línea salteada se juzga', () => {
+    expect(refsForServer(qa, () => undefined)).toHaveLength(1);
+    expect(refsForServer(parseTransaction(line('refs/remotes/origin/x')), () => undefined)).toHaveLength(1);
+  });
+  it('una línea que no mueve la ref no se juzga ni con HEAD desconocido, y ORIG_HEAD sigue siendo seguro', () => {
+    expect(refsForServer(parseTransaction(line('refs/qa/x', S, S)), () => undefined)).toEqual([]);
+    expect(refsForServer(parseTransaction(line('ORIG_HEAD')), () => undefined)).toEqual([]);
+  });
+  it('sin ninguna línea salteada no se lee HEAD', () => {
+    let calls = 0;
+    refsForServer(parseTransaction(line('refs/heads/main')), () => (calls++, undefined));
+    expect(calls).toBe(0);
+  });
+});
+
+describe('headRefs', () => {
+  const mk = (head: string) => {
+    const d = mkdtempSync(join(tmpdir(), 'sdlc-headrefs-'));
+    mkdirSync(join(d, '.git', 'refs'), { recursive: true });
+    writeFileSync(join(d, '.git', 'HEAD'), head);
+    return d;
+  };
+  it('rama, detached, reftable (.invalid), ilegible y cwd que no es un repo', () => {
+    const dirs = [
+      mk('ref: refs/qa/x\n'),
+      mk('0123456789012345678901234567890123456789\n'),
+      mk('ref: refs/heads/.invalid\n'),
+    ];
+    try {
+      expect([...(headRefs(dirs[0]!) ?? [])]).toEqual(['refs/qa/x']);
+      expect(headRefs(dirs[1]!)).toEqual(new Set());
+      expect(headRefs(dirs[2]!)).toBeUndefined();
+      rmSync(join(dirs[0]!, '.git', 'HEAD'));
+      expect(headRefs(dirs[0]!)).toBeUndefined();
+      expect(headRefs(tmpdir())).toBeUndefined();
+    } finally {
+      for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    }
   });
 });

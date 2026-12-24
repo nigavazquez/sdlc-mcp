@@ -209,12 +209,18 @@ function recordDeps(): RecordDeps {
 /**
  * Refs a las que apunta el HEAD del worktree, sin lanzar git: el archivo `HEAD` del gitdir del worktree
  * (`.git` puede ser un archivo `gitdir:`) y, si esa ref es una symref suelta, la cadena hasta el final
- * (git actualiza la ref de destino, que es la que llega en la transacción). HEAD detached o ilegible: vacío.
+ * (git actualiza la ref de destino, que es la que llega en la transacción). HEAD detached: vacío.
+ * `undefined` si no se sabe (el hook falla hacia juzgar): el cwd no es un repo (`--git-dir=… commit` desde otro
+ * directorio), HEAD ilegible o con reftable (`refs/heads/.invalid`).
+ *
+ * Residuo: los refs compartidos de la cadena se leen primero de `gitDir` y después de `commonDir`; una symref
+ * suelta con el mismo nombre en el gitdir del worktree puede ocultar la del común (hace falta escribir dentro
+ * de `.git`, que el gate ya protege).
  */
-export function headRefs(cwd: string): ReadonlySet<string> {
+export function headRefs(cwd: string): ReadonlySet<string> | undefined {
   const out = new Set<string>();
   const repo = deriveRepo(cwd);
-  if (!repo) return out;
+  if (!repo) return undefined;
   const readRef = (ref: string): string | undefined => {
     for (const dir of [repo.gitDir, repo.commonDir]) {
       try {
@@ -226,9 +232,11 @@ export function headRefs(cwd: string): ReadonlySet<string> {
     return undefined;
   };
   let content = readRef('HEAD');
+  if (content === undefined) return undefined;
   for (let i = 0; i < 5 && content !== undefined; i++) {
     const m = /^ref:\s*(\S+)/.exec(content);
     if (!m) break;
+    if (m[1] === 'refs/heads/.invalid') return undefined;
     out.add(m[1]!);
     content = readRef(m[1]!);
   }
