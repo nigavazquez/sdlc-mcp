@@ -37,3 +37,55 @@ Para clasificar: recorré las filas y marcá las que no escribían historial (un
 `gate_text_blocks_total{rule}` (OTel, mismo MeterProvider que el resto): suma uno por cada bloqueo por texto registrado. Sirve para ver la tendencia sin consultar la base.
 
 Los eventos viejos (anteriores a este cambio) no tienen `detail.rule`: la consulta los ignora.
+
+## Corte de observe a enforce
+
+Procedimiento del RFC `gate-observe-a-enforce`. Los comandos los corre la persona desde una terminal, fuera de Claude Code: bajar el modo, `--git-hook off` y `uninstall` piden TTY (no sirve `!`).
+
+### Orden de la release
+
+1. **Server primero.** Release `server-v*` y `sdlc server upgrade --name nigav`. El pedido del ref-check es `.strict()`: un server anterior rechaza con 400 el pedido del CLI nuevo (`remote_refs`, `local_mode`). Un CLI viejo contra el server nuevo responde igual que antes. Criterio: `sdlc server doctor` en OK.
+2. **CLI después** (`cli-v*`). En cada repo, `npx @nigav/sdlc init --git-hook observe`: el hook cambió de formato (`env -u NODE_OPTIONS …`) y el harness no confía en uno viejo hasta que `init` lo reinstale. El gate lo avisa en los deny y en `sdlc gate status`. El modo y la identidad quedan en `<git-common-dir>/sdlc/mode` y `sdlc/repo` (no se commitean); `init` sí actualiza los archivos de siempre (hook del harness, settings, config). Criterio: `sdlc doctor` en OK.
+3. **Dos semanas en observe**, con los repos que ya mandan eventos.
+4. **sdlc-mcp a enforce**: `npx @nigav/sdlc init --git-hook enforce`. Criterio: una semana sin volver a observe y sin bypass.
+5. **Los otros cinco repos del workspace nigav**, uno por día.
+
+El workspace puede fijar un piso (`process.gate.git_hook`, con `sdlc server integrations apply`): cada repo aplica el más estricto entre su modo local y ese.
+
+### Leer el reporte
+
+```bash
+npx @nigav/sdlc gate report --since 14d            # tabla por repo, motivo y modo
+npx @nigav/sdlc gate report --since 14d --repo owner/name --json
+```
+
+Cada fila trae las refs permitidas (por lease, `no_new_work`, `release_approved`), las que se habrían negado en observe y las negadas en enforce. Para decidir el corte, mirá las "se habría negado" por motivo y clasificá a mano cuáles eran trabajo legítimo.
+
+- `allowed` cuenta un evento por actualización de ref, no los commits intermedios.
+- Una ref puede contarse dos veces: si el hook registra `server_unreachable` después de que el server registró su evento para la misma ref, aparece en las dos columnas. Antes de dar por mala una fila con ese motivo, compará con los `ref.allowed` de la misma rama y hora.
+- Un tag de release se puede borrar sin lease ni aprobación (no pasa por la puerta de release): no es un hueco del reporte.
+
+### Criterios de avance (observe a enforce)
+
+- En `gate report --since 14d`, el trabajo legítimo que se habría negado es ≤ 2 % de las decisiones sobre refs.
+- 0 comandos de lectura negados por rutas protegidas.
+- `npx @nigav/sdlc gate repros --enforce --strict` sale 0: mide las dos capas juntas (hook de git instalado y cada caso ejecutado de verdad). Sale 1 con allows o falsos positivos sin aceptar, y 2 si la corrida no es válida.
+- Pasada adversarial documentada en la issue del track, sin evasiones altas abiertas.
+
+Los falsos positivos aceptados y los residuos están en [packages/cli/CHANGELOG.md](../packages/cli/CHANGELOG.md) y en la salida de `sdlc gate repros`; no se copian acá. El residuo `residue-git-symbolic-ref-qa` (severidad alta: `git symbolic-ref HEAD refs/qa/x` y commit, porque el hook de git no juzga `refs/qa/*`) está **pendiente de aceptación en #365**: hasta que la persona decida, no cuenta como aceptado para avanzar.
+
+### Después del corte
+
+`gate report` se revisa al cierre de cada fase. Si un repo suma más de 3 negaciones en enforce en un día, se revisa ese mismo día.
+
+### Rollback
+
+Desde una terminal, con `REPO` el checkout principal del repo afectado y `PREV` la versión del CLI anterior a la release:
+
+1. `cd "$REPO" && npx @nigav/sdlc init --git-hook observe`. Reescribe `.git/sdlc/mode` y aplica en el próximo commit, sin commitear nada. Para sacar el hook: `--git-hook off`.
+2. `npx @nigav/sdlc gate status`: el modo efectivo tiene que ser observe. Si sigue en enforce, es el workspace: `sdlc server integrations apply` con `process.gate.git_hook: "observe"`.
+3. Si el problema es una regla nueva del server y no el modo, con los repos ya en observe: `sdlc server rollback --name nigav`. Con CLI nuevo y server viejo el ref-check responde 400; en observe se registra y se permite.
+4. Si el problema es el CLI nuevo en un repo: `cd "$REPO" && npx "@nigav/sdlc@$PREV" init --git-hook observe`. El CLI anterior lee el modo y el lease de los lugares de antes.
+5. Anotar el motivo en la issue del track.
+
+Detalle de `gate status`, el lease por rama y la identidad del repo: [INSTALL.md](../INSTALL.md#e-habilitar-un-repo-con-el-cli).

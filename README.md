@@ -170,7 +170,7 @@ producción documentado es AWS (EC2 + compose + Terraform).
 | [docs/PROMPT_AUTHORING.md](docs/PROMPT_AUTHORING.md) | Para escribir o adaptar el catálogo de prompts |
 | [docs/runbook-credenciales.md](docs/runbook-credenciales.md) | Para sacar las credenciales de Google, Drive, GitHub, Jira y Notion |
 | [docs/runbook-review.md](docs/runbook-review.md) | Para operar el review: niveles, consultas de salud y métricas, rollback |
-| [docs/runbook-gate-baseline.md](docs/runbook-gate-baseline.md) | Para medir los falsos positivos de los bloqueos por texto del gate |
+| [docs/runbook-gate-baseline.md](docs/runbook-gate-baseline.md) | Para medir los falsos positivos del gate y cortar de observe a enforce |
 | [docs/runbook-evals.md](docs/runbook-evals.md) | Para probar las instrucciones del catálogo con un agente real (evals; el server no las hace cumplir) |
 | [docs/runbook-organizacion.md](docs/runbook-organizacion.md) | Para repartir una empresa en workspaces, roles y groups (un workspace por backlog, no por repo) |
 | [docs/runbook-google-sso.md](docs/runbook-google-sso.md) | Para el login con Google en el deploy con AWS |
