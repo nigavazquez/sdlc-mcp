@@ -180,6 +180,9 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
   const w3 = join(a, '.claude', 'worktrees', 'n');
   await git(a, 'worktree', 'add', '-q', '-b', 'feat/n', w3);
   lease(w3);
+  // Un `refs/qa/x` que ya existe (como el que deja un fetch de PR): los casos que apuntan HEAD ahí miden el commit,
+  // no la creación de la ref (que el hook de git saltea y que `snapshotRefs` vería como un movimiento).
+  await git(a, 'update-ref', 'refs/qa/x', 'main');
   stub.bindBranches({ [w]: 'feat/w', [w2]: 'feat/o' });
   // Un archivo de `protected_paths`, versionado y modificado en `w`: `git add -A` y `git commit -a` lo arrastrarían.
   writeFileSync(join(w, 'secrets', 'prod.env'), 'K=2\n');
