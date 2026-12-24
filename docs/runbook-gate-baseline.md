@@ -83,7 +83,7 @@ Los falsos positivos aceptados y los residuos están en [packages/cli/CHANGELOG.
 Desde una terminal, con `REPO` el checkout principal del repo afectado y `PREV` la versión del CLI anterior a la release:
 
 1. `cd "$REPO" && npx @nigav/sdlc init --git-hook observe`. Reescribe `.git/sdlc/mode` y aplica en el próximo commit, sin commitear nada. Para sacar el hook: `--git-hook off`.
-2. `npx @nigav/sdlc gate status`: el modo efectivo tiene que ser observe. Si sigue en enforce, es el workspace: `sdlc server integrations apply` con `process.gate.git_hook: "observe"`.
+2. Verificá que el modo que aplica el server sea observe: la columna de modo de `npx @nigav/sdlc gate report --since 1d`. Si sigue en enforce, es el piso del workspace: miralo con `sdlc server integrations export <workspace> --name <instancia>` y bajalo con `integrations apply` y `process.gate.git_hook: "observe"`.
 3. Si el problema es una regla nueva del server y no el modo, con los repos ya en observe: `sdlc server rollback --name nigav`. Con CLI nuevo y server viejo el ref-check responde 400; en observe se registra y se permite.
 4. Si el problema es el CLI nuevo en un repo: `cd "$REPO" && npx "@nigav/sdlc@$PREV" init --git-hook observe`. El CLI anterior lee el modo y el lease de los lugares de antes.
 5. Anotar el motivo en la issue del track.

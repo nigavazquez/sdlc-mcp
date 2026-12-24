@@ -676,14 +676,11 @@ Ejemplo completo de `process` con las claves del hook de git y la auditoría:
 
 Con `git_hook` en `enforce`, el chequeo de refs niega (`deny`) con `default_branch`, `branch_mismatch`,
 `no_lease`, `expired`, `story_inactive`, `invalid_ref` (la ref no tiene la forma canónica `refs/heads/…` o `refs/tags/…` en ASCII) o `release_unapproved` y el próximo paso; en `observe` responde
-`allow` con lo que habría negado en `observed`. Hay dos `allow` más sin lease: `release_approved` (un tag de
-`release.tag_patterns` con aprobación para ese tag y ese sha) y `no_new_work` (el sha ya lo vio el proceso o lo
-confirma el remoto, por ejemplo una rama nueva desde `origin/main` o adelantar la default a lo que ya está en
-`origin/main`). El orden por ref es: `workspace_merged` e `invalid_ref`; tag de release (sólo decide la
-aprobación); borrar una rama que no es la default ni protegida (`no_new_work`); rama default o protegida
-(`no_new_work` sólo con confirmación del remoto en la rama del mismo nombre; si no, `default_branch`); otra rama
-o un tag común con sha conocido (`no_new_work`); el resto, lease. Un `no_new_work` se registra como `ref.allowed`
-sin historia ni lease, aunque el pedido trajera uno. Cada decisión queda como `ref.allowed` o `ref.blocked`
+`allow` con lo que habría negado en `observed`. Hay dos `allow` más, sin lease: `release_approved` (tag de `release.tag_patterns` aprobado para ese tag y sha) y
+`no_new_work` (el sha ya lo vio el proceso o lo confirma el remoto: una rama nueva desde `origin/main`, adelantar la
+default a lo que ya está en `origin/main`). Orden por ref: `workspace_merged` e `invalid_ref`; tag de release;
+borrar una rama no protegida; rama default o protegida (`no_new_work` sólo con confirmación del remoto, si no
+`default_branch`); otra rama o tag con sha conocido; el resto, lease. `no_new_work` se registra sin historia ni lease. Cada decisión queda como `ref.allowed` o `ref.blocked`
 en `gate_events`. `sdlc server integrations validate|apply` rechazan valores inválidos indicando el campo
 (por ejemplo `process.gate.git_hook`). Borrar un tag (sha nuevo en ceros) no pasa por la puerta de release: un tag de release se puede borrar sin lease ni aprobación.
 
@@ -691,7 +688,10 @@ Contrato para el hook de git: el hook saltea solo namespaces seguros escritos en
 `refs/stash`, `refs/notes/`, `refs/bisect/`, `refs/rewritten/`, `refs/worktree/`, `refs/prefetch/`, `HEAD`,
 `ORIG_HEAD`, `FETCH_HEAD`) y manda todo lo demás al server, que responde `invalid_ref` a cualquier ref que no sea
 exactamente `refs/heads/…` o `refs/tags/…` en ASCII. `default_branch` tiene que salir de la config del CLI, no de
-`refs/remotes/origin/HEAD`. El pedido además lleva `local_mode` (el modo de `<gitdir común>/sdlc/mode`; el server aplica el más estricto entre ese y `process.gate.git_hook`) y, por ref, `remote_refs` (hasta 5 `refs/remotes/*` que contienen el sha nuevo, con la rama del mismo nombre y la default primero), con los que el server confirma en el proveedor que el sha ya está en el remoto. Para un CLI viejo los dos campos son opcionales, pero un server anterior rechaza con 400 el pedido del CLI nuevo (es `.strict()`): se actualiza primero el server. Cada ref del pedido admite `commits` (hasta 200 shas, `git rev-list new --not old --branches --tags --remotes`, o sea lo que no alcanzan ni el sha viejo ni otra rama, tag o remote; `null` si el comando falla, para que la auditoría no confunda "falló" con "sin commits"):
+`refs/remotes/origin/HEAD`. El pedido lleva además `local_mode` (el modo local; el server aplica el más estricto con `process.gate.git_hook`) y,
+por ref, `remote_refs` (hasta 5 `refs/remotes/*` que contienen el sha nuevo) para confirmar en el proveedor que el sha
+ya está en el remoto. Un server anterior rechaza esos campos con 400 (el pedido es `.strict()`): se actualiza primero el
+server. Cada ref del pedido admite `commits` (hasta 200 shas, `git rev-list new --not old --branches --tags --remotes`; `null` si falla):
 con `allow`, el server registra cada uno como `ref.allowed` (con `detail.new_sha` = el commit y `detail.tip` = el
 sha nuevo de la rama), así la auditoría los encuentra por sha aunque un rebase o cherry-pick no los haya movido a una rama uno por uno.
 
@@ -708,11 +708,9 @@ transacción y aborta si el CLI niega. El CLI decide así:
   `<gitdir común>/worktrees/*` (rutas reales); cualquier otro se niega. El config (`default_branch`,
   `agents`) se lee siempre del checkout principal del repo que git está modificando, nunca del toplevel que llegó.
 - **Modo, identidad y leases fuera del árbol versionado.** El modo sale de `<gitdir común>/sdlc/mode` (una línea:
-  `off`, `observe` o `enforce`; la escribe sólo `sdlc init --git-hook`) y la identidad del repo
-  (`host/owner/repo`) de `<gitdir común>/sdlc/repo`, no de `remote.origin.url`: un checkout o un reset no los
-  tocan y valen para todos los worktrees. Con el hook instalado y el archivo de modo ausente o ilegible, rige
-  `enforce`. El CLI manda el modo al server (`local_mode`); sin server decide el local. Los leases se leen del
-  índice en `<gitdir común>/sdlc/leases/` (uno por rama; ver "Lease" en la sección E).
+  `off`, `observe` o `enforce`; con el hook instalado y el archivo ausente o ilegible, rige `enforce`) y la identidad
+  del repo de `<gitdir común>/sdlc/repo`. Los leases, del índice `<gitdir común>/sdlc/leases/`. Se manda el modo al
+  server (`local_mode`); sin server decide el local.
 - **El repo no se redirige por el entorno.** El hook no lee config, agentes ni caché de lo que digan
   `GIT_DIR` o `GIT_COMMON_DIR`: deriva el repo del cwd del hook (`.git`, gitfile de un worktree enlazado o el
   propio gitdir en un push local). En sesión de agente, si `GIT_DIR` o `GIT_COMMON_DIR` no son exactamente ese
@@ -739,8 +737,9 @@ transacción y aborta si el CLI niega. El CLI decide así:
   `reason: invalid_ref` y `detail.observed: true`. El modo es el de `<gitdir común>/sdlc/mode`
   (`git_hook` de `.claude/sdlc/config.json` queda como copia, y `sdlc doctor` avisa si difieren).
 - **Falla cerrado en sesión de agente.** Server caído o lento (1,5 s por request, 3,5 s en total), sin
-  login, sin config del gate, lease ilegible o un error inesperado: niega. Con `git_hook: observe` en la
-  config, un server caído permite y lo deja en `.git/sdlc/ref-check.log`. Si el CLI no está o se rompe, el sh
+  login, sin config del gate, lease ilegible o un error inesperado: niega. Con el modo local en `observe`
+  (`<gitdir común>/sdlc/mode`), un server caído permite, avisa por stderr y deja un `ref.unattended` (si no se puede
+  mandar, `.git/sdlc/ref-check.log`). Si el CLI no está o se rompe, el sh
   decide con su propia detección: agente niega, persona permite.
 - **Confirmación en el proveedor.** Sólo para ramas: un tag que no es de release no usa la confirmación remota
   (falla del lado seguro) y cae al lease. El server no sigue redirects del proveedor: un 3xx es falla.
@@ -934,12 +933,11 @@ npx @nigav/sdlc gate report --since 14d
 npx @nigav/sdlc init --git-hook enforce
 ```
 
-El modo vive en `<gitdir común>/sdlc/mode`, fuera del árbol versionado: no se commitea, aplica en el próximo
-commit y vale para todos los worktrees del repo. Si el workspace tiene un `process.gate.git_hook` más estricto,
-`init` avisa, porque el server aplica el más estricto de los dos. El criterio para pasar a `enforce` y el rollback
-están en [docs/runbook-gate-baseline.md](docs/runbook-gate-baseline.md). Después de actualizar el CLI, cada repo
-necesita `sdlc init --git-hook <modo>` de nuevo: el formato del hook cambió (`env -u NODE_OPTIONS …`) y el harness
-no confía en uno de una versión anterior; el gate lo avisa en los deny y en `sdlc gate status`.
+El modo vive en `<gitdir común>/sdlc/mode`, fuera del árbol versionado: no se commitea y aplica en el próximo
+commit. El server aplica el más estricto entre ese y `process.gate.git_hook`. Criterios de avance y rollback:
+[docs/runbook-gate-baseline.md](docs/runbook-gate-baseline.md). Tras actualizar el CLI, cada repo necesita
+`sdlc init --git-hook <modo>` de nuevo: el hook cambió de formato y el harness no confía en uno anterior (el gate lo
+avisa en los deny y en `sdlc gate status`).
 
 - `--git-hook off|observe|enforce` instala el hook en `.git/sdlc/hooks/reference-transaction` (fuera del
   árbol versionado), lo activa con el `core.hooksPath` **local** del repo (`.git/config`) y copia el modo a
@@ -979,26 +977,20 @@ no confía en uno de una versión anterior; el gate lo avisa en los deny y en `s
   midiendo. Lo demás (sin lease, rama default, server caído) sólo se registra en `observe`.
 - El hook deja pasar una actualización sólo si el server contesta `allow`: una respuesta con otra forma
   (un server de otra versión, un proxy) se niega.
-- Rollback de un repo: la vuelta atrás normal es `npx @nigav/sdlc init --git-hook observe`; `--git-hook off`
-  saca el hook. Las dos (y `sdlc uninstall`) piden TTY, porque bajan el modo: las corre la persona desde una
-  terminal fuera de Claude Code, no con `!`, y el agente no puede. Subir el modo no pide TTY. A mano: `git config --local --unset core.hooksPath`, o
-  `git config --local core.hooksPath <lo que guardó sdlc.previousHooksPath>`. Para todo el workspace, poné
-  `process.gate.git_hook` en `off` (ver "Proceso del workspace").
+- Rollback de un repo: `npx @nigav/sdlc init --git-hook observe`; `--git-hook off` saca el hook. Las dos y
+  `sdlc uninstall` piden TTY: las corre la persona en una terminal fuera de Claude Code (no con `!`). A mano:
+  `git config --local --unset core.hooksPath`, o `git config --local core.hooksPath <lo que guardó sdlc.previousHooksPath>`.
+  Para todo el workspace, poné `process.gate.git_hook` en `off` (ver "Proceso del workspace").
 
-**Identidad del repo.** `init` fija `host/owner/repo` en `<gitdir común>/sdlc/repo` y el hook usa ese valor, no
-`remote.origin.url`: si `origin` apunta a otro repo, el hook niega con `repo_mismatch` en sesión de agente, en
-cualquier modo. Con el hook en `enforce` el harness niega `git remote set-url|add|rename` y `git config
-remote.*.url`. Para cambiar la URL de `origin` a propósito, la persona cambia el remoto y corre
+**Identidad del repo.** `init` fija el repo en `<gitdir común>/sdlc/repo`; si `origin` no coincide, el hook niega con
+`repo_mismatch` en sesión de agente. Para cambiar la URL de `origin` a propósito, la persona corre
 `sdlc init --git-hook <modo>` de nuevo.
 
-**Lease.** El lease vale en cualquier worktree del repo: se guarda por rama en `<gitdir común>/sdlc/leases/`. Se
-reclama con `claim_story` pasando `branch` (la rama de trabajo; `git branch --show-current`). Un claim sin rama,
-hecho desde la default, no sirve para commitear. `sdlc gate status` lista las entradas (historia, rama,
-vencimiento).
+**Lease.** Vale en cualquier worktree del repo (se guarda por rama en `<gitdir común>/sdlc/leases/`). Reclamá con
+`claim_story` pasando `branch`: un claim sin rama, hecho desde la default, no sirve para commitear.
 
-**Rutas protegidas.** El agente puede leer las rutas protegidas del SDLC y mencionarlas con los comandos de la
-lista cerrada de lecturas (`cat`, `ls`, `grep`…); escribirlas sigue negado. `sdlc init`, `sdlc uninstall` y
-`sdlc bypass` los corre la persona.
+**Rutas protegidas.** El agente puede leerlas con los comandos de la lista de lecturas; escribirlas sigue negado.
+`sdlc init`, `sdlc uninstall` y `sdlc bypass` los corre la persona.
 
 `init` escribe y protege `.claude/sdlc/config.json`, `.claude/hooks/sdlc-gate.mjs`, los
 hooks en `.claude/settings.json` y el server en `.mcp.json`, y suma un bloque en `CLAUDE.md`
@@ -1145,11 +1137,11 @@ evals ([docs/runbook-evals.md](docs/runbook-evals.md)). Es sólo lectura y se ap
 | `submit_qa_results` o `submit_review_outcome` rechazan "no-op" | El workspace no tiene `pr_provider`: sin un PR real no hay nada que firmar. Configurá la integración. |
 | El gate bloquea todo con el server caído | Es a propósito: falla cerrado. `sdlc bypass --reason "…"` mientras tanto. |
 | El hook de git niega en sesión de agente (`sdlc: git no deja actualizar …`) | El mensaje dice el motivo y el próximo paso. Con `no_lease` o `expired`: `claim_story` de la historia pasando `branch` con la rama de trabajo (el lease se guarda por rama en `<git-common-dir>/sdlc/leases/`, así que también lo ve un worktree distinto del que reclamó; un claim sin rama, hecho desde la default o una protegida, no sirve para commitear; `sdlc gate status` muestra el lease). Con `default_branch`: creá una rama o un worktree en `.claude/worktrees/`. Con "no se pudo consultar al server": esperá o pedile el bypass a una persona (`sdlc bypass`). Con "no se permite redirigir el repositorio": corré git sin `GIT_DIR`/`GIT_COMMON_DIR`/`GIT_NAMESPACE`. Para ver qué detecta el hook en tu sesión: `sdlc gate status` (modo, hooks path, hook encadenado y la marca de agente) y `sdlc doctor` (git ≥ 2.28, hooks path, sha del hook, rutas de `node` y del bundle, `SDLC_AGENT` y un dry-run en un repo temporal). En `observe` nada se niega salvo las evasiones: `sdlc gate status` y el panel muestran lo que se habría negado. |
-| `no_lease` con un claim hecho sin `branch` | El lease sin rama no sirve para commitear. Reclamá de nuevo con `claim_story` pasando `branch` (`git branch --show-current`); es idempotente y devuelve un lease atado a esa rama. `sdlc gate status` muestra qué rama resuelve para este worktree. |
-| `default_branch` al adelantar `main` o crear una rama desde `origin/main` | Sin proveedor configurado en el workspace, o con el proveedor caído, el server no puede confirmar que el sha ya está en el remoto, y en la rama default se niega. La persona actualiza `main` desde su terminal, o el agente crea su rama desde un sha conocido. Si pasa seguido, mirá `sdlc gate report` y la integración del proveedor. |
-| `repo_mismatch` | `origin` no coincide con el repo que fijó `init` en `<gitdir común>/sdlc/repo`. Si cambiaste la URL a propósito, la persona corre `sdlc init --git-hook <modo>` de nuevo; si no, devolvé `origin` a su valor. |
-| El repo aplica un modo más estricto que el que pusiste (`sdlc init --git-hook observe` y sigue negando) | Gana el más estricto entre `<gitdir común>/sdlc/mode` y `process.gate.git_hook` del workspace. `sdlc gate status` muestra el local, el del workspace y el efectivo; si el efectivo es `enforce` por el workspace, se baja con `sdlc server integrations apply` con `process.gate.git_hook: "observe"`. |
-| El gate avisa que el hook de git es de una versión anterior (en un deny o en `sdlc gate status`) | El CLI se actualizó y el hook instalado tiene el formato viejo, así que el harness no confía en él. La persona corre `npx @nigav/sdlc init --git-hook <modo>` en el repo. |
+| `no_lease` con un claim sin `branch` | Reclamá de nuevo con `claim_story` pasando `branch` (`git branch --show-current`): el lease sin rama no sirve para commitear. |
+| `default_branch` al adelantar `main` o crear una rama desde `origin/main` | Sin proveedor en el workspace (o caído) el server no confirma que el sha ya está en el remoto. La persona actualiza `main` desde su terminal, o el agente crea su rama desde un sha conocido. |
+| `repo_mismatch` | `origin` no coincide con el repo que fijó `init`. Si cambió a propósito, la persona corre `sdlc init --git-hook <modo>`; si no, devolvé `origin` a su valor. |
+| El repo sigue negando tras `init --git-hook observe` | El server aplica el más estricto entre `<gitdir común>/sdlc/mode` y `process.gate.git_hook`. El modo que aplicó se ve en `sdlc gate report` (columna de modo); el del workspace, con `sdlc server integrations export <workspace> --name <instancia>`. Se baja con `integrations apply` y `process.gate.git_hook: "observe"`. |
+| El gate avisa que el hook de git es de una versión anterior | La persona corre `npx @nigav/sdlc init --git-hook <modo>` en el repo. |
 | `sdlc doctor` marca el hook de git (hook ausente, otro sha, hooks path o git < 2.28) | Cada línea trae el comando: `sdlc init --git-hook <modo>` reinstala el hook (refresca las rutas absolutas de `node` y del bundle, y los wrappers de husky o lefthook); con git < 2.28 actualizá git primero. Si una persona quiere sacar el hook de su repo: `sdlc init --git-hook off`, o `git -c core.hooksPath= commit` desde su terminal. |
 | Un commit de una persona no registra `ref.unattended` o el hook la trata como agente | La persona no tiene que tener `SDLC_AGENT` en su shell ni un agente entre los procesos ancestros (`sdlc gate status` muestra la marca detectada). Sin marca el hook permite y registra en segundo plano; si el server no contesta, la línea queda en `.git/sdlc/ref-check.log`. |
 | `request_code_review` rechaza con "Auditoría de commits" | Con `process.gate.audit: enforce`, el PR tiene commits sin `ref.allowed` de la historia (hooks desactivados, escritura directa en `.git`, sesión sin marca de agente), más de 250 commits, o el provider no pudo listarlos. El mensaje lista sha, autor y committer. Rehacé esos cambios desde una sesión con lease o pedile el bypass a una persona; mientras pasás el workspace a `warn`, que acepta y deja la lista en el PR. Detalle en [docs/runbook-review.md](docs/runbook-review.md#auditoría-de-commits-del-pr). |
