@@ -1,4 +1,4 @@
-import { commandPositions } from './cli-guard.js';
+import { SHELLS, commandPositions } from './cli-guard.js';
 import { scanShell } from './shell-scan.js';
 
 /**
@@ -21,7 +21,6 @@ const READ_METHODS = new Set(['GET', 'HEAD']);
 const GRAPHQL_WRITES = /createCommitOnBranch|createRef|updateRef|mergeBranch|createBranch|updateBranch/i;
 
 /** Intérpretes cuyo `-c` lleva un programa de shell: se lee adentro. */
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 const MAX_DEPTH = 3;
 
 /**
@@ -46,7 +45,10 @@ export function ghApiWrite(command: string, depth = 0): string | undefined {
     const base = (i: number) => (words[i]?.text ?? '').split('/').pop() ?? '';
     // Cada posición de comando: la primera, tras envoltorios (`timeout 10`, `nice`, `env A=1`, `sudo -u x`), tras `xargs`
     // o `find -exec`: la misma lectura que usa el guard del CLI.
-    for (const at of commandPositions(words)) {
+    for (const pos of commandPositions(words)) {
+      // scanShell saca `time` y deja sus opciones (`time -p gh …`) al principio: se salta lo que empieza con `-`.
+      let at = pos;
+      while (at < words.length && words[at]!.text.startsWith('-')) at++;
       if (base(at) !== 'gh') continue;
       const why = checkGhArgs(words.slice(at + 1).map((w) => w.text), command);
       if (why) return why;

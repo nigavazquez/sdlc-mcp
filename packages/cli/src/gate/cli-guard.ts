@@ -53,7 +53,7 @@ const CLI_NAME = /(^|\/)(?:sdlc|sdlc\.mjs|cli\.mjs)$/i;
 const CLI_PACKAGE = /^(?:@nigav\/sdlc|sdlc)(?:@[^/\s]*)?$/i;
 const RUNNERS = new Set(['node', 'nodejs', 'deno', 'tsx', 'bun']);
 const WRAPPERS = new Set(['env', 'timeout', 'sudo', 'nohup', 'nice', 'command', 'exec', 'time', 'doas', 'stdbuf', 'setsid', 'caffeinate']);
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+export const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 /** Opciones de los envoltorios que llevan un valor aparte. */
 const WRAPPER_VALUE_OPTS = new Set(['-u', '-g', '-n', '-s', '-k', '-C', '-p', '-h', '--user', '--group', '--signal']);
 
@@ -77,7 +77,7 @@ const NEXT =
 const base = (w: Word) => w.text.split('/').pop() ?? w.text;
 
 /** Saca los envoltorios (`env A=1`, `timeout 5`, `sudo -u x`…) del principio. */
-export function unwrap(words: Word[]): Word[] {
+function unwrap(words: Word[]): Word[] {
   let i = 0;
   while (i < words.length) {
     const name = base(words[i]!);
