@@ -2,6 +2,20 @@
 
 Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye el panel admin y el catálogo de prompts.
 
+## Sin publicar
+
+### Al actualizar
+
+- **Primero el server, después el CLI** (RFC `gate-observe-a-enforce`). Con este server un CLI anterior responde igual que antes (los campos nuevos son opcionales). Al revés no: el CLI nuevo manda `remote_refs` y `local_mode`, y un server anterior los rechaza con 400 porque el pedido del ref-check es `.strict()`; en `enforce` eso niega todo, así que no se publica el CLI hasta tener este server en `sdlc server upgrade`. El orden y el rollback están en [docs/runbook-gate-baseline.md](https://github.com/nigavazquez/sdlc-mcp/blob/main/docs/runbook-gate-baseline.md).
+
+### Nuevo
+
+- **Ref-check con orden nuevo y "sin trabajo nuevo" por procedencia**: por ref, primero `workspace_merged` e `invalid_ref`, después el tag de release (se decide sólo por la aprobación y, si pasa, el motivo es `release_approved`), el borrado de una rama no protegida, la rama default o protegida (sólo si el remoto confirma el sha) y, para el resto, `no_new_work` si el sha ya lo vio el proceso o lo confirma el remoto; sin eso, el lease. Los `no_new_work` se registran como `ref.allowed` sin historia ni lease.
+- **Confirmación en el proveedor**: el pedido admite `remote_refs` por ref (hasta 5 `refs/remotes/*` que contienen el sha) y el server pregunta al proveedor, con timeout propio y sin seguir redirects, si esa rama existe y contiene el sha. Sólo para repos registrados en el workspace.
+- **`local_mode` en el ref-check**: el modo del archivo local del repo. El server aplica el más estricto entre ese y `process.gate.git_hook` (`off` < `observe` < `enforce`), que pasa a ser el piso del workspace.
+- **`claim_story` acepta `branch`** y lo devuelve en `gate_lease.branch`: el lease nace atado a esa rama. Un claim sin rama, hecho desde la default, no sirve para commitear.
+- **Reporte del gate por repo, motivo y modo**: el summary del gate suma `ref_report` (permitidas por motivo, las que se habrían negado en observe y las negadas en enforce). Lo consume `sdlc gate report` del CLI.
+
 ## 0.3.1 — 2026-12-21
 
 ### Seguridad
