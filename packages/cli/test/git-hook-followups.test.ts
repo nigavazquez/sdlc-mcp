@@ -52,6 +52,7 @@ function fake(opts: {
     loadConfig: () => ({ config }),
     redirect: () => opts.redirect,
     agentsHint: () => [],
+    headRefs: () => new Set<string>(),
     detect: () => ({ agent: 'claude-code', source: 'env' }),
     tree: () => ('tree' in opts ? opts.tree : tree),
     sequencer: () => ({ rebasing: false, merging: false }),

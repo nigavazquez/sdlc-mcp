@@ -72,6 +72,8 @@ export interface RefCheckDeps {
   ) => { config: GateConfig } | { error: string };
   /** Variable del entorno que redirige el repo de git (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`), si la hay. */
   redirect: () => string | undefined;
+  /** Refs a las que apunta el HEAD del worktree (cadena de symrefs leída de archivos, sin git); vacío si está detached. */
+  headRefs: (cwd: string) => ReadonlySet<string>;
   /** Lista `agents` para detectar la sesión sin resolver el worktree (la persona no paga ese costo). */
   agentsHint: (cwd: string) => readonly string[];
   detect: (agents: readonly string[]) => AgentSession | undefined;
@@ -110,7 +112,10 @@ export async function runRefCheck(
   onAgent?: () => void,
 ): Promise<HookOutcome> {
   const lines = parseTransaction(stdin);
-  const toServer = refsForServer(lines);
+  // Un push local corre el hook del lado que recibe: ahí HEAD no es el del que trabaja, no se consulta.
+  const toServer = refsForServer(lines, () =>
+    isReceiving(deps.env) ? new Set<string>() : deps.headRefs(deps.cwd),
+  );
   const detached = lines.filter(isDetachedHeadUpdate);
   if (toServer.length === 0 && detached.length === 0) return allow();
 

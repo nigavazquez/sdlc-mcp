@@ -206,6 +206,35 @@ function recordDeps(): RecordDeps {
   };
 }
 
+/**
+ * Refs a las que apunta el HEAD del worktree, sin lanzar git: el archivo `HEAD` del gitdir del worktree
+ * (`.git` puede ser un archivo `gitdir:`) y, si esa ref es una symref suelta, la cadena hasta el final
+ * (git actualiza la ref de destino, que es la que llega en la transacción). HEAD detached o ilegible: vacío.
+ */
+export function headRefs(cwd: string): ReadonlySet<string> {
+  const out = new Set<string>();
+  const repo = deriveRepo(cwd);
+  if (!repo) return out;
+  const readRef = (ref: string): string | undefined => {
+    for (const dir of [repo.gitDir, repo.commonDir]) {
+      try {
+        return readFileSync(join(dir, ref), 'utf8');
+      } catch {
+        // Probá el otro dir (refs por worktree viven en gitDir, el resto en commonDir).
+      }
+    }
+    return undefined;
+  };
+  let content = readRef('HEAD');
+  for (let i = 0; i < 5 && content !== undefined; i++) {
+    const m = /^ref:\s*(\S+)/.exec(content);
+    if (!m) break;
+    out.add(m[1]!);
+    content = readRef(m[1]!);
+  }
+  return out;
+}
+
 function realDeps(): RefCheckDeps {
   return {
     cwd: process.cwd(),
@@ -214,6 +243,7 @@ function realDeps(): RefCheckDeps {
     loadConfig,
     redirect: () => redirectedRepo(process.cwd(), process.env),
     agentsHint,
+    headRefs,
     detect: (agents) =>
       detectAgent({
         env: process.env,
