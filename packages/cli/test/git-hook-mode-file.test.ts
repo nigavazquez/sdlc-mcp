@@ -497,6 +497,55 @@ describe('hook de una versión anterior: el harness no confía y lo dice', () =>
     expect(out).toContain('sdlc init --git-hook enforce');
   });
 
+  describe('modo sugerido (el que ya tenía el repo)', () => {
+    const hintFor = (cmd: string) =>
+      `el hook de git de este repo es de una versión anterior: corré \`${cmd}\` desde una terminal`;
+    const configPath = () => join(repo, '.claude', 'sdlc', 'config.json');
+    const setConfigMode = (mode: string) => {
+      const c = JSON.parse(readFileSync(configPath(), 'utf8'));
+      c.git_hook = mode;
+      writeFileSync(configPath(), JSON.stringify(c));
+    };
+
+    it('sin archivo de modo: el git_hook de la config', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade();
+      rmSync(join(common(), 'mode'));
+      setConfigMode('observe');
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init --git-hook observe'));
+    });
+
+    it('sin archivo de modo y config en off: sdlc init sin la flag', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade();
+      rmSync(join(common(), 'mode'));
+      setConfigMode('off');
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init'));
+    });
+
+    it('sin archivo de modo ni config: sdlc init sin la flag', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade();
+      rmSync(join(common(), 'mode'));
+      rmSync(configPath());
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init'));
+    });
+
+    it('archivo en enforce: enforce aunque la config diga observe', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade();
+      setConfigMode('observe');
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init --git-hook enforce'));
+    });
+
+    it('archivo ilegible: enforce', async () => {
+      await init({ gitHook: 'observe' });
+      downgrade();
+      writeFileSync(join(common(), 'mode'), 'cualquier cosa\n');
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init --git-hook enforce'));
+    });
+  });
+
   it('hook al día: sin aviso en gate status ni en el deny', async () => {
     await init({ gitHook: 'enforce' });
     expect(outdatedHookHint(repo, gitDir())).toBeUndefined();

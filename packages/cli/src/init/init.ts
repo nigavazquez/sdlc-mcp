@@ -37,7 +37,7 @@ import {
 } from './git-hook.js';
 import { FROM_TERMINAL } from '../gate/agent-session.js';
 import { rawOriginId } from '../gate/git-hook/tree.js';
-import { MODE_RANK, modeOrEnforce, readModeFile, readRepoFile, writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
+import { MODE_RANK, effectiveGitHookMode, modeOrEnforce, readModeFile, readRepoFile, writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
 
 export const DEFAULT_SERVER = 'http://localhost:3100';
 
@@ -323,17 +323,7 @@ function fileGitHookMode(root: string): GitHookMode | undefined {
  * existiera) el `git_hook` de la config, y con el archivo ilegible `enforce`.
  */
 export function currentGitHookMode(root: string, previous: GateConfig | undefined): GitHookMode {
-  let read;
-  try {
-    read = readModeFile(commonDirOf(root));
-  } catch {
-    return previous?.git_hook ?? 'off';
-  }
-  // Sin archivo (repo instalado antes de que existiera) NO vale enforce aunque el hook esté instalado: el rollout migra
-  // los repos que hoy están en observe con `sdlc init` en el modo que ya tenía la config, y con enforce de acá ese init
-  // contaría como "bajar" y se negaría dentro de Claude Code. Quien manda hasta entonces es el `git_hook` de la config.
-  if (read.kind === 'missing') return previous?.git_hook ?? 'off';
-  return modeOrEnforce(read);
+  return effectiveGitHookMode(commonDirOf(root), previous?.git_hook) ?? 'off';
 }
 
 /** Bajar el modo (incluido `--git-hook off`) lo pide una persona en una terminal, igual que el bypass. */

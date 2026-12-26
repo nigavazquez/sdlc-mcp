@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { GateConfig } from './config.js';
+import { readConfig, type GateConfig } from './config.js';
 import { CLEAN_NODE_ENV, HOOK_MODE_MARK } from './git-hook/hook-script.js';
-import { readModeFile } from './git-hook/mode-file.js';
+import { effectiveGitHookMode, readModeFile } from './git-hook/mode-file.js';
 
 /** La marca que `referenceTransactionHook` (hook-script.ts) escribe en la segunda línea del hook. */
 export const HOOK_MARK = '# sdlc gate: hook reference-transaction';
@@ -51,9 +51,16 @@ function currentEntry(h: HookFile): string | undefined {
 export function outdatedHookHint(projectTop: string, commonDir: string): string | undefined {
   const h = installedHook(projectTop, commonDir);
   if (!h || currentEntry(h) !== undefined) return undefined;
-  const read = readModeFile(commonDir);
-  const mode = read.kind === 'ok' ? read.mode : 'enforce';
-  return `el hook de git de este repo es de una versión anterior: corré \`sdlc init --git-hook ${mode}\` desde una terminal`;
+  // El modo que ya tiene el repo (el de `init`: archivo de modo, o el `git_hook` de la config); sin config, `init` solo.
+  let configMode: GateConfig['git_hook'];
+  try {
+    configMode = readConfig(projectTop).git_hook;
+  } catch {
+    configMode = undefined;
+  }
+  const mode = effectiveGitHookMode(commonDir, configMode);
+  const cmd = mode === undefined || mode === 'off' ? 'sdlc init' : `sdlc init --git-hook ${mode}`;
+  return `el hook de git de este repo es de una versión anterior: corré \`${cmd}\` desde una terminal`;
 }
 
 /**
