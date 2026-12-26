@@ -2,11 +2,11 @@
 
 Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye el panel admin y el catálogo de prompts.
 
-## Sin publicar
+## 0.4.0 — 2026-12-26
 
 ### Al actualizar
 
-- **Primero el server, después el CLI** (RFC `gate-observe-a-enforce`). Con este server un CLI anterior responde igual que antes (los campos nuevos son opcionales). Al revés no: el CLI nuevo manda `remote_refs` y `local_mode`, y un server anterior los rechaza con 400 porque el pedido del ref-check es `.strict()`; en `enforce` eso niega todo, así que no se publica el CLI hasta tener este server en `sdlc server upgrade`. El orden y el rollback están en [docs/runbook-gate-baseline.md](https://github.com/nigavazquez/sdlc-mcp/blob/main/docs/runbook-gate-baseline.md).
+- **Orden: primero el server, después el CLI, y en cada repo `sdlc init --git-hook <modo>`.** Este server va primero, con `sdlc server upgrade` (RFC `gate-observe-a-enforce`). Con este server un CLI anterior responde igual que antes (los campos nuevos son opcionales). Al revés no: el CLI nuevo manda `remote_refs` y `local_mode`, y un server anterior los rechaza con 400 porque el pedido del ref-check es `.strict()`; en `enforce` eso niega todo, así que no se publica el CLI hasta tener este server en `sdlc server upgrade`. El orden y el rollback están en [docs/runbook-gate-baseline.md](https://github.com/nigavazquez/sdlc-mcp/blob/main/docs/runbook-gate-baseline.md).
 
 ### Nuevo
 

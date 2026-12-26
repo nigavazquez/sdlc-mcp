@@ -1,10 +1,10 @@
 # Changelog de @nigav/sdlc
 
-## Sin publicar
+## 0.3.0 — 2026-12-26
 
 ### Al actualizar
 
-- el hook de git nuevo (`env -u NODE_OPTIONS …`) cambia de formato, así que el harness deja de confiar en el hook instalado hasta que cada repo corra `sdlc init --git-hook <modo>`. El gate lo avisa en los deny y en `sdlc gate status`. Hace falta el server nuevo antes que este CLI (el pedido del ref-check lleva campos que un server anterior rechaza). Bajar el modo, `--git-hook off` y `uninstall` piden TTY: los corre la persona desde una terminal, no con `!`.
+- **Orden: primero el server (0.4.0, con `sdlc server upgrade`), después este CLI, y en cada repo `sdlc init --git-hook <modo>`.** El CLI nuevo manda campos en el ref-check que un server anterior rechaza. El hook de git nuevo (`env -u NODE_OPTIONS …`) cambia de formato, así que el harness deja de confiar en el hook instalado hasta que cada repo corra `sdlc init --git-hook <modo>`; el gate lo avisa en los deny y en `sdlc gate status`. Bajar el modo, `--git-hook off` y `uninstall` piden TTY: los corre la persona desde una terminal, no con `!`.
 
 ### Nuevo
 
