@@ -35,8 +35,38 @@ export interface HookScriptOptions {
   previousHooksDir?: string;
 }
 
-/** `env` del sistema (ruta absoluta: el PATH lo arma quien corre git) sin las variables de entorno que cambian a node. */
-export const CLEAN_NODE_ENV = '/usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS';
+/**
+ * Las únicas variables que el hook le pasa a node (y node a los `git` que lanza). El resto del entorno lo arma quien
+ * corre git: node lee de ahí por dónde sale a la red, en qué certificados confía y qué código carga, y cada versión
+ * agrega variables. Si el código del hook empieza a leer otra, va acá (lo exige git-hook-env-list.test.ts).
+ */
+export const HOOK_ENV: readonly string[] = [
+  'HOME', // credenciales (`~/.config/sdlc`) y config global de git (`safe.directory`)
+  'XDG_CONFIG_HOME', // lo mismo, si la persona lo movió
+  'PATH', // el `git` que lanza el hook y el `node` del shebang de `sdlc`
+  'SDLC_AGENT', // marca de sesión de agente
+  // Con éstas el hook NIEGA (repo, árbol o namespace redirigido) o reconoce un push recibido.
+  'GIT_DIR',
+  'GIT_COMMON_DIR',
+  'GIT_WORK_TREE',
+  'GIT_NAMESPACE',
+  'GIT_QUARANTINE_PATH',
+  // Dónde están los objetos recién escritos: sin ellas los git del hook no ven los commits de la transacción.
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  // Qué config usa git y de quién acepta el repo (`safe.directory`): sin ellas los git del hook pueden rechazar uno
+  // que el de afuera aceptó.
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_CONFIG_NOSYSTEM',
+  'SUDO_UID',
+];
+
+/**
+ * `env` del sistema (ruta absoluta: el PATH lo arma quien corre git) con el entorno vacío más `HOOK_ENV`. En sh POSIX
+ * `${V+"V=$V"}` es una sola palabra con el valor exacto, o ninguna si la variable no está definida; no lanza procesos.
+ */
+export const CLEAN_NODE_ENV = `/usr/bin/env -i ${HOOK_ENV.map((v) => `\${${v}+"${v}=$${v}"}`).join(' ')}`;
 
 const AGENT_NAME = /^[a-z0-9-]+$/;
 
@@ -59,8 +89,8 @@ export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
   const cli = shQuote(opts.cli ?? 'sdlc');
   const entry = opts.entry ? shQuote(opts.entry) : undefined;
   const node = shQuote(opts.node ?? 'node');
-  // Node corre sin las variables que cargan código o certificados de quien lanzó git: `NODE_OPTIONS=--require=x.js`
-  // podía hacer que el hook saliera 0 sin decidir (RFC gate-observe-a-enforce, cambio 9).
+  // Node corre sólo con `HOOK_ENV`, con `entry` y con `cli`: el resto del entorno de quien lanzó git no puede cambiar
+  // qué decide el hook ni a quién le pregunta (RFC gate-observe-a-enforce, cambio 9).
   const run = `${CLEAN_NODE_ENV} ${entry ? `${node} ${entry} --stdin` : `${cli} gate ref-check --stdin`}`;
   const present = entry
     ? `[ -f ${entry} ] && command -v ${node} >/dev/null 2>&1`

@@ -492,6 +492,21 @@ describe('criterio 4: sdlc doctor', () => {
     expect(c.detail).toContain('sdlc init --git-hook observe');
   });
 
+  it('hook con un formato anterior: lee sus rutas y pide reinstalarlo', async () => {
+    await init({ gitHook: 'observe' });
+    const f = join(repo, '.git', 'sdlc', 'hooks', 'reference-transaction');
+    const text = readFileSync(f, 'utf8');
+    const old = text.replace(/^\/usr\/bin\/env -i .*? (?=')/m, '/usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS ');
+    expect(old).not.toBe(text);
+    writeFileSync(f, old);
+    const checks = await doctor();
+    expect(get(checks, 'hook de git: archivo')).toBeUndefined();
+    expect(get(checks, 'hook de git: node y bundle')!.ok).toBe(true);
+    const c = get(checks, 'hook de git: sha del hook')!;
+    expect(c.ok).toBe(false);
+    expect(c.detail).toContain('sdlc init --git-hook observe');
+  });
+
   it('hooks path que no es el del gate: error', async () => {
     await init({ gitHook: 'observe' });
     git('config', '--local', 'core.hooksPath', '/otro/lado');

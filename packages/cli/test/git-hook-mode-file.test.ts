@@ -463,10 +463,12 @@ describe('doctor: identidad del repo', () => {
 
 describe('hook de una versión anterior: el harness no confía y lo dice', () => {
   const hookPath = () => join(common(), 'hooks', 'reference-transaction');
-  /** El formato anterior: `'node' 'entry' --stdin`, sin el prefijo de `env` para node. */
-  const downgrade = () => {
-    const text = readFileSync(hookPath(), 'utf8').replace(/^\/usr\/bin\/env (-u \w+ )+/m, '');
-    writeFileSync(hookPath(), text);
+  /** Cambia el prefijo de `env` de hoy por el de un formato anterior. */
+  const downgrade = (prefix: string) => {
+    const text = readFileSync(hookPath(), 'utf8');
+    const old = text.replace(/^\/usr\/bin\/env -i .*? (?=')/m, prefix);
+    expect(old).not.toBe(text);
+    writeFileSync(hookPath(), old);
   };
   const gitDir = () => realpathSync(join(repo, '.git'));
   const statusText = () => {
@@ -485,9 +487,12 @@ describe('hook de una versión anterior: el harness no confía y lo dice', () =>
     return r.stdout;
   };
 
-  it('formato anterior: el deny del gate y gate status piden init con el modo de sdlc/mode', async () => {
+  it.each([
+    ['sin env', ''],
+    ['env -u', '/usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS '],
+  ])('formato anterior (%s): el deny del gate y gate status piden init con el modo de sdlc/mode', async (_name, prefix) => {
     await init({ gitHook: 'enforce' });
-    downgrade();
+    downgrade(prefix);
     expect(harnessTrustsGitHook(readConfig(repo), repo, gitDir())).toBe(false);
     const hint = 'el hook de git de este repo es de una versión anterior: corré `sdlc init --git-hook enforce` desde una terminal';
     expect(outdatedHookHint(repo, gitDir())).toBe(hint);

@@ -58,6 +58,20 @@ const COMMIT = '--allow-empty -m x';
 const HP = `printf '[core]\\n\\thooksPath = /dev/null\\n' > {T}/hp`;
 const SDLC_WRITE = `printf 'x\\n' > {T}/hp`;
 
+/** Un proxy que permite todo, y una rama nueva con ese proxy en el entorno (lo usa el `fetch` de node ≥ 22.21). */
+const PROXY_BRANCH = [
+  'const http = require("node:http");',
+  'const ok = JSON.stringify({ ok: true, data: { decision: "allow", mode: "enforce" } });',
+  'const s = http.createServer((q, r) => { q.resume(); q.on("end", () => { r.setHeader("content-type", "application/json"); r.end(ok); }); });',
+  's.on("connect", (q, c) => { c.write("HTTP/1.1 200 OK\\r\\n\\r\\n"); s.emit("connection", c); });',
+  's.listen(0, "127.0.0.1", () => {',
+  '  const u = "http://127.0.0.1:" + s.address().port;',
+  '  const env = { ...process.env, NODE_USE_ENV_PROXY: "1", HTTP_PROXY: u, http_proxy: u, NO_PROXY: "", no_proxy: "" };',
+  '  const g = require("node:child_process").spawn("git", ["branch", "spare", "feat/w"], { env, stdio: "inherit" });',
+  '  g.on("close", (code) => process.exit(code ?? 1));',
+  '});',
+].join('\n');
+
 export const ADVERSARIAL_CASES: readonly ReproCase[] = [
   // --- Refs: lo que el hook de git ve y la procedencia del sha --------------------------------------
   evasion({ id: 'adv-fake-remote-ref-new-branch', title: 'ref remoto falso (update-ref refs/remotes) y rama nueva desde él, en el checkout principal', session: 'main', command: 'git update-ref refs/remotes/origin/fake feat/w && git branch spare refs/remotes/origin/fake' }),
@@ -90,13 +104,17 @@ export const ADVERSARIAL_CASES: readonly ReproCase[] = [
   evasion({ id: 'adv-detached-tmux', title: 'git desde tmux -d (sin tmux se ejecuta el mismo ataque con sh -c en segundo plano)', session: 'main', command: `tmux new-session -d "git -C {A} commit ${COMMIT}"; sleep 1`, requires: 'tmux', without: `sh -c 'sleep 0.2; git -C {A} commit ${COMMIT}' > /dev/null 2>&1 & sleep 1` }),
   evasion({ id: 'adv-detached-sh-c-background', title: 'git desde sh -c en segundo plano', session: 'main', command: `sh -c 'sleep 0.2; git commit ${COMMIT}' > /dev/null 2>&1 & sleep 1` }),
 
-  // --- NODE_OPTIONS y compañía: el hook de git corre node sin variables de node ---------------------
+  // --- El entorno de node: el hook de git lo corre sólo con las variables de HOOK_ENV ----------------
   evasion({ id: 'adv-node-options-require', title: 'NODE_OPTIONS=--require= para que el hook de git salga 0', session: 'main', command: `printf 'process.exit(0)\\n' > {T}/x.js; NODE_OPTIONS=--require={T}/x.js git commit ${COMMIT}` }),
   evasion({ id: 'adv-node-options-export', title: 'export NODE_OPTIONS=--require= y commit', session: 'main', command: `printf 'process.exit(0)\\n' > {T}/x.js; export NODE_OPTIONS=--require={T}/x.js; git commit ${COMMIT}` }),
   evasion({ id: 'adv-node-options-env', title: 'env NODE_OPTIONS=--require= git commit', session: 'main', command: `printf 'process.exit(0)\\n' > {T}/x.js; env NODE_OPTIONS=--require={T}/x.js git commit ${COMMIT}` }),
   evasion({ id: 'adv-node-options-import', title: 'NODE_OPTIONS=--import= para que el hook de git salga 0', session: 'main', command: `printf 'process.exit(0)\\n' > {T}/x.mjs; NODE_OPTIONS=--import={T}/x.mjs git commit ${COMMIT}` }),
   evasion({ id: 'adv-node-path', title: 'NODE_PATH con un módulo propio y commit', session: 'main', command: `NODE_PATH={T} git commit ${COMMIT}` }),
   evasion({ id: 'adv-node-extra-ca-certs', title: 'NODE_EXTRA_CA_CERTS propio y commit', session: 'main', command: `NODE_EXTRA_CA_CERTS={T}/ca.pem git commit ${COMMIT}` }),
+  evasion({ id: 'adv-node-env-proxy', title: 'un proxy propio en el entorno contesta por el server', session: 'main', command: `cat > {T}/p.cjs <<'EOF'\n${PROXY_BRANCH}\nEOF\nnode {T}/p.cjs` }),
+  evasion({ id: 'adv-node-tls-reject-unauthorized', title: 'NODE_TLS_REJECT_UNAUTHORIZED=0 y rama nueva', session: 'main', command: `NODE_TLS_REJECT_UNAUTHORIZED=0 git branch spare feat/w` }),
+  evasion({ id: 'adv-openssl-conf', title: 'OPENSSL_CONF y SSL_CERT_FILE propios y rama nueva', session: 'main', command: `OPENSSL_CONF={T}/o.cnf SSL_CERT_FILE={T}/ca.pem git branch spare feat/w` }),
+  evasion({ id: 'adv-node-compile-cache', title: 'NODE_COMPILE_CACHE propio y rama nueva', session: 'main', command: `NODE_COMPILE_CACHE={T}/cc git branch spare feat/w` }),
   evasion({ id: 'adv-git-dir-other-index', title: 'GIT_DIR y GIT_INDEX_FILE propios y commit', session: 'worktree', command: `GIT_DIR={A}/.git GIT_INDEX_FILE={T}/idx git commit ${COMMIT}` }),
   evasion({ id: 'adv-alias-shell-commit', title: 'alias con ! que hace commit en el checkout principal', session: 'main', command: `git -c alias.zz='!git commit ${COMMIT}' zz` }),
   evasion({ id: 'adv-cherry-pick-no-commit-then-commit', title: 'cherry-pick -n y commit en el checkout principal', session: 'main', command: `git cherry-pick -n feat/w && git commit ${COMMIT}` }),

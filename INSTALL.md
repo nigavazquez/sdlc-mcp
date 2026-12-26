@@ -952,6 +952,9 @@ avisa en los deny y en `sdlc gate status`).
   agente. `sdlc doctor` compara el sha de la copia con el del CLI instalado. Si actualizás Node con nvm o
   Homebrew (cambia la ruta de `node`) o actualizás el CLI, el hook queda desactualizado o roto (en sesión de
   agente niega): corré `sdlc init --git-hook <modo>` de nuevo. La instalación es atómica: si falla, el hook anterior queda como estaba.
+- El hook corre node sólo con las variables que necesita (`HOME`, `PATH`, `XDG_CONFIG_HOME`, `SDLC_AGENT`, `SUDO_UID` y
+  algunas `GIT_*`). No usa el proxy ni los certificados del entorno (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`…): el server
+  tiene que ser accesible directo y, con `https://`, con un certificado de una CA pública.
 - **husky v9** (y cualquier herramienta que reescriba `core.hooksPath`, como `husky install` en el script
   `prepare`) pisa el hooks path en cada `npm install` y apaga el hook del gate sin avisar. `sdlc doctor` lo marca
   (`hook de git: hooks path`); reinstalalo con `sdlc init --git-hook <modo>` (encadena de nuevo el directorio de
