@@ -46,6 +46,11 @@ describe('release-server.yml', () => {
     expect(build.push).toBe(true);
   });
 
+  it('un build colgado corta solo: publish tiene tope de tiempo', () => {
+    expect(publish['timeout-minutes']).toBeGreaterThan(0);
+    expect(publish['timeout-minutes']).toBeLessThanOrEqual(30);
+  });
+
   it('firma la provenance sobre el digest publicado', () => {
     const attest = step('actions/attest-build-provenance').with;
     expect(attest['subject-digest']).toBe('${{ steps.build.outputs.digest }}');
@@ -56,6 +61,41 @@ describe('release-server.yml', () => {
   it('todas las actions están fijadas por sha', () => {
     for (const job of Object.values(wf.jobs) as { steps: { uses?: string }[] }[]) {
       for (const s of job.steps) if (s.uses) expect(s.uses, s.uses).toMatch(/@[0-9a-f]{40}$/);
+    }
+  });
+});
+
+/**
+ * Node se cae a veces bajo QEMU (`Illegal instruction`) y el build queda esperando: así se colgó
+ * server-v0.4.0. Lo que corre node al armar la imagen va en la plataforma del runner; la etapa final, que
+ * es de la arquitectura de destino, sólo copia archivos e instala paquetes del sistema.
+ */
+describe.each(['Dockerfile', 'Dockerfile.diagrams'])('infra/docker/%s no corre node emulado', (file) => {
+  const lines = readFileSync(resolve(ROOT, 'infra/docker', file), 'utf8')
+    .replace(/^\s*#.*\n/gm, '')
+    .replace(/\\\n/g, ' ')
+    .split('\n');
+  const stages: { from: string; name: string | undefined; runs: string[] }[] = [];
+  for (const line of lines) {
+    const from = /^FROM\s+(.+?)(?:\s+AS\s+(\S+))?\s*$/i.exec(line);
+    if (from) stages.push({ from: from[1]!, name: from[2], runs: [] });
+    else if (/^RUN\s/i.test(line)) stages.at(-1)!.runs.push(line);
+  }
+  const names = new Set(stages.map((s) => s.name));
+
+  it('las etapas intermedias salen de $BUILDPLATFORM', () => {
+    expect(stages.length).toBeGreaterThan(1);
+    for (const s of stages.slice(0, -1)) {
+      expect(names.has(s.from) || s.from.startsWith('--platform=$BUILDPLATFORM '), s.from).toBe(true);
+    }
+  });
+
+  it('la etapa final es de la plataforma de destino y no ejecuta node ni gestores de paquetes de node', () => {
+    const final = stages.at(-1)!;
+    expect(names.has(final.from), final.from).toBe(false);
+    expect(final.from).not.toContain('--platform');
+    for (const run of final.runs) {
+      expect(run).not.toMatch(/(?:^RUN|&&|\|\||;)\s*(?:node|npm|npx|pnpm|yarn|corepack)\s/);
     }
   });
 });

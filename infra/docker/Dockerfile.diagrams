@@ -10,7 +10,8 @@
 # Build (desde la raíz del repo):
 #   docker build -f infra/docker/Dockerfile.diagrams -t sdlc-diagrams:local .
 
-FROM alpine:3.23 AS deps
+# En la plataforma de quien construye (ver Dockerfile): node bajo QEMU se cuelga a veces. Sólo produce JavaScript.
+FROM --platform=$BUILDPLATFORM alpine:3.23 AS deps
 RUN apk add --no-cache nodejs npm
 WORKDIR /deps
 COPY infra/diagrams/package.json infra/diagrams/package-lock.json ./

@@ -7,7 +7,11 @@
 # Build (desde la raíz del repo):
 #   docker build -f infra/docker/Dockerfile -t sdlc-mcp:local .
 
-FROM node:20-alpine AS base
+# base, deps y build corren en la plataforma de quien construye, no en la de destino: node se cae a
+# veces bajo QEMU (`Illegal instruction`) y la release queda colgada. Lo que producen es JavaScript y
+# las dependencias de producción no traen binarios nativos; si alguna los trae, hay que instalarla
+# para la plataforma de destino.
+FROM --platform=$BUILDPLATFORM node:20-alpine AS base
 RUN corepack enable && corepack prepare pnpm@9.12.0 --activate
 WORKDIR /app
 
@@ -37,7 +41,10 @@ RUN pnpm turbo run build --filter=@sdlc/server --filter=@sdlc/admin
 RUN pnpm --filter @sdlc/server --prod deploy /out
 
 # ── runtime ─────────────────────────────────────────────────────────────────
-FROM base AS runtime
+# La única etapa de la plataforma de destino. No sale de `base`: no usa pnpm, y así ningún paso
+# corre node emulado.
+FROM node:20-alpine AS runtime
+WORKDIR /app
 ENV NODE_ENV=production
 # Versión de la imagen, la que devuelve /health (`version`). La pone el workflow de
 # release (`--build-arg SDLC_VERSION=0.5.0`); un build local queda en `dev`.
