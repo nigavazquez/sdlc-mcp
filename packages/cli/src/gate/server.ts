@@ -3,6 +3,13 @@ import { getAccessToken, LoginRequiredError } from '../token.js';
 /** Timeout de cada llamada del gate al server (RFC: 1,5 s → deny con salida por bypass). */
 export const GATE_TIMEOUT_MS = 1500;
 
+/**
+ * Timeout del ref-check del hook de git. El server espera hasta 2 s (`REMOTE_CONFIRM_TIMEOUT_MS`) al proveedor
+ * para confirmar `remote_refs`: este tiene que quedar por encima, con margen, y por debajo de `HARD_TIMEOUT_MS`
+ * (3,5 s, que incluye el arranque y las consultas a git). El harness PreToolUse sigue con `GATE_TIMEOUT_MS`.
+ */
+export const REF_CHECK_TIMEOUT_MS = 2900;
+
 export type CheckResponse =
   | { valid: true; kind: 'story' | 'bypass'; story_id?: string; valid_until: string }
   | { valid: false; reason: string; next_step: string };

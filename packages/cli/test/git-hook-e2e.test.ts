@@ -54,6 +54,8 @@ interface Captured {
 }
 let seen: Captured;
 /** Qué contesta el server falso a `op: "ref"`. */
+/** Cuánto tarda el server falso en contestar un `op: "ref"` (el proveedor lento del server real). */
+let refDelayMs = 0;
 let onRef: (body: any) => { status: number; body: unknown } | 'hang';
 
 const defaultOnRef: typeof onRef = (b) => {
@@ -106,6 +108,7 @@ beforeAll(async () => {
         const out = onRef(body);
         if (out === 'hang') return; // nunca contesta
         res.statusCode = out.status;
+        if (refDelayMs > 0) return void setTimeout(() => res.end(JSON.stringify(out.body)), refDelayMs);
         return res.end(JSON.stringify(out.body));
       }
       seen.events.push(
@@ -205,6 +208,7 @@ async function lab(
   }
   seen = { checks: [], events: [] };
   onRef = defaultOnRef;
+  refDelayMs = 0;
   return {
     repo,
     head: async () => (await run(repo, ['rev-parse', 'HEAD'])).stdout.trim(),
@@ -829,7 +833,7 @@ describe('criterio 4: server caído o CLI fuera del PATH', () => {
     expect(await L.head()).toBe(before);
   });
 
-  it('agente + server que no contesta: el timeout de 1,5 s lo niega en menos de 5 s', async () => {
+  it('agente + server que no contesta: el timeout propio del hook (2,9 s) lo niega en menos de 5 s', async () => {
     const L = await lab();
     L.lease();
     onRef = () => 'hang';
@@ -1402,4 +1406,59 @@ describe('HEAD en un namespace salteado: el commit se juzga como en cualquier ra
 
 afterEach(() => {
   onRef = defaultOnRef;
+});
+
+describe('historia #700: timeout del ref-check, consejo de claim_story y push local', () => {
+  it('un server que tarda 1,8 s (proveedor lento) no se corta: el commit pasa', async () => {
+    const L = await lab();
+    L.lease();
+    refDelayMs = 1800;
+    const t0 = Date.now();
+    const res = await run(L.repo, ['commit', '-q', '--allow-empty', '-m', 'lento'], AGENT);
+    expect(res.code, res.stderr).toBe(0);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1800);
+    expect(seen.checks).toHaveLength(1);
+  });
+
+  it('el consejo de no_lease nombra la rama de la ref que se niega, no la de HEAD', async () => {
+    const L = await lab();
+    await run(L.repo, ['switch', '-q', 'main']);
+    seen.checks.length = 0;
+    const res = await run(L.repo, ['update-ref', 'refs/heads/feat/y', 'HEAD'], AGENT);
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/claim_story pasando branch: feat\/y /);
+    expect(res.stderr).not.toMatch(/branch: main/);
+  });
+
+  it('si la ref que se niega es la default o una protegida, el consejo no la sugiere', async () => {
+    const L = await lab({ extraConfig: { protected_branches: ['release'] } });
+    await run(L.repo, ['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'otro']);
+    const sha = await L.head();
+    for (const target of ['main', 'release']) {
+      const res = await run(L.repo, ['update-ref', `refs/heads/${target}`, sha], AGENT);
+      expect(res.code, target).not.toBe(0);
+      expect(res.stderr, target).toMatch(/claim_story pasando branch: <rama de trabajo>/);
+      expect(res.stderr, target).not.toMatch(new RegExp(`branch: ${target}`));
+    }
+  });
+
+  it('push local (lado que recibe) con el hook completo: manda remote_refs y commits', async () => {
+    const L = await lab();
+    const base = await L.rev('main');
+    await run(L.repo, ['update-ref', 'refs/remotes/origin/main', base]);
+    const clone = join(root, `clone-700-${n}`);
+    await run(root, ['clone', '-q', L.repo, clone]);
+    // sha que ya está en origin/main del lado que recibe
+    seen.checks.length = 0;
+    const r1 = await run(clone, ['push', '-q', 'origin', `${base}:refs/heads/feat/z`], AGENT);
+    expect(r1.code).not.toBe(0);
+    expect(seen.checks[0].refs[0]).toMatchObject({ ref: 'refs/heads/feat/z', op: 'receive' });
+    expect(seen.checks[0].refs[0].remote_refs).toEqual([{ ref: 'refs/remotes/origin/main', sha: base }]);
+    // commit nuevo: commits no es null
+    await run(clone, ['commit', '-q', '--allow-empty', '-m', 'nuevo']);
+    const nuevo = (await run(clone, ['rev-parse', 'HEAD'])).stdout.trim();
+    seen.checks.length = 0;
+    await run(clone, ['push', '-q', 'origin', 'HEAD:refs/heads/feat/w'], AGENT);
+    expect(seen.checks[0].refs[0].commits).toEqual([nuevo]);
+  });
 });
