@@ -181,7 +181,7 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
   if (!tree) {
     return deny([
       'sdlc: el hook corrió sin un worktree (repo bare o gitdir suelto, o git no acepta el repo porque es de otro usuario): no se puede leer el lease.',
-      'Próximo paso: hacé la operación desde un worktree de este repo, dentro de .claude/worktrees/. Si el repo es de otro usuario, una persona pone safe.directory en la config global de git: el hook no usa la de `git -c` ni GIT_CONFIG_COUNT.',
+      'Próximo paso: hacé la operación desde un worktree de este repo, dentro de .claude/worktrees/. Si el repo es de otro usuario, una persona pone safe.directory en la config global de git (la ruta del repo y, para sus worktrees, <ruta del repo>/.claude/worktrees/*): el hook no usa la de `git -c` ni GIT_CONFIG_COUNT.',
     ]);
   }
 

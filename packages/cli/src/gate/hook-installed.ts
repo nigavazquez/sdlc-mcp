@@ -52,6 +52,11 @@ function currentEntry(h: HookFile): string | undefined {
   return m ? m[1]!.replace(/'\\''/g, "'") : undefined;
 }
 
+/** El comando de `init` que conserva `mode` (sin modo o `off`: `init` solo). */
+export function initCommandFor(mode: GateConfig['git_hook']): string {
+  return mode === undefined || mode === 'off' ? 'sdlc init' : `sdlc init --git-hook ${mode}`;
+}
+
 /**
  * Hook del sdlc instalado pero de una versión anterior (sin la marca de modo, el shebang o la lista `HOOK_ENV` de hoy): el harness
  * no confía en él y vuelve a su chequeo de lease. Devuelve la línea que lo explica, o `undefined` si el hook está al
@@ -67,8 +72,7 @@ export function outdatedHookHint(projectTop: string, commonDir: string): string 
   } catch {
     configMode = undefined;
   }
-  const mode = effectiveGitHookMode(commonDir, configMode);
-  const cmd = mode === undefined || mode === 'off' ? 'sdlc init' : `sdlc init --git-hook ${mode}`;
+  const cmd = initCommandFor(effectiveGitHookMode(commonDir, configMode));
   return `el hook de git de este repo es de una versión anterior: corré \`${cmd}\` desde una terminal`;
 }
 
