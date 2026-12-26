@@ -21,7 +21,7 @@ import {
   type RefLine,
 } from './refs.js';
 import { modeOrEnforce, type ModeRead } from './mode-file.js';
-import type { HookTree } from './tree.js';
+import type { GitQueryTree, HookTree } from './tree.js';
 
 /**
  * `sdlc gate ref-check --stdin` (historia #546): lo que decide el hook `reference-transaction` de git
@@ -87,12 +87,12 @@ export interface RefCheckDeps {
   readMode: (commonDir: string) => ModeRead;
   /** Identidad fijada por `init` en `<git dir común>/sdlc/repo`; `undefined` si no hay. */
   readRepo: (commonDir: string) => string | undefined;
-  peel: (top: string, sha: string) => string;
+  peel: (tree: GitQueryTree, sha: string) => string;
   /** Commits que la actualización hace alcanzables, para registrarlos junto con el tip; `null` si no se pudieron calcular. */
-  commits: (top: string, oldSha: string, newSha: string) => string[] | null;
+  commits: (tree: GitQueryTree, oldSha: string, newSha: string) => string[] | null;
   /** `refs/remotes/*` que contienen `sha` (hasta 5, primero la rama del mismo nombre y la default): evidencia para el server. */
   remoteRefs: (
-    top: string,
+    tree: GitQueryTree,
     sha: string,
     branch: string | undefined,
     defaultBranch: string | undefined,
@@ -100,7 +100,7 @@ export interface RefCheckDeps {
   /** Borra el lease muerto (vencido, revocado o de una historia inactiva) del índice del repo y el `lease.json` legado si es el mismo. */
   dropLease: (tree: HookTree, leaseId: string) => void;
   /** ¿El sha es un commit recién creado (ninguna rama, tag ni remote lo alcanza)? */
-  isNewCommit: (top: string, sha: string) => boolean;
+  isNewCommit: (tree: GitQueryTree, sha: string) => boolean;
   readLease: (tree: HookTree) => LeaseFile | undefined;
   makeServer: (serverUrl: string) => GateServer;
   background: (job: BackgroundJob) => Promise<void>;
@@ -210,7 +210,7 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
       ctx,
       'lease_unreadable',
       'el lease de este worktree no se puede leer',
-      claimHint(tree.branch),
+      claimHint(config, f.toServer),
     );
   }
 
@@ -253,7 +253,7 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
     dropIfDead(ctx, reason, lease);
     const next =
       reason === 'no_lease'
-        ? claimHint(tree.branch)
+        ? claimHint(config, f.toServer)
         : typeof known.next_step === 'string'
           ? known.next_step
           : 'reintentá; si sigue, corré `sdlc doctor` y avisale a una persona';
@@ -266,7 +266,7 @@ async function agentFlow(f: Flow): Promise<HookOutcome> {
     dropIfDead(ctx, res.observed.reason, lease);
     return allow([
       `sdlc (observe): ${refsText(f.toServer)} se habría negado (${res.observed.reason}); queda registrado y sigue.`,
-      `Próximo paso: ${res.observed.reason === 'no_lease' ? claimHint(tree.branch) : res.observed.next_step}`,
+      `Próximo paso: ${res.observed.reason === 'no_lease' ? claimHint(config, f.toServer) : res.observed.next_step}`,
     ]);
   }
   return allow();
@@ -283,10 +283,22 @@ interface Ctx {
   mode: 'off' | 'observe' | 'enforce';
 }
 
-/** Cómo se reclama una historia para que el lease valga en esta rama (el hook resuelve el lease por rama). */
-function claimHint(branch: string): string {
-  return branch && branch !== 'HEAD'
-    ? `reclamá la historia con claim_story pasando branch: ${branch} (o pedí un bypass a una persona) y reintentá`
+/**
+ * Cómo se reclama una historia para que el lease valga en la rama que se niega (el hook resuelve el lease por
+ * rama). Nombra la rama de la ref, no la de HEAD (`git switch -c feat/x` parado en la default); nunca la default
+ * ni una protegida: ahí no se trabaja, y un lease para ella no sirve.
+ */
+function claimHint(config: GateConfig, refs: readonly RefLine[]): string {
+  // La misma ref que nombra el mensaje del deny (`refsText`): la primera. Las ramas se comparan sin distinguir
+  // mayúsculas (en macOS `Main` es la misma ref que `main`).
+  const blocked = new Set(
+    [config.default_branch, ...(config.protected_branches ?? [])].map((b) => b.toLowerCase()),
+  );
+  const first = refs[0]?.ref ?? '';
+  const name = first.startsWith('refs/heads/') ? first.slice('refs/heads/'.length) : '';
+  const branch = name !== '' && !blocked.has(name.toLowerCase()) ? name : undefined;
+  return branch
+    ? `reclamá la historia con claim_story pasando branch: ${truncate(branch)} (o pedí un bypass a una persona) y reintentá`
     : 'reclamá la historia con claim_story pasando branch: <rama de trabajo> (o pedí un bypass a una persona) y reintentá';
 }
 
@@ -326,7 +338,7 @@ function localVerdict(ctx: Ctx, lease: LeaseFile | undefined): Failure | undefin
   // `location` aplica a lo que escribe en el árbol de trabajo: un commit sobre la rama actual o un commit nuevo
   // con HEAD detached. Crear otra rama (`git switch -c feat/x` desde la default) tiene que poder pasar: es lo
   // que el deny recomienda. Mirar un commit (`git switch --detach`) tampoco escribe nada.
-  const fresh = f.detached.filter((l) => !isZero(l.new) && f.deps.isNewCommit(tree.top, l.new));
+  const fresh = f.detached.filter((l) => !isZero(l.new) && f.deps.isNewCommit(tree, l.new));
   const seq =
     fresh.length > 0 ? f.deps.sequencer(tree.gitDir) : { rebasing: false, merging: false };
   const current = `refs/heads/${tree.branch}`.toLowerCase();
@@ -358,9 +370,9 @@ function localVerdict(ctx: Ctx, lease: LeaseFile | undefined): Failure | undefin
 }
 
 /** `commits` sólo para ramas que se mueven a un sha (no tags ni borrados). */
-function commitsOf(deps: RefCheckDeps, top: string, l: RefLine): { commits?: string[] | null } {
+function commitsOf(deps: RefCheckDeps, tree: GitQueryTree, l: RefLine): { commits?: string[] | null } {
   if (!l.ref.startsWith('refs/heads/') || isZero(l.new) || isSymbolic(l.new)) return {};
-  const commits = deps.commits(top, l.old, l.new);
+  const commits = deps.commits(tree, l.old, l.new);
   // `null` (git falló) se manda tal cual: no es lo mismo que "sin commits".
   return commits === null ? { commits: null } : commits.length > 0 ? { commits } : {};
 }
@@ -369,7 +381,7 @@ function commitsOf(deps: RefCheckDeps, top: string, l: RefLine): { commits?: str
 function remoteRefsOf(ctx: Ctx, l: RefLine, newSha: string): { remote_refs?: Array<{ ref: string; sha: string }> } {
   if (isZero(newSha) || isSymbolic(newSha)) return {};
   const branch = l.ref.startsWith('refs/heads/') ? l.ref.slice('refs/heads/'.length) : undefined;
-  const found = ctx.f.deps.remoteRefs(ctx.tree.top, newSha, branch, ctx.config.default_branch);
+  const found = ctx.f.deps.remoteRefs(ctx.tree, newSha, branch, ctx.config.default_branch);
   return found.length > 0 ? { remote_refs: found } : {};
 }
 
@@ -389,13 +401,13 @@ function buildRequest(ctx: Ctx, lease: LeaseFile | undefined): RefCheckRequestBo
     refs: f.toServer.map((l) => {
       // Un tag anotado: la puerta de release compara el commit, no el objeto tag.
       const newSha =
-        l.ref.startsWith('refs/tags/') && !isZero(l.new) ? f.deps.peel(tree.top, l.new) : l.new;
+        l.ref.startsWith('refs/tags/') && !isZero(l.new) ? f.deps.peel(tree, l.new) : l.new;
       return {
         ref: l.ref,
         old_sha: l.old,
         new_sha: newSha,
         op: classifyOp(l, opCtx),
-        ...commitsOf(f.deps, tree.top, l),
+        ...commitsOf(f.deps, tree, l),
         ...remoteRefsOf(ctx, l, newSha),
       };
     }),

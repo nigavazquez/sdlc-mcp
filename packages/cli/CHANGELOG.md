@@ -4,7 +4,7 @@
 
 ### Al actualizar
 
-- **Orden: primero el server (0.4.0, con `sdlc server upgrade`), después este CLI, y en cada repo `sdlc init --git-hook <modo>`.** El CLI nuevo manda campos en el ref-check que un server anterior rechaza. El hook de git nuevo (`env -u NODE_OPTIONS …`) cambia de formato, así que el harness deja de confiar en el hook instalado hasta que cada repo corra `sdlc init --git-hook <modo>`; el gate lo avisa en los deny y en `sdlc gate status`. Bajar el modo, `--git-hook off` y `uninstall` piden TTY: los corre la persona desde una terminal, no con `!`.
+- **Orden: primero el server (0.4.1, con `sdlc server upgrade`), después este CLI, y en cada repo `sdlc init --git-hook <modo>`.** El CLI nuevo manda campos en el ref-check que un server anterior rechaza. El hook de git nuevo (`env -u NODE_OPTIONS …`) cambia de formato, así que el harness deja de confiar en el hook instalado hasta que cada repo corra `sdlc init --git-hook <modo>`; el gate lo avisa en los deny y en `sdlc gate status`. Bajar el modo, `--git-hook off` y `uninstall` piden TTY: los corre la persona desde una terminal, no con `!`.
 
 ### Nuevo
 
@@ -39,6 +39,7 @@
 ### Arreglos
 
 - `sdlc server` acepta en `sdlc.config.yaml` los workspaces escritos como mapping en una línea (`- { id: demo, name: Demo }`): antes el chequeo liviano decía que no tenían `id` (#677).
+- **Hook de git, tres arreglos del gate (#700)**: (1) el ref-check espera al server hasta 2,9 s (`REF_CHECK_TIMEOUT_MS`, antes 1,5 s): el server puede tardar hasta 2 s en confirmar `remote_refs` con el proveedor y el hook cortaba antes (en `enforce` negaba con `server_unreachable`; en `observe` lo anotaba como server caído). Sigue por debajo del tope de 3,5 s del hook; el harness (PreToolUse) mantiene 1,5 s y el camino normal no cambia. (2) El próximo paso de `no_lease` nombra la rama de la ref que se niega, no la de HEAD, y nunca la default ni una protegida (en ese caso dice `<rama de trabajo>`). (3) Del lado que recibe un envío local, `remote_refs` y `commits` se pedían con el `GIT_DIR=.` heredado y git salía con 128: el pedido iba sin `remote_refs` y con `commits: null`. Esas consultas (y `isNewCommit` y el pelado de tags anotados) ahora corren contra el gitdir ya resuelto.
 
 ## 0.2.1 — 2026-12-15
 

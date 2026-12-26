@@ -36,6 +36,35 @@ function isRegistered(commonDir: string, top: string): boolean {
   return top === dirname(commonDir) || registeredWorktrees(commonDir).includes(top);
 }
 
+/**
+ * Variables que mueven el repo, el árbol o la config que lee git. El job en segundo plano (`--record`) y las
+ * consultas del hook no las heredan: el repo sale del cwd del hook, no del entorno de quien corrió git.
+ */
+export function scrubGitEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (/^GIT_(DIR|COMMON_DIR|WORK_TREE|NAMESPACE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|CONFIG.*)$/.test(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/** Lo que las consultas de git necesitan del árbol: el cwd y el gitdir ya resuelto. */
+export type GitQueryTree = Pick<HookTree, 'top' | 'gitDir'>;
+
+/**
+ * Corre git contra el gitdir ya resuelto. Del lado que recibe un push local git deja `GIT_DIR=.` en el entorno
+ * del hook: con el cwd en el checkout ese `.` no es un repo y git sale con 128.
+ */
+function gitIn(tree: GitQueryTree, args: string[]): string {
+  return execFileSync('git', ['--git-dir', tree.gitDir, ...args], {
+    cwd: tree.top,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env: scrubGitEnv(process.env) as NodeJS.ProcessEnv,
+  });
+}
+
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 }
@@ -142,9 +171,9 @@ export function sequencerState(gitDir: string): { rebasing: boolean; merging: bo
 }
 
 /** Commit al que apunta un sha (un tag anotado se pela): la puerta de release compara contra el commit. */
-export function peelCommit(top: string, sha: string): string {
+export function peelCommit(tree: GitQueryTree, sha: string): string {
   try {
-    return git(top, ['rev-parse', '--verify', '-q', `${sha}^{commit}`]).trim() || sha;
+    return gitIn(tree, ['rev-parse', '--verify', '-q', `${sha}^{commit}`]).trim() || sha;
   } catch {
     // No es un commit (tag de un árbol o un blob): se manda tal cual y la puerta no lo va a encontrar.
     return sha;
@@ -161,7 +190,7 @@ export const MAX_COMMITS_PER_REF = 200;
  * Con más de `MAX_COMMITS_PER_REF` se mandan los más nuevos y el resto queda sin registrar (la auditoría lo avisa).
  * `null` si git falla: el pedido lo manda así, para que la auditoría no confunda "falló" con "sin commits".
  */
-export function newCommits(top: string, oldSha: string, newSha: string): string[] | null {
+export function newCommits(tree: GitQueryTree, oldSha: string, newSha: string): string[] | null {
   // Sin lo que ya alcanzan otras refs: un rebase sobre origin/main no re-registra los commits de main.
   const base = [
     '--not',
@@ -171,7 +200,7 @@ export function newCommits(top: string, oldSha: string, newSha: string): string[
     '--remotes',
   ];
   try {
-    const out = git(top, ['rev-list', `--max-count=${MAX_COMMITS_PER_REF + 1}`, newSha, ...base]);
+    const out = gitIn(tree, ['rev-list', `--max-count=${MAX_COMMITS_PER_REF + 1}`, newSha, ...base]);
     return out
       .split('\n')
       .filter((l) => /^[0-9a-f]{40}$/.test(l))
@@ -191,14 +220,14 @@ const REMOTE_REF_MAX_LEN = 300;
  * server la confirme con el remoto: no se confía en ella. `[]` si git falla (sin evidencia no se confirma nada).
  */
 export function remoteRefsContaining(
-  top: string,
+  tree: GitQueryTree,
   sha: string,
   branch: string | undefined,
   defaultBranch: string | undefined,
 ): Array<{ ref: string; sha: string }> {
   let out: string;
   try {
-    out = git(top, ['for-each-ref', '--format=%(refname)', '--contains', sha, 'refs/remotes/']);
+    out = gitIn(tree, ['for-each-ref', '--format=%(refname)', '--contains', sha, 'refs/remotes/']);
   } catch {
     return [];
   }
@@ -221,10 +250,10 @@ export function remoteRefsContaining(
  * ¿Es un commit recién creado? A diferencia de un `git switch --detach <commit>`, un commit nuevo todavía
  * no lo alcanza ninguna rama, tag ni remote. Distingue "commitear con HEAD detached" de "mirar un commit".
  */
-export function isNewCommit(top: string, sha: string): boolean {
+export function isNewCommit(tree: GitQueryTree, sha: string): boolean {
   try {
     return (
-      git(top, [
+      gitIn(tree, [
         'rev-list',
         '-n',
         '1',
