@@ -5,6 +5,8 @@
 ### Al actualizar
 
 - **Orden: primero el server (0.4.1, con `sdlc server upgrade`), después este CLI, y en cada repo `sdlc init --git-hook <modo>`.** El CLI nuevo manda campos en el ref-check que un server anterior rechaza. El hook de git nuevo (`env -u NODE_OPTIONS …`) cambia de formato, así que el harness deja de confiar en el hook instalado hasta que cada repo corra `sdlc init --git-hook <modo>`; el gate lo avisa en los deny y en `sdlc gate status`. Bajar el modo, `--git-hook off` y `uninstall` piden TTY: los corre la persona desde una terminal, no con `!`.
+- **Modo al correr `sdlc init --git-hook <modo>`:** el que ya tenía el repo, o sea el `git_hook` de su config (normalmente `observe`). El aviso del gate lo sugiere así: el de `sdlc/mode` y, si el archivo falta, el `git_hook` de la config (sin config, `sdlc init` a secas).
+- **Si se actualiza el CLI antes que el server 0.4.1**, el server rechaza el ref-check con 400 y el hook lo informa como `invalid_ref` ("el server no acepta esta actualización de refs"). En `observe` queda registrado y el commit sigue; en `enforce` el hook niega. Ver [docs/runbook-gate-baseline.md](../../docs/runbook-gate-baseline.md).
 
 ### Nuevo
 

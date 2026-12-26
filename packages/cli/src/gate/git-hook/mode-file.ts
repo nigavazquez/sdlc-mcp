@@ -47,6 +47,21 @@ export function modeOrEnforce(read: ModeRead): GitHookMode {
   return read.kind === 'ok' ? read.mode : 'enforce';
 }
 
+/**
+ * Modo vigente del hook de git: el archivo de modo; sin archivo (repo instalado antes de que existiera) el
+ * `git_hook` de la config (`configMode`), y con el archivo ilegible `enforce`. Sin archivo NO vale enforce aunque el
+ * hook esté instalado: quien manda hasta entonces es la config.
+ */
+export function effectiveGitHookMode(commonDir: string, configMode: GitHookMode | undefined): GitHookMode | undefined {
+  let read;
+  try {
+    read = readModeFile(commonDir);
+  } catch {
+    return configMode;
+  }
+  return read.kind === 'missing' ? configMode : modeOrEnforce(read);
+}
+
 /** Identidad fijada por `init`, o `undefined` si no hay archivo (repo sin remote o instalado antes de este cambio). */
 export function readRepoFile(commonDir: string): string | undefined {
   try {
