@@ -51,9 +51,6 @@ export const HOOK_ENV: readonly string[] = [
   'GIT_WORK_TREE',
   'GIT_NAMESPACE',
   'GIT_QUARANTINE_PATH',
-  // Dónde están los objetos recién escritos: sin ellas los git del hook no ven los commits de la transacción.
-  'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   // Qué config usa git y de quién acepta el repo (`safe.directory`): sin ellas los git del hook pueden rechazar uno
   // que el de afuera aceptó.
   'GIT_CONFIG_GLOBAL',

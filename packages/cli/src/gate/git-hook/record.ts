@@ -4,7 +4,7 @@ import type { GateConfig } from '../config.js';
 import type { GateEvent, GateServer } from '../server.js';
 import { classifyOp, isZero, type RefLine } from './refs.js';
 import type { BackgroundJob } from './ref-check.js';
-import { sequencerState, type HookTree } from './tree.js';
+import { sequencerState, type GitQueryTree, type HookTree } from './tree.js';
 
 /**
  * Trabajo en segundo plano del hook de git (`sdlc gate ref-check --record`, interno): corre en un
@@ -31,7 +31,7 @@ export interface RecordDeps {
   makeServer: (serverUrl: string) => GateServer;
   /** Dónde guardar lo que no se pudo mandar. */
   logDir: (cwd: string) => string | undefined;
-  isNewCommit: (top: string, sha: string) => boolean;
+  isNewCommit: (tree: GitQueryTree, sha: string) => boolean;
 }
 
 export async function runBackgroundJob(
@@ -52,7 +52,7 @@ export async function runBackgroundJob(
   const at = deps.now().toISOString();
   // Un HEAD detached que sólo mira un commit (`git switch --detach`) no es una escritura: no se registra.
   const lines = job.lines.filter(
-    (l) => l.ref !== 'HEAD' || (!isZero(l.new) && deps.isNewCommit(tree.top, l.new)),
+    (l) => l.ref !== 'HEAD' || (!isZero(l.new) && deps.isNewCommit(tree, l.new)),
   );
   if (lines.length === 0) return;
   const events: GateEvent[] = lines.map((l: RefLine) => ({

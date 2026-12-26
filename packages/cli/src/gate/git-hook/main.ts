@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { CONFIG_PATH, readConfig } from '../config.js';
 import { removeIndexEntry, resolveSessionLease } from '../lease-index.js';
 import { clearSession, readLease } from '../session-files.js';
-import { httpGateServer } from '../server.js';
+import { httpGateServer, REF_CHECK_TIMEOUT_MS } from '../server.js';
 import { DEFAULT_AGENTS, detectAgent, fileVerdictCache, lookupProc } from './agent.js';
 import {
   EXIT_ALLOW,
@@ -22,6 +22,7 @@ import {
   newCommits,
   peelCommit,
   remoteRefsContaining,
+  scrubGitEnv,
   sequencerState,
   type HookTree,
 } from './tree.js';
@@ -36,6 +37,8 @@ import {
  */
 
 export const HARD_TIMEOUT_MS = 3500;
+
+export { scrubGitEnv };
 
 /**
  * Repo que git está modificando, derivado del cwd del hook y no del entorno: `GIT_DIR` y `GIT_COMMON_DIR`
@@ -139,20 +142,6 @@ function agentsHint(cwd: string): readonly string[] {
 function redirectFree(cwd: string): DerivedRepo | undefined {
   const repo = deriveRepo(cwd);
   return repo && !redirectedRepo(cwd, process.env, repo) ? repo : undefined;
-}
-
-/**
- * Variables que mueven el repo, el árbol o la config que lee git. El job en segundo plano (`--record`) no las
- * hereda: resuelve el repo desde el cwd del hook con `deriveRepo`, así que un `GIT_DIR` o `GIT_COMMON_DIR`
- * falsos del entorno de quien corrió git no le hacen leer la config ni el árbol de otro repo.
- */
-export function scrubGitEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
-  const out: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (/^GIT_(DIR|COMMON_DIR|WORK_TREE|NAMESPACE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|CONFIG.*)$/.test(k)) continue;
-    out[k] = v;
-  }
-  return out;
 }
 
 /** Config del job en segundo plano: del repo derivado del cwd del hook, nunca del entorno. */
@@ -286,7 +275,7 @@ function realDeps(): RefCheckDeps {
     },
     isNewCommit,
     readLease: resolveSessionLease,
-    makeServer: (url) => httpGateServer(url),
+    makeServer: (url) => httpGateServer(url, REF_CHECK_TIMEOUT_MS),
     background: (job: BackgroundJob) => spawnSelf(['gate', 'ref-check', '--record'], job),
   };
 }
