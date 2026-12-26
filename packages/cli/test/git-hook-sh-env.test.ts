@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { EXIT_DENY } from '../src/gate/git-hook/ref-check.js';
 import { referenceTransactionHook } from '../src/gate/git-hook/hook-script.js';
 
-// Historia hook-entorno-permitido: el sh del hook también decide igual con cualquier entorno de quien corre git, y el
+// Historia hook-entorno-permitido: el sh del hook no toma opciones, funciones ni archivos de inicio del entorno, y el
 // hook previo (husky, lefthook) sigue recibiendo ese entorno. Se ejecuta el archivo, como git: cuenta el shebang.
 
 let root: string;
@@ -45,7 +45,7 @@ const run = (file: string, env: Record<string, string>) =>
 /** Una función exportada, como la pasa bash a sus hijos. */
 const fn = (name: string, body: string): Record<string, string> => ({ [`BASH_FUNC_${name}%%`]: `() {  ${body}\n}` });
 
-describe('el sh del hook decide igual con cualquier entorno', () => {
+describe('el sh del hook no toma opciones, funciones ni archivos de inicio del entorno', () => {
   it.each<[string, () => Record<string, string>]>([
     ['entorno limpio', () => ({})],
     ['función exportada con el nombre de un comando', () => fn('command', 'exit 0')],

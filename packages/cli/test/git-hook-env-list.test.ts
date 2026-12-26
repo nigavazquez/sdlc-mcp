@@ -56,8 +56,12 @@ describe.each(['entry', 'cli'] as const)('qué entorno le llega a node (hook con
   });
 });
 
-/** Variables de entorno que lee un texto de TypeScript: `env.X`, `env?.X`, `env['X']`, `{ X } = env`, `env[expresión]`. */
-function envReads(text: string): string[] {
+/** Variables de entorno que lee un texto de TypeScript: `env.X`, `env?.X`, `env['X']`, `{ X } = env`, `env[expresión]`.
+ * También `const e = process.env; e.X`. Límite: no sigue un entorno que llega como parámetro con otro nombre que `env`. */
+function envReads(source: string): string[] {
+  // Un alias se lee como si se llamara `env`.
+  const aliases = [...source.matchAll(/\b(?:const|let|var)\s+(\w+)(?:\s*:[^=\n]+)?\s*=\s*(?:\w+\.)*env\s*(?=[;,\n]|$)/g)].map((m) => m[1]!);
+  const text = aliases.reduce((t, a) => t.replace(new RegExp(`(?<![\\w.])${a}(?=\\s*[!?.[])`, 'g'), 'env'), source);
   const names = [
     ...[...text.matchAll(/\benv\s*[!?]?\.\s*([A-Za-z_]\w*)/g)].map((m) => m[1]!),
     ...[...text.matchAll(/\benv\s*(?:!|\?\.)?\[\s*(?:'([^']*)'|"([^"]*)"|([^\]'"]+))\s*\]/g)].map((m) => m[1] ?? m[2] ?? `[${m[3]!}]`),
@@ -69,8 +73,8 @@ function envReads(text: string): string[] {
 describe('la lista de variables permitidas cubre lo que lee el código del hook', () => {
   it('envReads reconoce las formas de leer una variable', () => {
     expect(
-      envReads(`process.env.A; deps.env?.B; env['C']; process.env["D"]; const { E, F: f = 1 } = process.env; env[k]; myenv.G`),
-    ).toEqual(['A', 'B', 'C', 'D', 'E', 'F', '[k]']);
+      envReads(`process.env.A; deps.env?.B; env['C']; process.env["D"]; const { E, F: f = 1 } = process.env; env[k]; myenv.G; const e = process.env; e.H; x.e.I`),
+    ).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'H', '[k]']);
   });
 
   it('todo lo que lee el bundle del hook está en HOOK_ENV', async () => {

@@ -463,8 +463,11 @@ describe('doctor: identidad del repo', () => {
 
 describe('hook de una versión anterior: el harness no confía y lo dice', () => {
   const hookPath = () => join(common(), 'hooks', 'reference-transaction');
+  /** El prefijo de un formato anterior; el más viejo no tenía ninguno. */
+  const ENV_U = '/usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS ';
   /** Cambia el prefijo de `env` de hoy por el de un formato anterior. */
   const downgrade = (prefix: string) => {
+    expect(prefix).toBeTypeOf('string'); // los tests no pasan por tsc
     const text = readFileSync(hookPath(), 'utf8');
     const old = text.replace(/^\/usr\/bin\/env -i .*? (?=')/m, prefix);
     expect(old).not.toBe(text);
@@ -489,7 +492,7 @@ describe('hook de una versión anterior: el harness no confía y lo dice', () =>
 
   it.each([
     ['sin env', ''],
-    ['env -u', '/usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS '],
+    ['env -u', ENV_U],
   ])('formato anterior (%s): el deny del gate y gate status piden init con el modo de sdlc/mode', async (_name, prefix) => {
     await init({ gitHook: 'enforce' });
     downgrade(prefix);
@@ -500,6 +503,80 @@ describe('hook de una versión anterior: el harness no confía y lo dice', () =>
     const out = await gateDeny();
     expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe('deny');
     expect(out).toContain('sdlc init --git-hook enforce');
+  });
+
+  describe('modo sugerido (el que ya tenía el repo)', () => {
+    const hintFor = (cmd: string) =>
+      `el hook de git de este repo es de una versión anterior: corré \`${cmd}\` desde una terminal`;
+    const configPath = () => join(repo, '.claude', 'sdlc', 'config.json');
+    const setConfigMode = (mode: string) => {
+      const c = JSON.parse(readFileSync(configPath(), 'utf8'));
+      c.git_hook = mode;
+      writeFileSync(configPath(), JSON.stringify(c));
+    };
+
+    it('sin archivo de modo: el git_hook de la config', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade(ENV_U);
+      rmSync(join(common(), 'mode'));
+      setConfigMode('observe');
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init --git-hook observe'));
+    });
+
+    it('sin archivo de modo y config en off: sdlc init sin la flag', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade(ENV_U);
+      rmSync(join(common(), 'mode'));
+      setConfigMode('off');
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init'));
+    });
+
+    it('sin archivo de modo ni config: sdlc init sin la flag', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade(ENV_U);
+      rmSync(join(common(), 'mode'));
+      rmSync(configPath());
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init'));
+    });
+
+    it('archivo en enforce: enforce aunque la config diga observe', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade(ENV_U);
+      setConfigMode('observe');
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init --git-hook enforce'));
+    });
+
+    it('archivo ilegible: enforce', async () => {
+      await init({ gitHook: 'observe' });
+      downgrade(ENV_U);
+      writeFileSync(join(common(), 'mode'), 'cualquier cosa\n');
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init --git-hook enforce'));
+    });
+  });
+
+  describe.each(['observe', 'enforce'] as const)('init --git-hook %s sobre un hook anterior', (mode) => {
+    it.each([
+      ['sin prefijo de env', '', true],
+      ['con env -u', ENV_U, true],
+      ['sin prefijo de env ni archivo de modo', '', false],
+      ['con env -u y sin archivo de modo', ENV_U, false],
+    ])('%s: queda en el formato nuevo, conserva el modo y no hay más aviso', async (_name, prefix, modeFile) => {
+      await init({ gitHook: mode });
+      const current = readFileSync(hookPath(), 'utf8');
+      downgrade(prefix);
+      writeFileSync(hookPath(), readFileSync(hookPath(), 'utf8').replace(/^#!.*/, '#!/bin/sh'));
+      if (!modeFile) rmSync(join(common(), 'mode'));
+      expect(harnessTrustsGitHook(readConfig(repo), repo, gitDir())).toBe(false);
+      expect(outdatedHookHint(repo, gitDir())).toContain(`\`sdlc init --git-hook ${mode}\``);
+
+      await init({ gitHook: mode });
+      expect(readFileSync(hookPath(), 'utf8')).toBe(current);
+      expect(readFileSync(join(common(), 'mode'), 'utf8').trim()).toBe(mode);
+      expect(readConfig(repo).git_hook).toBe(mode);
+      expect(outdatedHookHint(repo, gitDir())).toBeUndefined();
+      expect(statusText()).not.toContain('versión anterior');
+      expect(harnessTrustsGitHook(readConfig(repo), repo, gitDir())).toBe(mode === 'enforce');
+    });
   });
 
   it('hook al día: sin aviso en gate status ni en el deny', async () => {

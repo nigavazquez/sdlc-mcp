@@ -39,8 +39,8 @@ export interface HookScriptOptions {
 }
 
 /**
- * Con `-p` bash (que es `/bin/sh` en macOS y Fedora) no toma del entorno opciones, funciones ni archivos de inicio, así
- * que el sh del hook decide igual con cualquier entorno. Va en el shebang: adentro del script ya sería tarde.
+ * Con `-p` bash (que es `/bin/sh` en macOS y Fedora) no toma del entorno opciones, funciones ni archivos de inicio. Va en
+ * el shebang: adentro del script ya sería tarde. No cubre lo que el sistema carga antes que el sh.
  */
 export const PRIVILEGED_SHEBANG = '#!/bin/sh -p';
 /** Para un `/bin/sh` que no acepta `-p` (el ash de busybox): ése tampoco toma nada de eso del entorno. */
@@ -103,8 +103,8 @@ export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
   const cli = shQuote(opts.cli ?? 'sdlc');
   const entry = opts.entry ? shQuote(opts.entry) : undefined;
   const node = shQuote(opts.node ?? 'node');
-  // Node corre sólo con `HOOK_ENV`, con `entry` y con `cli`: el resto del entorno de quien lanzó git no puede cambiar
-  // qué decide el hook ni a quién le pregunta (RFC gate-observe-a-enforce, cambio 9).
+  // Node corre sólo con `HOOK_ENV`, con `entry` y con `cli`: no recibe el resto del entorno de quien lanzó git
+  // (RFC gate-observe-a-enforce, cambio 9).
   const run = `${CLEAN_NODE_ENV} ${entry ? `${node} ${entry} --stdin` : `${cli} gate ref-check --stdin`}`;
   const present = entry
     ? `[ -f ${entry} ] && command -v ${node} >/dev/null 2>&1`
