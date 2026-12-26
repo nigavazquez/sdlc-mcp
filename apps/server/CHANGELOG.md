@@ -2,6 +2,16 @@
 
 Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye el panel admin y el catálogo de prompts.
 
+## 0.4.1 — 2026-12-26
+
+### Al actualizar
+
+- **Actualizá directo a 0.4.1.** De la 0.4.0 sólo se publicó `sdlc-diagrams`; la imagen `sdlc-mcp` no llegó a salir. La 0.4.1 trae lo mismo que la 0.4.0: valen su orden de actualización y sus cambios, que están abajo.
+
+### Arreglos
+
+- **La release ya no se cuelga al armar la imagen arm64**: las dependencias y la compilación corren en la plataforma del runner, sin emulación, y el job corta a los 20 minutos. La imagen final deja de traer pnpm, que el server no usa.
+
 ## 0.4.0 — 2026-12-26
 
 ### Al actualizar

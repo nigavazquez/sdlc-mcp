@@ -39,6 +39,7 @@ jobs:
   publish:
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # tarda unos 7; un build colgado no espera las 6 horas de GitHub
     permissions:
       contents: read
       packages: write # push a GHCR con GITHUB_TOKEN
