@@ -63,9 +63,22 @@ describe('el sh del hook decide igual con cualquier entorno', () => {
 
 describe('el hook previo encadenado', () => {
   it('recibe el entorno de quien corre git, también lo que el hook no le pasa a node', () => {
-    const env = { FOO: 'a  "b"\nc', NODE_ENV: 'x', HTTPS_PROXY: 'http://proxy:1', ...fn('zz', 'echo zz') };
-    const r = run(chained, env);
-    expect(r.status, r.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(seen, 'utf8'))).toMatchObject({ ...env, SDLC_AGENT: 'x', HOME: root });
+    const vars = { FOO: 'a  "b"\nc', NODE_ENV: 'x', HTTPS_PROXY: 'http://proxy:1' };
+    const env = { ...vars, ...fn('zz', 'echo zz') };
+    const received = (file: string) => {
+      rmSync(seen, { force: true });
+      const r = run(file, env);
+      expect(r.status, r.stderr).toBe(0);
+      const got = JSON.parse(readFileSync(seen, 'utf8')) as Record<string, string>;
+      // Las que cada sh arma para sí.
+      for (const k of ['_', 'PWD', 'SHLVL', 'OLDPWD', '__CF_USER_TEXT_ENCODING']) delete got[k];
+      return got;
+    };
+    // Lo mismo que le llegaría desde un sh común (dash no pasa las funciones exportadas de bash; bash sí).
+    const direct = join(root, 'direct');
+    writeFileSync(direct, `#!/bin/sh\nPATH=/usr/bin:/bin:$PATH\n"${join(root, 'prev', 'reference-transaction')}" "$1"\n`, { mode: 0o755 });
+    const got = received(chained);
+    expect(got).toMatchObject({ ...vars, SDLC_AGENT: 'x', HOME: root });
+    expect(got).toEqual(received(direct));
   });
 });
