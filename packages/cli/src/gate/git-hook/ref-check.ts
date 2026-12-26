@@ -289,11 +289,14 @@ interface Ctx {
  * ni una protegida: ahí no se trabaja, y un lease para ella no sirve.
  */
 function claimHint(config: GateConfig, refs: readonly RefLine[]): string {
-  const blocked = new Set([config.default_branch, ...(config.protected_branches ?? [])]);
-  const branch = refs
-    .filter((l) => l.ref.startsWith('refs/heads/'))
-    .map((l) => l.ref.slice('refs/heads/'.length))
-    .find((b) => b !== '' && !blocked.has(b));
+  // La misma ref que nombra el mensaje del deny (`refsText`): la primera. Las ramas se comparan sin distinguir
+  // mayúsculas (en macOS `Main` es la misma ref que `main`).
+  const blocked = new Set(
+    [config.default_branch, ...(config.protected_branches ?? [])].map((b) => b.toLowerCase()),
+  );
+  const first = refs[0]?.ref ?? '';
+  const name = first.startsWith('refs/heads/') ? first.slice('refs/heads/'.length) : '';
+  const branch = name !== '' && !blocked.has(name.toLowerCase()) ? name : undefined;
   return branch
     ? `reclamá la historia con claim_story pasando branch: ${truncate(branch)} (o pedí un bypass a una persona) y reintentá`
     : 'reclamá la historia con claim_story pasando branch: <rama de trabajo> (o pedí un bypass a una persona) y reintentá';

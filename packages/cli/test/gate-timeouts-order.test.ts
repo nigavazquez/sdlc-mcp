@@ -5,11 +5,17 @@ import { GATE_TIMEOUT_MS, REF_CHECK_TIMEOUT_MS } from '../src/gate/server.js';
 
 // #700: el ref-check del hook de git tiene que esperar más que el server al proveedor y cortar antes que el
 // tope duro del proceso. El harness PreToolUse sigue con su timeout corto.
-const remoteConfirmMs = Number(
-  /REMOTE_CONFIRM_TIMEOUT_MS\s*=\s*([\d_]+)/.exec(
-    readFileSync(new URL('../../../apps/server/src/gate/remote-confirm.ts', import.meta.url), 'utf8'),
-  )?.[1]?.replace(/_/g, ''),
+const source = readFileSync(
+  new URL('../../../apps/server/src/gate/remote-confirm.ts', import.meta.url),
+  'utf8',
 );
+const found = /REMOTE_CONFIRM_TIMEOUT_MS\s*=\s*([\d_]+)/.exec(source)?.[1];
+if (!found) {
+  throw new Error(
+    'no se encontró REMOTE_CONFIRM_TIMEOUT_MS en apps/server/src/gate/remote-confirm.ts: actualizá este test',
+  );
+}
+const remoteConfirmMs = Number(found.replace(/_/g, ''));
 
 describe('orden de los timeouts del gate', () => {
   it('espera al proveedor del server, con margen, y queda por debajo del tope duro del hook', () => {

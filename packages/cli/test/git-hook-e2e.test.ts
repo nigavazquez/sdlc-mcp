@@ -53,9 +53,9 @@ interface Captured {
   events: any[];
 }
 let seen: Captured;
-/** Qué contesta el server falso a `op: "ref"`. */
 /** Cuánto tarda el server falso en contestar un `op: "ref"` (el proveedor lento del server real). */
 let refDelayMs = 0;
+/** Qué contesta el server falso a `op: "ref"`. */
 let onRef: (body: any) => { status: number; body: unknown } | 'hang';
 
 const defaultOnRef: typeof onRef = (b) => {
@@ -1434,12 +1434,29 @@ describe('historia #700: timeout del ref-check, consejo de claim_story y push lo
     const L = await lab({ extraConfig: { protected_branches: ['release'] } });
     await run(L.repo, ['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'otro']);
     const sha = await L.head();
-    for (const target of ['main', 'release']) {
+    for (const target of ['main', 'Main', 'release']) {
       const res = await run(L.repo, ['update-ref', `refs/heads/${target}`, sha], AGENT);
       expect(res.code, target).not.toBe(0);
       expect(res.stderr, target).toMatch(/claim_story pasando branch: <rama de trabajo>/);
       expect(res.stderr, target).not.toMatch(new RegExp(`branch: ${target}`));
     }
+  });
+
+  it('con varias refs, el consejo nombra la de la ref que muestra el deny (la primera)', async () => {
+    const L = await lab();
+    const res = await new Promise<Res>((resolve) => {
+      const child = execFile(
+        'git',
+        ['update-ref', '--stdin'],
+        { cwd: L.repo, env: { ...baseEnv, ...AGENT } },
+        (err, stdout, stderr) =>
+          resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, stdout, stderr }),
+      );
+      child.stdin!.end('update refs/heads/feat/a HEAD\nupdate refs/heads/feat/b HEAD\n');
+    });
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/refs\/heads\/feat\/a \(y 1 más\)/);
+    expect(res.stderr).toMatch(/claim_story pasando branch: feat\/a /);
   });
 
   it('push local (lado que recibe) con el hook completo: manda remote_refs y commits', async () => {
