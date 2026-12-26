@@ -1,6 +1,7 @@
 import { commonDirOf, readGitHookState } from '../../init/git-hook.js';
 import type { GateConfig } from '../config.js';
-import { modeOrEnforce, readModeFile, readRepoFile, type GitHookMode } from './mode-file.js';
+import { initCommandFor, outdatedHookHint } from '../hook-installed.js';
+import { effectiveGitHookMode, modeOrEnforce, readModeFile, readRepoFile, type GitHookMode } from './mode-file.js';
 import { rawOriginId } from './tree.js';
 
 export interface ModeReport {
@@ -20,11 +21,13 @@ export interface ModeReport {
  */
 export function modeReport(root: string, config: GateConfig | undefined): ModeReport {
   let hookActive = false;
+  let outdated = false;
   let commonDir: string | undefined;
   try {
     const st = readGitHookState(root);
     hookActive = st.active && st.hookPresent;
     commonDir = commonDirOf(root);
+    outdated = hookActive && outdatedHookHint(root, commonDir) !== undefined;
   } catch {
     // Sin git legible: se informa lo que haya.
   }
@@ -32,10 +35,19 @@ export function modeReport(root: string, config: GateConfig | undefined): ModeRe
   const requested = config?.git_hook;
   const lines: string[] = [];
   let effective: GitHookMode;
+  const legacy = outdated && read.kind === 'missing';
 
   if (read.kind === 'ok') {
     effective = read.mode;
     lines.push(`  modo local (sdlc/mode, fuera del árbol de trabajo): ${read.mode}`);
+  } else if (legacy && commonDir) {
+    // Hook de una versión anterior sin archivo de modo: sigue corriendo la copia vieja del bundle, que se guía por la
+    // config (la misma regla del aviso del hook). Sólo cambia el reporte; el gate decide igual.
+    const mode = effectiveGitHookMode(commonDir, requested) ?? 'off';
+    effective = mode;
+    lines.push(
+      `  modo local: sin archivo sdlc/mode y con un hook de una versión anterior: rige el git_hook de la config (${mode}). Falta correr \`${initCommandFor(requested)}\` para fijarlo`,
+    );
   } else if (hookActive) {
     effective = 'enforce';
     lines.push(
@@ -51,7 +63,7 @@ export function modeReport(root: string, config: GateConfig | undefined): ModeRe
   lines.push(`  modo efectivo (local): ${effective}`);
 
   const want = requested ?? 'off';
-  const differs = read.kind === 'ok' ? read.mode !== want : hookActive && modeOrEnforce(read) !== want;
+  const differs = read.kind === 'ok' ? read.mode !== want : hookActive && !legacy && modeOrEnforce(read) !== want;
   if (differs) {
     lines.push(
       `  Atención: sdlc/mode (${read.kind === 'ok' ? read.mode : 'enforce por falta de archivo'}) difiere del git_hook de la config (${want}): manda el archivo. ` +

@@ -8,6 +8,7 @@ import { writeServerCredential } from '../src/credentials.js';
 import { runDoctor } from '../src/doctor/doctor.js';
 import { harnessTrustsGitHook, outdatedHookHint } from '../src/gate/hook-installed.js';
 import { readConfig } from '../src/gate/config.js';
+import { modeReport } from '../src/gate/git-hook/mode-report.js';
 import { runGateStatus } from '../src/gate/status.js';
 import { runInit, type InitDeps, type InitFlags, type Prompter } from '../src/init/init.js';
 import { cliAgentSession } from '../src/gate/agent-session.js';
@@ -551,6 +552,107 @@ describe('hook de una versión anterior: el harness no confía y lo dice', () =>
       downgrade(ENV_U);
       writeFileSync(join(common(), 'mode'), 'cualquier cosa\n');
       expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init --git-hook enforce'));
+    });
+  });
+
+  describe('reporte de modo (gate status y doctor) sin archivo de modo', () => {
+    const configPath = () => join(repo, '.claude', 'sdlc', 'config.json');
+    const setConfigMode = (mode: string) => {
+      const c = JSON.parse(readFileSync(configPath(), 'utf8'));
+      c.git_hook = mode;
+      writeFileSync(configPath(), JSON.stringify(c));
+    };
+    const doctorModeDetail = async () => {
+      const { checks } = await runDoctor({
+        cwd: repo,
+        log: () => undefined,
+        bundledGate: '// gate\n',
+        bundledGateHook: readFileSync(gateHook, 'utf8'),
+        listWorkspaces: async () => ['sdlc-mcp'],
+        skipGitHookDryRun: true,
+      });
+      return checks.find((x) => x.name === 'hook de git: modo')?.detail ?? '';
+    };
+
+    it('hook anterior, sin archivo y config en observe: observe, avisa que falta init y sugiere lo mismo que el aviso del hook', async () => {
+      await init({ gitHook: 'observe' });
+      downgrade(ENV_U);
+      rmSync(join(common(), 'mode'));
+      const r = modeReport(repo, readConfig(repo));
+      expect(r.effective).toBe('observe');
+      expect(r.differs).toBe(false);
+      const text = r.lines.join('\n');
+      expect(text).toContain('git_hook de la config (observe)');
+      expect(text).toContain('Falta correr `sdlc init --git-hook observe`');
+      expect(text).toContain('modo efectivo (local): observe');
+      expect(text).not.toContain('enforce');
+      expect(outdatedHookHint(repo, gitDir())).toContain('`sdlc init --git-hook observe`');
+      expect(statusText()).toContain('modo efectivo (local): observe');
+      const detail = await doctorModeDetail();
+      expect(detail).toContain('Falta correr `sdlc init --git-hook observe`');
+      expect(detail).not.toContain('enforce');
+    });
+
+    it('hook anterior, sin archivo y config en off: off y sdlc init a secas', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade(ENV_U);
+      rmSync(join(common(), 'mode'));
+      setConfigMode('off');
+      const r = modeReport(repo, readConfig(repo));
+      expect(r.effective).toBe('off');
+      expect(r.lines.join('\n')).toContain('Falta correr `sdlc init`');
+    });
+
+    it('hook nuevo y sin archivo: enforce', async () => {
+      await init({ gitHook: 'observe' });
+      rmSync(join(common(), 'mode'));
+      const r = modeReport(repo, readConfig(repo));
+      expect(r.effective).toBe('enforce');
+      expect(r.lines.join('\n')).toContain('se aplica enforce');
+    });
+
+    it('archivo en enforce con hook anterior: enforce', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade(ENV_U);
+      setConfigMode('observe');
+      expect(modeReport(repo, readConfig(repo)).effective).toBe('enforce');
+    });
+
+    it('archivo ilegible con hook anterior: enforce', async () => {
+      await init({ gitHook: 'observe' });
+      downgrade(ENV_U);
+      writeFileSync(join(common(), 'mode'), 'cualquier cosa\n');
+      const r = modeReport(repo, readConfig(repo));
+      expect(r.effective).toBe('enforce');
+      expect(r.lines.join('\n')).toContain('no se puede leer');
+    });
+  });
+
+  describe('hook en el formato de 0.2.1 (sin marca v2, sin env, shebang simple)', () => {
+    const hookFile = () => join(common(), 'hooks', 'reference-transaction');
+    const to021 = () => {
+      const t = readFileSync(hookFile(), 'utf8')
+        .replace(/^#!.*/, '#!/bin/sh')
+        .replace(/^# sdlc gate: modo en sdlc\/mode \(v2\)\n/m, '')
+        .replace(/^\/usr\/bin\/env -i .*? (?=')/m, '');
+      expect(t).not.toContain('(v2)');
+      expect(t).not.toContain('env -i');
+      writeFileSync(hookFile(), t);
+    };
+
+    it.each(['observe', 'enforce'] as const)('init --git-hook %s lo deja en el formato nuevo y conserva el modo', async (mode) => {
+      await init({ gitHook: mode });
+      const current = readFileSync(hookFile(), 'utf8');
+      to021();
+      rmSync(join(common(), 'mode'));
+      expect(harnessTrustsGitHook(readConfig(repo), repo, gitDir())).toBe(false);
+      expect(outdatedHookHint(repo, gitDir())).toContain(`\`sdlc init --git-hook ${mode}\``);
+      expect(modeReport(repo, readConfig(repo)).effective).toBe(mode);
+
+      await init({ gitHook: mode });
+      expect(readFileSync(hookFile(), 'utf8')).toBe(current);
+      expect(readFileSync(join(common(), 'mode'), 'utf8').trim()).toBe(mode);
+      expect(outdatedHookHint(repo, gitDir())).toBeUndefined();
     });
   });
 

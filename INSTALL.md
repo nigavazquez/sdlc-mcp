@@ -961,7 +961,10 @@ avisa en los deny y en `sdlc gate status`).
   ninguna ref, tampoco a las personas: usá git desde afuera del contenedor o desde uno cuyo `sh` acepte `-p`.
 - Si el repo es de otro usuario (un volumen montado, `sudo`), git pide `safe.directory`. El hook sólo ve el de la config
   global o del sistema, no el de `git -c` ni `GIT_CONFIG_COUNT`: sin él niega a los agentes ("el hook corrió sin un
-  worktree"). Se arregla con `git config --global --add safe.directory <ruta del repo>`.
+  worktree"). Se arregla con `git config --global --add safe.directory <ruta del repo>` y, para los worktrees
+  enlazados (`.claude/worktrees/…`), que git controla por su propia ruta, también
+  `git config --global --add safe.directory '<ruta del repo>/.claude/worktrees/*'` (el `/*` final lo acepta git 2.46 o
+  posterior; en uno anterior, una entrada por worktree).
 - **husky v9** (y cualquier herramienta que reescriba `core.hooksPath`, como `husky install` en el script
   `prepare`) pisa el hooks path en cada `npm install` y apaga el hook del gate sin avisar. `sdlc doctor` lo marca
   (`hook de git: hooks path`); reinstalalo con `sdlc init --git-hook <modo>` (encadena de nuevo el directorio de
