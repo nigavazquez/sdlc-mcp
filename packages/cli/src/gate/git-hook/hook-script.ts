@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { DEFAULT_AGENTS } from './agent.js';
 import { EXIT_DENY } from './ref-check.js';
 
@@ -33,10 +34,53 @@ export interface HookScriptOptions {
   agents?: readonly string[];
   /** Directorio del `core.hooksPath` anterior, cuyo `reference-transaction` se ejecuta después. */
   previousHooksDir?: string;
+  /** Shebang con `-p` (default). `false` sólo si el `/bin/sh` de la máquina no lo acepta (`shAcceptsPrivileged`). */
+  privileged?: boolean;
 }
 
-/** `env` del sistema (ruta absoluta: el PATH lo arma quien corre git) sin las variables de entorno que cambian a node. */
-export const CLEAN_NODE_ENV = '/usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS';
+/**
+ * Con `-p` bash (que es `/bin/sh` en macOS y Fedora) no toma del entorno opciones, funciones ni archivos de inicio. Va en
+ * el shebang: adentro del script ya sería tarde. No cubre lo que el sistema carga antes que el sh.
+ */
+export const PRIVILEGED_SHEBANG = '#!/bin/sh -p';
+/** Para un `/bin/sh` que no acepta `-p` (el ash de busybox): ése tampoco toma nada de eso del entorno. */
+export const PLAIN_SHEBANG = '#!/bin/sh';
+
+/** ¿El `/bin/sh` de esta máquina acepta `-p`? Ante la duda (no se pudo lanzar) sí: el shebang simple es la excepción. */
+export function shAcceptsPrivileged(): boolean {
+  const r = spawnSync('/bin/sh', ['-p', '-c', ':'], { env: {}, stdio: 'ignore', timeout: 5000 });
+  return r.status === null || r.status === 0;
+}
+
+/**
+ * Las únicas variables que el hook le pasa a node (y node a los `git` que lanza). El resto del entorno lo arma quien
+ * corre git: node lee de ahí por dónde sale a la red, en qué certificados confía y qué código carga, y cada versión
+ * agrega variables. Si el código del hook empieza a leer otra, va acá (lo exige git-hook-env-list.test.ts).
+ */
+export const HOOK_ENV: readonly string[] = [
+  'HOME', // credenciales (`~/.config/sdlc`) y config global de git (`safe.directory`)
+  'XDG_CONFIG_HOME', // lo mismo, si la persona lo movió
+  'PATH', // el `git` que lanza el hook y el `node` del shebang de `sdlc`
+  'SDLC_AGENT', // marca de sesión de agente
+  // Con éstas el hook NIEGA (repo, árbol o namespace redirigido) o reconoce un push recibido.
+  'GIT_DIR',
+  'GIT_COMMON_DIR',
+  'GIT_WORK_TREE',
+  'GIT_NAMESPACE',
+  'GIT_QUARANTINE_PATH',
+  // Qué config usa git y de quién acepta el repo (`safe.directory`): sin ellas los git del hook pueden rechazar uno
+  // que el de afuera aceptó.
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_CONFIG_NOSYSTEM',
+  'SUDO_UID',
+];
+
+/**
+ * `env` del sistema (ruta absoluta: el PATH lo arma quien corre git) con el entorno vacío más `HOOK_ENV`. En sh POSIX
+ * `${V+"V=$V"}` es una sola palabra con el valor exacto, o ninguna si la variable no está definida; no lanza procesos.
+ */
+export const CLEAN_NODE_ENV = `/usr/bin/env -i ${HOOK_ENV.map((v) => `\${${v}+"${v}=$${v}"}`).join(' ')}`;
 
 const AGENT_NAME = /^[a-z0-9-]+$/;
 
@@ -59,8 +103,8 @@ export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
   const cli = shQuote(opts.cli ?? 'sdlc');
   const entry = opts.entry ? shQuote(opts.entry) : undefined;
   const node = shQuote(opts.node ?? 'node');
-  // Node corre sin las variables que cargan código o certificados de quien lanzó git: `NODE_OPTIONS=--require=x.js`
-  // podía hacer que el hook saliera 0 sin decidir (RFC gate-observe-a-enforce, cambio 9).
+  // Node corre sólo con `HOOK_ENV`, con `entry` y con `cli`: no recibe el resto del entorno de quien lanzó git
+  // (RFC gate-observe-a-enforce, cambio 9).
   const run = `${CLEAN_NODE_ENV} ${entry ? `${node} ${entry} --stdin` : `${cli} gate ref-check --stdin`}`;
   const present = entry
     ? `[ -f ${entry} ] && command -v ${node} >/dev/null 2>&1`
@@ -68,7 +112,7 @@ export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
   const prev = opts.previousHooksDir ? shQuote(opts.previousHooksDir) : undefined;
   const pattern = agents.length ? agents.join('|') : '-';
 
-  return `#!/bin/sh
+  return `${opts.privileged === false ? PLAIN_SHEBANG : PRIVILEGED_SHEBANG}
 # sdlc gate: hook reference-transaction. Lo escribe \`sdlc init\`; no se edita a mano.
 ${HOOK_MODE_MARK}
 state=$1

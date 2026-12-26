@@ -15,7 +15,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { versionLess } from './agents.js';
-import { referenceTransactionHook, shQuote } from '../gate/git-hook/hook-script.js';
+import { referenceTransactionHook, shAcceptsPrivileged, shQuote } from '../gate/git-hook/hook-script.js';
 import { writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
 
 /**
@@ -260,6 +260,7 @@ export function installGitHook(opts: InstallOptions): InstallResult {
     entry,
     ...(opts.agents ? { agents: opts.agents } : {}),
     previousHooksDir: chained,
+    privileged: shAcceptsPrivileged(),
   });
   const staging = `${state.hooksDir}.new-${process.pid}`;
   rmSync(staging, { recursive: true, force: true });
@@ -370,9 +371,12 @@ function unquote(q: string): string {
   return q.replace(/'\\''/g, "'");
 }
 
-/** `node` y `entry` que el hook instalado tiene escritos, o `undefined` si no tiene el formato del gate. */
+/**
+ * `node` y `entry` que el hook instalado tiene escritos, o `undefined` si no tiene el formato del gate. Lee también los
+ * formatos anteriores (sin `env`, y con `env -u …`): doctor compara el sha y pide reinstalar.
+ */
 export function parseHookPaths(script: string): { node: string; entry: string } | undefined {
-  const m = /^(?:\/usr\/bin\/env (?:-u \w+ )+)?'((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
+  const m = /^(?:\/usr\/bin\/env (?:(?:-u \w+ )+|-i (?:\$\{\w+\+"\w+=\$\w+"\} )+))?'((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
   return m ? { node: unquote(m[1]!), entry: unquote(m[2]!) } : undefined;
 }
 

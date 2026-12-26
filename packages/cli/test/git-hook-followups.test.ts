@@ -162,6 +162,8 @@ describe('(b) las evasiones niegan en cualquier modo, observe incluido', () => {
       const r = await runRefCheck(STDIN, fake({ mode, respond: allowAll, tree: undefined }));
       expect(r.exit, mode).toBe(EXIT_DENY);
       expect(r.stderr.join('\n')).toContain('sin un worktree');
+      // Es también lo que ve quien trabaja en un repo de otro usuario.
+      expect(r.stderr.join('\n')).toMatch(/safe\.directory en la config global/);
     }
   });
 });

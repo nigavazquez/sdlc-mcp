@@ -952,6 +952,16 @@ avisa en los deny y en `sdlc gate status`).
   agente. `sdlc doctor` compara el sha de la copia con el del CLI instalado. Si actualizás Node con nvm o
   Homebrew (cambia la ruta de `node`) o actualizás el CLI, el hook queda desactualizado o roto (en sesión de
   agente niega): corré `sdlc init --git-hook <modo>` de nuevo. La instalación es atómica: si falla, el hook anterior queda como estaba.
+- El hook corre node sólo con las variables que necesita (`HOME`, `PATH`, `XDG_CONFIG_HOME`, `SDLC_AGENT`, `SUDO_UID` y
+  algunas `GIT_*`). No usa el proxy ni los certificados del entorno (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`…): el server
+  tiene que ser accesible directo y, con `https://`, con un certificado de una CA pública.
+  El sh del hook corre con `-p`, para no tomar opciones ni funciones del entorno. Si el `/bin/sh` de la máquina no lo
+  acepta (Alpine, Debian viejos), `init` escribe el hook sin `-p`; el harness sólo confía en ése donde `-p` no funciona.
+  Un hook con `-p` en un repo montado también en un contenedor así (Alpine) falla ahí con código 2 y git no actualiza
+  ninguna ref, tampoco a las personas: usá git desde afuera del contenedor o desde uno cuyo `sh` acepte `-p`.
+- Si el repo es de otro usuario (un volumen montado, `sudo`), git pide `safe.directory`. El hook sólo ve el de la config
+  global o del sistema, no el de `git -c` ni `GIT_CONFIG_COUNT`: sin él niega a los agentes ("el hook corrió sin un
+  worktree"). Se arregla con `git config --global --add safe.directory <ruta del repo>`.
 - **husky v9** (y cualquier herramienta que reescriba `core.hooksPath`, como `husky install` en el script
   `prepare`) pisa el hooks path en cada `npm install` y apaga el hook del gate sin avisar. `sdlc doctor` lo marca
   (`hook de git: hooks path`); reinstalalo con `sdlc init --git-hook <modo>` (encadena de nuevo el directorio de

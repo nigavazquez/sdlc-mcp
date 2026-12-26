@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeServerCredential } from '../credentials.js';
 import { CONFIG_PATH } from '../gate/config.js';
-import { referenceTransactionHook } from '../gate/git-hook/hook-script.js';
+import { referenceTransactionHook, shAcceptsPrivileged } from '../gate/git-hook/hook-script.js';
 
 /**
  * Dry-run del hook de git instalado (historia #547, RFC gate-valida-desde-git § CLI doctor), contra un repo
@@ -87,7 +87,7 @@ export async function dryRunGitHook(runtime: { node: string; entry: string }): P
     mkdirSync(hooks);
     // La lista de agentes no tiene a nadie: la detección por árbol de procesos no ve al agente que corre doctor.
     const agents = ['sdlc-dry-run-none'];
-    writeFileSync(join(hooks, 'reference-transaction'), referenceTransactionHook({ ...runtime, agents }), {
+    writeFileSync(join(hooks, 'reference-transaction'), referenceTransactionHook({ ...runtime, agents, privileged: shAcceptsPrivileged() }), {
       mode: 0o755,
     });
     writeFileSync(
