@@ -15,7 +15,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { versionLess } from './agents.js';
-import { referenceTransactionHook, shQuote } from '../gate/git-hook/hook-script.js';
+import { referenceTransactionHook, shAcceptsPrivileged, shQuote } from '../gate/git-hook/hook-script.js';
 import { writeModeFiles, type GitHookMode } from '../gate/git-hook/mode-file.js';
 
 /**
@@ -260,6 +260,7 @@ export function installGitHook(opts: InstallOptions): InstallResult {
     entry,
     ...(opts.agents ? { agents: opts.agents } : {}),
     previousHooksDir: chained,
+    privileged: shAcceptsPrivileged(),
   });
   const staging = `${state.hooksDir}.new-${process.pid}`;
   rmSync(staging, { recursive: true, force: true });

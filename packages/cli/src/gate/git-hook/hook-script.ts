@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { DEFAULT_AGENTS } from './agent.js';
 import { EXIT_DENY } from './ref-check.js';
 
@@ -33,6 +34,22 @@ export interface HookScriptOptions {
   agents?: readonly string[];
   /** Directorio del `core.hooksPath` anterior, cuyo `reference-transaction` se ejecuta después. */
   previousHooksDir?: string;
+  /** Shebang con `-p` (default). `false` sólo si el `/bin/sh` de la máquina no lo acepta (`shAcceptsPrivileged`). */
+  privileged?: boolean;
+}
+
+/**
+ * Con `-p` bash (que es `/bin/sh` en macOS y Fedora) no toma del entorno opciones, funciones ni archivos de inicio, así
+ * que el sh del hook decide igual con cualquier entorno. Va en el shebang: adentro del script ya sería tarde.
+ */
+export const PRIVILEGED_SHEBANG = '#!/bin/sh -p';
+/** Para un `/bin/sh` que no acepta `-p` (el ash de busybox): ése tampoco toma nada de eso del entorno. */
+export const PLAIN_SHEBANG = '#!/bin/sh';
+
+/** ¿El `/bin/sh` de esta máquina acepta `-p`? Ante la duda (no se pudo lanzar) sí: el shebang simple es la excepción. */
+export function shAcceptsPrivileged(): boolean {
+  const r = spawnSync('/bin/sh', ['-p', '-c', ':'], { env: {}, stdio: 'ignore', timeout: 5000 });
+  return r.status === null || r.status === 0;
 }
 
 /**
@@ -95,7 +112,7 @@ export function referenceTransactionHook(opts: HookScriptOptions = {}): string {
   const prev = opts.previousHooksDir ? shQuote(opts.previousHooksDir) : undefined;
   const pattern = agents.length ? agents.join('|') : '-';
 
-  return `#!/bin/sh
+  return `${opts.privileged === false ? PLAIN_SHEBANG : PRIVILEGED_SHEBANG}
 # sdlc gate: hook reference-transaction. Lo escribe \`sdlc init\`; no se edita a mano.
 ${HOOK_MODE_MARK}
 state=$1

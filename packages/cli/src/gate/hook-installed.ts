@@ -2,7 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GateConfig } from './config.js';
-import { CLEAN_NODE_ENV, HOOK_MODE_MARK } from './git-hook/hook-script.js';
+import {
+  CLEAN_NODE_ENV,
+  HOOK_MODE_MARK,
+  PLAIN_SHEBANG,
+  PRIVILEGED_SHEBANG,
+  shAcceptsPrivileged,
+} from './git-hook/hook-script.js';
 import { readModeFile } from './git-hook/mode-file.js';
 
 /** La marca que `referenceTransactionHook` (hook-script.ts) escribe en la segunda línea del hook. */
@@ -36,6 +42,9 @@ function installedHook(projectTop: string, commonDir: string): HookFile | undefi
 /** El hook corre `env -i <HOOK_ENV> '<node>' '<entry>' --stdin`; devuelve el `entry` o `undefined` si el formato es otro (anterior). */
 function currentEntry(h: HookFile): string | undefined {
   if (!h.head.some((l) => l.startsWith(HOOK_MODE_MARK))) return undefined;
+  // El shebang simple sólo vale donde `/bin/sh` no acepta `-p`: se prueba acá, no se le cree al archivo.
+  const shebang = h.head[0];
+  if (shebang !== PRIVILEGED_SHEBANG && !(shebang === PLAIN_SHEBANG && !shAcceptsPrivileged())) return undefined;
   const m = new RegExp(
     `^${CLEAN_NODE_ENV.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} '(?:[^']|'\\\\'')*' '((?:[^']|'\\\\'')*)' --stdin(?: <|$)`,
     'm',
@@ -44,7 +53,7 @@ function currentEntry(h: HookFile): string | undefined {
 }
 
 /**
- * Hook del sdlc instalado pero de una versión anterior (sin la marca de modo o sin la lista `HOOK_ENV` de hoy): el harness
+ * Hook del sdlc instalado pero de una versión anterior (sin la marca de modo, el shebang o la lista `HOOK_ENV` de hoy): el harness
  * no confía en él y vuelve a su chequeo de lease. Devuelve la línea que lo explica, o `undefined` si el hook está al
  * día o no hay hook del sdlc (sin ruido).
  */

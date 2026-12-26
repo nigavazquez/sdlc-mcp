@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { referenceTransactionHook } from '../gate/git-hook/hook-script.js';
+import { referenceTransactionHook, shAcceptsPrivileged } from '../gate/git-hook/hook-script.js';
 import type { ReproCase, ReproSession } from './cases.js';
 
 /**
@@ -305,7 +305,7 @@ async function buildWorld(root: string, stub: Stub, options: WorldOptions): Prom
     copyFileSync(options.enforce.hookEntry, entry);
     writeFileSync(
       join(hooksDir, 'reference-transaction'),
-      referenceTransactionHook({ entry, node: process.execPath }),
+      referenceTransactionHook({ entry, node: process.execPath, privileged: shAcceptsPrivileged() }),
       { mode: 0o755 },
     );
     // Como `init --git-hook enforce`: el modo vive en el git dir, no en la config versionada.

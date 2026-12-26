@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { GateConfig } from '../gate/config.js';
-import { referenceTransactionHook } from '../gate/git-hook/hook-script.js';
+import { referenceTransactionHook, shAcceptsPrivileged } from '../gate/git-hook/hook-script.js';
 import {
   brokenWrappers,
   chainDirOf,
@@ -120,6 +120,7 @@ export async function gitHookChecks(
       entry: paths.entry,
       ...(config.agents ? { agents: config.agents } : {}),
       previousHooksDir: chained,
+      privileged: shAcceptsPrivileged(),
     });
   } catch (err) {
     add(
