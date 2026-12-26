@@ -51,6 +51,8 @@ describe('#394 AC2: la fase de review v2', () => {
     expect(() => reviewPlanOf({ reviewLevels: {} }, 'deep')).toThrow(/review_levels/);
     expect(catalog.reviewLevels['standard']).toHaveLength(4);
     expect(catalog.reviewLevels['deep']).toHaveLength(6);
+    // El mixto con Sonnet no llegó al 30 % de ahorro: docs/backlog/2026-12-26-review-deep-mixto.md
+    expect(reviewPlanOf(catalog, 'deep').map((p) => p.model)).toEqual(Array(6).fill('opus'));
   });
 
   it('la suma de briefs y retornos de la sesión principal no pasa de 2 k tokens con standard (2,2 k con deep)', () => {
