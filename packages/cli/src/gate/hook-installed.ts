@@ -59,7 +59,7 @@ export function outdatedHookHint(projectTop: string, commonDir: string): string 
     configMode = undefined;
   }
   const mode = effectiveGitHookMode(commonDir, configMode);
-  const cmd = mode === undefined ? 'sdlc init' : `sdlc init --git-hook ${mode}`;
+  const cmd = mode === undefined || mode === 'off' ? 'sdlc init' : `sdlc init --git-hook ${mode}`;
   return `el hook de git de este repo es de una versión anterior: corré \`${cmd}\` desde una terminal`;
 }
 

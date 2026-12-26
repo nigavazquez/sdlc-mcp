@@ -515,6 +515,14 @@ describe('hook de una versión anterior: el harness no confía y lo dice', () =>
       expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init --git-hook observe'));
     });
 
+    it('sin archivo de modo y config en off: sdlc init sin la flag', async () => {
+      await init({ gitHook: 'enforce' });
+      downgrade();
+      rmSync(join(common(), 'mode'));
+      setConfigMode('off');
+      expect(outdatedHookHint(repo, gitDir())).toBe(hintFor('sdlc init'));
+    });
+
     it('sin archivo de modo ni config: sdlc init sin la flag', async () => {
       await init({ gitHook: 'enforce' });
       downgrade();
