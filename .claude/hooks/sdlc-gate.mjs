@@ -79,7 +79,15 @@ var init_config = __esm({
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
+function memoizeGitTree() {
+  treeMemo = /* @__PURE__ */ new Map();
+}
 function gitTree(dir) {
+  if (!treeMemo) return computeGitTree(dir);
+  if (!treeMemo.has(dir)) treeMemo.set(dir, computeGitTree(dir));
+  return treeMemo.get(dir);
+}
+function computeGitTree(dir) {
   let out;
   try {
     out = git(dir, ["rev-parse", "--show-toplevel", "--git-common-dir"]);
@@ -126,10 +134,11 @@ function resolves(cwd, ref) {
   }
 }
 function committedOnBranch(top, defaultBranch, path) {
-  const base2 = [defaultBranch, `origin/${defaultBranch}`].find((r) => resolves(top, r));
-  const range = base2 ? [`${base2}..HEAD`] : ["HEAD"];
+  const base3 = [defaultBranch, `origin/${defaultBranch}`].find((r) => resolves(top, r));
+  const range = base3 ? [`${base3}..HEAD`] : ["HEAD"];
   return git(top, ["log", "-n1", "--format=%H", ...range, "--", path]).trim() !== "";
 }
+var treeMemo;
 var init_git = __esm({
   "src/gate/git.ts"() {
     "use strict";
@@ -395,9 +404,9 @@ function commitFiles(top, cwd, command) {
     const g = gitSub(seg);
     if (!g) continue;
     if (g.redirected || g.dirs.some((d) => !isAbsolute2(d))) unsure = true;
-    const base2 = g.dirs.length ? resolve2(cwd, ...g.dirs) : cwd;
-    if (g.sub === "add") adds.push({ specs: parseAdd(g.args), base: base2 });
-    else if (g.sub === "commit") picks.push({ ...parseCommit(g.args), base: base2 });
+    const base3 = g.dirs.length ? resolve2(cwd, ...g.dirs) : cwd;
+    if (g.sub === "add") adds.push({ specs: parseAdd(g.args), base: base3 });
+    else if (g.sub === "commit") picks.push({ ...parseCommit(g.args), base: base3 });
   }
   if (segments(command).some(nested)) unsure = true;
   if (!picks.length && /\bgit\b/.test(command) && /\bcommit\b/.test(command)) unsure = true;
@@ -408,10 +417,10 @@ function commitFiles(top, cwd, command) {
     everything();
     return [...chosen];
   }
-  const bySpec = (specs, base2) => {
+  const bySpec = (specs, base3) => {
     for (const spec of specs) {
       if (GLOBBY.test(spec)) return everything();
-      const rel = relative(top, isAbsolute2(spec) ? spec : resolve2(base2, spec)).replace(/\\/g, "/");
+      const rel = relative(top, isAbsolute2(spec) ? spec : resolve2(base3, spec)).replace(/\\/g, "/");
       const p = rel.replace(/\/+$/, "");
       for (const e of entries) {
         if (p === "" || e.path === p || e.path.startsWith(`${p}/`)) chosen.add(e.path);
@@ -452,13 +461,31 @@ var init_commit_files = __esm({
 });
 
 // src/gate/shell-scan.ts
-function scanShell(src, depth = 0) {
-  const scan2 = { commands: [], errors: [], loopVars: [] };
+function scanShell(src, depth = 0, base3 = depth === 0 ? 0 : -1) {
+  if (depth === 0) {
+    if (last?.src === src) return last.scan;
+    work = 0;
+    workLimit = 6 * src.length + 3e4;
+    overBudget = false;
+    const scan2 = scanShellAt(src, 0, 0);
+    last = { src, scan: scan2 };
+    return scan2;
+  }
+  return scanShellAt(src, depth, base3);
+}
+function scanShellAt(src, depth, base3) {
+  const scan2 = { commands: [], errors: [], loopVars: [], bare: [], expandable: [], ansiQuote: false, inert: [] };
   if (depth > MAX_DEPTH) {
     scan2.errors.push("demasiado anidado");
     return scan2;
   }
-  new Scanner(src, depth, scan2).script();
+  work += src.length;
+  if (overBudget || work > workLimit) {
+    overBudget = true;
+    scan2.errors.push("el comando excede el presupuesto de lectura");
+    return scan2;
+  }
+  new Scanner(src, depth, scan2, base3).script();
   return scan2;
 }
 function emptySimple() {
@@ -468,9 +495,52 @@ function unescapeBacktick(src) {
   return src.replace(/\\([`$\\])/g, "$1");
 }
 function matchParen(s, open, level = 0) {
-  if (level > MAX_NESTING) return -1;
+  const r = matchParenMode(s, open, level, false);
+  return r >= 0 ? r : matchParenMode(s, open, level, true);
+}
+function readHeredocDelim(s, at) {
+  let k = at + 2;
+  const strip = s[k] === "-";
+  if (strip) k++;
+  while (s[k] === " " || s[k] === "	") k++;
+  let delim = "";
+  const start = k;
+  while (k < s.length && !/[\s;&|()<>]/.test(s[k])) {
+    const c = s[k];
+    if (c === "'") {
+      const e = s.indexOf("'", k + 1);
+      if (e < 0) return void 0;
+      delim += s.slice(k + 1, e);
+      k = e + 1;
+    } else if (c === '"') {
+      const e = s.indexOf('"', k + 1);
+      if (e < 0) return void 0;
+      const part = s.slice(k + 1, e);
+      if (/[$`\\]/.test(part)) return void 0;
+      delim += part;
+      k = e + 1;
+    } else if (c === "\\") {
+      if (k + 1 >= s.length) return void 0;
+      delim += s[k + 1];
+      k += 2;
+    } else if (c === "$" || c === "`") {
+      return void 0;
+    } else {
+      delim += c;
+      k++;
+    }
+  }
+  return k > start ? { delim, strip, end: k } : void 0;
+}
+function matchParenMode(s, open, level, heredocs) {
+  if (level > MAX_NESTING || overBudget) return -1;
   let depth = 0;
+  const pending = [];
   for (let k = open; k < s.length; k++) {
+    if (++work > workLimit) {
+      overBudget = true;
+      return -1;
+    }
     const c = s[k];
     if (c === "\\") k++;
     else if (c === "'") {
@@ -478,8 +548,36 @@ function matchParen(s, open, level = 0) {
       if (end < 0) return -1;
       k = end;
     } else if (c === '"') {
-      k = skipDouble(s, k + 1, level + 1);
+      k = skipDouble(s, k + 1, level + 1, heredocs);
       if (k < 0) return -1;
+    } else if (heredocs && c === "<" && s[k + 1] === "<" && s[k + 2] === "<") {
+      k += 2;
+    } else if (heredocs && c === "<" && s[k + 1] === "<") {
+      const d = readHeredocDelim(s, k);
+      if (!d) return -1;
+      pending.push({ delim: d.delim, strip: d.strip });
+      k = d.end - 1;
+    } else if (heredocs && c === "\n" && pending.length > 0) {
+      for (const p of pending) {
+        let pos = k + 1;
+        for (; ; ) {
+          if (pos >= s.length) return -1;
+          let end = s.indexOf("\n", pos);
+          if (end < 0) end = s.length;
+          work += end - pos + 1;
+          if (work > workLimit) {
+            overBudget = true;
+            return -1;
+          }
+          let line = s.slice(pos, end);
+          if (p.strip) line = line.replace(/^\t+/, "");
+          pos = end;
+          if (line === p.delim) break;
+          pos = end + 1;
+        }
+        k = pos;
+      }
+      pending.length = 0;
     } else if (c === "(") depth++;
     else if (c === ")") {
       depth--;
@@ -488,13 +586,17 @@ function matchParen(s, open, level = 0) {
   }
   return -1;
 }
-function skipDouble(s, from, level) {
+function skipDouble(s, from, level, heredocs = false) {
   for (let k = from; k < s.length; k++) {
+    if (++work > workLimit) {
+      overBudget = true;
+      return -1;
+    }
     const c = s[k];
     if (c === "\\") k++;
     else if (c === '"') return k;
     else if (c === "$" && s[k + 1] === "(") {
-      const end = matchParen(s, k + 1, level + 1);
+      const end = matchParenMode(s, k + 1, level + 1, heredocs);
       if (end < 0) return -1;
       k = end;
     }
@@ -559,7 +661,7 @@ function findAnsiEnd(s, from) {
   }
   return -1;
 }
-var MAX_DEPTH, OPERATOR_CHARS, SPACE, ASSIGN, OPENERS, NON_COMMANDS, Scanner, MAX_NESTING;
+var MAX_DEPTH, OPERATOR_CHARS, SPACE, ASSIGN, OPENERS, NON_COMMANDS, last, work, workLimit, overBudget, Scanner, MAX_NESTING;
 var init_shell_scan = __esm({
   "src/gate/shell-scan.ts"() {
     "use strict";
@@ -569,41 +671,74 @@ var init_shell_scan = __esm({
     ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/;
     OPENERS = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{", "time", "coproc"]);
     NON_COMMANDS = /* @__PURE__ */ new Set(["fi", "done", "esac", "}", "in", "for", "select", "case", ";;"]);
+    work = 0;
+    workLimit = 0;
+    overBudget = false;
     Scanner = class {
-      constructor(s, depth, out) {
+      constructor(s, depth, out, base3) {
         this.s = s;
         this.depth = depth;
         this.out = out;
+        this.base = base3;
       }
       s;
       depth;
       out;
+      base;
       i = 0;
       cur = emptySimple();
       pending = [];
+      bare = "";
+      exp = "";
+      inDouble = false;
+      /** Texto leído fuera de comillas (o dentro de comillas dobles, sólo para `expandable`). */
+      log(text) {
+        this.exp += text;
+        if (!this.inDouble) this.bare += text;
+      }
+      /** Marca `[from, to)` de `this.s` como texto inerte (sólo si se sabe dónde está en el texto del nivel superior). */
+      mask(from, to) {
+        if (this.base >= 0 && to > from) this.out.inert.push([this.base + from, this.base + to]);
+      }
+      abs(at) {
+        return this.base >= 0 && at >= 0 ? this.base + at : -1;
+      }
       script() {
         const s = this.s;
         while (this.i < s.length) {
           const c = s[this.i];
+          const from = this.i;
           if (SPACE.has(c)) {
             this.i++;
+            this.log(" ");
           } else if (c === "\\" && s[this.i + 1] === "\n") {
             this.i += 2;
           } else if (c === "\n") {
             this.i++;
+            this.log("\n");
             this.flush();
             this.readHeredocs();
           } else if (c === "#") {
             while (this.i < s.length && s[this.i] !== "\n") this.i++;
+            if (s[from - 1] === "(") this.log(s.slice(from, this.i));
+          } else if (c === "(" && this.parenIsWord()) {
+            this.addWord(this.word());
           } else if (c === ";" || c === "|" || c === "(" || c === ")") {
             this.i++;
-            if ((c === ";" || c === "|") && (s[this.i] === c || s[this.i] === "&")) this.i++;
+            let pipe = c === "|";
+            if ((c === ";" || c === "|") && (s[this.i] === c || s[this.i] === "&")) {
+              if (c === "|" && s[this.i] === "|") pipe = false;
+              this.i++;
+            }
+            this.log(s.slice(from, this.i));
             this.flush();
+            if (pipe) this.cur.piped = true;
           } else if (c === "&") {
             if (s[this.i + 1] === ">") this.redirect();
             else {
               this.i++;
               if (s[this.i] === "&") this.i++;
+              this.log(s.slice(from, this.i));
               this.flush();
             }
           } else if (c === "<" || c === ">") {
@@ -620,10 +755,13 @@ var init_shell_scan = __esm({
         }
         this.flush();
         this.readHeredocs();
+        this.out.bare.push(this.bare);
+        this.out.expandable.push(this.exp);
       }
       flush() {
         if (this.header === "for") this.header = void 0;
         const c = this.cur;
+        if (c.piped && c.words.length === 0 && c.assigns.length === 0 && c.redirects.length === 0) return;
         this.cur = emptySimple();
         if (c.words.length === 0 && c.assigns.length === 0 && c.redirects.length === 0) return;
         this.out.commands.push(c);
@@ -649,11 +787,19 @@ var init_shell_scan = __esm({
           if (!w.dynamic && NON_COMMANDS.has(w.text)) return;
           const m = ASSIGN.exec(w.text);
           if (m && !w.bareVariable) {
-            cur.assigns.push({ name: m[1], value: { ...w, text: w.text.slice(m[0].length) } });
+            cur.assigns.push({ name: m[1], value: { ...w, text: w.text.slice(m[0].length) }, append: m[0].endsWith("+=") });
             return;
           }
         }
         cur.words.push(w);
+      }
+      /** `(` en posición de argumento (ya hay un comando) y que no es el `()` de una función. */
+      parenIsWord() {
+        if (this.header || this.cur.words.length === 0) return false;
+        if (this.cur.words[0].text === "[[") return false;
+        let k = this.i + 1;
+        while (k < this.s.length && SPACE.has(this.s[k])) k++;
+        return this.s[k] !== ")";
       }
       header;
       sawLoopVar = false;
@@ -690,6 +836,7 @@ var init_shell_scan = __esm({
             this.i++;
           }
         }
+        this.log(op + " ");
         while (this.i < s.length && SPACE.has(s[this.i])) this.i++;
         const target = this.i < s.length && !OPERATOR_CHARS.has(s[this.i]) ? this.word(op.startsWith("<<") && op !== "<<<") : void 0;
         const fdTarget = op.endsWith("&") && target !== void 0 && /^(\d+|-)$/.test(target.text);
@@ -701,12 +848,30 @@ var init_shell_scan = __esm({
         }
       }
       lastWordQuoted = false;
+      /** Hasta acá ninguna `{` abre una expansión de llaves (ya se miró la tanda y no había). */
+      braceFreeUntil = 0;
+      /**
+       * `{a,b}` o `{1..3}` en `this.i`: una tanda de caracteres sin `}` ni espacio con una coma o `..`, y la `}` que la cierra.
+       * Lineal: si la tanda no cierra en expansión, ninguna `{` de la misma tanda lo hace (la incluye), y no se vuelve a mirar.
+       */
+      braceExpansionAt() {
+        const s = this.s;
+        let e = this.i + 1;
+        while (e < s.length && s[e] !== "}" && !SPACE.has(s[e]) && s[e] !== "\n") e++;
+        const body = s.slice(this.i + 1, e);
+        if (s[e] === "}" && (body.includes(",") || body.includes(".."))) return true;
+        this.braceFreeUntil = e;
+        return false;
+      }
       readHeredocs() {
         const s = this.s;
         for (const p of this.pending) {
           const lines = [];
           let found = false;
+          const bodyStart = this.i;
+          let bodyEnd = s.length;
           while (this.i < s.length) {
+            const lineStart = this.i;
             let end = s.indexOf("\n", this.i);
             if (end < 0) end = s.length;
             let line = s.slice(this.i, end);
@@ -714,19 +879,25 @@ var init_shell_scan = __esm({
             if (p.strip) line = line.replace(/^\t+/, "");
             if (line === p.delim) {
               found = true;
+              bodyEnd = Math.max(bodyStart, lineStart - 1);
               break;
             }
             lines.push(line);
           }
           if (!found) this.out.errors.push(`heredoc sin cerrar (falta la l\xEDnea ${p.delim})`);
           const body = lines.join("\n");
-          p.owner.heredocs.push({ body, quoted: p.quoted });
-          if (!p.quoted) this.expansionsIn(body);
+          if (p.quoted) this.mask(bodyStart, bodyEnd);
+          p.owner.heredocs.push({ body, quoted: p.quoted, start: this.abs(bodyStart), end: this.abs(bodyEnd) });
+          if (!p.quoted) {
+            const raw = s.slice(bodyStart, bodyEnd);
+            this.exp += raw;
+            this.expansionsIn(raw, bodyStart);
+          }
         }
         this.pending = [];
       }
-      /** `$(…)` y backticks dentro de un texto que el shell expande (cuerpo de heredoc, comillas dobles). */
-      expansionsIn(text) {
+      /** `$(…)` y backticks dentro de un texto que el shell expande; `at` es la posición de `text` en `this.s` (-1 si no se sabe). */
+      expansionsIn(text, at) {
         for (let k = 0; k < text.length; k++) {
           const c = text[k];
           if (c === "\\") k++;
@@ -736,7 +907,7 @@ var init_shell_scan = __esm({
               this.out.errors.push("sustituci\xF3n sin cerrar");
               return;
             }
-            this.nested(text.slice(k + 2, end));
+            this.nested(text.slice(k + 2, end), at >= 0 ? at + k + 2 : -1);
             k = end;
           } else if (c === "`") {
             const end = findBacktick(text, k + 1);
@@ -744,15 +915,20 @@ var init_shell_scan = __esm({
               this.out.errors.push("backtick sin cerrar");
               return;
             }
-            this.nested(unescapeBacktick(text.slice(k + 1, end)));
+            this.nested(unescapeBacktick(text.slice(k + 1, end)), -1);
             k = end;
           }
         }
       }
-      nested(src) {
-        const inner = scanShell(src, this.depth + 1);
+      /** `quiet`: la lectura alternativa de un cierre (bash 3.2): sus comandos cuentan, no sus errores ni sus tramos inertes. */
+      nested(src, at, quiet = false) {
+        const inner = scanShell(src, this.depth + 1, quiet ? -1 : this.abs(at));
+        this.out.bare.push(...inner.bare);
+        this.out.expandable.push(...inner.expandable);
+        if (inner.ansiQuote) this.out.ansiQuote = true;
+        this.out.inert.push(...inner.inert);
         this.out.commands.push(...inner.commands);
-        this.out.errors.push(...inner.errors);
+        if (!quiet) this.out.errors.push(...inner.errors);
         this.out.loopVars.push(...inner.loopVars);
       }
       /** Una palabra: hasta un espacio u operador sin comillas. */
@@ -767,6 +943,16 @@ var init_shell_scan = __esm({
         const start = this.i;
         while (this.i < s.length) {
           const c = s[this.i];
+          if (c === "(" && this.parenIsWord()) {
+            const close = matchParen(s, this.i);
+            const body = close < 0 ? s.slice(this.i + 1) : s.slice(this.i + 1, close);
+            if (close < 0) this.out.errors.push("par\xE9ntesis sin cerrar");
+            this.nested(body, this.abs(this.i + 1));
+            text += close < 0 ? s.slice(this.i) : s.slice(this.i, close + 1);
+            dynamic = opaque = sawLiteral = true;
+            this.i = close < 0 ? s.length : close + 1;
+            continue;
+          }
           if (SPACE.has(c) || OPERATOR_CHARS.has(c) && !((c === "<" || c === ">") && s[this.i + 1] === "(")) break;
           if (c === "\\") {
             const n = s[this.i + 1];
@@ -788,10 +974,13 @@ var init_shell_scan = __esm({
               break;
             }
             text += s.slice(this.i + 1, end);
+            this.mask(this.i + 1, end);
+            this.log("''");
             sawLiteral = true;
             quotedAny = true;
             this.i = end + 1;
           } else if (c === '"') {
+            this.log('""');
             quotedAny = true;
             const r = this.doubleQuoted();
             text += r.text;
@@ -804,12 +993,15 @@ var init_shell_scan = __esm({
           } else if (c === "$" && s[this.i + 1] === "'") {
             const end = findAnsiEnd(s, this.i + 2);
             const body = end < 0 ? s.slice(this.i + 2) : s.slice(this.i + 2, end);
+            this.out.ansiQuote = true;
+            this.mask(this.i + 2, end < 0 ? s.length : end);
             if (end < 0) this.out.errors.push("comilla $'\u2026' sin cerrar");
             text += decodeAnsi(body);
             sawLiteral = true;
             quotedAny = true;
             this.i = end < 0 ? s.length : end + 1;
           } else if (c === "$" && s[this.i + 1] === '"') {
+            this.out.ansiQuote = true;
             this.i++;
           } else if (c === "$" || c === "`" || c === "<" || c === ">") {
             const r = this.expansion();
@@ -822,8 +1014,9 @@ var init_shell_scan = __esm({
             if ((c === "*" || c === "?" || c === "[") && !heredocDelim) dynamic = true;
             if (this.i === start && c === "=" && s[this.i + 1] !== void 0 && !SPACE.has(s[this.i + 1]) && !OPERATOR_CHARS.has(s[this.i + 1])) dynamic = opaque = true;
             if (this.i === start && c === "~" && /^~[A-Za-z0-9_+-]/.test(s.slice(this.i, this.i + 2))) dynamic = opaque = true;
-            if (c === "{" && /^\{[^}\s]*(,|\.\.)[^}\s]*\}/.test(s.slice(this.i))) dynamic = true;
+            if (c === "{" && this.i >= this.braceFreeUntil && this.braceExpansionAt()) dynamic = true;
             text += c;
+            this.log(c);
             sawLiteral = true;
             this.i++;
           }
@@ -843,7 +1036,7 @@ var init_shell_scan = __esm({
             this.i = s.length;
             return { text: s.slice(from), variable: false };
           }
-          this.nested(unescapeBacktick(s.slice(this.i + 1, end)));
+          this.nested(unescapeBacktick(s.slice(this.i + 1, end)), -1);
           this.i = end + 1;
           return { text: s.slice(from, this.i), variable: false };
         }
@@ -856,17 +1049,27 @@ var init_shell_scan = __esm({
               this.i = s.length;
               return { text: s.slice(from), variable: false };
             }
-            this.expansionsIn(s.slice(this.i + 3, close - 1));
+            this.expansionsIn(s.slice(this.i + 3, close - 1), this.i + 3);
             this.i = close + 1;
             return { text: s.slice(from, this.i), variable: false };
           }
-          const end = matchParen(s, open);
-          if (end < 0) {
+          const a = matchParenMode(s, open, 0, false);
+          const b = s.indexOf("<<", open) >= 0 ? matchParenMode(s, open, 0, true) : -1;
+          if (a < 0 && b < 0) {
             this.out.errors.push("sustituci\xF3n sin cerrar");
             this.i = s.length;
             return { text: s.slice(from), variable: false };
           }
-          this.nested(s.slice(open + 1, end));
+          if (a >= 0 && b >= 0 && a !== b) {
+            const q = this.inDouble ? s.indexOf('"', a + 1) : -1;
+            if (!(q > b)) this.out.errors.push("heredoc dentro de $(\u2026): bash 3.2 y bash 5 cierran distinto");
+            this.nested(s.slice(open + 1, b), open + 1);
+            this.nested(s.slice(open + 1, a), open + 1, true);
+            this.i = q > b ? b + 1 : a + 1;
+            return { text: s.slice(from, this.i), variable: false };
+          }
+          const end = a >= 0 ? a : b;
+          this.nested(s.slice(open + 1, end), open + 1);
           this.i = end + 1;
           return { text: s.slice(from, this.i), variable: false };
         }
@@ -877,35 +1080,51 @@ var init_shell_scan = __esm({
             this.i = s.length;
             return { text: s.slice(from), variable: true };
           }
-          this.expansionsIn(s.slice(this.i + 2, end));
+          this.expansionsIn(s.slice(this.i + 2, end), this.i + 2);
           this.i = end + 1;
-          return { text: s.slice(from, this.i), variable: true };
+          const inner = s.slice(from + 2, end);
+          const plain = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])(?::?-[^${}()`]*)?$/.test(inner);
+          this.log(s.slice(from, this.i));
+          return { text: s.slice(from, this.i), variable: plain };
         }
         const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])/.exec(s.slice(this.i, this.i + 80));
         if (m) {
           this.i += m[0].length;
-          return { text: m[0], variable: true };
+          const named = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(m[0]);
+          this.log(m[0]);
+          return { text: named ? `\${${named[1]}}` : m[0], variable: true };
         }
         this.i++;
+        this.log("$");
         return { text: "$", variable: false };
       }
       doubleQuoted() {
         const s = this.s;
         this.i++;
+        const wasDouble = this.inDouble;
+        this.inDouble = true;
         let text = "";
         let dynamic = false;
         let literal = false;
         let vars = 0;
+        let run = -1;
+        const flush = () => {
+          if (run >= 0) this.mask(run, this.i);
+          run = -1;
+        };
         for (; ; ) {
           if (this.i >= s.length) {
             this.out.errors.push("comilla doble sin cerrar");
+            flush();
             break;
           }
           const c = s[this.i];
           if (c === '"') {
+            flush();
             this.i++;
             break;
           }
+          if (c !== "$" && c !== "`" && run < 0) run = this.i;
           if (c === "\\") {
             const n = s[this.i + 1];
             if (n === "\n") {
@@ -920,6 +1139,7 @@ var init_shell_scan = __esm({
               this.i++;
             }
           } else if (c === "$" || c === "`") {
+            flush();
             const r = this.expansion();
             text += r.text;
             dynamic = true;
@@ -927,10 +1147,12 @@ var init_shell_scan = __esm({
             else literal = true;
           } else {
             text += c;
+            this.log(c);
             literal = true;
             this.i++;
           }
         }
+        this.inDouble = wasDouble;
         return { text, dynamic, onlyVariable: vars === 1 && !literal };
       }
     };
@@ -938,10 +1160,491 @@ var init_shell_scan = __esm({
   }
 });
 
+// src/gate/protected-read.ts
+function mentionsProtected(command, paths) {
+  const has = (s) => paths.some((p) => s.includes(p));
+  const scan2 = scanShell(command);
+  const decodedHit = scan2.commands.some((c) => has(textOf(c, { kind: "other" })));
+  if (!has(command) && !decodedHit) return false;
+  if (scan2.errors.length > 0) return true;
+  const classes = scan2.commands.map(classify);
+  const anyFree = classes.some((c) => c.kind === "free");
+  const anyOther = classes.some((c) => c.kind === "other") || scan2.loopVars.length > 0;
+  if (!anyOther) {
+    return scan2.commands.some((cmd, i) => classes[i].kind === "free" && has(textOf(cmd, classes[i])));
+  }
+  if (!anyFree) return true;
+  return scan2.commands.some((cmd, i) => has(textOf(cmd, classes[i])));
+}
+function textOf(cmd, cls) {
+  const free = cls.kind === "free" ? cls.values : /* @__PURE__ */ new Set();
+  const parts = [];
+  for (const a of cmd.assigns) parts.push(a.value.text);
+  cmd.words.forEach((w, i) => {
+    if (!free.has(i)) parts.push(w.text);
+  });
+  for (const r of cmd.redirects) if (r.target) parts.push(r.target.text);
+  if (!(cls.kind === "free" && cls.stdinFree)) for (const h of cmd.heredocs) parts.push(h.body);
+  return parts.join("\n");
+}
+function classify(cmd) {
+  const free = freeText(cmd);
+  if (free) return free;
+  return isSafeRead(cmd) ? { kind: "safe" } : { kind: "other" };
+}
+function isSafeRead(cmd) {
+  if (cmd.assigns.length > 0 || cmd.words.length === 0) return false;
+  if (cmd.words.some((w) => w.opaque || SUBST.test(w.text))) return false;
+  for (const r of cmd.redirects) {
+    if (r.writes && !(r.target && !r.target.dynamic && r.target.text === "/dev/null")) return false;
+    if (r.target && (r.target.opaque || SUBST.test(r.target.text))) return false;
+  }
+  const [name, ...args] = cmd.words.map((w) => w.text);
+  if (cmd.words[0].dynamic) return false;
+  switch (name) {
+    case "cat":
+    case "head":
+    case "tail":
+    case "wc":
+    case "ls":
+    case "stat":
+    case "diff":
+    case "grep":
+    case "jq":
+      return true;
+    case "rg":
+      return !rgExecutes(args);
+    case "file":
+      return !args.some((a) => isFileCompile(a));
+    case "find":
+      return !args.some((a) => FIND_BAD.has(a));
+    case "git":
+      return isSafeGit(args);
+    case "gh":
+      return isSafeGh(args);
+    default:
+      return false;
+  }
+}
+function rgExecutes(args) {
+  return args.some((a) => a.startsWith("--pre") || a.startsWith("--hostname-bin"));
+}
+function isFileCompile(a) {
+  if (/^-[A-Za-z]+$/.test(a)) return a.includes("C");
+  if (!a.startsWith("--")) return false;
+  const name = a.split("=")[0];
+  return name.length >= 3 && "--compile".startsWith(name);
+}
+function flagsOk(args, spec) {
+  const value2 = new Set(spec.value);
+  const bool = new Set(spec.bool);
+  let positional = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (positional || !a.startsWith("-") || a === "-") continue;
+    if (a === "--") {
+      positional = true;
+      continue;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const name = eq < 0 ? a : a.slice(0, eq);
+      if (eq < 0 ? bool.has(name) || value2.has(name) : value2.has(name)) continue;
+      return false;
+    }
+    if (spec.numeric && /^-\d+$/.test(a)) continue;
+    if (bool.has(a) || a.length <= 2 && value2.has(a)) continue;
+    if (a.length > 2 && value2.has(a.slice(0, 2))) continue;
+    if (spec.cluster && /^-[A-Za-z]+$/.test(a) && [...a.slice(1)].every((c) => spec.cluster.includes(c))) continue;
+    return false;
+  }
+  return true;
+}
+function isSafeGit(args) {
+  let i = 0;
+  for (; ; ) {
+    if (args[i] === "--no-pager") i++;
+    else if (args[i] === "-C" && args[i + 1] !== void 0) i += 2;
+    else break;
+  }
+  const sub = args[i];
+  if (!sub) return false;
+  const spec = GIT[sub];
+  return !!spec && flagsOk(args.slice(i + 1), spec);
+}
+function isSafeGh(args) {
+  const [area, action, ...rest] = args;
+  if (area === "api") return isSafeGhApi([action, ...rest].filter((x) => x !== void 0));
+  if (area === "pr" && (action === "view" || action === "diff") || area === "issue" && action === "view") {
+    return flagsOk(rest, GH_VIEW);
+  }
+  return false;
+}
+function isSafeGhApi(args) {
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    let m;
+    if (a === "-X" || a === "--method") m = args[++i];
+    else if (a.startsWith("--method=")) m = a.slice(9);
+    else if (a.startsWith("-X")) m = a.slice(2);
+    if (a === "-X" || a === "--method" || a.startsWith("--method=") || a.startsWith("-X")) {
+      if (m === void 0 || m.toUpperCase() !== "GET") return false;
+      continue;
+    }
+    if (a === "--" || a.startsWith("--header") || a.startsWith("-H") && !a.startsWith("--")) return false;
+    rest.push(a);
+  }
+  if (rest.includes("graphql")) return false;
+  return flagsOk(rest, GH_API);
+}
+function freeText(cmd) {
+  if (cmd.assigns.length > 0 || cmd.words.length === 0) return void 0;
+  const w = cmd.words.map((x) => x.text);
+  if (cmd.words[0].dynamic) return void 0;
+  const values = /* @__PURE__ */ new Set();
+  let stdinFree = false;
+  if (w[0] === "git") {
+    let i = 1;
+    for (; ; ) {
+      if (w[i] === "--no-pager") i++;
+      else if (w[i] === "-C" && w[i + 1] !== void 0) i += 2;
+      else break;
+    }
+    if (w[i] !== "commit" && w[i] !== "tag") return void 0;
+    for (let k = i + 1; k < w.length; k++) {
+      const a = w[k];
+      if (a === "--") break;
+      const short = /^-[asvneqf]*m(.*)$/.exec(a);
+      if (short) {
+        if (short[1]) values.add(k);
+        else if (w[k + 1] !== void 0) values.add(++k);
+      } else if (a === "--message") {
+        if (w[k + 1] !== void 0) values.add(++k);
+      } else if (a.startsWith("--message=")) values.add(k);
+      else if (a === "-F" && w[k + 1] === "-" || a === "-F-" || a === "--file" && w[k + 1] === "-" || a === "--file=-") {
+        stdinFree = true;
+        if (a === "-F" || a === "--file") k++;
+      } else if (COMMIT_VALUE_FLAGS.has(a) || a === "-u" && w[i] === "tag") {
+        k++;
+      }
+    }
+  } else if (w[0] === "gh") {
+    const [, area, action] = w;
+    const ok = (area === "pr" || area === "issue" || area === "release") && (action === "create" || action === "edit" || action === "comment");
+    if (!ok) return void 0;
+    for (let k = 3; k < w.length; k++) {
+      const a = w[k];
+      if (["--title", "--body", "--notes", "-t", "-b", "-n"].includes(a)) {
+        if (w[k + 1] !== void 0) values.add(++k);
+      } else if (/^--(title|body|notes)=/.test(a)) values.add(k);
+      else if (/^-[tbn]./.test(a)) values.add(k);
+      else if (["--body-file", "-F", "--notes-file"].includes(a) && w[k + 1] === "-") {
+        stdinFree = true;
+        k++;
+      } else if (/^--(body|notes)-file=-$/.test(a)) stdinFree = true;
+    }
+  } else return void 0;
+  return { kind: "free", values, stdinFree };
+}
+var SUBST, FIND_BAD, DIFF_COMMON, GIT, GH_API, GH_VIEW, COMMIT_VALUE_FLAGS;
+var init_protected_read = __esm({
+  "src/gate/protected-read.ts"() {
+    "use strict";
+    init_shell_scan();
+    SUBST = /\$\(|`|<\(|>\(/;
+    FIND_BAD = /* @__PURE__ */ new Set([
+      "-exec",
+      "-execdir",
+      "-ok",
+      "-okdir",
+      "-delete",
+      "-fprint",
+      "-fprint0",
+      "-fprintf",
+      "-fls"
+    ]);
+    DIFF_COMMON = [
+      "--stat",
+      "--name-only",
+      "--name-status",
+      "--shortstat",
+      "--numstat",
+      "--summary",
+      "--raw",
+      "-p",
+      "--patch",
+      "--no-patch",
+      "-s",
+      "--no-color",
+      "--color",
+      "-w",
+      "--ignore-all-space",
+      "-b",
+      "--ignore-space-change",
+      "--cached",
+      "--staged",
+      "--check",
+      "--quiet",
+      "--exit-code",
+      "--minimal",
+      "--histogram",
+      "-M",
+      "--no-renames",
+      "--oneline",
+      "--abbrev-commit",
+      "--no-abbrev",
+      "--full-index",
+      "--stat-only"
+    ];
+    GIT = {
+      show: { bool: DIFF_COMMON, value: ["--format", "--pretty", "--unified", "-U", "--diff-filter", "--abbrev"] },
+      diff: { bool: DIFF_COMMON, value: ["--format", "--pretty", "--unified", "-U", "--diff-filter", "--abbrev"] },
+      log: {
+        bool: [
+          ...DIFF_COMMON,
+          "--all",
+          "--graph",
+          "--decorate",
+          "--follow",
+          "--merges",
+          "--no-merges",
+          "--first-parent",
+          "--reverse",
+          "-i",
+          "--regexp-ignore-case",
+          "--no-decorate",
+          "--topo-order",
+          "--date-order",
+          "--all-match"
+        ],
+        value: [
+          "--format",
+          "--pretty",
+          "--unified",
+          "-U",
+          "--diff-filter",
+          "--abbrev",
+          "-n",
+          "--max-count",
+          "--since",
+          "--until",
+          "--after",
+          "--before",
+          "--author",
+          "--committer",
+          "--grep",
+          "--date",
+          "-S",
+          "-G"
+        ],
+        numeric: true
+      },
+      status: {
+        bool: ["-s", "--short", "-b", "--branch", "--porcelain", "--long", "--ignored", "-u", "--untracked-files"],
+        value: ["--porcelain", "--untracked-files", "-u", "--ignored"]
+      },
+      "ls-files": {
+        bool: [
+          "-s",
+          "--stage",
+          "-m",
+          "--modified",
+          "-o",
+          "--others",
+          "-c",
+          "--cached",
+          "-d",
+          "--deleted",
+          "-z",
+          "--exclude-standard",
+          "--error-unmatch",
+          "--full-name",
+          "-t"
+        ],
+        value: []
+      },
+      "cat-file": { bool: ["-p", "-t", "-s", "-e"], value: [] },
+      blame: { bool: ["-l", "-s", "-e", "--porcelain", "--line-porcelain", "-w", "-M", "--show-email"], value: ["-L"] },
+      "rev-parse": {
+        bool: ["--show-toplevel", "--verify", "--git-dir", "--is-inside-work-tree", "--abbrev-ref", "--symbolic-full-name", "--short"],
+        value: ["--short", "--abbrev-ref"]
+      },
+      grep: {
+        bool: [
+          "-n",
+          "-i",
+          "-E",
+          "-F",
+          "-w",
+          "-l",
+          "-L",
+          "-c",
+          "-h",
+          "-H",
+          "-v",
+          "-I",
+          "-q",
+          "-r",
+          "--cached",
+          "--line-number",
+          "--ignore-case",
+          "--extended-regexp",
+          "--fixed-strings",
+          "--word-regexp",
+          "--count",
+          "--name-only",
+          "--files-with-matches",
+          "--recursive",
+          "--no-color",
+          "--color",
+          "--untracked",
+          "-a",
+          "--text"
+        ],
+        // `-f <archivo>` lee los patrones de un archivo: es lectura (como `-e`, la forma suelta no consume el argumento siguiente).
+        value: ["-e", "-f", "-A", "-B", "-C", "--max-depth"],
+        cluster: "niEFwlLchHvIqra"
+      }
+    };
+    GH_API = {
+      bool: ["--paginate", "--slurp", "-i", "--include", "--silent", "--verbose", "--cache"],
+      value: ["-q", "--jq", "-t", "--template", "--hostname", "--cache"]
+    };
+    GH_VIEW = {
+      bool: ["--comments", "-c", "--patch", "--name-only", "--color"],
+      value: ["--json", "-q", "--jq", "-t", "--template", "-R", "--repo", "--color"]
+    };
+    COMMIT_VALUE_FLAGS = /* @__PURE__ */ new Set([
+      "-t",
+      "-C",
+      "-c",
+      "-F",
+      "--author",
+      "--date",
+      "--trailer",
+      "--squash",
+      "--fixup",
+      "--template",
+      "--file",
+      "--reuse-message",
+      "--reedit-message",
+      "--cleanup",
+      "--local-user"
+    ]);
+  }
+});
+
 // src/gate/git-guard.ts
 import { realpathSync as realpathSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute as isAbsolute3, join as join2, resolve as resolve3 } from "node:path";
+function mentionsCommitOrPush(text, bounded = true) {
+  for (const seg of text.split(/[;&|\n]+/)) {
+    const m = bounded ? FIRST_GIT.exec(seg) : UNBOUNDED_GIT.exec(seg);
+    if (m && COMMIT_OR_PUSH_AFTER.test(seg.slice(m.index + 3))) return true;
+  }
+  return false;
+}
+function sortExecutes(args) {
+  return args.some((a) => {
+    if (!a.startsWith("--")) return false;
+    const name = a.split("=")[0];
+    return name.length >= 4 && "--compress-program".startsWith(name);
+  });
+}
+function isInert(name, args) {
+  const t = args.map((a) => a.text);
+  if (name === "rg") return !rgExecutes(t);
+  if (name === "sort") return !sortExecutes(t);
+  return INERT.has(name);
+}
+function textRule(ctx, text) {
+  const t = text ?? (ctx.cur ? simpleText(ctx.cur) : "");
+  if (mentionsCommitOrPush(t)) ctx.textual = true;
+  if (mentionsRelease(t)) ctx.relNested = true;
+}
+function tagLong(name) {
+  const exact = TAG_LONG[name];
+  if (exact) return { full: name, kind: exact };
+  const cands = Object.keys(TAG_LONG).filter((k) => k.startsWith(name));
+  if (cands.length === 0) return void 0;
+  const kinds = new Set(cands.map((k) => TAG_LONG[k]));
+  if (cands.length === 1 || kinds.size === 1) return { full: cands[0], kind: TAG_LONG[cands[0]] };
+  return void 0;
+}
+function normalizeTagArgs(args) {
+  let end = false;
+  return args.map((a) => {
+    if (end || !a.startsWith("--") || a === "--") {
+      if (a === "--") end = true;
+      return a;
+    }
+    const eq = a.indexOf("=");
+    const l = tagLong(eq < 0 ? a : a.slice(0, eq));
+    return l ? l.full + (eq < 0 ? "" : a.slice(eq)) : a;
+  });
+}
+function tagListsOnly(args, piped = false) {
+  let read = false;
+  let positional = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") {
+      positional ||= i + 1 < args.length;
+      break;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const l = tagLong(eq < 0 ? a : a.slice(0, eq));
+      if (!l || l.kind === "write") return false;
+      if (l.kind === "read") read = true;
+      else if (l.kind === "value" && eq < 0) i += 1;
+    } else if (a.length > 1 && a.startsWith("-")) {
+      const body = a.slice(1).replace(/n\d+/g, "n");
+      if (!/^[lnvdi]+$/.test(body)) return false;
+      if (/[lnvd]/.test(body)) read = true;
+    } else positional = true;
+  }
+  return read || !piped && !positional;
+}
+function tagIsRead(rest, piped) {
+  const args = [];
+  for (const raw of rest.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []) {
+    const unq = raw.replace(/"[^"]*"|'[^']*'/g, "");
+    const cut = unq.search(/[)`;]/);
+    if (cut === 0) break;
+    args.push(raw !== unq ? "Q" : cut > 0 ? unq.slice(0, cut) : unq);
+    if (cut > 0) break;
+  }
+  return tagListsOnly(normalizeTagArgs(args), piped);
+}
+function ghReleaseIsWrite(rest) {
+  const re = /(?<![\w.\/-])release(?![\w.\/-])/g;
+  for (let m = re.exec(rest); m; m = re.exec(rest)) {
+    const before = rest.slice(0, m.index);
+    if (/(?:^|\s)(?:-w|--workflow)(?:\s+|=)["']?$/.test(before)) continue;
+    const after = rest.slice(m.index + 7).trimStart();
+    if (/^["']?(?:view|list|ls|download)(?![\w-])/.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+function mentionsRelease(text) {
+  for (const seg of text.split(/[;&|\n]+/)) {
+    const g = /git\b/.exec(seg);
+    if (g) {
+      const after = seg.slice(g.index + 3);
+      const re = /\s(tag|push)\b/g;
+      for (let m = re.exec(after); m; m = re.exec(after)) {
+        if (m[1] === "push" || !tagIsRead(after.slice(m.index + m[0].length), /\b(?:xargs|parallel)\b/.test(seg.slice(0, g.index)))) return true;
+      }
+    }
+    const h = /gh\b/.exec(seg);
+    if (h && ghReleaseIsWrite(seg.slice(h.index + 2))) return true;
+  }
+  return false;
+}
 function pointsToDotGit(text, anywhere = false) {
   if (DOT_GIT_PATH.test(text) || GIT_DIR_EXPANSION.test(text)) return true;
   return anywhere && (DOT_GIT_ANYWHERE.test(text) || /\$\{?GIT_(?:COMMON_)?DIR\b|--(?:absolute-)?git-(?:common-)?dir|--git-path/.test(text));
@@ -1021,6 +1724,14 @@ function scanBash(command, enforce, where = {}) {
     commit: false,
     dirs: [],
     sawGit: false,
+    textual: false,
+    nonInert: false,
+    unreadable: false,
+    stdinExec: false,
+    aliasSeen: false,
+    surface: false,
+    opaque: 0,
+    relNested: false,
     homeAssigned: false,
     cwd: where.cwd ?? UNKNOWN_ROOT,
     tops: where.tops && where.tops.length > 0 ? where.tops : [UNKNOWN_ROOT]
@@ -1028,11 +1739,24 @@ function scanBash(command, enforce, where = {}) {
   try {
     scanInto(command, ctx);
   } catch (err) {
+    ctx.unreadable = true;
     if (enforce || /\.g|git_dir|git-dir/i.test(command)) {
       deny(ctx, `el gate no pudo leer el comando (${err instanceof Error ? err.name : "error"})`, AMBIGUOUS_NEXT);
     }
   }
-  return { ...ctx.denial ? { denial: ctx.denial } : {}, push: ctx.push, commit: ctx.commit, dirs: ctx.dirs };
+  if (ctx.stdinExec && mentionsCommitOrPush(command)) ctx.textual = true;
+  return {
+    ...ctx.denial ? { denial: ctx.denial } : {},
+    push: ctx.push,
+    commit: ctx.commit,
+    dirs: ctx.dirs,
+    textual: ctx.textual,
+    nonInert: ctx.nonInert || ctx.unreadable,
+    unreadable: ctx.unreadable,
+    stdinExec: ctx.stdinExec,
+    evalSurface: ctx.surface,
+    relNested: ctx.relNested
+  };
 }
 function chainHit(segment, steps) {
   let from = 0;
@@ -1079,7 +1803,18 @@ function scanInto(command, ctx) {
     }
   }
   const scan2 = scanShell(command);
+  if (scan2.errors.length > 0) ctx.unreadable = true;
+  if (/\$\(\(|(?:^|[;&|(\s])\(\(/.test(command)) ctx.surface = true;
+  if (scan2.ansiQuote || scan2.bare.some((t) => GLOB_CODE.test(t)) || // Lo que el lector no cierra no se enmascara: nada de `inert` si hubo un error de lectura.
+  GLOB_CODE.test(scan2.errors.length > 0 ? command : maskInert(command, scan2.inert)) || scan2.expandable.some((t) => evaluatingExpansion(t))) {
+    ctx.surface = true;
+  }
   processScan(scan2, ctx, 0);
+  if (ctx.surface) {
+    ctx.nonInert = true;
+    const decoded = scan2.commands.map(simpleText).join("\n");
+    if (surfaceCommit(command) || surfaceCommit(decoded)) ctx.textual = true;
+  }
   for (const v of scan2.loopVars) hazardAssign(v, ctx);
   if (!ctx.denial && enforce && ctx.homeAssigned && ctx.sawGit) {
     deny(ctx, "el comando cambia HOME o XDG_CONFIG_HOME y corre git: git leer\xEDa otra config (con otro core.hooksPath)", HOOK_NEXT);
@@ -1105,8 +1840,17 @@ function processScan(scan2, ctx, depth) {
     if (ctx.denial) return;
   }
 }
+function nestedOpaque(src, ctx, depth) {
+  ctx.opaque++;
+  try {
+    nested2(src, ctx, depth);
+  } finally {
+    ctx.opaque--;
+  }
+}
 function nested2(src, ctx, depth) {
   const inner = scanShell(src, depth + 1);
+  if (inner.errors.length > 0) ctx.unreadable = true;
   if (ctx.enforce && inner.errors.length > 0) {
     deny(ctx, `el gate no puede leer un comando anidado (${inner.errors[0]})`, AMBIGUOUS_NEXT);
     return;
@@ -1130,14 +1874,26 @@ function processSimple(sc, ctx, depth) {
   if (ctx.denial) return;
   if (sc.words.length === 0) return;
   let ws = sc.words;
+  let peeled = 0;
   for (; ; ) {
     const w = ws[0];
     if (!staticName(w)) {
+      ctx.nonInert = true;
+      markTextual(sc, ctx);
+      if (ws.some((x, k) => k > 0 && GATED_SUB.test(x.text))) {
+        ctx.commit = true;
+        ctx.push = true;
+      }
       if (ctx.enforce) deny(ctx, `el nombre del comando no se puede resolver a un literal (${clip(w.text)})`, AMBIGUOUS_NEXT);
       return;
     }
     const name2 = base(w);
     if (!WRAPPERS2.has(name2)) break;
+    if (++peeled > MAX_WRAPPERS) {
+      deny(ctx, `m\xE1s de ${MAX_WRAPPERS} envoltorios apilados (env, sudo, xargs\u2026): el gate no puede leer el comando`, AMBIGUOUS_NEXT);
+      return;
+    }
+    if (name2 === "xargs" || name2 === "parallel" || name2 === "watch") ctx.stdinExec = true;
     const rest = ws.slice(1);
     for (const [k, a] of rest.entries()) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(a.text);
@@ -1166,6 +1922,8 @@ function processSimple(sc, ctx, depth) {
   const cmd = ws[0];
   const name = base(cmd);
   const args = ws.slice(1);
+  const inert = isInert(name, args);
+  if (!inert) ctx.nonInert = true;
   if (ASSIGNERS.has(name)) {
     for (const a of args) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:=|$)/.exec(a.text);
@@ -1180,8 +1938,11 @@ function processSimple(sc, ctx, depth) {
     }
     if (ctx.denial) return;
   }
+  if (name === "gh" && args[0]?.text === "release" && ctx.opaque > 0) ctx.relNested = true;
   if (name === "git") {
     ctx.sawGit = true;
+    ctx.cur = sc;
+    if (args.some((a) => a.text.includes("ext::"))) textRule(ctx);
     gitCommand(args, ctx, depth);
     return;
   }
@@ -1189,20 +1950,36 @@ function processSimple(sc, ctx, depth) {
     nested2(args.map((a) => a.text).join(" "), ctx, depth);
     return;
   }
+  if (name === "alias" && args.some((a) => a.text.includes("="))) ctx.aliasSeen = true;
+  if (SURFACE_NAMES.has(name) && !(name === "." && args.length === 0) || name === "set" && args.some((a) => /^-[A-Za-z]*x|^xtrace$/.test(a.text))) ctx.surface = true;
+  if (name === "printf" && args.some((a) => a.text === "-v")) ctx.surface = true;
+  if (EVAL_BUILTINS.has(name) && args.some((a) => !a.dynamic && /\$\(|`/.test(a.text))) ctx.surface = true;
   if (name === "alias" && ctx.enforce && args.some((a) => a.text.includes("="))) {
     deny(ctx, "el comando define un alias: puede hacer que otro nombre corra git con otras opciones", AMBIGUOUS_NEXT);
     return;
   }
   if (name === "source" || name === ".") {
     const target = args[0];
+    if (!target && name === "source" || target && target.dynamic || target && /^[<>]\(|^\/dev\/(?:stdin|fd)/.test(target.text)) ctx.stdinExec = true;
     if (ctx.enforce && target && (target.dynamic || /^[<>]\(/.test(target.text))) {
       deny(ctx, `source lee un script que el gate no puede resolver (${clip(target.text)})`, SHELL_NEXT);
       return;
     }
   }
+  let resolved = name === "eval";
   if (SHELLS.has(name)) {
-    shellCommand(name, args, sc, ctx, depth);
+    resolved = shellCommand(name, args, sc, ctx, depth);
     if (ctx.denial) return;
+  }
+  if (INTERPRETERS.test(name) && (!args.some((a) => !a.text.startsWith("-")) || args.some((a) => a.text === "-"))) {
+    ctx.stdinExec = true;
+  }
+  if (!resolved && name !== "git" && name !== "gh" && !inert) {
+    markTextual(sc, ctx);
+    if (ctx.aliasSeen && args.some((a) => GATED_SUB.test(a.text))) {
+      ctx.commit = true;
+      ctx.push = true;
+    }
   }
   if (name === "find") {
     const at = args.findIndex((a) => FIND_EXEC.has(a.text));
@@ -1264,23 +2041,40 @@ function shellCommand(name, args, sc, ctx, depth) {
   }
   if (script) {
     nested2(script.text, ctx, depth);
-    return;
+    return true;
   }
   const file = args[k];
   const heredocs = sc.heredocs.length > 0 && !sc.redirects.some((r) => r.op === "<<<");
-  if (file && !readsStdin && !file.dynamic && !/^[<>]\(/.test(file.text)) return;
+  if (file && !readsStdin && !file.dynamic && !/^[<>]\(/.test(file.text)) return false;
   if (heredocs && !readsStdin) {
     for (const h of sc.heredocs) nested2(h.body, ctx, depth);
-    return;
+    return true;
   }
+  ctx.stdinExec = true;
   if (ctx.enforce) {
     deny(ctx, `${name} lee un script por stdin, here-string o process substitution: el gate no lo puede leer`, SHELL_NEXT);
   }
+  return false;
+}
+function simpleText(sc) {
+  return [
+    ...sc.assigns.map((a) => a.value.text),
+    sc.words.map((w) => w.text).join(" "),
+    ...sc.redirects.flatMap((r) => r.target ? [r.target.text] : []),
+    ...sc.heredocs.map((h) => h.body)
+  ].join("\n");
+}
+function markTextual(sc, ctx) {
+  if (mentionsCommitOrPush(simpleText(sc))) ctx.textual = true;
 }
 function writesNaming(name, args) {
   if (!READ_ONLY.has(name)) return true;
   if (name === "sed") return args.some((a) => /^-[A-Za-z]*i|^--in-place/.test(a.text));
   if (name === "find") return args.some((a) => FIND_WRITES.has(a.text) || FIND_EXEC.has(a.text));
+  if (name === "sort") return args.some((a) => /^-[A-Za-z]*o|^--o/.test(a.text));
+  if (name === "tree") return args.some((a) => /^-[A-Za-z]*o/.test(a.text));
+  if (name === "xxd") return shortFlags(args).includes("r") || hasLong(args, "-revert") || positionals(args).length >= 2;
+  if (name === "uniq") return positionals(args).length >= 2;
   return false;
 }
 function resolveIn(cwd, p) {
@@ -1387,8 +2181,8 @@ function recursiveWrite(name, args, sc, ctx) {
 function copyTargets(args) {
   const out = [];
   const positional = args.filter((a) => !a.text.startsWith("-"));
-  const last = positional.at(-1);
-  if (last) out.push(last);
+  const last2 = positional.at(-1);
+  if (last2) out.push(last2);
   args.forEach((a, k) => {
     if (a.text === "-t" || a.text === "--target-directory") {
       const v = args[k + 1];
@@ -1399,7 +2193,43 @@ function copyTargets(args) {
   });
   return out;
 }
+function stripHeredocBodies(text, scan2 = scanShell(text)) {
+  const ranges = [];
+  for (const c of scan2.commands) {
+    for (const h of c.heredocs) {
+      if (h.quoted && h.start >= 0 && h.end > h.start) ranges.push([h.start, h.end]);
+    }
+  }
+  ranges.sort((a, b) => b[0] - a[0]);
+  let out = text;
+  let limit = text.length;
+  for (const [a, b] of ranges) {
+    if (b > limit) continue;
+    out = out.slice(0, a) + out.slice(b);
+    limit = a;
+  }
+  return out;
+}
+function maskInert(text, ranges) {
+  if (ranges.length === 0) return text;
+  const cut = new Uint8Array(text.length);
+  for (const [a, b] of ranges) cut.fill(1, Math.max(0, a), Math.min(text.length, b));
+  let out = "";
+  for (let i = 0; i < text.length; i++) out += cut[i] ? "x" : text[i];
+  return out;
+}
+function evaluatingExpansion(text) {
+  if (ZSH_FLAGGED_PARAM.test(text)) return true;
+  let i = text.indexOf("${");
+  while (i >= 0) {
+    if (!SIMPLE_EXPANSION.test(text.slice(i, i + 200))) return true;
+    i = text.indexOf("${", i + 2);
+  }
+  return false;
+}
 function hazardAssign(name, ctx) {
+  ctx.surface = true;
+  if (EXEC_ENV.test(name)) ctx.nonInert = true;
   if (!ctx.enforce) return;
   if (HOME_ENV.has(name)) ctx.homeAssigned = true;
   else if (HAZARD_ENV.test(name)) {
@@ -1434,8 +2264,8 @@ function gitCommand(args, ctx, depth) {
       configPair(args[i + 1], ctx, depth);
       i += 2;
     } else if (flag === "--config-env") {
-      const value = t.includes("=") ? t.slice(t.indexOf("=") + 1) : args[i + 1]?.text;
-      configPair(value === void 0 ? void 0 : { text: value, dynamic: w.dynamic, opaque: w.opaque, bareVariable: false }, ctx, depth, true);
+      const value2 = t.includes("=") ? t.slice(t.indexOf("=") + 1) : args[i + 1]?.text;
+      configPair(value2 === void 0 ? void 0 : { text: value2, dynamic: w.dynamic, opaque: w.opaque, bareVariable: false }, ctx, depth, true);
       i += t.includes("=") ? 1 : 2;
     } else if (ctx.enforce && /^-c./.test(t)) {
       deny(ctx, `git se corre con una opci\xF3n -c pegada a su valor (${clip(t)}): el gate no la lee`, AMBIGUOUS_NEXT);
@@ -1446,6 +2276,8 @@ function gitCommand(args, ctx, depth) {
     } else if (ctx.enforce && w.dynamic) {
       deny(ctx, `una opci\xF3n de git antes del subcomando no se puede leer (${clip(t)})`, AMBIGUOUS_NEXT);
       return;
+    } else if (["--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path"].includes(t) && args[i + 1]) {
+      i += 2;
     } else {
       i++;
     }
@@ -1460,26 +2292,32 @@ function gitCommand(args, ctx, depth) {
     if (ctx.enforce) deny(ctx, `el subcomando de git no se puede resolver a un literal (${clip(sub.text)})`, AMBIGUOUS_NEXT);
     return;
   }
+  execOptions(sub.text, rest, ctx, depth);
+  if (!KNOWN_SUBS.has(sub.text)) textRule(ctx);
   switch (sub.text) {
     case "push":
+      if (ctx.opaque > 0) ctx.relNested = true;
       ctx.push = true;
       break;
     case "commit":
       ctx.commit = true;
       break;
+    case "tag":
+      if (ctx.opaque > 0) ctx.relNested = true;
+      break;
     case "config":
       configCommand(rest, ctx, depth);
+      break;
+    case "remote":
+      remoteCommand(rest, ctx);
       break;
     case "init":
       if (ctx.enforce && rest.some((a) => a.text.split("=")[0] === "--separate-git-dir")) {
         deny(ctx, "git init --separate-git-dir mueve el .git del repo: redirige el repositorio", REPO_NEXT);
       }
       break;
-    case "rebase":
-      execOption(rest, ["--exec", "-x"], ctx, depth);
-      break;
     case "submodule":
-      if (rest[0]?.text === "foreach") nested2(rest.slice(1).filter((a) => !a.text.startsWith("-")).map((a) => a.text).join(" "), ctx, depth);
+      if (rest[0]?.text === "foreach") nestedOpaque(rest.slice(1).filter((a) => !a.text.startsWith("-")).map((a) => a.text).join(" "), ctx, depth);
       break;
     case "bisect":
       if (rest[0]?.text === "run" && rest.length > 1) {
@@ -1488,26 +2326,57 @@ function gitCommand(args, ctx, depth) {
       break;
     case "filter-branch":
       for (const [k, a] of rest.entries()) {
-        if (/^--[a-z-]+-filter$/.test(a.text) && rest[k + 1]) nested2(rest[k + 1].text, ctx, depth);
-        else if (/^--[a-z-]+-filter=/.test(a.text)) nested2(a.text.slice(a.text.indexOf("=") + 1), ctx, depth);
+        if (/^--[a-z-]+-filter$/.test(a.text) && rest[k + 1]) nestedOpaque(rest[k + 1].text, ctx, depth);
+        else if (/^--[a-z-]+-filter=/.test(a.text)) nestedOpaque(a.text.slice(a.text.indexOf("=") + 1), ctx, depth);
       }
       break;
     default:
   }
 }
-function execOption(rest, flags, ctx, depth) {
+function execOptions(sub, rest, ctx, depth) {
+  const specs = EXEC_OPTIONS[sub];
+  if (!specs) return;
   for (const [k, a] of rest.entries()) {
-    const eq = a.text.indexOf("=");
-    if (flags.includes(a.text) && rest[k + 1]) nested2(rest[k + 1].text, ctx, depth);
-    else if (eq > 0 && flags.includes(a.text.slice(0, eq))) nested2(a.text.slice(eq + 1), ctx, depth);
+    const t = a.text;
+    if (t === "--") break;
+    if (t.startsWith("--")) {
+      const eq = t.indexOf("=");
+      const name = eq < 0 ? t : t.slice(0, eq);
+      if (name.length < 3) continue;
+      const sp = specs.find((x) => x.long.some((l) => l.startsWith(name)));
+      if (!sp) continue;
+      if (eq >= 0) value(t.slice(eq + 1), sp, ctx, depth);
+      else if (!sp.attachedOnly && rest[k + 1]) value(rest[k + 1].text, sp, ctx, depth);
+    } else if (/^-[A-Za-z]/.test(t)) {
+      for (const sp of specs) {
+        if (!sp.short) continue;
+        const valued = SHORT_VALUE[sub] ?? "";
+        let at = -1;
+        for (let c = 1; c < t.length; c++) {
+          if (t[c] === sp.short) {
+            at = c;
+            break;
+          }
+          if (valued.includes(t[c])) break;
+        }
+        if (at < 0) continue;
+        const attached = t.slice(at + 1);
+        if (attached) value(attached, sp, ctx, depth);
+        else if (!sp.attachedOnly && rest[k + 1]) value(rest[k + 1].text, sp, ctx, depth);
+      }
+    }
   }
+}
+function value(v, sp, ctx, depth) {
+  if (sp.config) configPair({ text: v, dynamic: false, opaque: false, bareVariable: false }, ctx, depth);
+  else nestedOpaque(v, ctx, depth);
 }
 function configPair(w, ctx, depth, fromEnv = false) {
   if (!w) return;
   const eq = w.text.indexOf("=");
   const rawKey = eq < 0 ? w.text : w.text.slice(0, eq);
   const key = rawKey.trim().toLowerCase();
-  const value = eq < 0 ? "" : w.text.slice(eq + 1);
+  const value2 = eq < 0 ? "" : w.text.slice(eq + 1);
   if (ctx.enforce) {
     if (/[$`*?[{~]/.test(rawKey) || w.dynamic && eq < 0) {
       deny(ctx, `una clave de git -c no se puede resolver a un literal (${clip(w.text)})`, AMBIGUOUS_NEXT);
@@ -1518,17 +2387,40 @@ function configPair(w, ctx, depth, fromEnv = false) {
       return;
     }
   }
+  if (!HARMLESS_KEY.test(key)) textRule(ctx, w.text);
+  if (key.startsWith("alias.") || value2.trimStart().startsWith("!")) ctx.surface = true;
   if (fromEnv) return;
   if (key.startsWith("alias.")) {
-    const v = value.trim();
-    if (v.startsWith("!")) nested2(v.slice(1), ctx, depth);
+    const v = value2.trim();
+    if (v.startsWith("!")) nestedOpaque(v.slice(1), ctx, depth);
+    else if (/^tag\b/.test(v)) ctx.relNested = true;
     else if (/^push\b/.test(v)) ctx.push = true;
     else if (/^commit\b/.test(v)) ctx.commit = true;
   } else if (EXEC_KEY.test(key)) {
-    nested2(value.replace(/^!/, ""), ctx, depth);
+    nestedOpaque(value2.replace(/^!/, ""), ctx, depth);
+  }
+}
+function remoteCommand(args, ctx) {
+  if (!ctx.enforce) return;
+  const verb = args.find((a) => !a.text.startsWith("-"));
+  if (!verb) return;
+  if (verb.dynamic || ["set-url", "add", "rename", "remove", "rm"].includes(verb.text)) {
+    deny(ctx, `git remote ${clip(verb.text)} cambia o quita el remote del repo (repo_mismatch en el hook de git)`, REMOTE_NEXT);
   }
 }
 function configCommand(args, ctx, depth) {
+  if (!args.some((t) => SUB_READ_VERBS.has(t.text))) {
+    const flagsWithArg = /* @__PURE__ */ new Set(["--file", "-f", "--blob", "--type", "-t", "--default", "--comment"]);
+    const pos = [];
+    for (let k = 0; k < args.length; k++) {
+      const t = args[k].text;
+      if (flagsWithArg.has(t)) k++;
+      else if (!t.startsWith("-")) pos.push(t);
+    }
+    if (pos[0] === "set" || pos[0] === "unset") pos.shift();
+    const key2 = pos[0]?.toLowerCase();
+    if (key2 && !["get", "list", "edit"].includes(key2) && !HARMLESS_KEY.test(key2)) textRule(ctx, pos.join(" "));
+  }
   if (!ctx.enforce) return;
   if (args.some((t) => SUB_READ_VERBS.has(t.text))) return;
   const positional = [];
@@ -1563,25 +2455,194 @@ function configCommand(args, ctx, depth) {
     deny(ctx, `git config ${clip(keyWord.text)} cambia el hook de git o la config que se incluye`, HOOK_NEXT);
     return;
   }
-  const value = positional[1]?.text ?? "";
-  if (key.startsWith("alias.") && value.trimStart().startsWith("!")) {
+  if (/^remote\..+\.(?:push)?url$/.test(key) || /^url\..+\.(?:push)?insteadof$/.test(key)) {
+    deny(ctx, `git config ${clip(keyWord.text)} cambia el remote del repo (repo_mismatch en el hook de git)`, REMOTE_NEXT);
+    return;
+  }
+  const value2 = positional[1]?.text ?? "";
+  if (key.startsWith("alias.") && value2.trimStart().startsWith("!")) {
     deny(ctx, "git config guarda un alias de shell (!\u2026): git lo correr\xEDa despu\xE9s y el gate no lo ve entonces", HOOK_NEXT);
     return;
   }
-  if (EXEC_KEY.test(key)) nested2(value.replace(/^!/, ""), ctx, depth);
+  if (EXEC_KEY.test(key)) nestedOpaque(value2.replace(/^!/, ""), ctx, depth);
 }
 function clip(s) {
   const one = s.replace(/\s+/g, " ");
   return one.length > 80 ? `${one.slice(0, 77)}...` : one;
 }
-var HAZARD_ENV, HOME_ENV, HAZARD_ENV_IN_TEXT, WRAPPERS2, ASSIGNERS, SHELLS, INTERPRETERS, READ_ONLY, WRITERS, FIND_WRITES, FIND_EXEC, SUB_READ_VERBS, EXEC_KEY, DOT_GIT_PATH, DOT_GIT_ANYWHERE, GIT_DIR_EXPANSION, base, HOOK_NEXT, REPO_NEXT, DOTGIT_NEXT, AMBIGUOUS_NEXT, SHELL_NEXT, UNKNOWN_ROOT, MAX_COMMAND_LENGTH, BELT, WORD_GIT, WORD_CONFIG, WORD_GREP, WORD_DIFFTOOL, CONFIG_WRITE_VERB, SHORT_O, SHORT_X, HOOKS_PATH_READ, WIDE_NEXT, shortFlags, hasLong, positionals, here, COPIERS, HOOK_KEY, CONFIG_FLAGS_WITH_ARG;
+var COMMIT_OR_PUSH_AFTER, FIRST_GIT, UNBOUNDED_GIT, INERT, surfaceCommit, SURFACE_NAMES, EVAL_BUILTINS, HARMLESS_KEY, KNOWN_SUBS, TAG_LONG, GATED_SUB, HAZARD_ENV, HOME_ENV, HAZARD_ENV_IN_TEXT, MAX_WRAPPERS, WRAPPERS2, ASSIGNERS, SHELLS, INTERPRETERS, READ_ONLY, WRITERS, FIND_WRITES, FIND_EXEC, SUB_READ_VERBS, EXEC_KEY, DOT_GIT_PATH, DOT_GIT_ANYWHERE, GIT_DIR_EXPANSION, base, HOOK_NEXT, REPO_NEXT, DOTGIT_NEXT, AMBIGUOUS_NEXT, SHELL_NEXT, UNKNOWN_ROOT, MAX_COMMAND_LENGTH, BELT, WORD_GIT, WORD_CONFIG, WORD_GREP, WORD_DIFFTOOL, CONFIG_WRITE_VERB, SHORT_O, SHORT_X, HOOKS_PATH_READ, WIDE_NEXT, shortFlags, hasLong, positionals, here, COPIERS, GLOB_CODE, SIMPLE_EXPANSION, ZSH_FLAGGED_PARAM, EXEC_ENV, HOOK_KEY, REMOTE_EXEC, EXEC_OPTIONS, SHORT_VALUE, REMOTE_NEXT, CONFIG_FLAGS_WITH_ARG;
 var init_git_guard = __esm({
   "src/gate/git-guard.ts"() {
     "use strict";
+    init_protected_read();
     init_shell_scan();
+    COMMIT_OR_PUSH_AFTER = /\b(?:commit|push)\b/;
+    FIRST_GIT = /\bgit\b/;
+    UNBOUNDED_GIT = /git(?![\w.-])/;
+    INERT = /* @__PURE__ */ new Set([
+      "echo",
+      "printf",
+      "cat",
+      "tee",
+      "cp",
+      "mv",
+      "rm",
+      "mkdir",
+      "rmdir",
+      "touch",
+      "ls",
+      "head",
+      "tail",
+      "wc",
+      "grep",
+      "egrep",
+      "fgrep",
+      "diff",
+      "cmp",
+      "stat",
+      "file",
+      "uniq",
+      "cut",
+      "ln",
+      "chmod",
+      "dirname",
+      "basename",
+      "realpath",
+      "readlink",
+      "date",
+      "pwd",
+      "true",
+      "false",
+      "test",
+      "[",
+      "[[",
+      "cd",
+      "pushd",
+      "popd",
+      "export",
+      "unset",
+      "set",
+      "jq",
+      "tr",
+      "tree",
+      "du",
+      "which",
+      "whoami"
+    ]);
+    surfaceCommit = (text) => mentionsCommitOrPush(text, false);
+    SURFACE_NAMES = /* @__PURE__ */ new Set(["eval", "trap", "alias", "source", ".", "let", "[["]);
+    EVAL_BUILTINS = /* @__PURE__ */ new Set(["unset", "test", "[", "let", "printf", "read", "declare", "typeset", "local", "export"]);
+    HARMLESS_KEY = /^(?:user\.(?:name|email|signingkey)|color\.[a-z.-]+|core\.(?:quotepath|autocrlf|safecrlf|filemode|ignorecase|whitespace|abbrev|precomposeunicode|longpaths|commentchar)|advice\.[a-z.-]+|init\.defaultbranch|pull\.(?:rebase|ff)|push\.(?:default|followtags|autosetupremote)|log\.[a-z.-]+|format\.(?:pretty|numbered)|diff\.(?:renames|algorithm|colormoved|context)|merge\.(?:conflictstyle|ff)|status\.[a-z.-]+|branch\.(?:autosetuprebase|sort)|fetch\.(?:prune|prunetags)|commit\.(?:gpgsign|verbose|cleanup)|tag\.(?:sort|gpgsign)|rebase\.(?:autosquash|autostash)|http\.sslverify|submodule\.recurse|grep\.(?:linenumber|extendedregexp)|column\.[a-z.-]+)$/;
+    KNOWN_SUBS = /* @__PURE__ */ new Set([
+      "commit",
+      "push",
+      "tag",
+      "add",
+      "status",
+      "diff",
+      "log",
+      "show",
+      "fetch",
+      "pull",
+      "clone",
+      "checkout",
+      "switch",
+      "branch",
+      "merge",
+      "rebase",
+      "reset",
+      "restore",
+      "stash",
+      "grep",
+      "difftool",
+      "ls-remote",
+      "archive",
+      "remote",
+      "config",
+      "rev-parse",
+      "worktree",
+      "submodule",
+      "bisect",
+      "cherry-pick",
+      "revert",
+      "mv",
+      "rm",
+      "blame",
+      "describe",
+      "init",
+      "filter-branch",
+      "ls-files",
+      "for-each-ref",
+      "cat-file",
+      "rev-list",
+      "show-ref",
+      "symbolic-ref",
+      "update-ref",
+      "apply",
+      "am",
+      "format-patch",
+      "clean",
+      "gc",
+      "reflog",
+      "shortlog",
+      "notes",
+      "diff-tree",
+      "diff-index",
+      "diff-files",
+      "hash-object",
+      "count-objects",
+      "ls-tree",
+      "name-rev",
+      "merge-base",
+      "var",
+      "send-email",
+      "instaweb",
+      "fetch-pack",
+      "send-pack",
+      "help",
+      "version",
+      "whatchanged",
+      "range-diff",
+      "check-ignore",
+      "fsck",
+      "commit-graph",
+      "verify-commit",
+      "verify-tag",
+      "maintenance"
+    ]);
+    TAG_LONG = {
+      "--list": "read",
+      "--contains": "read",
+      "--no-contains": "read",
+      "--points-at": "read",
+      "--merged": "read",
+      "--no-merged": "read",
+      "--verify": "read",
+      "--delete": "read",
+      "--annotate": "write",
+      "--sign": "write",
+      "--message": "write",
+      "--file": "write",
+      "--force": "write",
+      "--local-user": "write",
+      "--edit": "write",
+      "--trailer": "write",
+      "--no-sign": "write",
+      "--sort": "value",
+      "--format": "value",
+      "--cleanup": "value",
+      "--color": "plain",
+      "--column": "plain",
+      "--no-column": "plain",
+      "--ignore-case": "plain",
+      "--create-reflog": "plain",
+      "--no-create-reflog": "plain"
+    };
+    GATED_SUB = /^(?:commit|push|tag)$/;
     HAZARD_ENV = /^(?:GIT_DIR|GIT_COMMON_DIR|GIT_NAMESPACE|GIT_WORK_TREE|GIT_EXEC_PATH|GIT_CONFIG|GIT_CONFIG_[A-Z]+|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/;
     HOME_ENV = /* @__PURE__ */ new Set(["HOME", "XDG_CONFIG_HOME"]);
     HAZARD_ENV_IN_TEXT = /(?:^|\s)(?:GIT_(?:DIR|COMMON_DIR|NAMESPACE|WORK_TREE|EXEC_PATH|CONFIG[A-Z_0-9]*))=/;
+    MAX_WRAPPERS = 32;
     WRAPPERS2 = /* @__PURE__ */ new Set([
       "env",
       "command",
@@ -1714,48 +2775,1258 @@ var init_git_guard = __esm({
     positionals = (args) => args.filter((a) => !a.text.startsWith("-"));
     here = (ctx) => ({ text: ctx.cwd, dynamic: false, opaque: false, bareVariable: false });
     COPIERS = /* @__PURE__ */ new Set(["cp", "rsync", "install", "ln", "scp"]);
+    GLOB_CODE = /(?:(?:[^\s$<]|\$[$#?!\-_*@0-9])\((?:#q\s*)?|\(#q\s*)[^()\s]*?(?:e[^)]|\+[A-Za-z_])/;
+    SIMPLE_EXPANSION = /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-[^$`'"\\{}()]*)?\}/;
+    ZSH_FLAGGED_PARAM = /\$[~=^][A-Za-z_{]/;
+    EXEC_ENV = /^(?:RIPGREP_CONFIG_PATH|PATH|BASH_ENV|ENV|ZDOTDIR|GIT_[A-Z0-9_]+)$/;
     HOOK_KEY = (key) => key === "core.hookspath" || key === "include.path" || key.startsWith("includeif.") || key === "core.worktree";
+    REMOTE_EXEC = [{ long: ["--upload-pack", "--receive-pack", "--exec"] }];
+    EXEC_OPTIONS = {
+      rebase: [{ long: ["--exec"], short: "x" }],
+      difftool: [{ long: ["--extcmd"], short: "x" }],
+      grep: [{ long: ["--open-files-in-pager"], short: "O", attachedOnly: true }],
+      fetch: REMOTE_EXEC,
+      pull: REMOTE_EXEC,
+      "ls-remote": REMOTE_EXEC,
+      push: REMOTE_EXEC,
+      "fetch-pack": REMOTE_EXEC,
+      "send-pack": REMOTE_EXEC,
+      clone: [{ long: ["--upload-pack"], short: "u" }, { long: ["--config"], short: "c", config: true }],
+      archive: [{ long: ["--exec"] }],
+      "send-email": [{ long: ["--sendmail-cmd", "--to-cmd", "--cc-cmd", "--bcc-cmd", "--header-cmd", "--smtp-server-option"] }],
+      instaweb: [{ long: ["--httpd", "--browser"], short: "b" }, { long: [], short: "d" }]
+    };
+    SHORT_VALUE = {
+      difftool: "tO",
+      rebase: "sXCSx",
+      grep: "efABCm",
+      instaweb: "lpm",
+      clone: "bojc"
+    };
+    REMOTE_NEXT = "el remote lo fija `sdlc init` (identidad del repo): si cambi\xF3 de verdad, lo corrige una persona desde su terminal";
     CONFIG_FLAGS_WITH_ARG = /* @__PURE__ */ new Set(["--file", "-f", "--blob", "--type", "-t", "--default", "--comment"]);
   }
 });
 
-// src/gate/hook-installed.ts
-import { execFileSync as execFileSync4 } from "node:child_process";
-import { readFileSync as readFileSync2, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
-import { join as join3 } from "node:path";
-function harnessTrustsGitHook(config, projectTop, commonDir) {
-  if (config.git_hook !== "enforce") return false;
-  try {
-    const hooksPath = execFileSync4("git", ["config", "--local", "--no-includes", "--get", "core.hooksPath"], {
-      cwd: projectTop,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    if (!hooksPath) return false;
-    const expected = realpathSync4(join3(commonDir, "sdlc", "hooks"));
-    const dir = realpathSync4(hooksPath.startsWith("/") ? hooksPath : join3(projectTop, hooksPath));
-    if (dir !== expected) return false;
-    const file = join3(dir, "reference-transaction");
-    if ((statSync3(file).mode & 73) === 0) return false;
-    const script = readFileSync2(file, "utf8");
-    if (!script.split("\n").slice(0, 4).some((l) => l.startsWith(HOOK_MARK))) return false;
-    const m = /^'(?:[^']|'\\'')*' '((?:[^']|'\\'')*)' --stdin(?: <|$)/m.exec(script);
-    if (!m) return false;
-    return realpathSync4(m[1].replace(/'\\''/g, "'")) === realpathSync4(join3(commonDir, "sdlc", "gate-hook.mjs"));
-  } catch {
+// src/gate/cli-guard.ts
+function unwrap(words) {
+  let i = 0;
+  while (i < words.length) {
+    const name = base2(words[i]);
+    if (!WRAPPERS3.has(name)) break;
+    i++;
+    while (i < words.length) {
+      const t = words[i].text;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) i++;
+      else if (t.startsWith("-")) i += WRAPPER_VALUE_OPTS.has(t) ? 2 : 1;
+      else if (/^\d+(?:\.\d+)?[smhd]?$/.test(t)) i++;
+      else break;
+    }
+  }
+  return words.slice(i);
+}
+function couldBeCliWord(text) {
+  if (/sdlc|cli\.mjs|@nigav\//i.test(text)) return true;
+  const refs = [...text.matchAll(/\$\{?(?:\([^)]*\))?[=~^#+@]*([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]);
+  if (refs.length === 0) return true;
+  return refs.some((r) => {
+    const values = assignedValues.get(r);
+    return values === void 0 || values.some((v) => /sdlc|cli\.mjs|@nigav\//i.test(v));
+  });
+}
+function possibleCli(w) {
+  const expands = /[$`]/.test(w.text);
+  if (!expands && !readingsInfo(w.text).unknown) return false;
+  if (w.bareVariable) {
+    const name = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(w.text)?.[1];
+    return name !== void 0 && taintedVars.has(name);
+  }
+  const literal = w.text.replace(/\$\([^()]*\)|`[^`]*`|(?:\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?|\$[@*#?$!0-9-]/g, "").replace(/[*?[\]{}(),!]/g, "").toLowerCase();
+  if (!expands && literal.length === 0) return false;
+  return literal.length <= 12 && /^[sdlcmjsi.]*$/.test(literal);
+}
+function cliIndex(words) {
+  const first = words[0];
+  if (!first) return -1;
+  if (CLI_NAME.test(first.text) || possibleCli(first)) return 0;
+  const runner = base2(first);
+  let from = 1;
+  let byName = PACKAGE_RUNNERS.has(runner);
+  if (PM_RUNNERS.has(runner)) {
+    const verb = words.findIndex((w, k) => k > 0 && !w.text.startsWith("-"));
+    if (verb === -1 || !PM_EXEC.has(words[verb].text)) return -1;
+    from = verb + 1;
+    byName = true;
+  } else if (!byName && !RUNNERS.has(runner)) {
+    return words.findIndex((w, k) => k > 0 && ANY_POSITION.test(w.text));
+  }
+  for (let i = from; i < words.length; i++) {
+    const t = words[i].text;
+    if (CLI_NAME.test(t)) return i;
+    if (byName && CLI_PACKAGE.test(t)) return i;
+    if (byName && t.startsWith("--package=") && /sdlc/.test(t)) {
+      const j = words.findIndex((w, k) => k > i && !w.text.startsWith("-"));
+      return j === -1 ? words.length - 1 : j;
+    }
+  }
+  return -1;
+}
+function check(words) {
+  const args = unwrap(words);
+  const at = cliIndex(args);
+  if (at === -1) return void 0;
+  const rest = args.slice(at + 1);
+  const sub = rest.find((w) => !w.text.startsWith("-") || w.dynamic);
+  const viaDynamic = !CLI_NAME.test(args[at].text) && !CLI_PACKAGE.test(args[at].text) && !ANY_POSITION.test(args[at].text) && possibleCli(args[at]);
+  if (viaDynamic) {
+    const written = rest.find((w) => readings(w.text).some(isVerbReading));
+    if (!written || !couldBeCliWord(args[at].text)) return void 0;
+    return { reason: "la palabra del comando puede ser el CLI de sdlc y le sigue init, uninstall, bypass o --git-hook", next: NEXT };
+  }
+  if (!sub) return void 0;
+  const shown = sub.text.length > 40 ? `${sub.text.slice(0, 37)}...` : sub.text;
+  if (sub.dynamic) {
+    return { reason: `el subcomando del CLI de sdlc no se puede resolver a un literal (${shown})`, next: NEXT };
+  }
+  const subLower = sub.text.toLowerCase();
+  if (ALLOWED.has(subLower)) return void 0;
+  if (!readings(sub.text).some(isVerbReading) && rest.slice(rest.indexOf(sub) + 1).length === 1 && ["--help", "-h", "--version"].includes(rest[rest.indexOf(sub) + 1].text)) return void 0;
+  const second = ALLOWED_SECOND.get(subLower);
+  if (second) {
+    const after = rest.slice(rest.indexOf(sub) + 1).find((w) => !w.text.startsWith("-") || w.dynamic);
+    if (after && !after.dynamic && second.has(after.text.toLowerCase())) return void 0;
+    if (!after) return { reason: `\`sdlc ${sub.text}\` sin un subcomando de s\xF3lo lectura no se puede correr desde el agente`, next: NEXT };
+  }
+  return { reason: `\`sdlc ${shown}\` no se puede correr desde el agente`, next: NEXT };
+}
+function executableMention(text, at, hit) {
+  const before = text.slice(Math.max(0, at - 60), at);
+  const after = text[at + hit.length] ?? "";
+  if (/^sdlc$/i.test(hit)) {
+    if (/@nigav\/$/i.test(text.slice(Math.max(0, at - 7), at))) return !PACKAGE_NAMED_BEFORE.test(text.slice(Math.max(0, at - 67), at - 7));
+    const prev = text[at - 1] ?? "";
+    if (prev === "@" || prev === "." || prev === "=") return false;
+    if (after === ":" && /^:[A-Za-z0-9]/.test(text.slice(at + hit.length, at + hit.length + 2))) return false;
+    if (after === "." && !/^\.mjs(?![A-Za-z0-9_-])/i.test(text.slice(at + hit.length, at + hit.length + 6))) return false;
+    if (VALUE_OPTION_BEFORE.test(before)) return false;
+    return true;
+  }
+  if (hit.toLowerCase() === "@nigav/") {
+    return !PACKAGE_NAMED_BEFORE.test(before);
+  }
+  return true;
+}
+function mentionsIn(text) {
+  for (const m of text.matchAll(CLI_MENTION)) if (executableMention(text, m.index, m[0])) return true;
+  return false;
+}
+function decodeEscapes(text) {
+  return text.replace(/\\U([0-9a-fA-F]{1,8})/g, (_, h) => safeChar(parseInt(h, 16))).replace(/\\u([0-9a-fA-F]{1,4})/g, (_, h) => safeChar(parseInt(h, 16))).replace(/\\0([0-7]{1,3})/g, (_, o) => safeChar(parseInt(o, 8))).replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8))).replace(/\\n/g, "\n").replace(/\\t/g, "	").replace(/\\r/g, "\r").replace(/\\(["'\\])/g, "$1").replace(/\$'/g, "'").replace(/["']/g, "");
+}
+function expandDefaults(text) {
+  const stack = [];
+  let buf = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "$" && text[i + 1] === "{") {
+      stack.push(buf);
+      buf = "";
+      i++;
+    } else if (c === "}" && stack.length > 0) {
+      const m = DEFAULT_FORM.exec(buf);
+      buf = stack.pop() + (m ? m[1] : `\${${buf}}`);
+    } else {
+      buf += c;
+    }
+  }
+  while (stack.length > 0) buf = `${stack.pop()}\${${buf}`;
+  return buf;
+}
+function textViews(text) {
+  const decoded = decodeEscapes(text);
+  return [text, decoded, expandDefaults(text), expandDefaults(decoded), stripExpansions(text), stripExpansions(decoded)];
+}
+function openRange(body) {
+  const m = /^([A-Za-z]|\d{1,3})\.\.([A-Za-z]|\d{1,3})$/.exec(body);
+  if (!m) return void 0;
+  const isNum = /^\d/.test(m[1]);
+  if (isNum !== /^\d/.test(m[2])) return void 0;
+  const from = isNum ? Number(m[1]) : m[1].charCodeAt(0);
+  const to = isNum ? Number(m[2]) : m[2].charCodeAt(0);
+  if (Math.abs(to - from) >= MAX_READINGS) return void 0;
+  const step = from <= to ? 1 : -1;
+  const out = [];
+  for (let v = from; ; v += step) {
+    out.push(isNum ? String(v) : String.fromCharCode(v));
+    if (v === to) break;
+  }
+  return out;
+}
+function braceExpand(text) {
+  if (text.length > MAX_BRACE_WORD) return { list: [text], unknown: text.includes("{") };
+  let results = [text];
+  let unknown = false;
+  for (let pass = 0; pass < 64; pass++) {
+    const next = /* @__PURE__ */ new Set();
+    let changed = false;
+    for (const s of results) {
+      let expanded = false;
+      let open = s.indexOf("{");
+      while (open !== -1 && !expanded) {
+        let j = open + 1;
+        while (j < s.length && s[j] !== "{" && s[j] !== "}") j++;
+        if (s[j] === "}" && (open === 0 || s[open - 1] !== "$")) {
+          const body = s.slice(open + 1, j);
+          let alts;
+          if (body.includes(",")) alts = body.split(",");
+          else if (body.includes("..")) {
+            alts = openRange(body);
+            if (!alts) unknown = true;
+          }
+          if (alts) {
+            for (const a of alts) next.add(s.slice(0, open) + a + s.slice(j + 1));
+            expanded = changed = true;
+          }
+        }
+        open = s.indexOf("{", open + 1);
+      }
+      if (!expanded) next.add(s);
+    }
+    if (next.size > MAX_READINGS) {
+      unknown = true;
+      results = [...next].slice(0, MAX_READINGS);
+      break;
+    }
+    results = [...next];
+    if (!changed) break;
+    if (pass === 63) unknown = true;
+  }
+  return { list: results, unknown };
+}
+function readingsInfo(text) {
+  const out = /* @__PURE__ */ new Set();
+  let unknown = false;
+  const add = (s) => {
+    if (out.size < MAX_READINGS) out.add(s.toLowerCase());
+    else unknown = true;
+  };
+  const expanded = braceExpand(text);
+  if (expanded.unknown) unknown = true;
+  for (const b of expanded.list) {
+    const d = expandDefaults(b);
+    add(b);
+    add(d);
+    add(stripVars(b));
+    add(stripVars(d));
+    add(stripVars(d).replace(/[{}]/g, ""));
+    add(stripVars(d).replace(/\(#[^()\n]*\)/g, ""));
+    if (/[*?[]/.test(b) || /\$\{/.test(stripVars(b))) unknown = true;
+    if ((b.includes("$(") || b.includes("`")) && /[A-Za-z]/.test(b.replace(/\$\([^()]*\)|`[^`]*`/g, ""))) unknown = true;
+    if (/[()`]/.test(b)) {
+      if (/(?:^|[^$<>={])\(/.test(b)) unknown = true;
+      add(stripVars(d).replace(/[()`]/g, ""));
+    }
+  }
+  return { list: [...out], unknown };
+}
+function wildcardSubstitutions(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "$" && text[i + 1] === "(") {
+      let depth = 1;
+      i += 2;
+      for (; i < text.length && depth > 0; i++) {
+        if (text[i] === "(") depth++;
+        else if (text[i] === ")") depth--;
+      }
+      i--;
+      out += WILDCARD;
+    } else if (c === "`") {
+      const end = text.indexOf("`", i + 1);
+      i = end === -1 ? text.length : end;
+      out += WILDCARD;
+    } else out += c;
+  }
+  return out;
+}
+function couldBeVerb(text) {
+  const { list } = braceExpand(text);
+  for (const b of list.length > 0 ? list : [text]) {
+    let t = wildcardSubstitutions(expandDefaults(b.toLowerCase()));
+    t = t.replace(/\$\{[^{}]*\}?|\$[A-Za-z_][A-Za-z0-9_]*|\$[@*#?$!0-9-]/g, WILDCARD).replace(/\$\{[\s\S]*$/, WILDCARD);
+    t = t.replace(/\(#[^()]*\)/g, "").replace(/[@?*+]\(/g, "(").replace(/!\(/g, `${NEGATION}(`);
+    const close = /* @__PURE__ */ new Map();
+    const stack = [];
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] === "(") stack.push(i);
+      else if (t[i] === ")" && stack.length > 0) close.set(stack.pop(), i);
+    }
+    const closers = new Set(close.values());
+    let re = "";
+    let groups = 0;
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i];
+      if (c === NEGATION && t[i + 1] === "(" && close.has(i + 1)) {
+        re += ".*";
+        i = close.get(i + 1);
+      } else if (c === "(" && close.has(i)) {
+        re += "(?:";
+        groups++;
+      } else if (c === ")" && groups > 0 && closers.has(i)) {
+        re += ")";
+        groups--;
+      } else if (c === "|" && groups > 0) re += "|";
+      else if (c === WILDCARD || c === "*") re += ".*";
+      else if (c === "?") re += ".";
+      else if (c === "[") {
+        const end = t.indexOf("]", i + 2);
+        if (end === -1) re += "\\[";
+        else {
+          let cls = t.slice(i + 1, end);
+          if (cls.startsWith("!")) cls = `^${cls.slice(1)}`;
+          re += `[${cls.replace(/[\\\]]/g, "\\$&")}]`;
+          i = end;
+        }
+      } else if (c === "{" || c === "}") re += ".?";
+      else re += c.replace(/[.+^$|()\\\]]/g, "\\$&");
+    }
+    re = re.replace(/(?:\.\*)+/g, ".*");
+    if ((re.match(/\\.|[^.*?\\]/g)?.length ?? 0) > 40) continue;
+    if ((re.match(/\.\*/g)?.length ?? 0) > 12) return true;
+    try {
+      const r = new RegExp(`^${re}$`, "is");
+      if (VERB_SAMPLES.some((v) => r.test(v))) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+function commandPositions(words) {
+  const pos = /* @__PURE__ */ new Set([0]);
+  const off = words.length - unwrap(words).length;
+  pos.add(off);
+  for (let i = 0; i < words.length; i++) {
+    const b = base2(words[i]);
+    if (PROGRAM_AFTER.has(b) || WRAPPERS3.has(b) || SHELL_PREFIXES.has(b)) {
+      let j = i + 1;
+      while (j < words.length && (/^-/.test(words[j].text) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[j].text) || /^\d+(?:\.\d+)?[smhd]?$/.test(words[j].text))) j++;
+      pos.add(j);
+      pos.add(i + 1);
+    }
+    if (b === "xargs" || b === "parallel") {
+      let j = i + 1;
+      while (j < words.length && words[j].text.startsWith("-") && words[j].text !== "--") j += FEED_VALUE_OPTS_POS.has(words[j].text) ? 2 : 1;
+      if (words[j]?.text === "--") j++;
+      pos.add(j);
+    }
+  }
+  return pos;
+}
+function cliThenVerb(words, skip, dynamicCounts = true) {
+  if (dynamicCounts && benignProgram(words) !== -1) dynamicCounts = false;
+  let armed = false;
+  let handled = -1;
+  if (dynamicCounts) {
+    const un = unwrap(words);
+    const at = cliIndex(un);
+    if (at !== -1) handled = words.length - un.length + at;
+  }
+  let shaped = false;
+  const positions = commandPositions(words);
+  for (let i = 0; i < words.length; i++) {
+    if (skip?.has(i)) continue;
+    const w = words[i];
+    const info = readingsInfo(w.text);
+    const isValue = i > 0 && VALUE_OPTION_WORDS.has(words[i - 1].text);
+    const rs = isValue ? info.list.filter((r) => !isCliReading(r)) : info.list;
+    if (armed && (rs.some(isVerbReading) || info.unknown && couldBeVerb(w.text))) return true;
+    if (shaped && isDynamicWord(w) && couldBeVerb(w.text) && /^[uninstalbypgho-]+$/i.test(pureLiteral(w.text))) return true;
+    if (!armed && (dynamicCounts && isDynamicWord(w) && positions.has(i) && (/[$`]/.test(w.text) || possibleCli(w)) && couldBeCliWord(w.text) || rs.some(isCliReading))) armed = true;
+    if (!shaped && dynamicCounts && i !== handled && (rs.some(isCliReading) || !isValue && qualifiesAsCli(w))) shaped = true;
+  }
+  return false;
+}
+function wordsOfText(text) {
+  return text.split(/[\s;&|<>()]+/).filter((t) => t.length > 0).map((t) => {
+    const clean = t.replace(/["'\\]/g, "");
+    return { text: clean, dynamic: clean.includes("$") || clean.includes("`"), bareVariable: false, opaque: false };
+  });
+}
+function packageScriptOnly(args) {
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    if (w.text === "--filter" || w.text === "-F" || w.text === "-C" || w.text === "--dir") i++;
+    else if (!w.text.startsWith("-")) rest.push(w);
+  }
+  const sub = rest[0];
+  if (!sub || sub.dynamic || !["test", "run", "build", "lint", "typecheck", "exec"].includes(sub.text)) return false;
+  if (sub.text !== "exec") return true;
+  const prog = rest[1];
+  if (!prog || prog.dynamic) return false;
+  return DEV_TOOLS.has(prog.text);
+}
+function safeConsumer(c) {
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first) return true;
+  if (["pnpm", "npm", "yarn"].includes(base2(first))) return packageScriptOnly(words.slice(1));
+  const name = base2(first);
+  const args = words.slice(1);
+  if (name === "sed") {
+    const opts = args.filter((w) => w.text.startsWith("-") && w.text !== "-");
+    const scripts = args.filter((w) => !w.text.startsWith("-") && !w.dynamic);
+    const lineScript = /^(?:(?:\d+|\$)(?:,(?:\d+|\$))?[pPdq];?)+$/;
+    return opts.every((w) => /^-[nEsr]+$/.test(w.text) && !w.text.includes("s")) && scripts.length >= 1 && lineScript.test(scripts[0].text);
+  }
+  if (!SAFE_CONSUMERS.has(name)) return false;
+  if (args.some((w) => /^--pre(=|$)/.test(w.text))) return false;
+  if (args.some((w) => w.text.startsWith("--co") && "--compress-program".startsWith(w.text.split("=")[0]))) return false;
+  return true;
+}
+function knownCommand(k) {
+  if (k.cls.kind !== "other") return true;
+  const c = k.c;
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first) return c.redirects.every((r) => !r.writes);
+  if (HARMLESS.has(base2(first))) return !c.redirects.some((r) => r.writes);
+  if (cliIndex(words) !== -1 && check(c.words) === void 0 && !c.redirects.some((r) => r.writes)) return true;
+  return safeConsumer(c);
+}
+function receivers(command, commands) {
+  const opaque = /\|&?\s*[({]|>\(|<\(|\bcoproc\b|\bexec\s+<|\bexec\s+\d*</.test(command);
+  return commands.filter((k) => k.cls.kind === "other").map((k) => k.c).filter(
+    (c) => opaque || c.piped === true || c.heredocs.length > 0 || c.redirects.some((r) => r.op === "<" || r.op === "<<" || r.op === "<<-" || r.op === "<<<" || r.op === "<>")
+  );
+}
+function feedsUnsafeConsumer(command, commands) {
+  const interpreter = (c) => CODE_INTERPRETERS.test(base2(unwrap(c.words)[0] ?? { text: "", dynamic: false, bareVariable: false, opaque: false }));
+  return receivers(command, commands).some((c) => !safeConsumer(c) && !interpreter(c));
+}
+function fragmentedBody(command, commands) {
+  if (!/\\|\$|""|''|%s/.test(command)) return false;
+  return commands.some((k) => {
+    if (k.cls.kind !== "other") return false;
+    const words = unwrap(k.c.words);
+    const first = words[0];
+    if (!first) return false;
+    const name = base2(first);
+    const runsCode = name === "eval" || SHELLS2.has(name) && words.some((w) => /^-[a-zA-Z]*c$/.test(w.text));
+    return runsCode && mentionsCli(textOf(k.c, { kind: "other" }));
+  });
+}
+function readOnlyLiteral(c) {
+  const args = unwrap(c.words);
+  const at = cliIndex(args);
+  if (at === -1 || check(c.words) !== void 0) return false;
+  const rest = args.slice(at + 1);
+  const sub = rest.find((w) => !w.text.startsWith("-"));
+  return sub !== void 0 && (sub.text.toLowerCase() === "doctor" || sub.text.toLowerCase() === "gate");
+}
+function writesFile(c, docs = false) {
+  const toFile = c.redirects.some((r) => r.writes && r.target !== void 0 && r.target.text !== "/dev/null" && (docs || !(!r.target.dynamic && DOC_FILE.test(r.target.text))));
+  if (toFile) return true;
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first) return false;
+  const name = base2(first);
+  const args = words.slice(1);
+  if (name === "uniq" && args.filter((w) => !w.text.startsWith("-") || w.text === "-").length >= 2) return true;
+  if (cliIndex(words) !== -1 && check(c.words) === void 0) return false;
+  if (CODE_INTERPRETERS.test(name)) return true;
+  if (name === "tee") return args.some((w) => !w.text.startsWith("-") && !w.text.startsWith(">(") && w.text !== "/dev/null");
+  if (name === "sort") return args.some((w) => /^-[a-zA-Z]*o/.test(w.text) || w.text.startsWith("--o") && "--output".startsWith(w.text.split("=")[0]));
+  if (name === "sed" || name === "perl" || name === "ruby") {
+    if (!args.some((w) => /^-[a-zA-Z]*i/.test(w.text) || w.text.startsWith("--in-place"))) return false;
+    const operands = args.filter((w) => !w.text.startsWith("-") && w.text !== "");
+    const files = name === "sed" ? operands.slice(1) : operands;
+    return docs || !(files.length > 0 && files.every((w) => !w.dynamic && DOC_FILE.test(w.text)));
+  }
+  if (name === "dd") return args.some((w) => w.text.startsWith("of="));
+  return ["cp", "mv", "ln", "install", "truncate", "touch", "rsync", "chmod"].includes(name);
+}
+function runsPackage(c) {
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first) return false;
+  const name = base2(first);
+  if (/^\.{1,2}\//.test(first.text) || name === "chmod") return true;
+  if ((SHELLS2.has(name) || CODE_INTERPRETERS.test(name)) && words.slice(1).some((w) => !w.text.startsWith("-"))) return true;
+  if (["npx", "pnpx", "bunx"].includes(name)) return true;
+  if (!["pnpm", "npm", "yarn", "bun"].includes(name)) return false;
+  return words.slice(1).some((w) => !w.text.startsWith("-") && ["test", "run", "build", "lint", "typecheck", "exec", "dlx", "x", "start", "install", "i", "ci", "rebuild"].includes(w.text));
+}
+function launched(words) {
+  let w = words;
+  for (let guard = 0; guard < 6 && w.length > 0; guard++) {
+    const name = base2(w[0]);
+    if (name === "corepack") {
+      w = w.slice(1);
+      continue;
+    }
+    if (name === "volta" && w[1]?.text === "run") {
+      w = w.slice(2);
+      continue;
+    }
+    if (["npx", "pnpx", "bunx"].includes(name)) {
+      let i = 1;
+      while (i < w.length && w[i].text.startsWith("-") && w[i].text !== "--") i += OPTIONS_WITH_VALUE.has(w[i].text) ? 2 : 1;
+      w = w.slice(i);
+      if (w[0]?.text === "--") w = w.slice(1);
+      continue;
+    }
+    if (["pnpm", "npm", "yarn", "bun"].includes(name)) {
+      let i = 1;
+      while (i < w.length && w[i].text.startsWith("-") && w[i].text !== "--") i += OPTIONS_WITH_VALUE.has(w[i].text) ? 2 : 1;
+      const sub = w[i];
+      if (!sub) return w;
+      if (["exec", "dlx", "x"].includes(sub.text)) {
+        w = w.slice(i + 1);
+        while (w.length > 0 && w[0].text.startsWith("-") && w[0].text !== "--") w = w.slice(OPTIONS_WITH_VALUE.has(w[0].text) ? 2 : 1);
+        if (w[0]?.text === "--") w = w.slice(1);
+        continue;
+      }
+      if (name === "bun" && !PM_SUBCOMMANDS.has(sub.text)) return w;
+      if (!PM_SUBCOMMANDS.has(sub.text) && !sub.text.startsWith("-")) {
+        w = w.slice(i);
+        continue;
+      }
+      return w;
+    }
+    return w;
+  }
+  return w;
+}
+function writeTargets(commands) {
+  const out = /* @__PURE__ */ new Set();
+  for (const k of commands) {
+    if (!writesFile(k.c, true)) continue;
+    for (const r of k.c.redirects) if (r.writes && r.target) out.add(normPath(r.target.text));
+    const ws = unwrap(k.c.words);
+    if (ws[0] && (FILE_INTERPRETERS.test(base2(ws[0])) || SHELLS2.has(base2(ws[0])))) continue;
+    for (const w of ws.slice(1)) if (!w.text.startsWith("-")) out.add(normPath(w.text));
+  }
+  return out;
+}
+function runsFile(c, targets) {
+  const words = launched(unwrap(c.words));
+  const first = words[0];
+  if (!first) return false;
+  const name = base2(first);
+  const hits = (w) => w.dynamic || targets.has(normPath(w.text));
+  if ((first.text.includes("/") || targets.has(normPath(first.text))) && hits(first)) return true;
+  if (name === "source" || first.text === ".") return words.slice(1).some((w) => !w.text.startsWith("-") && hits(w));
+  return (SHELLS2.has(name) || FILE_INTERPRETERS.test(name)) && words.slice(1).some((w) => !w.text.startsWith("-") && hits(w));
+}
+function writeThenRun(commands) {
+  const writers = commands.filter((k) => writesFile(k.c));
+  const allWriters = commands.filter((k) => writesFile(k.c, true));
+  if (allWriters.length === 0) return false;
+  const targets = writeTargets(commands);
+  return commands.some((k) => {
+    if (runsFile(k.c, targets) && !allWriters.every((w) => w.c === k.c)) return true;
+    const onlySelf = writers.every((w) => w.c === k.c);
+    if (writers.length > 0 && runsPackage(k.c) && !onlySelf) return true;
+    const words = unwrap(k.c.words);
+    const isCli = cliIndex(words) !== -1;
+    return writers.length > 0 && isCli && !readOnlyLiteral(k.c) && !onlySelf;
+  });
+}
+function inertWriter(c) {
+  const words = unwrap(c.words);
+  const first = words[0];
+  if (!first || first.dynamic || /[$`]/.test(first.text)) return false;
+  const name = base2(first);
+  if (["echo", "printf", "cat", "tee"].includes(name)) return true;
+  if (name === "sed") {
+    const args = words.slice(1);
+    const inPlace = args.some((w) => /^-[A-Za-z]*i/.test(w.text) || w.text.startsWith("--in-place"));
+    const scripts = args.filter((w) => !w.text.startsWith("-") && /^s(.).*\1.*\1[gIiMmp0-9]*$/s.test(w.text));
+    return inPlace && scripts.length >= 1 && scripts.every((w) => !/^s(.).*\1.*\1[A-Za-z0-9]*[ew]/s.test(w.text));
+  }
+  return false;
+}
+function textRule2(command) {
+  const scan2 = scanShell(command);
+  const unquoted = command.replace(/["'\\]/g, "");
+  const decoded = scan2.commands.map((c) => textOf(c, { kind: "other" })).join("\n");
+  const readable = scan2.errors.length === 0 && scan2.loopVars.length === 0;
+  const whole = readable ? scan2.commands.map((c) => textOf(c, classify(c))).join("\n") : `${command}
+${unquoted}
+${decoded}
+${decodeEscapes(command)}`;
+  if (!mentionsCli(whole)) return void 0;
+  const all = scan2.commands.map((c) => ({ c, cls: classify(c) }));
+  const cands = all.filter((k) => k.cls.kind === "other");
+  if (writeThenRun(all)) {
+    return {
+      reason: "el comando menciona el CLI de sdlc, escribe un archivo y corre un package script o el CLI: lo escrito puede ser lo que se ejecuta",
+      next: NEXT
+    };
+  }
+  const unreadable = scan2.errors.length > 0 || scan2.loopVars.length > 0;
+  if (cands.length === 0 && !unreadable) return void 0;
+  const readsStdin = feedsUnsafeConsumer(command, all);
+  const hasUnknown = all.some((k) => !knownCommand(k));
+  if (opaqueExecution(all)) {
+    return { reason: "el comando menciona el CLI de sdlc y ejecuta un archivo o un texto que no se ve (eval, source, sh <archivo>)", next: NEXT };
+  }
+  if (!unreadable && (readsStdin && mentionsCli(whole) || fragmentedBody(command, all))) {
+    return {
+      reason: "el comando menciona el CLI de sdlc y le pasa texto a un shell o int\xE9rprete: no se puede leer qu\xE9 ejecuta",
+      next: NEXT
+    };
+  }
+  const wTargets = writeTargets(all);
+  const anyPiped = all.some((k) => runsFile(k.c, wTargets)) || all.some((k) => k.c.piped === true && !safeConsumer(k.c)) || /\|&?\s*[({]|>\(|<\(|<<</.test(command);
+  const isInterpreter = (c) => CODE_INTERPRETERS.test(base2(unwrap(c.words)[0] ?? { text: "", dynamic: false, bareVariable: false, opaque: false }));
+  const text = unreadable ? whole : (readsStdin || hasUnknown ? all : cands).map((k) => {
+    const t = textOf(k.c, k.cls);
+    if (!anyPiped && inertWriter(k.c)) return "";
+    return isInterpreter(k.c) && !adjacentPair(t) ? "" : t;
+  }).join("\n");
+  if (hasVerb(text)) {
+    return {
+      reason: "el comando menciona el CLI de sdlc junto con init, uninstall, bypass o --git-hook: no se puede leer qu\xE9 hace",
+      next: NEXT
+    };
+  }
+  const dynamic = cands.some((k) => {
+    if (!(k.c.words.some((w) => w.dynamic) || k.c.assigns.some((a) => a.value.dynamic))) return false;
+    if (readOnlyLiteral(k.c)) return false;
+    const prog = unwrap(k.c.words)[0];
+    if (prog && !prog.dynamic && (benignProgram(unwrap(k.c.words)) !== -1 || CODE_INTERPRETERS.test(base2(prog)))) return false;
+    return mentionsCli(textOf(k.c, { kind: "other" })) || Boolean(k.c.words[0]?.dynamic);
+  });
+  if (dynamic) {
+    return {
+      reason: "el comando menciona el CLI de sdlc y arma palabras con variables o sustituciones: no se puede leer qu\xE9 subcomando corre",
+      next: NEXT
+    };
+  }
+  return void 0;
+}
+function benignProgram(words) {
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w.dynamic || /[$`]/.test(w.text)) return -1;
+    if (SHELL_PREFIXES.has(w.text)) continue;
+    return DATA_PROGRAMS.has(w.text) ? i : -1;
+  }
+  return -1;
+}
+function fedCli(words) {
+  const first = words[0];
+  if (!first) return void 0;
+  const name = base2(first);
+  let args;
+  if (name === "xargs" || name === "parallel") args = words.slice(1);
+  else if (name === "find") {
+    const k2 = words.findIndex((w) => ["-exec", "-execdir", "-ok", "-okdir"].includes(w.text));
+    if (k2 !== -1) args = words.slice(k2 + 1);
+  }
+  if (!args) return void 0;
+  let prog = 0;
+  if (name !== "find") {
+    while (prog < args.length && args[prog].text.startsWith("-") && args[prog].text !== "--") prog += FEED_VALUE_OPTS.has(args[prog].text) ? 2 : 1;
+    if (args[prog]?.text === "--") prog++;
+  }
+  const dataProgram = benignProgram(args.slice(prog)) !== -1;
+  if (name === "parallel") {
+    const sep3 = args.findIndex((w) => w.text === ":::");
+    const tpl = args[prog];
+    if (sep3 !== -1 && tpl && /\{[^{}]*\}/.test(tpl.text)) {
+      for (const v of args.slice(sep3 + 1, sep3 + 9)) {
+        const d = cliDenial(tpl.text.replace(/\{[^{}]*\}/g, () => v.text), 1);
+        if (d) return { reason: `\`parallel\` ejecuta el CLI de sdlc con una plantilla que se arma con argumentos`, next: NEXT };
+      }
+    }
+  }
+  const k = args.findIndex(
+    (w) => CLI_NAME.test(w.text) || CLI_PACKAGE.test(w.text) || ANY_POSITION.test(w.text) || w.text.startsWith("--package=") && /sdlc/i.test(w.text) || !dataProgram && qualifiesAsCli(w)
+  );
+  if (k === -1) return void 0;
+  let runner = -1;
+  for (let j = k - 1; j >= 0; j--) {
+    const b = base2(args[j]);
+    if (PACKAGE_RUNNERS.has(b) || PM_RUNNERS.has(b) || RUNNERS.has(b)) {
+      runner = j;
+      break;
+    }
+  }
+  for (const j of new Set([0, runner, k].filter((x) => x >= 0))) {
+    const rest = args.slice(j);
+    const at = cliIndex(rest);
+    if (at === -1) continue;
+    const sub = rest.slice(at + 1).find((w) => !w.text.startsWith("-") || w.dynamic);
+    if (!sub || sub.dynamic || check(rest) !== void 0) {
+      return { reason: `\`${name}\` ejecuta el CLI de sdlc con argumentos que no se pueden leer (vienen de stdin o de un archivo)`, next: NEXT };
+    }
+    return void 0;
+  }
+  return void 0;
+}
+function opaqueExecution(commands) {
+  return commands.some((k) => {
+    const words = unwrap(k.c.words);
+    const first = words[0];
+    if (!first) return false;
+    const name = base2(first);
+    if (name === "source" || first.text === ".") return true;
+    if (name === "eval") return words.slice(1).some((w) => w.dynamic);
+    if (SHELLS2.has(name)) {
+      if (words.some((w) => /^-[a-zA-Z]*c$/.test(w.text))) return false;
+      return words.slice(1).some((w) => !w.text.startsWith("-"));
+    }
     return false;
+  });
+}
+function stripQuotedHeredocs(command) {
+  let out = "";
+  let from = 0;
+  let at = command.indexOf("<<");
+  while (at !== -1) {
+    const m = /^<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\(\w+))/.exec(command.slice(at, at + 200));
+    if (!m) {
+      at = command.indexOf("<<", at + 2);
+      continue;
+    }
+    const delim = m[1] ?? m[2] ?? m[3] ?? "";
+    const lineEnd = command.indexOf("\n", at + m[0].length);
+    if (lineEnd === -1) break;
+    let pos = lineEnd + 1;
+    let end = command.length;
+    let after = command.length;
+    for (; ; ) {
+      let nl = command.indexOf("\n", pos);
+      if (nl === -1) nl = command.length;
+      if (command.slice(pos, nl).trim() === delim) {
+        end = pos;
+        after = nl;
+        break;
+      }
+      if (nl >= command.length) break;
+      pos = nl + 1;
+    }
+    out += command.slice(from, lineEnd + 1);
+    from = after;
+    at = command.indexOf("<<", Math.max(after, at + 2));
+    if (end === command.length) break;
+  }
+  return out + command.slice(from);
+}
+function hasEvaluatedExpansion(command) {
+  if (!command.includes("${(")) return false;
+  const text = stripQuotedHeredocs(command);
+  const open = [];
+  let inDouble = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\\") {
+      i++;
+    } else if (c === "'" && !inDouble) {
+      const end = text.indexOf("'", i + 1);
+      if (end === -1) break;
+      i = end;
+    } else if (c === '"') {
+      inDouble = !inDouble;
+    } else if (c === "$" && text[i + 1] === "{") {
+      const nested3 = open.length > 0;
+      open.push(nested3);
+      i++;
+      if (text[i + 1] === "(") {
+        const close = text.indexOf(")", i + 2);
+        const flags = close === -1 ? text.slice(i + 2, i + 42) : text.slice(i + 2, close);
+        if (flags.includes("e") || nested3 && flags.includes("Q")) return true;
+      }
+    } else if (c === "}" && open.length > 0) {
+      open.pop();
+    }
+  }
+  return false;
+}
+function hasDashC(command) {
+  const re = /(?<![\w./-])([\w./-]+)\s+-[A-Za-z]*c(?![\w-])/g;
+  let m;
+  while ((m = re.exec(command)) !== null) {
+    const name = m[1].split("/").pop().toLowerCase();
+    if (!HARMLESS_DASH_C.has(name)) return true;
+  }
+  return false;
+}
+function substitutionBodies(text) {
+  const out = [];
+  let at = text.indexOf("$(");
+  while (at !== -1) {
+    let depth = 1;
+    let i = at + 2;
+    for (; i < text.length && depth > 0; i++) {
+      if (text[i] === "(") depth++;
+      else if (text[i] === ")") depth--;
+    }
+    if (depth !== 0) {
+      out.push(text.slice(at + 2));
+      break;
+    }
+    out.push(text.slice(at + 2, i - 1));
+    at = text.indexOf("$(", i);
+  }
+  return out;
+}
+function hasEvalSurface(command) {
+  if (EVAL_WORDS.test(command)) return true;
+  if (hasDashC(command)) return true;
+  let at = command.indexOf("${(");
+  while (at !== -1) {
+    const flags = command.slice(at + 3, at + 3 + 40).split(")")[0];
+    if (flags.includes("e")) return true;
+    at = command.indexOf("${(", at + 3);
+  }
+  return false;
+}
+function envSplitDecode(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "#") {
+      out += " ";
+      continue;
+    }
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const n = text[++i];
+    if (n === void 0) out += "$u";
+    else if ("_tnvfrc".includes(n)) out += " ";
+    else if (`\\#$"'`.includes(n)) out += n === "\\" ? "" : n;
+    else out += "$u";
+  }
+  return out;
+}
+function cliDenial(command, depth = 0) {
+  if (depth === 0) {
+    memo = /* @__PURE__ */ new Map();
+    rereadBudget = Math.max(REREAD_FLOOR, REREAD_FACTOR * command.length);
+    try {
+      return cliDenialOnce(command, 0);
+    } finally {
+      memo = void 0;
+    }
+  }
+  const key = `${depth}\0${command}`;
+  if (memo?.has(key)) return memo.get(key);
+  rereadBudget -= command.length + REREAD_CALL_COST;
+  if (rereadBudget < 0) {
+    return { reason: "el comando anida demasiadas relecturas (eval, sh -c, sustituciones) para que el gate lo analice", next: NEXT };
+  }
+  const r = cliDenialOnce(command, depth);
+  memo?.set(key, r);
+  return r;
+}
+function fillLiteralVars(command, assigns) {
+  const values = /* @__PURE__ */ new Map();
+  const unknown = /* @__PURE__ */ new Set();
+  for (const a of assigns) {
+    if (a.append || a.value.dynamic || !/^[A-Za-z0-9_.@\/-]*$/.test(a.value.text)) unknown.add(a.name);
+    else (values.get(a.name) ?? values.set(a.name, /* @__PURE__ */ new Set()).get(a.name)).add(a.value.text);
+  }
+  const fill = /* @__PURE__ */ new Map();
+  for (const [name, vs] of values) if (!unknown.has(name) && vs.size === 1) fill.set(name, [...vs][0]);
+  if (fill.size === 0) return void 0;
+  let changed = false;
+  const out = command.replace(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::?-[^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))/g, (m, braced, bare) => {
+    const v = fill.get(braced ?? bare ?? "");
+    if (v === void 0) return m;
+    changed = true;
+    return v;
+  });
+  return changed ? out : void 0;
+}
+function cliDenialOnce(command, depth) {
+  const saved = taintedVars;
+  const names = /* @__PURE__ */ new Set();
+  const pre = scanShell(command);
+  for (const c of pre.commands) {
+    for (const a of c.assigns) if (a.append || a.value.dynamic || a.value.text.includes("$") || a.value.text.includes("`")) names.add(a.name);
+  }
+  const savedAssigned = assignedVars;
+  taintedVars = names;
+  assignedVars = new Set(pre.commands.flatMap((c) => c.assigns.map((a) => a.name)));
+  const values = /* @__PURE__ */ new Map();
+  for (const c of pre.commands) for (const a of c.assigns) (values.get(a.name) ?? values.set(a.name, []).get(a.name)).push(a.value.text);
+  const savedValues = assignedValues;
+  assignedValues = values;
+  try {
+    const d = cliDenialBody(command, depth);
+    if (d) return d;
+    const filled = fillLiteralVars(command, pre.commands.flatMap((c) => c.assigns));
+    return filled === void 0 ? void 0 : cliDenialBody(filled, depth);
+  } finally {
+    taintedVars = saved;
+    assignedVars = savedAssigned;
+    assignedValues = savedValues;
   }
 }
-var HOOK_MARK;
-var init_hook_installed = __esm({
-  "src/gate/hook-installed.ts"() {
+function cliDenialBody(command, depth) {
+  const scan2 = scanShell(command);
+  const mentions = mentionsCli(command);
+  if (scan2.errors.length > 0 && mentions) {
+    return { reason: "el comando menciona el CLI de sdlc y no se puede leer entero (comillas o par\xE9ntesis sin cerrar)", next: NEXT };
+  }
+  if (depth === 0 && hasEvaluatedExpansion(command)) {
+    return { reason: "el gate no analiza las expansiones evaluadas de zsh (`${(e)\u2026}` o `(Q)` anidada): escrib\xED el comando sin ellas", next: NEXT };
+  }
+  const lits = [];
+  const codeLits = [];
+  const evalLits = [];
+  for (const c of scan2.commands) {
+    const cls = classify(c);
+    for (const a of c.assigns) {
+      lits.push(a.value.text);
+      codeLits.push(a.value.text);
+    }
+    const un = unwrap(c.words);
+    const printsOnly = benignProgram(un) !== -1 && ["echo", "printf", "cat"].includes(base2(un[0]));
+    const interp = CODE_INTERPRETERS.test(base2(un[0] ?? { text: "", dynamic: false, bareVariable: false, opaque: false }));
+    c.words.forEach((w, i) => {
+      lits.push(w.text);
+      const isText = cls.kind === "safe" || cls.kind === "free" && cls.values.has(i) || i > 0 && printsOnly;
+      if (!isText || !/\s/.test(w.text)) codeLits.push(w.text);
+      if (!(isText && /\s/.test(w.text)) && !(interp && i > 0 && /\s/.test(w.text))) evalLits.push(w.text);
+    });
+  }
+  if (depth === 0) {
+    const foreignCode = /(?:^|\s)-[A-Za-z]*c(?:\s|$)|\balias\b|\bconfig\b/.test(command);
+    for (const t of lits) {
+      const subst = t.includes("$(");
+      if (!subst && !(foreignCode && t.includes("`"))) continue;
+      const plain = stripQuotedHeredocs(t);
+      if (subst) {
+        for (const body of substitutionBodies(plain)) {
+          const d = cliDenial(body, 1);
+          if (d) return d;
+        }
+      }
+      if (mentionsCli(plain) && codeLits.includes(t)) {
+        const code = plain.replace(/=!/g, " ").replace(/^\s*!/, "").replace(/(^|[\s;&|("'`])!(?=\S)/g, "$1");
+        const words = code.split(/[\s;&|<>"']+/).filter((x) => x.length > 0).map((x) => ({ text: x, dynamic: x.includes("$") || x.includes("`"), bareVariable: false, opaque: false }));
+        if (cliThenVerb(words, void 0, false) || cliDenial(code, 1)) {
+          return { reason: "un string con una sustituci\xF3n se puede correr como c\xF3digo y nombra el CLI de sdlc con un verbo que no se resuelve", next: NEXT };
+        }
+      }
+    }
+  }
+  if (depth === 0 && hasEvalSurface(command)) {
+    for (const t of evalLits) {
+      if (!/[\s$`]/.test(t)) continue;
+      const d = cliDenial(t, 1);
+      if (d) return d;
+    }
+  }
+  for (const c of scan2.commands) {
+    const words = unwrap(c.words);
+    const first = words[0];
+    const cls0 = classify(c);
+    if (cls0.kind !== "safe" && cliThenVerb(c.words, cls0.kind === "free" ? cls0.values : void 0)) {
+      return { reason: "el comando nombra el CLI de sdlc (o algo que no se resuelve) seguido de init, uninstall, bypass o --git-hook", next: NEXT };
+    }
+    if (depth < 4) {
+      const envAt = c.words.findIndex((w) => base2(w) === "env");
+      if (envAt !== -1) {
+        const j = c.words.findIndex((w, k2) => k2 > envAt && (/^-[A-Za-z]*S/.test(w.text) || w.text.startsWith("--split-string")));
+        if (j !== -1) {
+          const w = c.words[j];
+          const attached = w.text.startsWith("--split-string=") ? w.text.slice(15) : /^-[A-Za-z]*S.+/.test(w.text) ? w.text.replace(/^-[A-Za-z]*S/, "") : void 0;
+          const code = attached ?? c.words[j + 1]?.text;
+          if (code) {
+            const d2 = cliDenial(envSplitDecode(code), depth + 1) ?? cliDenial(code, depth + 1);
+            if (d2) return d2;
+          }
+        }
+      }
+    }
+    if (first && SHELLS2.has(base2(first)) && depth < 4) {
+      const k = words.findIndex((w) => w.text === "-c" || /^-[a-z]*c$/.test(w.text));
+      const body = k === -1 ? void 0 : words[k + 1];
+      if (body) {
+        if (body.dynamic && mentions) return { reason: "un `sh -c` con un script din\xE1mico menciona el CLI de sdlc", next: NEXT };
+        const d2 = cliDenial(body.text, depth + 1);
+        if (d2) return d2;
+      }
+    }
+    if (first && (first.text === "eval" || first.text === "xargs") && depth < 4) {
+      const d2 = cliDenial(words.slice(1).map((w) => w.text).join(" "), depth + 1);
+      if (d2) return d2;
+    }
+    if (first && depth < 4) {
+      const name = base2(first);
+      const code = [];
+      if (name === "alias") {
+        for (const w of words.slice(1)) {
+          const eq = w.text.indexOf("=");
+          if (w.text.startsWith("-") || eq === -1) continue;
+          const value2 = w.text.slice(eq + 1);
+          code.push(value2);
+          if (scanShell(value2).commands.some((k) => k.words.some((x) => readings(x.text).some(isCliReading)))) {
+            return { reason: "el comando define un alias que apunta al CLI de sdlc", next: NEXT };
+          }
+        }
+      } else if (name === "trap") {
+        const body = words.slice(1).find((w) => !w.text.startsWith("-"));
+        if (body) code.push(body.text);
+      } else if (name === "sched") {
+        code.push(words.slice(1).map((w) => w.text).join(" "));
+      }
+      for (const text of code) {
+        const d2 = cliDenial(text, depth + 1);
+        if (d2) return d2;
+        if (scanShell(text).commands.some((k) => cliThenVerb(k.words))) {
+          return { reason: "un alias, trap o sched ejecuta el CLI de sdlc con init, uninstall, bypass o --git-hook", next: NEXT };
+        }
+      }
+    }
+    const lit = fedCli(words);
+    if (lit) return lit;
+    if (classify(c).kind !== "other") continue;
+    const d = check(c.words);
+    if (d) return d;
+  }
+  return depth === 0 ? textRule2(command) : void 0;
+}
+var CLI_NAME, CLI_PACKAGE, RUNNERS, WRAPPERS3, SHELLS2, WRAPPER_VALUE_OPTS, ALLOWED, ALLOWED_SECOND, NEXT, base2, PACKAGE_RUNNERS, PM_RUNNERS, PM_EXEC, ANY_POSITION, taintedVars, assignedVars, assignedValues, referencesAssigned, qualifiesAsCli, CLI_MENTION, VALUE_OPTION_BEFORE, PACKAGE_NAMED_BEFORE, safeChar, DEFAULT_FORM, stripExpansions, mentionsCli, VERB_TOKENS, isVerbReading, isCliReading, MAX_READINGS, MAX_BRACE_WORD, stripVars, readings, isDynamicWord, WILDCARD, NEGATION, VALUE_OPTION_WORDS, VERB_SAMPLES, FEED_VALUE_OPTS_POS, PROGRAM_AFTER, pureLiteral, hasVerb, SAFE_CONSUMERS, DEV_TOOLS, HARMLESS, ADJACENT_PAIR, adjacentPair, CODE_INTERPRETERS, DOC_FILE, PM_SUBCOMMANDS, OPTIONS_WITH_VALUE, FILE_INTERPRETERS, normPath, DATA_PROGRAMS, SHELL_PREFIXES, FEED_VALUE_OPTS, EVAL_WORDS, HARMLESS_DASH_C, memo, rereadBudget, REREAD_FLOOR, REREAD_FACTOR, REREAD_CALL_COST;
+var init_cli_guard = __esm({
+  "src/gate/cli-guard.ts"() {
     "use strict";
-    HOOK_MARK = "# sdlc gate: hook reference-transaction";
+    init_protected_read();
+    init_shell_scan();
+    CLI_NAME = /(^|\/)(?:sdlc|sdlc\.mjs|cli\.mjs)$/i;
+    CLI_PACKAGE = /^(?:@nigav\/sdlc|sdlc)(?:@[^/\s]*)?$/i;
+    RUNNERS = /* @__PURE__ */ new Set(["node", "nodejs", "deno", "tsx", "bun"]);
+    WRAPPERS3 = /* @__PURE__ */ new Set(["env", "timeout", "sudo", "nohup", "nice", "command", "exec", "time", "doas", "stdbuf", "setsid", "caffeinate"]);
+    SHELLS2 = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+    WRAPPER_VALUE_OPTS = /* @__PURE__ */ new Set(["-u", "-g", "-n", "-s", "-k", "-C", "-p", "-h", "--user", "--group", "--signal"]);
+    ALLOWED = /* @__PURE__ */ new Set(["version", "--version", "doctor", "eval", "catalog", "login", "help", "--help", "-h"]);
+    ALLOWED_SECOND = /* @__PURE__ */ new Map([
+      ["gate", /* @__PURE__ */ new Set(["status", "repros", "report"])],
+      ["server", /* @__PURE__ */ new Set(["doctor"])]
+    ]);
+    NEXT = "el agente s\xF3lo corre `sdlc doctor`, `sdlc gate status|repros|report`, `sdlc eval`, `sdlc catalog`, `sdlc login`, `sdlc server doctor` y `--version`; `init`, `uninstall`, `bypass` y el resto los corre una persona desde una terminal fuera de la sesi\xF3n del agente";
+    base2 = (w) => w.text.split("/").pop() ?? w.text;
+    PACKAGE_RUNNERS = /* @__PURE__ */ new Set(["npx", "pnpx", "bunx"]);
+    PM_RUNNERS = /* @__PURE__ */ new Set(["pnpm", "yarn", "npm", "bun", "corepack", "volta"]);
+    PM_EXEC = /* @__PURE__ */ new Set(["dlx", "exec", "x"]);
+    ANY_POSITION = /^@nigav\/sdlc(?:@[^/\s]*)?$/i;
+    taintedVars = /* @__PURE__ */ new Set();
+    assignedVars = /* @__PURE__ */ new Set();
+    assignedValues = /* @__PURE__ */ new Map();
+    referencesAssigned = (text) => {
+      for (const m of text.matchAll(/\$\{?(?:\([^)]*\))?[=~^#+@]*([A-Za-z_][A-Za-z0-9_]*)/g)) if (assignedVars.has(m[1])) return true;
+      return false;
+    };
+    qualifiesAsCli = (w) => possibleCli(w) && (/[sdlc]/i.test(pureLiteral(w.text)) && !pureLiteral(w.text).startsWith(".") && "sdlc".includes(pureLiteral(w.text).toLowerCase()) && pureLiteral(w.text).length >= 2 || referencesAssigned(w.text) || /[$`]/.test(w.text) && /`|\$\(/.test(w.text) && taintedVars.size > 0);
+    CLI_MENTION = /(?<![A-Za-z0-9_-])sdlc(?![A-Za-z0-9_-])|@nigav\/|(?<![A-Za-z0-9_-])cli\.(?:mjs|ts)(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_-])gate(?:-hook)?\.mjs(?![A-Za-z0-9_-])/gi;
+    VALUE_OPTION_BEFORE = /(?:^|\s)(?:-[UudD]|--(?:name|user|username|dbname|database|project))\s+$/;
+    PACKAGE_NAMED_BEFORE = /(?:^|[\s;&|(])(?:view|info|show|add|remove|rm|update|up|ls|list|outdated|publish|pack|dist-tag|deprecate|uninstall|install|i)\s+(?:-\S+\s+)*$/;
+    safeChar = (n) => n >= 0 && n <= 1114111 ? String.fromCodePoint(n) : "";
+    DEFAULT_FORM = /^(?:\([^(){}]*\))*[=~^#!+@]*(?:[A-Za-z_][A-Za-z0-9_]*|\d+|[@*#?$!-]|\$\{[^{}]*\})?(?:\[[^\]{}]*\])?:?[-=+?]([\s\S]*)$/;
+    stripExpansions = (text) => text.replace(/\$\{[^{}]*\}/g, "");
+    mentionsCli = (text) => textViews(text).some(mentionsIn);
+    VERB_TOKENS = /* @__PURE__ */ new Set(["uninstall", "init", "bypass"]);
+    isVerbReading = (r) => VERB_TOKENS.has(r) || r.startsWith("--git-hook");
+    isCliReading = (r) => CLI_NAME.test(r) || CLI_PACKAGE.test(r);
+    MAX_READINGS = 32;
+    MAX_BRACE_WORD = 512;
+    stripVars = (s) => s.replace(/\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[@*#?$!0-9-]/g, "");
+    readings = (text) => readingsInfo(text).list;
+    isDynamicWord = (w) => w.dynamic || w.text.includes("$") || w.text.includes("`");
+    WILDCARD = "\0";
+    NEGATION = "";
+    VALUE_OPTION_WORDS = /* @__PURE__ */ new Set(["-U", "-u", "-d", "-D", "--name", "--user", "--username", "--dbname", "--database", "--project"]);
+    VERB_SAMPLES = ["init", "uninstall", "bypass", "--git-hook", "--git-hook=off"];
+    FEED_VALUE_OPTS_POS = /* @__PURE__ */ new Set(["-I", "-n", "-P", "-L", "-s", "-d", "-a", "-E", "-j", "-S", "-N", "--max-args", "--max-procs", "--delimiter", "--arg-file", "--jobs", "--max-lines", "--max-chars", "--replace", "--eof"]);
+    PROGRAM_AFTER = /* @__PURE__ */ new Set(["-exec", "-execdir", "-ok", "-okdir", "exec", "coproc", "nohup", "noglob", "nocorrect", "builtin", "command", "time", "env", "sudo", "doas", "-", "repeat", "then", "do", "else", "if", "while", "until", "!", "{", "("]);
+    pureLiteral = (text) => text.replace(/\$\([^()]*\)|`[^`]*`|(?:\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?|\$[@*#?$!0-9-]/g, "").replace(/[*?[\]{}(),!]/g, "");
+    hasVerb = (text) => [text, decodeEscapes(text), text.replace(/\\/g, "")].some(
+      (v) => [/[\s'"`;,()&|<>=]+/, /[\s'"`;()&|<>=]+/].some((sep3) => v.split(sep3).some((t) => t.length > 0 && readings(t).some(isVerbReading)))
+    );
+    SAFE_CONSUMERS = /* @__PURE__ */ new Set([
+      "grep",
+      "egrep",
+      "fgrep",
+      "rg",
+      "head",
+      "tail",
+      "wc",
+      "sort",
+      "uniq",
+      "cut",
+      "tr",
+      "cat",
+      "jq",
+      "column",
+      "nl",
+      "diff",
+      "comm",
+      "tee"
+    ]);
+    DEV_TOOLS = /* @__PURE__ */ new Set(["vitest", "jest", "tsc", "eslint", "prettier", "biome", "playwright"]);
+    HARMLESS = /* @__PURE__ */ new Set(["cd", "pushd", "popd", "true", ":", "false", "echo"]);
+    ADJACENT_PAIR = /(?:(?<![A-Za-z0-9_-])sdlc|@nigav\/sdlc(?:@[^\s'"`,;)\]]*)?|(?<![A-Za-z0-9_-])cli\.(?:mjs|ts)|(?<![A-Za-z0-9_-])gate(?:-hook)?\.mjs)(?:[\s'"`,;()[\]+\\]|\.mjs)*(?:uninstall|init|bypass|--git-hook)(?![A-Za-z0-9_-])/i;
+    adjacentPair = (text) => textViews(text).some((t) => ADJACENT_PAIR.test(t));
+    CODE_INTERPRETERS = /^(?:awk|gawk|mawk|nawk|perl|ruby|python[\d.]*|node|nodejs|deno|bun|php|lua|tclsh|osascript)$/;
+    DOC_FILE = /\.(?:md|mdx|txt|log|csv|svg|png|jpe?g|gif|pdf)$/i;
+    PM_SUBCOMMANDS = /* @__PURE__ */ new Set(["test", "run", "build", "lint", "typecheck", "start", "install", "i", "ci", "rebuild", "add", "remove", "rm", "update", "up", "publish", "pack", "init", "link", "unlink", "list", "ls", "outdated", "audit", "config", "cache", "store", "prune", "dedupe", "help", "view", "info", "why", "whoami", "login", "logout", "version", "pkg", "set", "get", "deploy", "fetch", "create", "dev", "preview", "watch"]);
+    OPTIONS_WITH_VALUE = /* @__PURE__ */ new Set(["--filter", "-F", "-C", "--dir", "--prefix", "--workspace", "-w", "--cwd", "--package", "-p", "-c"]);
+    FILE_INTERPRETERS = new RegExp(`${CODE_INTERPRETERS.source.slice(0, -2)}|tsx|ts-node|zx|esbuild-register)$`);
+    normPath = (t) => (t.split("/").pop() ?? t).toLowerCase();
+    DATA_PROGRAMS = /* @__PURE__ */ new Set(["echo", "printf", "cp", "mv", "rm", "ls", "cat", "grep", "head", "tail", "wc", "chmod", "mkdir", "touch", "ln", "diff", "sort", "basename", "dirname", "stat", "du", "tr", "cut"]);
+    SHELL_PREFIXES = /* @__PURE__ */ new Set(["noglob", "nocorrect", "builtin", "command", "time"]);
+    FEED_VALUE_OPTS = /* @__PURE__ */ new Set(["-I", "-n", "-P", "-L", "-s", "-d", "-a", "-E", "-j", "-S", "-N", "--max-args", "--max-procs", "--delimiter", "--arg-file", "--jobs", "--max-lines", "--max-chars", "--replace", "--eof"]);
+    EVAL_WORDS = /\b(?:eval|alias|trap|sched|source|bindkey|zle|fc|emulate)\b|\bprint\s+-z\b|\(e:|\(\+|functions\[|=\(|<\(|>\(|\(\)|(?:^|[\s;&|])\.\s|\b(?:sh|bash|zsh|dash|ksh)\s+-\w*c\b|\bprompt_?(?:subst|bang)\b|\bset\s+-o\s+prompt|\bprint\s+-[a-zA-Z]*[Pv]\b|\b(?:PS[1-4]|PROMPT[2-4]?|RPROMPT|RPS1)\+?=|\$\{\(%/i;
+    HARMLESS_DASH_C = /* @__PURE__ */ new Set([
+      "git",
+      "gh",
+      "pnpm",
+      "npm",
+      "npx",
+      "yarn",
+      "node",
+      "nodejs",
+      "deno",
+      "bun",
+      "tsx",
+      "python",
+      "python3",
+      "psql",
+      "mysql",
+      "sqlite3",
+      "grep",
+      "egrep",
+      "fgrep",
+      "rg",
+      "wc",
+      "head",
+      "tail",
+      "cut",
+      "uniq",
+      "sort",
+      "tar",
+      "cp",
+      "curl",
+      "ls",
+      "docker",
+      "make"
+    ]);
+    rereadBudget = 0;
+    REREAD_FLOOR = 32 * 1024;
+    REREAD_FACTOR = 6;
+    REREAD_CALL_COST = 256;
+  }
+});
+
+// src/gate/gh-api.ts
+function endpointMayWrite(endpoint) {
+  const path = endpoint.split("?")[0].replace(/^\/+/, "");
+  const marked = path.replace(DYNAMIC_PART, TOKEN);
+  if (!marked.includes(TOKEN)) return WRITE_ENDPOINT.test(path);
+  if (marked.replaceAll(TOKEN, "") === "") return true;
+  return ["x", "o/r"].some((fill) => WRITE_ENDPOINT.test(marked.replaceAll(TOKEN, fill)));
+}
+function ghApiWrite(command, depth = 0) {
+  if (!/\bgh\b/.test(command) || !/\bapi\b/.test(command)) return void 0;
+  const read = scanShell(command);
+  for (const simple of read.commands) {
+    const words = simple.words;
+    const base3 = (i) => (words[i]?.text ?? "").split("/").pop() ?? "";
+    for (const pos of commandPositions(words)) {
+      let at = pos;
+      while (at < words.length && words[at].text.startsWith("-")) at++;
+      if (base3(at) !== "gh") continue;
+      const why = checkGhArgs(words.slice(at + 1).map((w) => w.text), command);
+      if (why) return why;
+    }
+    if (depth < MAX_DEPTH2) {
+      for (let i = 0; i < words.length; i++) {
+        const b = base3(i);
+        let code;
+        if (SHELLS2.has(b)) {
+          const c = words.findIndex((w, k) => k > i && /^-[A-Za-z]*c$/.test(w.text));
+          if (c >= 0) code = words[c + 1]?.text;
+        } else if (b === "eval") code = words.slice(i + 1).map((w) => w.text).join(" ");
+        if (code) {
+          const why = ghApiWrite(code, depth + 1);
+          if (why) return why;
+        }
+      }
+    }
+  }
+  return void 0;
+}
+function checkGhArgs(args, command) {
+  let a = 0;
+  while (a < args.length && args[a].startsWith("-")) a += args[a] === "-R" || args[a] === "--repo" ? 2 : 1;
+  if (args[a] !== "api") return void 0;
+  const rest = args.slice(a + 1);
+  let method;
+  let fields = false;
+  let endpoint;
+  let body = "";
+  for (let k = 0; k < rest.length; k++) {
+    const t = rest[k];
+    if (t === "-X" || t === "--method") method = rest[++k];
+    else if (/^-X./.test(t)) method = t.slice(2);
+    else if (t.startsWith("--method=")) method = t.slice("--method=".length);
+    else if (FIELD_FLAGS.has(t)) {
+      fields = true;
+      body += ` ${rest[++k] ?? ""}`;
+    } else if (/^(?:-f|-F).+/.test(t) || /^--(?:field|raw-field|input)=/.test(t)) {
+      fields = true;
+      body += ` ${t}`;
+    } else if (VALUE_FLAGS.has(t)) k++;
+    else if (!t.startsWith("-") && endpoint === void 0) endpoint = t;
+  }
+  const calculated = method !== void 0 && /[$`*{[]/.test(method);
+  const verb = (method ?? (fields ? "POST" : "GET")).toUpperCase();
+  if (!calculated && READ_METHODS.has(verb)) return void 0;
+  if (endpoint === void 0) return `gh api ${calculated ? "con un m\xE9todo que se calcula" : verb} sin destino en el comando (llega por stdin): no se sabe si escribe contenido o refs`;
+  const shown = calculated ? "con un m\xE9todo que se calcula" : verb;
+  if (!endpointMayWrite(endpoint)) return void 0;
+  if (/graphql$/i.test(endpoint) && !GRAPHQL_WRITES.test(`${body} ${command}`)) return void 0;
+  return `gh api ${shown} ${endpoint} puede escribir contenido o refs del repo por la API de GitHub: no pasa por el hook de git`;
+}
+var WRITE_ENDPOINT, DYNAMIC_PART, TOKEN, FIELD_FLAGS, VALUE_FLAGS, READ_METHODS, GRAPHQL_WRITES, MAX_DEPTH2;
+var init_gh_api = __esm({
+  "src/gate/gh-api.ts"() {
+    "use strict";
+    init_cli_guard();
+    init_shell_scan();
+    WRITE_ENDPOINT = /(?:^|\/)(?:contents|merges|git\/(?:refs|commits|trees|blobs|tags))(?:\/|$)|(?:^|\/)graphql$/i;
+    DYNAMIC_PART = /\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?!-]|`[^`]*`|\{[^{}]*\}|\*|\[[^\]]*\]/g;
+    TOKEN = "\0";
+    FIELD_FLAGS = /* @__PURE__ */ new Set(["-f", "-F", "--field", "--raw-field", "--input"]);
+    VALUE_FLAGS = /* @__PURE__ */ new Set(["-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"]);
+    READ_METHODS = /* @__PURE__ */ new Set(["GET", "HEAD"]);
+    GRAPHQL_WRITES = /createCommitOnBranch|createRef|updateRef|mergeBranch|createBranch|updateBranch/i;
+    MAX_DEPTH2 = 3;
+  }
+});
+
+// src/gate/git-hook/agent.ts
+import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, statSync as statSync3, writeFileSync } from "node:fs";
+var PS;
+var init_agent = __esm({
+  "src/gate/git-hook/agent.ts"() {
+    "use strict";
+    PS = existsSync2("/bin/ps") ? "/bin/ps" : existsSync2("/usr/bin/ps") ? "/usr/bin/ps" : "ps";
   }
 });
 
 // src/gate/location.ts
-import { join as join4, sep } from "node:path";
+import { join as join3, sep } from "node:path";
 function locationDeny(tree, config) {
   if (tree.top === tree.mainRoot) {
     const isDefault = tree.branch === config.default_branch;
@@ -1769,7 +4040,7 @@ function locationDeny(tree, config) {
     }
     return void 0;
   }
-  const worktrees = join4(tree.mainRoot, ".claude", "worktrees") + sep;
+  const worktrees = join3(tree.mainRoot, ".claude", "worktrees") + sep;
   if (tree.top.startsWith(worktrees)) return void 0;
   return {
     reason: `el worktree ${tree.top} est\xE1 fuera de .claude/worktrees/`,
@@ -1779,6 +4050,406 @@ function locationDeny(tree, config) {
 var init_location = __esm({
   "src/gate/location.ts"() {
     "use strict";
+  }
+});
+
+// src/credentials.ts
+import {
+  chmodSync,
+  mkdirSync as mkdirSync2,
+  openSync,
+  closeSync,
+  readFileSync as readFileSync3,
+  renameSync as renameSync2,
+  statSync as statSync4,
+  unlinkSync,
+  writeFileSync as writeFileSync2
+} from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join4 } from "node:path";
+function credentialsDir(env = process.env) {
+  return join4(env.XDG_CONFIG_HOME || join4(homedir2(), ".config"), "sdlc");
+}
+function credentialsPath(env = process.env) {
+  return join4(credentialsDir(env), "credentials.json");
+}
+function serverKey(serverUrl) {
+  return serverUrl.replace(/\/+$/, "");
+}
+function readCredentials(env = process.env) {
+  let raw;
+  try {
+    raw = readFileSync3(credentialsPath(env), "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return { version: 1, servers: {} };
+    throw err;
+  }
+  const parsed = JSON.parse(raw);
+  if (parsed.version !== 1 || typeof parsed.servers !== "object" || parsed.servers === null) {
+    throw new Error(`formato desconocido en ${credentialsPath(env)}`);
+  }
+  return parsed;
+}
+function writeServerCredential(serverUrl, cred, env = process.env) {
+  const dir = credentialsDir(env);
+  mkdirSync2(dir, { recursive: true, mode: 448 });
+  chmodSync(dir, 448);
+  let current;
+  try {
+    current = readCredentials(env);
+  } catch {
+    current = { version: 1, servers: {} };
+  }
+  current.servers[serverKey(serverUrl)] = cred;
+  const path = credentialsPath(env);
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync2(tmp, `${JSON.stringify(current, null, 2)}
+`, { mode: 384 });
+  chmodSync(tmp, 384);
+  renameSync2(tmp, path);
+}
+async function withCredentialsLock(env, fn) {
+  mkdirSync2(credentialsDir(env), { recursive: true, mode: 448 });
+  const lock = `${credentialsPath(env)}.lock`;
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  for (; ; ) {
+    try {
+      closeSync(openSync(lock, "wx", 384));
+      break;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (isStale(lock)) {
+        unlinkSync(lock);
+        continue;
+      }
+      if (Date.now() > deadline) throw new Error(`no se pudo tomar el lock ${lock}`);
+      await new Promise((r) => setTimeout(r, LOCK_RETRY_MS));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    unlinkSync(lock);
+  }
+}
+function isStale(lock) {
+  try {
+    return Date.now() - statSync4(lock).mtimeMs > LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+var LOCK_RETRY_MS, LOCK_TIMEOUT_MS, LOCK_STALE_MS;
+var init_credentials = __esm({
+  "src/credentials.ts"() {
+    "use strict";
+    LOCK_RETRY_MS = 50;
+    LOCK_TIMEOUT_MS = 1e4;
+    LOCK_STALE_MS = 3e4;
+  }
+});
+
+// src/token.ts
+async function getAccessToken(serverUrl, opts = {}) {
+  const env = opts.env ?? process.env;
+  const now = opts.now ?? /* @__PURE__ */ new Date();
+  const current = loadCredential(serverUrl, env);
+  if (isFresh(current, now)) return current.access_token;
+  return withCredentialsLock(env, async () => {
+    const latest = loadCredential(serverUrl, env);
+    if (isFresh(latest, now)) return latest.access_token;
+    const res = await fetch(latest.token_endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: latest.refresh_token,
+        client_id: latest.client_id
+      }).toString()
+    });
+    if (!res.ok) throw new LoginRequiredError(serverUrl, "la sesi\xF3n con el server sdlc venci\xF3");
+    const tokens = await res.json();
+    const renewed = credentialFromTokens(latest.client_id, latest.token_endpoint, tokens, now);
+    writeServerCredential(serverUrl, renewed, env);
+    return renewed.access_token;
+  });
+}
+function credentialFromTokens(clientId, tokenEndpoint, tokens, now) {
+  return {
+    client_id: clientId,
+    token_endpoint: tokenEndpoint,
+    access_token: tokens.access_token,
+    refresh_token: tokens.refresh_token,
+    expires_at: new Date(now.getTime() + tokens.expires_in * 1e3).toISOString()
+  };
+}
+function loadCredential(serverUrl, env) {
+  let cred;
+  try {
+    cred = readCredentials(env).servers[serverKey(serverUrl)];
+  } catch {
+    throw new LoginRequiredError(serverUrl, "el archivo de credenciales no se puede leer");
+  }
+  if (!cred) throw new LoginRequiredError(serverUrl, `no hay sesi\xF3n con ${serverKey(serverUrl)}`);
+  return cred;
+}
+function isFresh(cred, now) {
+  return Date.parse(cred.expires_at) - EXPIRY_SKEW_MS > now.getTime();
+}
+var EXPIRY_SKEW_MS, LoginRequiredError;
+var init_token = __esm({
+  "src/token.ts"() {
+    "use strict";
+    init_credentials();
+    EXPIRY_SKEW_MS = 6e4;
+    LoginRequiredError = class extends Error {
+      constructor(serverUrl, detail) {
+        super(`${detail}. Corr\xE9 \`sdlc login --server ${serverKey(serverUrl)}\``);
+        this.name = "LoginRequiredError";
+      }
+    };
+  }
+});
+
+// src/gate/server.ts
+function httpGateServer(serverUrl, timeoutMs = GATE_TIMEOUT_MS) {
+  const base3 = serverUrl.replace(/\/+$/, "");
+  async function post(path, body) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const token = await withTimeout(getAccessToken(serverUrl), timeoutMs);
+    let res;
+    try {
+      res = await fetch(`${base3}${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal
+      });
+    } catch (err) {
+      throw new ServerUnavailableError(`sin respuesta de ${base3} (${err.name})`);
+    }
+    if (res.status === 401) throw new LoginRequiredError(serverUrl, "el server rechaz\xF3 el token");
+    const json = await res.json().catch(() => void 0);
+    if (res.status === 400) {
+      throw new ServerRejectedError(`el server rechaz\xF3 el pedido (400): ${json?.error ?? "sin detalle"}`);
+    }
+    if (!res.ok || !json?.ok) {
+      throw new ServerUnavailableError(
+        `el server respondi\xF3 ${res.status}: ${json?.error ?? "sin detalle"}`
+      );
+    }
+    return json.data;
+  }
+  return {
+    check: (req) => post("/gate/v1/check", req),
+    refCheck: (req) => post("/gate/v1/check", req),
+    releaseCheck: (req) => post("/gate/v1/release-check", req),
+    events: async (req) => {
+      await post("/gate/v1/events", req);
+    }
+  };
+}
+async function withTimeout(p, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new ServerUnavailableError("el login con el server tard\xF3 demasiado")),
+      ms
+    );
+  });
+  try {
+    return await Promise.race([p, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+var GATE_TIMEOUT_MS, ServerUnavailableError, ServerRejectedError;
+var init_server = __esm({
+  "src/gate/server.ts"() {
+    "use strict";
+    init_token();
+    GATE_TIMEOUT_MS = 1500;
+    ServerUnavailableError = class extends Error {
+      constructor(detail) {
+        super(detail);
+        this.name = "ServerUnavailableError";
+      }
+    };
+    ServerRejectedError = class extends ServerUnavailableError {
+      constructor(detail) {
+        super(detail);
+        this.name = "ServerRejectedError";
+      }
+    };
+  }
+});
+
+// src/gate/git-hook/refs.ts
+var init_refs = __esm({
+  "src/gate/git-hook/refs.ts"() {
+    "use strict";
+  }
+});
+
+// src/gate/git-hook/mode-file.ts
+import { chmodSync as chmodSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync3, rmSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join5 } from "node:path";
+function isGitHookMode(v) {
+  return v === "off" || v === "observe" || v === "enforce";
+}
+function readModeFile(commonDir) {
+  let text;
+  try {
+    text = readFileSync4(join5(commonDir, "sdlc", MODE_FILE), "utf8");
+  } catch (err) {
+    return err.code === "ENOENT" ? { kind: "missing" } : { kind: "unreadable" };
+  }
+  const v = text.trim();
+  return isGitHookMode(v) && text.trimEnd().split("\n").length === 1 ? { kind: "ok", mode: v } : { kind: "unreadable" };
+}
+function modeOrEnforce(read) {
+  return read.kind === "ok" ? read.mode : "enforce";
+}
+function effectiveGitHookMode(commonDir, configMode) {
+  let read;
+  try {
+    read = readModeFile(commonDir);
+  } catch {
+    return configMode;
+  }
+  return read.kind === "missing" ? configMode : modeOrEnforce(read);
+}
+var MODE_FILE;
+var init_mode_file = __esm({
+  "src/gate/git-hook/mode-file.ts"() {
+    "use strict";
+    MODE_FILE = "mode";
+  }
+});
+
+// src/gate/git-hook/ref-check.ts
+var init_ref_check = __esm({
+  "src/gate/git-hook/ref-check.ts"() {
+    "use strict";
+    init_location();
+    init_server();
+    init_refs();
+    init_mode_file();
+  }
+});
+
+// src/gate/git-hook/hook-script.ts
+import { spawnSync } from "node:child_process";
+function shAcceptsPrivileged() {
+  const r = spawnSync("/bin/sh", ["-p", "-c", ":"], { env: {}, stdio: "ignore", timeout: 5e3 });
+  return r.status === null || r.status === 0;
+}
+var PRIVILEGED_SHEBANG, PLAIN_SHEBANG, HOOK_ENV, CLEAN_NODE_ENV, HOOK_MODE_MARK;
+var init_hook_script = __esm({
+  "src/gate/git-hook/hook-script.ts"() {
+    "use strict";
+    init_agent();
+    init_ref_check();
+    PRIVILEGED_SHEBANG = "#!/bin/sh -p";
+    PLAIN_SHEBANG = "#!/bin/sh";
+    HOOK_ENV = [
+      "HOME",
+      // credenciales (`~/.config/sdlc`) y config global de git (`safe.directory`)
+      "XDG_CONFIG_HOME",
+      // lo mismo, si la persona lo movió
+      "PATH",
+      // el `git` que lanza el hook y el `node` del shebang de `sdlc`
+      "SDLC_AGENT",
+      // marca de sesión de agente
+      // Con éstas el hook NIEGA (repo, árbol o namespace redirigido) o reconoce un push recibido.
+      "GIT_DIR",
+      "GIT_COMMON_DIR",
+      "GIT_WORK_TREE",
+      "GIT_NAMESPACE",
+      "GIT_QUARANTINE_PATH",
+      // Qué config usa git y de quién acepta el repo (`safe.directory`): sin ellas los git del hook pueden rechazar uno
+      // que el de afuera aceptó.
+      "GIT_CONFIG_GLOBAL",
+      "GIT_CONFIG_SYSTEM",
+      "GIT_CONFIG_NOSYSTEM",
+      "SUDO_UID"
+    ];
+    CLEAN_NODE_ENV = `/usr/bin/env -i ${HOOK_ENV.map((v) => `\${${v}+"${v}=$${v}"}`).join(" ")}`;
+    HOOK_MODE_MARK = "# sdlc gate: modo en sdlc/mode (v2)";
+  }
+});
+
+// src/gate/hook-installed.ts
+import { execFileSync as execFileSync4 } from "node:child_process";
+import { readFileSync as readFileSync5, realpathSync as realpathSync4, statSync as statSync5 } from "node:fs";
+import { join as join6 } from "node:path";
+function installedHook(projectTop, commonDir) {
+  try {
+    const hooksPath = execFileSync4("git", ["config", "--local", "--no-includes", "--get", "core.hooksPath"], {
+      cwd: projectTop,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trim();
+    if (!hooksPath) return void 0;
+    const expected = realpathSync4(join6(commonDir, "sdlc", "hooks"));
+    const dir = realpathSync4(hooksPath.startsWith("/") ? hooksPath : join6(projectTop, hooksPath));
+    if (dir !== expected) return void 0;
+    const file = join6(dir, "reference-transaction");
+    if ((statSync5(file).mode & 73) === 0) return void 0;
+    const script = readFileSync5(file, "utf8");
+    const head = script.split("\n").slice(0, 5);
+    if (!head.some((l) => l.startsWith(HOOK_MARK))) return void 0;
+    return { script, head };
+  } catch {
+    return void 0;
+  }
+}
+function currentEntry(h) {
+  if (!h.head.some((l) => l.startsWith(HOOK_MODE_MARK))) return void 0;
+  const shebang = h.head[0];
+  if (shebang !== PRIVILEGED_SHEBANG && !(shebang === PLAIN_SHEBANG && !shAcceptsPrivileged())) return void 0;
+  const m = new RegExp(
+    `^${CLEAN_NODE_ENV.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} '(?:[^']|'\\\\'')*' '((?:[^']|'\\\\'')*)' --stdin(?: <|$)`,
+    "m"
+  ).exec(h.script);
+  return m ? m[1].replace(/'\\''/g, "'") : void 0;
+}
+function initCommandFor(mode) {
+  return mode === void 0 || mode === "off" ? "sdlc init" : `sdlc init --git-hook ${mode}`;
+}
+function outdatedHookHint(projectTop, commonDir) {
+  const h = installedHook(projectTop, commonDir);
+  if (!h || currentEntry(h) !== void 0) return void 0;
+  let configMode;
+  try {
+    configMode = readConfig(projectTop).git_hook;
+  } catch {
+    configMode = void 0;
+  }
+  const cmd = initCommandFor(effectiveGitHookMode(commonDir, configMode));
+  return `el hook de git de este repo es de una versi\xF3n anterior: corr\xE9 \`${cmd}\` desde una terminal`;
+}
+function harnessTrustsGitHook(_config, projectTop, commonDir) {
+  try {
+    const h = installedHook(projectTop, commonDir);
+    if (!h) return false;
+    const entry = currentEntry(h);
+    if (entry === void 0) return false;
+    if (realpathSync4(entry) !== realpathSync4(join6(commonDir, "sdlc", "gate-hook.mjs"))) return false;
+    const mode = readModeFile(commonDir);
+    return mode.kind === "ok" && mode.mode === "enforce";
+  } catch {
+    return false;
+  }
+}
+var HOOK_MARK;
+var init_hook_installed = __esm({
+  "src/gate/hook-installed.ts"() {
+    "use strict";
+    init_config();
+    init_hook_script();
+    init_mode_file();
+    HOOK_MARK = "# sdlc gate: hook reference-transaction";
   }
 });
 
@@ -1841,9 +4512,6 @@ var init_glob = __esm({
 
 // src/gate/release-cmd.ts
 import { execFileSync as execFileSync5 } from "node:child_process";
-function mentionsRelease(raw) {
-  return GIT_PUSH.test(raw) || GH_RELEASE.test(raw);
-}
 function tagMatches(pattern, tag) {
   const re = pattern.split("").map((c) => c === "*" ? ".*" : c === "?" ? "." : c.replace(/[.+^${}()|[\]\\/-]/g, "\\$&")).join("");
   return new RegExp(`^${re}$`).test(tag);
@@ -1895,11 +4563,11 @@ function annotatedMerged(cwd, patterns, notIn) {
   }
   return tags;
 }
-function lsRemoteEnv(cwd, base2 = process.env) {
-  const env = { ...base2, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
-  const ssh = base2.GIT_SSH_COMMAND || git2(cwd, ["config", "--get", "core.sshCommand"]);
+function lsRemoteEnv(cwd, base3 = process.env) {
+  const env = { ...base3, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  const ssh = base3.GIT_SSH_COMMAND || git2(cwd, ["config", "--get", "core.sshCommand"]);
   if (ssh) env.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes`;
-  else if (!base2.GIT_SSH) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+  else if (!base3.GIT_SSH) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
   return env;
 }
 function missingInRemote(cwd, remote, names) {
@@ -1936,9 +4604,15 @@ function positionals2(args, valueOpts, shortValue = "") {
   const out = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    if (a === "--") {
+      out.push(...args.slice(i + 1));
+      break;
+    }
     if (valueOpts.has(a)) i += 1;
-    else if (shortValue && /^-[A-Za-z]+$/.test(a) && shortValue.includes(a[a.length - 1])) i += 1;
-    else if (!a.startsWith("-")) out.push(a);
+    else if (shortValue && /^-[A-Za-z]+$/.test(a)) {
+      const k = [...a.slice(1)].findIndex((ch) => shortValue.includes(ch));
+      if (k >= 0 && k === a.length - 2) i += 1;
+    } else if (!a.startsWith("-")) out.push(a);
   }
   return out;
 }
@@ -1961,6 +4635,20 @@ function optValue(args, name) {
   }
   return void 0;
 }
+function expandBraces2(text) {
+  const out = [];
+  const walk = (t) => {
+    if (out.length > 64) return;
+    const m = /\{([^{}]*,[^{}]*)\}/.exec(t);
+    if (!m) {
+      if (t !== "" || text === "") out.push(t);
+      return;
+    }
+    for (const alt of m[1].split(",")) walk(t.slice(0, m.index) + alt + t.slice(m.index + m[0].length));
+  };
+  walk(text);
+  return out.length > 64 ? [`$${text}`] : out;
+}
 function isTagRef(cwd, name) {
   return git2(cwd, ["rev-parse", "--verify", "-q", `refs/tags/${name}`]) !== void 0;
 }
@@ -1977,27 +4665,39 @@ function scanRelease(command, cwd, patterns) {
 }
 function scan(command, cwd, patterns, depth) {
   const out = empty();
-  for (const seg of segments(command)) {
+  let aliasSeen = false;
+  const read = scanShell(command);
+  if (read.errors.length > 0 && mentionsRelease(command)) out.unresolved ??= SIMPLE_ONLY;
+  for (const simple of read.commands) {
+    const dyn = /* @__PURE__ */ new Set();
+    const words = [];
+    for (const [wi, w] of simple.words.entries()) {
+      const parts = w.dynamic && wi > 0 ? expandBraces2(w.text) : [w.text];
+      if (w.dynamic && parts.length === 1 && parts[0] === w.text) dyn.add(w.text);
+      words.push(...parts);
+    }
+    const seg = [...simple.assigns.map((a) => `${a.name}=${a.value.text}`), ...words];
     const c = commandOf(seg);
     const raw = seg.join(" ");
     if (!c) {
-      if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+      if (mentionsCommitOrPush(raw)) out.needsLease = true;
       if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
       continue;
     }
-    const base2 = c.name.replace(/^.*\//, "");
-    if (base2 === "git") {
+    const base3 = c.name.replace(/^.*\//, "");
+    if (base3 === "git") {
       out.sawGit = true;
       const g = parseGit(c.args);
       if (!g) {
-        if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+        if (mentionsCommitOrPush(raw)) out.needsLease = true;
         if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
         continue;
       }
       if (g.sub === "tag") {
-        const create = !g.args.some((a) => TAG_NON_CREATE.has(a));
-        const [name, rev] = positionals2(g.args, TAG_VALUE_OPTS, "mFu");
-        if (create && name && matchesAnyTag(patterns, name))
+        const targs = normalizeTagArgs(g.args);
+        const create = !tagListsOnly(targs);
+        const [name, rev] = positionals2(targs, TAG_VALUE_OPTS, "mFu");
+        if (create && name && (DYNAMIC.test(name) || dyn.has(name) || name.startsWith("-") || matchesAnyTag(patterns, name)))
           out.ops.push({ tag: name, via: "tag", ...rev ? { rev } : {} });
       } else if (g.sub === "push") {
         const p = scanPush(g, cwd, patterns);
@@ -2007,23 +4707,30 @@ function scan(command, cwd, patterns, depth) {
       } else if (g.sub === "commit") out.needsLease = true;
       continue;
     }
-    if (base2 === "gh") {
+    if (base3 === "gh") {
       out.sawGit = true;
-      if (c.args[0] === "release" && c.args[1] === "create") {
-        const rest = c.args.slice(2);
+      const skipOpts = (from) => {
+        let j = from;
+        while (j < c.args.length && c.args[j].startsWith("-")) j += c.args[j] === "-R" || c.args[j] === "--repo" ? 2 : 1;
+        return j;
+      };
+      const ri = skipOpts(0);
+      const vi = c.args[ri] === "release" ? skipOpts(ri + 1) : -1;
+      if (vi >= 0 && GH_RELEASE_VERBS.has(c.args[vi] ?? "")) {
+        const rest = c.args.slice(vi + 1);
         const [name] = positionals2(rest, GH_VALUE_OPTS);
         const target = optValue(rest, "--target");
-        const repo = ghRepo(rest) ?? c.env.GH_REPO;
-        if (name && matchesAnyTag(patterns, name))
+        const repo = ghRepo(c.args) ?? c.env.GH_REPO;
+        if (name && (DYNAMIC.test(name) || dyn.has(name) || matchesAnyTag(patterns, name)))
           out.ops.push({ tag: name, via: "gh", ...target ? { target } : {}, ...repo ? { repo } : {} });
       }
       continue;
     }
-    if (NESTED.test(base2)) {
+    if (NESTED.test(base3)) {
       const texts = c.args.filter((a) => a !== "-c" && a !== "-lc");
-      if (base2 === "eval" || base2 === "xargs") texts.push(c.args.join(" "));
+      if (base3 === "eval" || base3 === "xargs") texts.push(c.args.join(" "));
       const mentions = c.args.some((a) => /\b(?:git|gh)\b/.test(a));
-      if (depth >= MAX_DEPTH2) {
+      if (depth >= MAX_DEPTH3) {
         if (mentions) out.unresolved ??= "el comando anida int\xE9rpretes m\xE1s de lo que el gate puede leer";
         continue;
       }
@@ -2039,10 +4746,15 @@ function scan(command, cwd, patterns, depth) {
       out.needsLease ||= sub.needsLease;
       out.unresolved ??= sub.unresolved;
       out.sawGit ||= sub.sawGit;
-      if (mentions && !sub.sawGit) out.unresolved ??= `no se puede leer el comando anidado (${base2})`;
+      if (mentions && !sub.sawGit) out.unresolved ??= `no se puede leer el comando anidado (${base3})`;
       continue;
     }
-    if (COMMIT_OR_PUSH.test(raw)) out.needsLease = true;
+    if (base3 === "alias" && c.args.some((a) => a.includes("="))) aliasSeen = true;
+    if (DYNAMIC.test(c.name) || aliasSeen) {
+      if (c.args.some((a) => /^(?:commit|push)$/.test(a))) out.needsLease = true;
+      if (c.args.some((a) => /^(?:tag|push|release)$/.test(a))) out.unresolved ??= SIMPLE_ONLY;
+    }
+    if (mentionsCommitOrPush(raw)) out.needsLease = true;
     if (mentionsRelease(raw)) out.unresolved ??= SIMPLE_ONLY;
   }
   return out;
@@ -2054,7 +4766,7 @@ function commandOf(seg) {
     const a = seg[i];
     const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(a);
     if (assign) env[assign[1]] = assign[2];
-    else if (!(WRAPPERS3.has(a) || a.startsWith("-") || /^\d+$/.test(a))) break;
+    else if (!(WRAPPERS4.has(a) || a.startsWith("-") || /^\d+$/.test(a))) break;
     i++;
   }
   return i < seg.length ? { name: seg[i], args: seg.slice(i + 1), env } : void 0;
@@ -2193,19 +4905,19 @@ function releaseSha(cwd, op, defaultBranch = "main") {
   const tip = git2(cwd, ["ls-remote", "origin", `refs/heads/${branch}`], 8e3);
   return tip?.split("\n")[0]?.split("	")[0] || void 0;
 }
-var COMMIT_OR_PUSH, GIT_PUSH, GH_RELEASE, SIMPLE_ONLY, MAX_DEPTH2, matchesAnyTag, TAG_VALUE_OPTS, TAG_NON_CREATE, PUSH_VALUE_OPTS, GH_VALUE_OPTS, GIT_GLOBAL_VALUE_OPTS, WRAPPERS3, empty, TRUE;
+var SIMPLE_ONLY, MAX_DEPTH3, DYNAMIC, GH_RELEASE_VERBS, matchesAnyTag, TAG_VALUE_OPTS, PUSH_VALUE_OPTS, GH_VALUE_OPTS, GIT_GLOBAL_VALUE_OPTS, WRAPPERS4, empty, TRUE;
 var init_release_cmd = __esm({
   "src/gate/release-cmd.ts"() {
     "use strict";
     init_commit_files();
-    COMMIT_OR_PUSH = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
-    GIT_PUSH = /\bgit\b[\s\S]*\bpush\b/;
-    GH_RELEASE = /\bgh\b[\s\S]*\brelease\b/;
+    init_git_guard();
+    init_shell_scan();
     SIMPLE_ONLY = "la puerta de release necesita el comando simple (`git push \u2026` / `gh release create \u2026` directo, sin `timeout`, `env -u`, `sudo -u`, `$(\u2026)` ni backticks)";
-    MAX_DEPTH2 = 4;
+    MAX_DEPTH3 = 4;
+    DYNAMIC = /[$`]/;
+    GH_RELEASE_VERBS = /* @__PURE__ */ new Set(["create", "upload", "edit", "delete"]);
     matchesAnyTag = (patterns, tag) => patterns.some((p) => tagMatches(p, tag));
-    TAG_VALUE_OPTS = /* @__PURE__ */ new Set(["-m", "-F", "-u", "--message", "--file", "--local-user", "--cleanup", "--sort", "--format"]);
-    TAG_NON_CREATE = /* @__PURE__ */ new Set(["-l", "--list", "-d", "--delete", "-v", "--verify", "-n", "--contains", "--merged", "--no-merged", "--points-at"]);
+    TAG_VALUE_OPTS = /* @__PURE__ */ new Set(["-m", "-F", "-u", "--message", "--file", "--local-user", "--cleanup", "--sort", "--format", "--trailer"]);
     PUSH_VALUE_OPTS = /* @__PURE__ */ new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
     GH_VALUE_OPTS = /* @__PURE__ */ new Set([
       "-t",
@@ -2221,7 +4933,7 @@ var init_release_cmd = __esm({
       "--notes-start-tag"
     ]);
     GIT_GLOBAL_VALUE_OPTS = /* @__PURE__ */ new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
-    WRAPPERS3 = /* @__PURE__ */ new Set(["env", "exec", "command", "sudo", "time", "nohup", "nice", "builtin"]);
+    WRAPPERS4 = /* @__PURE__ */ new Set(["env", "exec", "command", "sudo", "time", "nohup", "nice", "builtin"]);
     empty = () => ({ ops: [], needsLease: false, unresolved: void 0, sawGit: false });
     TRUE = /^(?:true|1|yes|on)$/i;
   }
@@ -2229,8 +4941,8 @@ var init_release_cmd = __esm({
 
 // src/gate/session-files.ts
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync as readFileSync3, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname as dirname2, join as join5 } from "node:path";
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync6, renameSync as renameSync4, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname2, join as join7 } from "node:path";
 function hashLease(leaseId) {
   return createHash("sha256").update(leaseId).digest("hex");
 }
@@ -2242,9 +4954,6 @@ function readLease(root) {
     throw new Error("lease.json con un formato inesperado");
   }
   return l;
-}
-function writeLease(root, lease) {
-  writeJsonAtomic(leasePath(root), { ...lease, tree: lease.tree ?? root });
 }
 function readCache(root) {
   try {
@@ -2258,31 +4967,101 @@ function writeCache(root, cache) {
   writeJsonAtomic(cachePath(root), cache);
 }
 function clearSession(root) {
-  rmSync(leasePath(root), { force: true });
-  rmSync(cachePath(root), { force: true });
+  rmSync2(leasePath(root), { force: true });
+  rmSync2(cachePath(root), { force: true });
 }
 function readJson(path) {
   let text;
   try {
-    text = readFileSync3(path, "utf8");
+    text = readFileSync6(path, "utf8");
   } catch (err) {
     if (err.code === "ENOENT") return void 0;
     throw err;
   }
   return JSON.parse(text);
 }
-function writeJsonAtomic(path, value) {
-  mkdirSync(dirname2(path), { recursive: true });
+function writeJsonAtomic(path, value2) {
+  mkdirSync4(dirname2(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-  renameSync(tmp, path);
+  writeFileSync4(tmp, JSON.stringify(value2, null, 2) + "\n", { mode: 384 });
+  renameSync4(tmp, path);
 }
 var leasePath, cachePath;
 var init_session_files = __esm({
   "src/gate/session-files.ts"() {
     "use strict";
-    leasePath = (root) => join5(root, ".claude", "sdlc", "lease.json");
-    cachePath = (root) => join5(root, ".claude", "sdlc", "cache.json");
+    leasePath = (root) => join7(root, ".claude", "sdlc", "lease.json");
+    cachePath = (root) => join7(root, ".claude", "sdlc", "cache.json");
+  }
+});
+
+// src/gate/lease-index.ts
+import { createHash as createHash2 } from "node:crypto";
+import { mkdirSync as mkdirSync5, readFileSync as readFileSync7, readdirSync, renameSync as renameSync5, rmSync as rmSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join8 } from "node:path";
+function indexFileName(leaseId) {
+  return `${createHash2("sha256").update(leaseId).digest("hex").slice(0, 16)}.json`;
+}
+function writeIndexEntry(commonDir, entry) {
+  const dir = leaseIndexDir(commonDir);
+  mkdirSync5(dir, { recursive: true });
+  const path = join8(dir, indexFileName(entry.lease_id));
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync5(tmp, JSON.stringify(entry, null, 2) + "\n", { mode: 384 });
+  renameSync5(tmp, path);
+}
+function removeIndexEntry(commonDir, leaseId) {
+  rmSync3(join8(leaseIndexDir(commonDir), indexFileName(leaseId)), { force: true });
+}
+function readIndex(commonDir) {
+  const dir = leaseIndexDir(commonDir);
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const e = JSON.parse(readFileSync7(join8(dir, name), "utf8"));
+      if (typeof e.lease_id === "string" && e.lease_id && e.kind === "story" && typeof e.expires_at === "string" && (e.branch === null || typeof e.branch === "string")) {
+        out.push({ ...e, claimed_at: typeof e.claimed_at === "string" ? e.claimed_at : "" });
+      }
+    } catch {
+    }
+  }
+  return out;
+}
+function pruneExpired(commonDir, now) {
+  for (const e of readIndex(commonDir)) {
+    if (Date.parse(e.expires_at) <= now.getTime()) removeIndexEntry(commonDir, e.lease_id);
+  }
+}
+function pickFromIndex(entries, tree, now) {
+  const live = entries.filter((e) => e.branch !== null && Date.parse(e.expires_at) > now.getTime());
+  const byBranch = live.filter((e) => e.branch === tree.branch).sort(newest)[0];
+  return byBranch ?? live.filter((e) => e.tree === tree.top).sort(newest)[0];
+}
+function resolveSessionLease(tree, now = /* @__PURE__ */ new Date()) {
+  const legacy = readLease(tree.top);
+  if (legacy?.kind === "bypass") return legacy;
+  return pickFromIndex(readIndex(tree.commonDir), tree, now) ?? legacy;
+}
+function entryBranch(fromServer, treeBranch, cfg) {
+  const blocked = new Set([cfg?.default_branch, ...cfg?.protected_branches ?? []].filter(Boolean));
+  const candidate = typeof fromServer === "string" && fromServer ? fromServer : treeBranch;
+  if (!candidate || candidate === "HEAD" || blocked.has(candidate)) return null;
+  return candidate;
+}
+var leaseIndexDir, newest;
+var init_lease_index = __esm({
+  "src/gate/lease-index.ts"() {
+    "use strict";
+    init_session_files();
+    leaseIndexDir = (commonDir) => join8(commonDir, "sdlc", "leases");
+    newest = (a, b) => a.claimed_at < b.claimed_at ? 1 : a.claimed_at > b.claimed_at ? -1 : 0;
   }
 });
 
@@ -2302,7 +5081,17 @@ var init_trigger = __esm({
 
 // src/gate/decide.ts
 import { realpathSync as realpathSync5 } from "node:fs";
-import { isAbsolute as isAbsolute4, join as join6, posix, relative as relative2, resolve as resolve4, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute4, join as join9, posix, relative as relative2, resolve as resolve4, sep as sep2 } from "node:path";
+function isBypassCommand(s) {
+  const scan2 = scanShell(s);
+  if (scan2.errors.length > 0 || scan2.loopVars.length > 0) {
+    return cliThenVerb(wordsOfText(s), void 0, false) || cliThenVerb(wordsOfText(decodeEscapes(s)), void 0, false);
+  }
+  return scan2.commands.some((c) => {
+    const cls = classify(c);
+    return cls.kind !== "safe" && cliThenVerb(c.words, cls.kind === "free" ? cls.values : void 0, false);
+  });
+}
 function decidePre(event3, projectDir, config) {
   const tool = event3.tool_name;
   const input = event3.tool_input ?? {};
@@ -2321,19 +5110,31 @@ function decidePre(event3, projectDir, config) {
   );
 }
 function decideBash(command, cwd, project, config) {
-  if (PROTECTED_IN_COMMANDS.some((p) => command.includes(p))) {
+  if (command.length > MAX_COMMAND_LENGTH2) {
+    return deny2(
+      "comando demasiado largo para que el gate lo analice (m\xE1s de 64 KB)",
+      "partilo en comandos m\xE1s cortos; los archivos grandes se escriben con Write, no con un heredoc"
+    );
+  }
+  if (mentionsProtected(command, PROTECTED_IN_COMMANDS)) {
     return deny2(
       "el comando toca archivos protegidos del SDLC",
       "esos archivos s\xF3lo los cambia `sdlc init`; pedile a la persona que lo corra",
       textEvent(project, command, (s) => PROTECTED_IN_COMMANDS.some((p) => s.includes(p)))
     );
   }
-  if (BYPASS_COMMAND.test(command)) {
+  if (isBypassCommand(command)) {
     return deny2(
-      "`sdlc bypass` no se puede correr desde el agente",
-      "si hace falta un bypass, pedile a la persona que lo corra en su terminal",
-      textEvent(project, command, (s) => BYPASS_COMMAND.test(s))
+      "el bypass, `sdlc init` y `sdlc uninstall` no se pueden correr desde el agente",
+      "si hace falta un bypass, un init o un uninstall, pedile a la persona que lo corra en su terminal",
+      textEvent(project, command, (s) => isBypassCommand(s))
     );
+  }
+  const cli = cliDenial(command);
+  if (cli) return deny2(cli.reason, cli.next, textEvent(project, command, (s) => cliDenial(s) !== void 0));
+  const api = ghApiWrite(command);
+  if (api) {
+    return deny2(api, "cambi\xE1 el repo con git (commit y push desde tu rama) y abr\xED un PR; la API de GitHub no se usa para escribir contenido ni refs");
   }
   const enforce = harnessTrustsGitHook(config, project.top, project.commonDir);
   const sessionTree = gitTree(nearestExistingDir(cwd));
@@ -2351,13 +5152,16 @@ function decideBash(command, cwd, project, config) {
       );
     }
   }
-  if (config.release) {
+  if (config.release && gitScan.nonInert) {
     const { dashC, dir, tree: t, same } = commandTree(command, cwd, project);
     if (t && same) {
       const scan2 = scanRelease(command, dir, config.release.tag_patterns);
-      if (scan2.unresolved) {
+      const unresolved = scan2.unresolved ?? // `cd "$(git tag v1)"`, `git -c core.pager='git tag v1' log`, `difftool -x '…'`: un release dentro de un texto que
+      // se evalúa o que git ejecuta; la puerta lee el comando, no ese texto.
+      (gitScan.relNested || substitutionMentionsRelease(command) ? "un release dentro de una sustituci\xF3n o de un texto que git ejecuta" : void 0) ?? ((gitScan.stdinExec || gitScan.evalSurface) && scan2.ops.length === 0 && mentionsRelease(command) ? "el comando recibe por stdin, o eval\xFAa despu\xE9s, un texto con un tag o un release" : void 0);
+      if (unresolved) {
         return deny2(
-          `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${scan2.unresolved}`,
+          `el comando puede crear o pushear un tag de release y el gate no puede leerlo: ${unresolved}`,
           "corr\xE9 `git push`/`git tag`/`gh release create` como comando simple (sin `sh -c`/`eval`/`timeout`/`env -u`/`sudo -u`/`$(\u2026)`/variables) para que el gate verifique la aprobaci\xF3n del release",
           {
             kind: "release.blocked",
@@ -2391,13 +5195,20 @@ function decideBash(command, cwd, project, config) {
     if (!gitScan.push && !gitScan.commit) return { decision: "allow" };
     return withTrigger(commitDecision(command, cwd, project, config, gitScan.push), command);
   }
-  if (!COMMIT_OR_PUSH2.test(command)) return { decision: "allow" };
+  const commitLike = gitScan.commit || gitScan.push || gitScan.textual || gitScan.unreadable && mentionsCommitOrPush(command, false);
+  if (!commitLike) return { decision: "allow" };
   return withTrigger(commitDecision(command, cwd, project, config), command);
 }
 function sharesRefsWithProject(dir, cwd, project) {
   const abs = isAbsolute4(dir) ? dir : resolve4(cwd, dir);
   const tree = gitTree(nearestExistingDir(abs));
   return !!tree && sameRepo(tree.commonDir, project.commonDir) !== true && sharesRefs(tree.commonDir, project.commonDir);
+}
+function substitutionMentionsRelease(command) {
+  for (const m of stripHeredocBodies(command).matchAll(SUBSTITUTION)) {
+    if (mentionsRelease(m[1] ?? m[2] ?? "")) return true;
+  }
+  return false;
 }
 function textEvent(project, command, matches) {
   return {
@@ -2409,14 +5220,14 @@ function textEvent(project, command, matches) {
 }
 function withTrigger(d, command) {
   if (d.decision !== "needs_lease" || d.action !== "commit") return d;
-  return { ...d, trigger: triggerSegment(command, (s) => COMMIT_OR_PUSH2.test(s)) };
+  return { ...d, trigger: triggerSegment(command, (s) => mentionsCommitOrPush(s, false)) };
 }
 function commitDecision(command, cwd, project, config, leaseRules = true) {
   const { dashC, tree, same } = commandTree(command, cwd, project);
   if (!tree || !same) return { decision: "allow" };
-  const base2 = leaseRules ? location(tree, config, { action: "commit" }) : { decision: "needs_lease", action: "commit", root: tree.top, branch: tree.branch };
-  const none = leaseRules ? base2 : { decision: "allow" };
-  const lease = config.lock_repro_tests === true ? readLease(tree.top) : void 0;
+  const base3 = leaseRules ? location(tree, config, { action: "commit" }) : { decision: "needs_lease", action: "commit", root: tree.top, branch: tree.branch };
+  const none = leaseRules ? base3 : { decision: "allow" };
+  const lease = config.lock_repro_tests === true ? resolveSessionLease(tree) : void 0;
   const reproFiles = reproFilesOf(lease);
   const hasProtected = !!config.protected_paths?.length;
   if (!reproFiles.length && !hasProtected) return none;
@@ -2424,7 +5235,7 @@ function commitDecision(command, cwd, project, config, leaseRules = true) {
   const locked = reproLock(tree, config, "commit", files, reproFiles, lease?.lease_id);
   if (locked) return locked;
   const hit = hasProtected ? firstProtected(files, config, tree.branch) : void 0;
-  return hit ? withProtected(base2, tree, hit) : none;
+  return hit ? withProtected(base3, tree, hit) : none;
 }
 function commandTree(command, cwd, project) {
   let dashC = gitDashCDir(command);
@@ -2459,7 +5270,7 @@ function decideEdit(raw, cwd, project, config) {
   if (!tree || tree.commonDir !== project.commonDir) return { decision: "allow" };
   const rel = toPosix(relative2(tree.top, abs));
   if (config.lock_repro_tests === true) {
-    const lease = readLease(tree.top);
+    const lease = resolveSessionLease(tree);
     const locked = reproLock(tree, config, "edit", [rel], reproFilesOf(lease), lease?.lease_id);
     if (locked) return locked;
   }
@@ -2491,9 +5302,9 @@ function reproLock(tree, config, action, paths, locked, leaseId) {
     }
   };
 }
-function withProtected(base2, tree, hit) {
-  if (base2.decision !== "needs_lease") return base2;
-  if (readLease(tree.top)?.kind === "bypass") return { ...base2, protected: hit };
+function withProtected(base3, tree, hit) {
+  if (base3.decision !== "needs_lease") return base3;
+  if (resolveSessionLease(tree)?.kind === "bypass") return { ...base3, protected: hit };
   return {
     decision: "deny",
     reason: `ruta protegida: ${hit.path} (${hit.reason})`,
@@ -2547,7 +5358,7 @@ function canonical(abs) {
     return realpathSync5.native(abs);
   } catch {
     const dir = nearestExistingDir(abs);
-    return join6(realpathSync5.native(dir), relative2(dir, abs));
+    return join9(realpathSync5.native(dir), relative2(dir, abs));
   }
 }
 function inside(rel) {
@@ -2556,7 +5367,7 @@ function inside(rel) {
 function toPosix(p) {
   return p.split(sep2).join("/");
 }
-var EDIT_TOOLS, PROTECTED_IN_COMMANDS, BYPASS_COMMAND, COMMIT_OR_PUSH2, RELEASE_WORDS, PROTECTED_NEXT, CASE_INSENSITIVE_FS;
+var EDIT_TOOLS, PROTECTED_IN_COMMANDS, MAX_COMMAND_LENGTH2, SUBSTITUTION, RELEASE_WORDS, PROTECTED_NEXT, CASE_INSENSITIVE_FS;
 var init_decide = __esm({
   "src/gate/decide.ts"() {
     "use strict";
@@ -2565,11 +5376,15 @@ var init_decide = __esm({
     init_command_dir();
     init_commit_files();
     init_git_guard();
+    init_cli_guard();
+    init_gh_api();
     init_hook_installed();
     init_location();
     init_glob();
+    init_protected_read();
+    init_shell_scan();
     init_release_cmd();
-    init_session_files();
+    init_lease_index();
     init_trigger();
     EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
     PROTECTED_IN_COMMANDS = [
@@ -2579,8 +5394,8 @@ var init_decide = __esm({
       ".claude/sdlc",
       ".mcp.json"
     ];
-    BYPASS_COMMAND = /\b(?:sdlc|cli\.mjs)\b[^;&|\n]*\bbypass\b/;
-    COMMIT_OR_PUSH2 = /\bgit\b[^;&|\n]*\b(?:commit|push)\b/;
+    MAX_COMMAND_LENGTH2 = 64 * 1024;
+    SUBSTITUTION = /\$\(((?:[^()]|\([^()]*\))*)\)|(?<!\\)`((?:[^`\\]|\\.)*)`/g;
     RELEASE_WORDS = /\b(?:git|gh)\b.*\b(?:push|tag|release)\b|\b(?:push|tag|release)\b.*\b(?:git|gh)\b/;
     PROTECTED_NEXT = "pedile a la persona un bypass (lo crea ella desde su terminal) o que cambie `process.gate.protected_paths`";
     CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
@@ -2610,244 +5425,17 @@ var init_branch_key = __esm({
   }
 });
 
-// src/credentials.ts
-import {
-  chmodSync,
-  mkdirSync as mkdirSync2,
-  openSync,
-  closeSync,
-  readFileSync as readFileSync4,
-  renameSync as renameSync2,
-  statSync as statSync4,
-  unlinkSync,
-  writeFileSync as writeFileSync2
-} from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join7 } from "node:path";
-function credentialsDir(env = process.env) {
-  return join7(env.XDG_CONFIG_HOME || join7(homedir2(), ".config"), "sdlc");
-}
-function credentialsPath(env = process.env) {
-  return join7(credentialsDir(env), "credentials.json");
-}
-function serverKey(serverUrl) {
-  return serverUrl.replace(/\/+$/, "");
-}
-function readCredentials(env = process.env) {
-  let raw;
-  try {
-    raw = readFileSync4(credentialsPath(env), "utf8");
-  } catch (err) {
-    if (err.code === "ENOENT") return { version: 1, servers: {} };
-    throw err;
-  }
-  const parsed = JSON.parse(raw);
-  if (parsed.version !== 1 || typeof parsed.servers !== "object" || parsed.servers === null) {
-    throw new Error(`formato desconocido en ${credentialsPath(env)}`);
-  }
-  return parsed;
-}
-function writeServerCredential(serverUrl, cred, env = process.env) {
-  const dir = credentialsDir(env);
-  mkdirSync2(dir, { recursive: true, mode: 448 });
-  chmodSync(dir, 448);
-  let current;
-  try {
-    current = readCredentials(env);
-  } catch {
-    current = { version: 1, servers: {} };
-  }
-  current.servers[serverKey(serverUrl)] = cred;
-  const path = credentialsPath(env);
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync2(tmp, `${JSON.stringify(current, null, 2)}
-`, { mode: 384 });
-  chmodSync(tmp, 384);
-  renameSync2(tmp, path);
-}
-async function withCredentialsLock(env, fn) {
-  mkdirSync2(credentialsDir(env), { recursive: true, mode: 448 });
-  const lock = `${credentialsPath(env)}.lock`;
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  for (; ; ) {
-    try {
-      closeSync(openSync(lock, "wx", 384));
-      break;
-    } catch (err) {
-      if (err.code !== "EEXIST") throw err;
-      if (isStale(lock)) {
-        unlinkSync(lock);
-        continue;
-      }
-      if (Date.now() > deadline) throw new Error(`no se pudo tomar el lock ${lock}`);
-      await new Promise((r) => setTimeout(r, LOCK_RETRY_MS));
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    unlinkSync(lock);
-  }
-}
-function isStale(lock) {
-  try {
-    return Date.now() - statSync4(lock).mtimeMs > LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
-}
-var LOCK_RETRY_MS, LOCK_TIMEOUT_MS, LOCK_STALE_MS;
-var init_credentials = __esm({
-  "src/credentials.ts"() {
-    "use strict";
-    LOCK_RETRY_MS = 50;
-    LOCK_TIMEOUT_MS = 1e4;
-    LOCK_STALE_MS = 3e4;
-  }
-});
-
-// src/token.ts
-async function getAccessToken(serverUrl, opts = {}) {
-  const env = opts.env ?? process.env;
-  const now = opts.now ?? /* @__PURE__ */ new Date();
-  const current = loadCredential(serverUrl, env);
-  if (isFresh(current, now)) return current.access_token;
-  return withCredentialsLock(env, async () => {
-    const latest = loadCredential(serverUrl, env);
-    if (isFresh(latest, now)) return latest.access_token;
-    const res = await fetch(latest.token_endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: latest.refresh_token,
-        client_id: latest.client_id
-      }).toString()
-    });
-    if (!res.ok) throw new LoginRequiredError(serverUrl, "la sesi\xF3n con el server sdlc venci\xF3");
-    const tokens = await res.json();
-    const renewed = credentialFromTokens(latest.client_id, latest.token_endpoint, tokens, now);
-    writeServerCredential(serverUrl, renewed, env);
-    return renewed.access_token;
-  });
-}
-function credentialFromTokens(clientId, tokenEndpoint, tokens, now) {
-  return {
-    client_id: clientId,
-    token_endpoint: tokenEndpoint,
-    access_token: tokens.access_token,
-    refresh_token: tokens.refresh_token,
-    expires_at: new Date(now.getTime() + tokens.expires_in * 1e3).toISOString()
-  };
-}
-function loadCredential(serverUrl, env) {
-  let cred;
-  try {
-    cred = readCredentials(env).servers[serverKey(serverUrl)];
-  } catch {
-    throw new LoginRequiredError(serverUrl, "el archivo de credenciales no se puede leer");
-  }
-  if (!cred) throw new LoginRequiredError(serverUrl, `no hay sesi\xF3n con ${serverKey(serverUrl)}`);
-  return cred;
-}
-function isFresh(cred, now) {
-  return Date.parse(cred.expires_at) - EXPIRY_SKEW_MS > now.getTime();
-}
-var EXPIRY_SKEW_MS, LoginRequiredError;
-var init_token = __esm({
-  "src/token.ts"() {
-    "use strict";
-    init_credentials();
-    EXPIRY_SKEW_MS = 6e4;
-    LoginRequiredError = class extends Error {
-      constructor(serverUrl, detail) {
-        super(`${detail}. Corr\xE9 \`sdlc login --server ${serverKey(serverUrl)}\``);
-        this.name = "LoginRequiredError";
-      }
-    };
-  }
-});
-
-// src/gate/server.ts
-function httpGateServer(serverUrl, timeoutMs = GATE_TIMEOUT_MS) {
-  const base2 = serverUrl.replace(/\/+$/, "");
-  async function post(path, body) {
-    const signal = AbortSignal.timeout(timeoutMs);
-    const token = await withTimeout(getAccessToken(serverUrl), timeoutMs);
-    let res;
-    try {
-      res = await fetch(`${base2}${path}`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal
-      });
-    } catch (err) {
-      throw new ServerUnavailableError(`sin respuesta de ${base2} (${err.name})`);
-    }
-    if (res.status === 401) throw new LoginRequiredError(serverUrl, "el server rechaz\xF3 el token");
-    const json = await res.json().catch(() => void 0);
-    if (res.status === 400) {
-      throw new ServerRejectedError(`el server rechaz\xF3 el pedido (400): ${json?.error ?? "sin detalle"}`);
-    }
-    if (!res.ok || !json?.ok) {
-      throw new ServerUnavailableError(
-        `el server respondi\xF3 ${res.status}: ${json?.error ?? "sin detalle"}`
-      );
-    }
-    return json.data;
-  }
-  return {
-    check: (req) => post("/gate/v1/check", req),
-    refCheck: (req) => post("/gate/v1/check", req),
-    releaseCheck: (req) => post("/gate/v1/release-check", req),
-    events: async (req) => {
-      await post("/gate/v1/events", req);
-    }
-  };
-}
-async function withTimeout(p, ms) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(
-      () => reject(new ServerUnavailableError("el login con el server tard\xF3 demasiado")),
-      ms
-    );
-  });
-  try {
-    return await Promise.race([p, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-var GATE_TIMEOUT_MS, ServerUnavailableError, ServerRejectedError;
-var init_server = __esm({
-  "src/gate/server.ts"() {
-    "use strict";
-    init_token();
-    GATE_TIMEOUT_MS = 1500;
-    ServerUnavailableError = class extends Error {
-      constructor(detail) {
-        super(detail);
-        this.name = "ServerUnavailableError";
-      }
-    };
-    ServerRejectedError = class extends ServerUnavailableError {
-      constructor(detail) {
-        super(detail);
-        this.name = "ServerRejectedError";
-      }
-    };
-  }
-});
-
 // src/gate/lease.ts
 async function resolveLease(d, deps) {
   const now = (deps.now ?? (() => /* @__PURE__ */ new Date()))();
-  const lease = readLease(d.root);
+  const tree = treeOf(d.root);
+  const lease = tree ? resolveSessionLease(tree, now) : readLease(d.root);
   if (!lease) {
     await record(deps, d, now, { kind: blockedKind(d), reason: "no_lease" });
-    return deny3("no hay un lease para esta sesi\xF3n", "reclam\xE1 una historia con claim_story");
+    return deny3(
+      "no hay un lease para esta rama",
+      d.branch && d.branch !== "HEAD" ? `reclam\xE1 la historia con claim_story pasando branch: ${d.branch}` : "reclam\xE1 una historia con claim_story pasando branch: <rama de trabajo>"
+    );
   }
   const hash = hashLease(lease.lease_id);
   if (d.action === "edit" && !d.protected) {
@@ -2869,7 +5457,10 @@ async function resolveLease(d, deps) {
     return offline(err);
   }
   if (!res.valid) {
-    if (DEAD_LEASE.has(res.reason)) clearSession(d.root);
+    if (DEAD_LEASE.has(res.reason)) {
+      if (tree) removeIndexEntry(tree.commonDir, lease.lease_id);
+      if (readLegacyId(d.root) === lease.lease_id) clearSession(d.root);
+    }
     await record(deps, d, now, {
       kind: blockedKind(d),
       reason: res.reason,
@@ -2947,12 +5538,28 @@ function offline(err) {
 function deny3(reason, next) {
   return { allow: false, reason, next };
 }
+function treeOf(root) {
+  try {
+    return gitTree(root);
+  } catch {
+    return void 0;
+  }
+}
+function readLegacyId(root) {
+  try {
+    return readLease(root)?.lease_id;
+  } catch {
+    return void 0;
+  }
+}
 var EDIT_CACHE_MS, DEAD_LEASE;
 var init_lease = __esm({
   "src/gate/lease.ts"() {
     "use strict";
     init_decide();
     init_server();
+    init_git();
+    init_lease_index();
     init_session_files();
     EDIT_CACHE_MS = 6e4;
     DEAD_LEASE = /* @__PURE__ */ new Set(["expired", "revoked", "story_inactive", "unknown"]);
@@ -3142,6 +5749,19 @@ function extractStoryId(toolResponse) {
     return void 0;
   }
 }
+function extractLeaseBranch(toolResponse) {
+  if (!extractGateLease(toolResponse)) return void 0;
+  const block = toolResponse.find(
+    (b) => typeof b === "object" && b !== null && b.type === "text" && typeof b.text === "string"
+  );
+  try {
+    const body = JSON.parse(String(block?.text));
+    const branch = body.data?.gate_lease?.branch;
+    return typeof branch === "string" && branch ? branch : void 0;
+  } catch {
+    return void 0;
+  }
+}
 var init_claim_response = __esm({
   "src/gate/claim-response.ts"() {
     "use strict";
@@ -3149,7 +5769,7 @@ var init_claim_response = __esm({
 });
 
 // src/gate/post.ts
-function handlePost(event3, projectDir) {
+function handlePost(event3, projectDir, config, now = /* @__PURE__ */ new Date()) {
   if (typeof event3.tool_name !== "string" || !/(?:^|__)claim_story$/.test(event3.tool_name))
     return void 0;
   const lease = extractGateLease(event3.tool_response);
@@ -3166,8 +5786,13 @@ function handlePost(event3, projectDir) {
   const storyId = extractStoryId(event3.tool_response) ?? (typeof input.story_id === "string" ? input.story_id : void 0);
   const branchName = extractBranchName(event3.tool_response);
   const reproFiles = extractReproFiles(event3.tool_response);
+  const branch = entryBranch(extractLeaseBranch(event3.tool_response), tree.branch, config);
+  pruneExpired(tree.commonDir, now);
+  for (const e of readIndex(tree.commonDir)) {
+    if (storyId && e.story_id === storyId && e.branch === branch) removeIndexEntry(tree.commonDir, e.lease_id);
+  }
   clearSession(tree.top);
-  writeLease(tree.top, {
+  writeIndexEntry(tree.commonDir, {
     lease_id: lease.lease_id,
     kind: "story",
     ...storyId ? { story_id: storyId } : {},
@@ -3175,13 +5800,15 @@ function handlePost(event3, projectDir) {
     ...reproFiles ? { repro_files: reproFiles } : {},
     expires_at: lease.expires_at,
     tree: tree.top,
-    ...typeof event3.session_id === "string" && event3.session_id ? { session_id: event3.session_id } : {}
+    ...typeof event3.session_id === "string" && event3.session_id ? { session_id: event3.session_id } : {},
+    branch,
+    claimed_at: now.toISOString()
   });
   return tree.top;
 }
 function postWarning(root) {
   const tree = gitTree(root);
-  const lease = readLease(root);
+  const lease = tree ? readIndex(tree.commonDir).filter((e) => e.tree === tree.top).sort((a, b) => a.claimed_at < b.claimed_at ? 1 : -1)[0] : void 0;
   return tree && lease ? branchKeyWarning(tree.branch, lease.branch_name) : void 0;
 }
 var init_post = __esm({
@@ -3190,6 +5817,7 @@ var init_post = __esm({
     init_branch_key();
     init_claim_response();
     init_git();
+    init_lease_index();
     init_session_files();
   }
 });
@@ -3233,28 +5861,28 @@ var SDLC_VERSION;
 var init_version = __esm({
   "src/version.ts"() {
     "use strict";
-    SDLC_VERSION = true ? "0.2.1" : "dev";
+    SDLC_VERSION = true ? "0.3.0" : "dev";
   }
 });
 
 // src/catalog/store.ts
-import { createHash as createHash2, randomBytes } from "node:crypto";
+import { createHash as createHash3, randomBytes } from "node:crypto";
 import {
-  chmodSync as chmodSync2,
-  mkdirSync as mkdirSync3,
-  readFileSync as readFileSync5,
-  renameSync as renameSync3,
-  rmSync as rmSync2,
-  statSync as statSync5,
-  writeFileSync as writeFileSync3
+  chmodSync as chmodSync3,
+  mkdirSync as mkdirSync6,
+  readFileSync as readFileSync8,
+  renameSync as renameSync6,
+  rmSync as rmSync4,
+  statSync as statSync6,
+  writeFileSync as writeFileSync6
 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname3, join as join8 } from "node:path";
+import { dirname as dirname3, join as join10 } from "node:path";
 function sdlcHome(home = homedir3()) {
-  return join8(home, ".@nigav-sdlc-mcp");
+  return join10(home, ".@nigav-sdlc-mcp");
 }
 function catalogRoot(home = homedir3()) {
-  return join8(sdlcHome(home), "catalog");
+  return join10(sdlcHome(home), "catalog");
 }
 function digestHex(digest) {
   return typeof digest === "string" ? DIGEST_RE.exec(digest)?.[1] : void 0;
@@ -3262,16 +5890,16 @@ function digestHex(digest) {
 function digestDir(home, digest) {
   const hex = digestHex(digest);
   if (!hex) throw new Error(`digest inv\xE1lido: ${String(digest)}`);
-  return join8(catalogRoot(home), hex);
+  return join10(catalogRoot(home), hex);
 }
 function isSafeEntryPath(path) {
   if (typeof path !== "string") return false;
   const segments2 = path.split("/");
   return segments2.length >= 2 && segments2.every((s) => SEGMENT_RE.test(s) && s !== "..");
 }
-function parseManifest(value) {
-  if (typeof value !== "object" || value === null) return void 0;
-  const m = value;
+function parseManifest(value2) {
+  if (typeof value2 !== "object" || value2 === null) return void 0;
+  const m = value2;
   if (m.schema !== MANIFEST_SCHEMA || !digestHex(m.digest) || typeof m.version !== "string")
     return void 0;
   if (!Array.isArray(m.entries)) return void 0;
@@ -3286,11 +5914,11 @@ function parseManifest(value) {
   return m;
 }
 function sha256Hex(data) {
-  return createHash2("sha256").update(data).digest("hex");
+  return createHash3("sha256").update(data).digest("hex");
 }
 function readText(path) {
   try {
-    return readFileSync5(path, "utf8");
+    return readFileSync8(path, "utf8");
   } catch {
     return void 0;
   }
@@ -3305,15 +5933,15 @@ function readJsonOrUndefined(path) {
   }
 }
 function readCurrent(home) {
-  const text = readText(join8(catalogRoot(home), "current"))?.trim();
+  const text = readText(join10(catalogRoot(home), "current"))?.trim();
   return digestHex(text) ? text : void 0;
 }
 function readManifest(home, digest) {
-  const m = parseManifest(readJsonOrUndefined(join8(digestDir(home, digest), "manifest.json")));
+  const m = parseManifest(readJsonOrUndefined(join10(digestDir(home, digest), "manifest.json")));
   return m && m.digest === digest ? m : void 0;
 }
 function readVerified(home, digest) {
-  const v = readJsonOrUndefined(join8(digestDir(home, digest), ".verified"));
+  const v = readJsonOrUndefined(join10(digestDir(home, digest), ".verified"));
   if (typeof v !== "object" || v === null || v.schema !== VERIFIED_SCHEMA || v.digest !== digest || typeof v.verified_at !== "string" || !Array.isArray(v.files) || !v.files.every(
     (f) => typeof f === "object" && f !== null && isSafeEntryPath(f.path) && typeof f.sha256 === "string" && HEX_RE.test(f.sha256)
   ))
@@ -3326,7 +5954,7 @@ function verifyFiles(dir, manifest) {
   for (const e of manifest.entries) {
     let bytes;
     try {
-      bytes = readFileSync5(join8(dir, e.path));
+      bytes = readFileSync8(join10(dir, e.path));
     } catch {
       failed.push(e.path);
       continue;
@@ -3338,24 +5966,24 @@ function verifyFiles(dir, manifest) {
 }
 function ensureCatalogRoot(home) {
   const root = catalogRoot(home);
-  mkdirSync3(root, { recursive: true, mode: 448 });
-  chmodSync2(sdlcHome(home), 448);
-  chmodSync2(root, 448);
+  mkdirSync6(root, { recursive: true, mode: 448 });
+  chmodSync3(sdlcHome(home), 448);
+  chmodSync3(root, 448);
   return root;
 }
 function writeFileAtomic(path, content) {
-  mkdirSync3(dirname3(path), { recursive: true, mode: 448 });
+  mkdirSync6(dirname3(path), { recursive: true, mode: 448 });
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    writeFileSync3(tmp, content, { mode: 384 });
-    renameSync3(tmp, path);
+    writeFileSync6(tmp, content, { mode: 384 });
+    renameSync6(tmp, path);
   } catch (err) {
-    rmSync2(tmp, { force: true });
+    rmSync4(tmp, { force: true });
     throw err;
   }
 }
 function writeCurrent(home, digest) {
-  writeFileAtomic(join8(ensureCatalogRoot(home), "current"), `${digest}
+  writeFileAtomic(join10(ensureCatalogRoot(home), "current"), `${digest}
 `);
 }
 function writeVerified(home, digest, files, now) {
@@ -3365,7 +5993,7 @@ function writeVerified(home, digest, files, now) {
     verified_at: now.toISOString(),
     files
   };
-  writeFileAtomic(join8(digestDir(home, digest), ".verified"), `${JSON.stringify(list)}
+  writeFileAtomic(join10(digestDir(home, digest), ".verified"), `${JSON.stringify(list)}
 `);
   return list;
 }
@@ -3378,16 +6006,16 @@ function installCatalog(home, manifest, files, now) {
   const target = digestDir(home, manifest.digest);
   const hex = digestHex(manifest.digest);
   const nonce = `${process.pid}-${randomBytes(4).toString("hex")}`;
-  const tmp = join8(root, `.tmp-${hex}-${nonce}`);
+  const tmp = join10(root, `.tmp-${hex}-${nonce}`);
   try {
-    mkdirSync3(tmp, { mode: 448 });
+    mkdirSync6(tmp, { mode: 448 });
     for (const e of manifest.entries) {
-      const abs = join8(tmp, e.path);
-      mkdirSync3(dirname3(abs), { recursive: true, mode: 448 });
-      writeFileSync3(abs, files[e.path], { mode: 384 });
+      const abs = join10(tmp, e.path);
+      mkdirSync6(dirname3(abs), { recursive: true, mode: 448 });
+      writeFileSync6(abs, files[e.path], { mode: 384 });
     }
     const local = { ...manifest, synced_at: now.toISOString() };
-    writeFileSync3(join8(tmp, "manifest.json"), `${JSON.stringify(local, null, 2)}
+    writeFileSync6(join10(tmp, "manifest.json"), `${JSON.stringify(local, null, 2)}
 `, {
       mode: 384
     });
@@ -3397,28 +6025,28 @@ function installCatalog(home, manifest, files, now) {
       verified_at: now.toISOString(),
       files: manifest.entries.map((e) => ({ path: e.path, sha256: e.sha256 }))
     };
-    writeFileSync3(join8(tmp, ".verified"), `${JSON.stringify(verified)}
+    writeFileSync6(join10(tmp, ".verified"), `${JSON.stringify(verified)}
 `, { mode: 384 });
-    chmodSync2(tmp, 448);
-    const trash = join8(root, `.trash-${hex}-${nonce}`);
+    chmodSync3(tmp, 448);
+    const trash = join10(root, `.trash-${hex}-${nonce}`);
     let moved = false;
     try {
-      renameSync3(target, trash);
+      renameSync6(target, trash);
       moved = true;
     } catch (err) {
       if (err.code !== "ENOENT") throw err;
     }
     try {
-      renameSync3(tmp, target);
+      renameSync6(tmp, target);
     } catch (err) {
       if (!readManifest(home, manifest.digest)) {
-        if (moved) renameSync3(trash, target);
+        if (moved) renameSync6(trash, target);
         throw err;
       }
     }
-    if (moved) rmSync2(trash, { recursive: true, force: true });
+    if (moved) rmSync4(trash, { recursive: true, force: true });
   } finally {
-    rmSync2(tmp, { recursive: true, force: true });
+    rmSync4(tmp, { recursive: true, force: true });
   }
 }
 function localCatalogClaim(home = homedir3()) {
@@ -3429,14 +6057,14 @@ function localCatalogClaim(home = homedir3()) {
   const dir = digestDir(home, digest);
   let since;
   try {
-    since = statSync5(join8(dir, ".verified")).mtimeMs;
+    since = statSync6(join10(dir, ".verified")).mtimeMs;
   } catch {
     return void 0;
   }
   const have = [];
   for (const f of verified.files) {
     try {
-      if (statSync5(join8(dir, f.path)).mtimeMs <= since) have.push(f.sha256);
+      if (statSync6(join10(dir, f.path)).mtimeMs <= since) have.push(f.sha256);
     } catch {
     }
   }
@@ -3460,7 +6088,7 @@ async function syncCatalog(deps) {
   const home = deps.home ?? homedir4();
   const doFetch = deps.fetch ?? fetch;
   const now = deps.now ?? (() => /* @__PURE__ */ new Date());
-  const base2 = deps.serverUrl.replace(/\/+$/, "");
+  const base3 = deps.serverUrl.replace(/\/+$/, "");
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const token = await withTimeout2(
     (deps.getToken ?? ((s) => getAccessToken(s)))(deps.serverUrl),
@@ -3469,26 +6097,26 @@ async function syncCatalog(deps) {
   async function get(path) {
     let res;
     try {
-      res = await doFetch(`${base2}${path}`, {
+      res = await doFetch(`${base3}${path}`, {
         headers: { authorization: `Bearer ${token}`, accept: "application/json" },
         signal: AbortSignal.timeout(timeoutMs)
       });
     } catch (err) {
-      throw new CatalogSyncError(`sin respuesta de ${base2} (${err.name})`);
+      throw new CatalogSyncError(`sin respuesta de ${base3} (${err.name})`);
     }
-    if (res.status === 401) throw new LoginRequiredError(base2, "el server rechaz\xF3 el token");
+    if (res.status === 401) throw new LoginRequiredError(base3, "el server rechaz\xF3 el token");
     if (res.status === 404 && path !== "/catalog/current") {
       throw new CatalogSyncError("el cat\xE1logo del server cambi\xF3 durante el sync: volv\xE9 a correrlo");
     }
     if (!res.ok) {
       throw new CatalogSyncError(
-        res.status === 404 ? `${base2} no expone /catalog (server anterior a optimizer-tokens)` : `${base2}${path} respondi\xF3 ${res.status}`
+        res.status === 404 ? `${base3} no expone /catalog (server anterior a optimizer-tokens)` : `${base3}${path} respondi\xF3 ${res.status}`
       );
     }
     try {
       return await res.json();
     } catch {
-      throw new CatalogSyncError(`${base2}${path} no devolvi\xF3 JSON`);
+      throw new CatalogSyncError(`${base3}${path} no devolvi\xF3 JSON`);
     }
   }
   const current = await get("/catalog/current");
@@ -3576,7 +6204,7 @@ async function sendCatalogClaim(deps) {
   const claim = localCatalogClaim(home);
   if (!claim) return { sent: false, reason: "no_local_catalog" };
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS2;
-  const base2 = deps.serverUrl.replace(/\/+$/, "");
+  const base3 = deps.serverUrl.replace(/\/+$/, "");
   const token = await withTimeout2(
     (deps.getToken ?? ((s) => getAccessToken(s)))(deps.serverUrl),
     timeoutMs
@@ -3584,7 +6212,7 @@ async function sendCatalogClaim(deps) {
   const have = claim.have.slice(0, MAX_HAVE);
   let res;
   try {
-    res = await (deps.fetch ?? fetch)(`${base2}/catalog/claim`, {
+    res = await (deps.fetch ?? fetch)(`${base3}/catalog/claim`, {
       method: "PUT",
       headers: {
         authorization: `Bearer ${token}`,
@@ -3595,11 +6223,11 @@ async function sendCatalogClaim(deps) {
       signal: AbortSignal.timeout(timeoutMs)
     });
   } catch (err) {
-    throw new CatalogSyncError(`sin respuesta de ${base2} (${err.name})`);
+    throw new CatalogSyncError(`sin respuesta de ${base3} (${err.name})`);
   }
-  if (res.status === 401) throw new LoginRequiredError(base2, "el server rechaz\xF3 el token");
+  if (res.status === 401) throw new LoginRequiredError(base3, "el server rechaz\xF3 el token");
   if (res.status === 404) {
-    throw new CatalogSyncError(`${base2} no expone PUT /catalog/claim (server anterior a #131)`);
+    throw new CatalogSyncError(`${base3} no expone PUT /catalog/claim (server anterior a #131)`);
   }
   if (!res.ok) throw new CatalogSyncError(`PUT /catalog/claim respondi\xF3 ${res.status}`);
   let body;
@@ -3698,7 +6326,7 @@ var init_session_start = __esm({
 
 // src/gate/run.ts
 var run_exports = {};
-import { readFileSync as readFileSync6 } from "node:fs";
+import { readFileSync as readFileSync9 } from "node:fs";
 async function main() {
   const mode = process.argv[2];
   if (mode === "--version") return `${SDLC_VERSION}
@@ -3706,20 +6334,32 @@ async function main() {
   if (mode !== "pre" && mode !== "post") {
     throw new Error(`modo desconocido: ${String(mode)}`);
   }
-  const event3 = JSON.parse(readFileSync6(0, "utf8"));
+  if (mode === "pre") memoizeGitTree();
+  const event3 = JSON.parse(readFileSync9(0, "utf8"));
   if (typeof event3 !== "object" || event3 === null) {
     throw new Error("el evento del hook no es un objeto");
   }
   const projectDir = process.env.CLAUDE_PROJECT_DIR;
   if (!projectDir) throw new Error("falta CLAUDE_PROJECT_DIR");
   if (mode === "post") {
-    const root = handlePost(event3, projectDir);
+    let cfg;
+    try {
+      cfg = readConfig(projectDir);
+    } catch {
+    }
+    const root = handlePost(event3, projectDir, cfg);
     const warning2 = root ? postWarning(root) : void 0;
     return warning2 ? warnOutput("PostToolUse", warning2) : "";
   }
   const config = readConfig(projectDir);
   const decision = decidePre(event3, projectDir, config);
   if (decision.decision === "allow") return "";
+  const withHint = (next) => {
+    const p = gitTree(projectDir);
+    const hint = p ? outdatedHookHint(p.top, p.commonDir) : void 0;
+    return hint ? `${next}
+Adem\xE1s: ${hint}.` : next;
+  };
   const projectTree = () => {
     const project2 = gitTree(projectDir);
     if (!project2) throw new Error("el proyecto no es un repo git");
@@ -3734,7 +6374,7 @@ async function main() {
         events: [{ ...event4, at: (/* @__PURE__ */ new Date()).toISOString() }]
       }).catch(() => void 0);
     }
-    return denyOutput(reason, next);
+    return denyOutput(reason, withHint(next));
   };
   if (decision.decision === "deny") return denied(decision.reason, decision.next, decision.event);
   const project = projectTree();
@@ -3748,9 +6388,9 @@ async function main() {
     return released.allow ? "" : denied(released.reason, released.next, "event" in released ? released.event : void 0);
   }
   const outcome = await resolveLease(decision, deps);
-  if (!outcome.allow) return denyOutput(outcome.reason, outcome.next);
+  if (!outcome.allow) return denyOutput(outcome.reason, withHint(outcome.next));
   if (decision.action !== "commit") return "";
-  const warning = branchKeyWarning(decision.branch, readLease(decision.root)?.branch_name);
+  const warning = branchKeyWarning(decision.branch, sessionLease(decision.root)?.branch_name);
   return warning ? warnOutput("PreToolUse", warning) : "";
 }
 async function sessionStart() {
@@ -3761,6 +6401,10 @@ async function sessionStart() {
     return JSON.stringify({ systemMessage: `sdlc: el hook SessionStart fall\xF3 (${String(err)})` });
   }
 }
+function sessionLease(root) {
+  const tree = gitTree(root);
+  return tree ? resolveSessionLease(tree) : void 0;
+}
 var init_run = __esm({
   "src/gate/run.ts"() {
     "use strict";
@@ -3770,7 +6414,8 @@ var init_run = __esm({
     init_branch_key();
     init_lease();
     init_release();
-    init_session_files();
+    init_lease_index();
+    init_hook_installed();
     init_output();
     init_post();
     init_remote();
