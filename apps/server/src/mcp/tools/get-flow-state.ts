@@ -28,7 +28,7 @@ export function makeGetFlowStateTool(
   return {
     name: 'get_flow_state',
     description:
-      'Returns the current phase, status, and artifact references for a flow, plus the most recent events. Use this at the start of any session to know where you are. flow_id accepts the full id (tenant:workspace:slug) or just the slug, searched among your workspaces; if the slug is in several, it lists the full ids.',
+      'Returns the current phase, status, and artifact references for a flow, plus the most recent events. Use this at the start of any session to know where you are. flow_id accepts the full id (tenant:workspace:slug) or just the slug, searched among your workspaces; if the slug is in several, it lists the full ids. `stories_without_ticket` ([{story_id, ticket: false}]) lists the stories with a `local-` id, which exist only in sdlc-mcp; it is omitted when there are none.',
     inputSchema: GetFlowStateInput,
     handler: async (input: GetFlowStateInput, ctx: TenantCtx) => {
       const resolved = await resolveFlowForCtx(store, ctx, input.flow_id, { archived: 'read', bySlug: 'read' });

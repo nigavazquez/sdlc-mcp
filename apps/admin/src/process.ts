@@ -16,7 +16,6 @@ export const FLOW_ORIGINS: readonly FlowOrigin[] = FlowOriginEnum.options;
 export const FUNCTIONAL_QA_VALUES: readonly FunctionalQa[] = FunctionalQaMode.options;
 export const CREATION_VALUES: readonly CreationDefault[] = FlowCreation.options;
 
-/** Lo que guarda la API en `process` (mismo contrato que `ProcessConfig` del server). */
 export type CreationByRepo = NonNullable<ProcessValue['creation']['by_repo']>;
 export type RepoMode = CreationByRepo[string]['mode'];
 export const REPO_MODES: readonly RepoMode[] = ['managed', 'none'];
@@ -27,6 +26,7 @@ export interface RepoRow {
   mode: RepoMode;
 }
 
+/** Lo que guarda la API en `process` (mismo contrato que `ProcessConfig` del server). */
 export interface ProcessValue {
   flow_origins: FlowOrigin[];
   default_origin: FlowOrigin;

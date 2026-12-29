@@ -40,6 +40,23 @@
           "process": { "functional_qa": "optional" }
         },
         {
+          "project": "platform-sin-tickets",
+          "task_system": {
+            "kind": "github",
+            "secret_ref": "aws-sm://github-token",
+            "settings": { "owner": "org", "repo": "platform" }
+          },
+          "doc_store": {
+            "kind": "google-drive",
+            "secret_ref": "aws-sm://gdrive-user",
+            "settings": { "rootFolderId": "root" }
+          },
+          "pr_provider": { "kind": "github", "secret_ref": "aws-sm://github-token", "settings": {} },
+          "process": {
+            "creation": { "default": "managed", "by_repo": { "org/platform": { "mode": "none" } } }
+          }
+        },
+        {
           "project": "prj",
           "task_system": {
             "kind": "jira",

@@ -1,6 +1,6 @@
 ---
 id: roles.developer.phases.change-note
-version: 0.4.0
+version: 0.4.1
 role: developer
 phase: change-note
 model_hint: sonnet
@@ -52,6 +52,10 @@ Procedimiento:
 6. Seguí con `claim_story` y la fase `implement`. De ahí en adelante el camino es el
    mismo que el de cualquier iniciativa: el plan de QA, el sobre de evidencia y el
    review no cambian, y quien implementó no puede firmar su propia verificación.
+
+Una story con id `local-` (repo sin tickets, `process.creation` en `none`) no tiene issue: no
+la referencies en commits ni en PRs y no llames a `link_subtasks`. Las sub-tareas van en la
+descripción.
 
 Cuándo **no** usar esta fase:
 

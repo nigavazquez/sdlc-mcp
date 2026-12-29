@@ -1,12 +1,12 @@
 schema: 1
-catalog_version: 0.28.6
+catalog_version: 0.28.7
 
 # Sello del contenido: el digest de todo lo que catalog.yaml referencia, bajo la
 # catalog_version que lo declara. Lo escribe `pnpm --filter @sdlc/catalog seal`, que se
 # niega a sellar si el contenido cambió y catalog_version no se movió. No editar a mano.
 seal:
-  sealed_version: 0.28.6
-  digest: sha256:269c29bede61e4fb2791d7bb69524bb068edf5839f3736df0802756937163cba
+  sealed_version: 0.28.7
+  digest: sha256:e96b3f14ea5bced9fa6fa3e8196bb4bb0091c83342df19f5976537bd017c90f9
 
 roles:
   product-manager:
@@ -71,7 +71,7 @@ roles:
     phases:
       shaping:
         path: roles/pmo/phases/shaping.md
-        version: 0.6.2
+        version: 0.6.3
         skills:
           - skill-story-shaping
           - skill-flow-from-ticket
@@ -86,13 +86,13 @@ roles:
     phases:
       change-note:
         path: roles/developer/phases/change-note.md
-        version: 0.4.0
+        version: 0.4.1
         skills: [skill-repro-antes-del-fix, skill-catalogo-local]
         templates:
           - change-note-template
       implement:
         path: roles/developer/phases/implement.md
-        version: 0.6.3
+        version: 0.6.4
         skills:
           - skill-implementation-checklist
           - skill-catalogo-local

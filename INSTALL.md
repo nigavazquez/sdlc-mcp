@@ -599,12 +599,12 @@ para que un workspace mal configurado falle en vez de publicar en el de otro.
 Además de las integraciones, cada workspace puede elegir tres cosas, con el campo `process`
 y con `doc_store` como lista: **desde dónde arranca un flow** (el flujo estándar o un ticket
 de Jira o una página de Notion), **dónde quedan los documentos** (Drive, el repo o los dos) y **quién crea las
-tareas** (sdlc-mcp u otra herramienta). Sin nada de esto el workspace se comporta como
+tareas** (sdlc-mcp, otra herramienta o nadie: historias sin tickets). Sin nada de esto el workspace se comporta como
 siempre. Se carga desde el panel (Configuración: sección *Proceso* y sección *Documentos*, con los
 destinos y la marca de cuál es el principal), con `seed:integrations`, con
 `sdlc server integrations apply` o con `PUT /admin/api/workspaces/<id>/integration`.
 
-Las tres combinaciones típicas están completas en
+Las combinaciones típicas están completas en
 [infra/integrations.example.json](infra/integrations.example.json) (el archivo pasa
 `sdlc server integrations validate`):
 
@@ -613,6 +613,7 @@ Las tres combinaciones típicas están completas en
 | Estándar, sin cambios | `platform` | sin `process`, `doc_store` como objeto |
 | Estándar con documentos en Drive y en el repo | `platform-docs` | `doc_store` como lista de dos destinos |
 | Jira con tickets existentes | `prj` | `task_system` `jira`, `flow_origins` con `ticket`, `creation: external` |
+| Un repo sin tickets y el resto como siempre | `platform-sin-tickets` | `creation.by_repo` con `mode: "none"` |
 
 Ejemplo de la segunda (documentos en dos destinos):
 
@@ -638,7 +639,8 @@ Ejemplo de la segunda (documentos en dos destinos):
 |---|---|---|
 | `process.flow_origins`, `process.default_origin` | Desde dónde arranca un flow: `standard` o `ticket` | `["standard"]`, `standard` |
 | `doc_store` (objeto o lista) | Dónde quedan los documentos; el primero es el principal y no puede haber dos del mismo `kind` | el `doc_store` de hoy |
-| `process.creation.default` | Quién crea las tareas: `managed` (sdlc-mcp) o `external` | `managed` |
+| `process.creation.default` | Quién crea las tareas: `managed` (sdlc-mcp), `external` (otra herramienta) o `none` (sin tickets) | `managed` |
+| `process.creation.by_repo` | Excepciones por repo: `{ "mode": "managed" }` o `{ "mode": "none" }`, con claves como en `process.gate.by_repo`. Ver [Historias sin tickets](#historias-sin-tickets) | sin excepciones |
 | `process.creation.allow_override`, `process.docs.allow_override` | Dejan que `start_flow` reciba `creation` y `doc_stores`; lo elegido queda fijo en el flow | `false` |
 | `process.functional_qa` | `off`, `optional` o `required` | `off` |
 | `process.review.enabled`, `process.review.inline` | Activan el review nuevo y la publicación en línea del PR (`false`: todo va al resumen) | `false`, `true` |
@@ -775,6 +777,53 @@ transacción y aborta si el CLI niega. El CLI decide así:
   lease p95 117 ms. Para llegar a esos números el hook corre `gate-hook.mjs` (el bundle chico del paquete,
   `node gate-hook.mjs --stdin`) en vez de `sdlc`, que arranca unos 25 ms después.
 
+### Historias sin tickets
+
+Con `none`, las historias sirven como plan de ejecución de los agentes y quedan sólo en
+sdlc-mcp: no se crea ni se mueve nada en el tablero. Cada una tiene un id `local-<slug>-<n>`,
+guarda su descripción (la entregan `claim_story` y `get_implementation_context`) y pasa por el
+mismo gate, QA y review. No tiene issue, así que no se referencia en commits ni PRs y
+`link_subtasks` la rechaza.
+
+`creation.default` vale para todo el workspace y `creation.by_repo` lo pisa por repo, en los dos
+sentidos. Ejemplo, un solo repo sin tickets:
+
+```json
+{
+  "project": "mi-workspace",
+  "task_system": { "kind": "github", "secret_ref": "aws-sm://github-token", "settings": { "owner": "org", "repo": "api" } },
+  "process": {
+    "creation": { "default": "managed", "by_repo": { "github.com/org/api": { "mode": "none" } } }
+  }
+}
+```
+
+- La épica va al tablero si al menos un componente del flow usa tickets. Si ninguno usa, la épica
+  es local y todas sus historias también.
+- Lo creado no cambia: el id decide si una historia escribe en el tablero, aunque después cambie
+  la configuración.
+- El flow fija `creation.default` al abrirse, así que cambiarlo no afecta a los flows abiertos.
+  `by_repo` se lee al crear cada historia. `start_flow` no recibe `none`.
+- En un flow con `creation: external` o desde un ticket, `by_repo` no aplica.
+- Con Jira se admite `external` o `none`; `managed` se rechaza, también dentro de `by_repo`.
+- `sdlc doctor` muestra el valor efectivo del repo (`creación none`), y
+  `sdlc server integrations validate` avisa una clave de `by_repo` que no coincide con ningún
+  repo del workspace.
+
+**Volver atrás.** El orden importa: un server anterior no conoce `none`, no valida el `process`
+y cae a todos los defaults, con lo que se pierden también `review` y `gate`.
+
+1. Exportá la config: `sdlc server integrations export <workspace> --name <instancia> --out config.json`.
+2. En ese archivo, cambiá `creation.default: "none"` por `managed` (con Jira, `external`), borrá
+   `creation.by_repo` y aplicalo con `sdlc server integrations apply config.json --name <instancia>`.
+   Los flows que se abran desde ahí usan tickets; los que se abrieron con `none` lo conservan.
+3. Antes de volver a una imagen anterior, que intentaría escribirlas en el tablero, terminá o
+   descartá (`discard_story`) las historias `local-` abiertas y no dejes flows sin terminar con
+   épica local. Las historias se listan con
+   `SELECT story_id, status FROM stories WHERE external_id LIKE 'local-%' AND status NOT IN ('merged','discarded');`
+4. Recién entonces volvé a la versión anterior (`sdlc server rollback --name <instancia>`). La
+   columna `description` puede quedar.
+
 ### Puertas del gate
 
 `process.gate` es opcional: sin él nada cambia. El gate aplica
@@ -877,7 +926,7 @@ estándar con `creation: external` y el borrador aprobado, `export_backlog` entr
 Al guardar se valida todo junto y cada error nombra el campo y el valor permitido.
 `ticket` exige `task_system.kind` `"jira"` o `"notion"` con `component_map` no vacío, y
 `default_origin` tiene que estar en `flow_origins`. Con Jira, `creation.default` tiene que ser
-`external`; con Notion no hay esa regla. Sólo con Notion, `validate` rechaza las claves que el
+`external` o `none` (y en `by_repo`, sólo `none`); con Notion no hay esa regla. Sólo con Notion, `validate` rechaza las claves que el
 esquema no conoce (por ejemplo `properties.statuss`); en Jira y en los demás se ignoran sin
 avisar. `check` informa cada propiedad que falta o tiene otro tipo, cada opción de `state_map`
 que la base no tiene, si los comentarios no están permitidos y si la base está compartida con la
