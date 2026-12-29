@@ -12,6 +12,7 @@ import { resolveStoryForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { canTransition } from '../../stories/index.js';
+import { taskSystemFor } from '../../adapters/task-system-provider.js';
 
 export const ReportProgressInput = z.object({
   story_id: z.string().min(1),
@@ -115,7 +116,7 @@ export function makeReportProgressTool(
       }
 
       const adoStatus = target === 'in_review' ? 'Resolved' : 'Active';
-      const taskSystem = await taskSystemProvider.resolve(ctx, flow);
+      const taskSystem = await taskSystemFor(taskSystemProvider, ctx, flow, story.external_id);
       await transitionIfSupported(taskSystem, story.external_id, adoStatus, ctx, 'report_progress', flow, logger);
 
       const updated = await store.updateStory(story.story_id, {

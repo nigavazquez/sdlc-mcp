@@ -109,6 +109,7 @@ export {
   prRepoIdentity,
   DECLARA_EL_REPO,
 } from '../../repos/identity.js';
+import { taskSystemFor } from '../../adapters/task-system-provider.js';
 
 /**
  * Repo declarado para la story: el denormalizado de la story manda, después el
@@ -811,7 +812,7 @@ export function makeSubmitReviewOutcomeTool(
           );
         }
         try {
-          const taskSystem = await deps.taskSystemProvider.resolve(ctx, flow);
+          const taskSystem = await taskSystemFor(deps.taskSystemProvider, ctx, flow, story.external_id);
           // Sin `comment` la marca queda sólo en el PR.
           if (hasCapability(taskSystem, 'comment')) {
             await taskSystem.annotate(story.external_id, annotation, ctx);

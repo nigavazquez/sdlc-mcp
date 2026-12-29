@@ -1,5 +1,11 @@
 import type { Flow } from '@sdlc/core';
-import type { TaskSystemAdapter, TenantCtx } from '@sdlc/adapters-contracts';
+import {
+  CapabilityNotSupportedError,
+  type TaskSystemAdapter,
+  type TaskSystemCapability,
+  type TenantCtx,
+} from '@sdlc/adapters-contracts';
+import { isLocalId } from '../integrations/creation.js';
 import type { IntegrationConfigStore } from '../integrations/types.js';
 import type { InMemoryTaskSystemAdapter } from './in-memory-task-system.js';
 import { AzureDevOpsTaskSystemAdapter } from './azure-devops-task-system.js';
@@ -144,4 +150,36 @@ export class ConfigBackedTaskSystemProvider implements TaskSystemProvider {
         throw new Error(`unknown task_system kind: ${cfg.kind}`);
     }
   }
+}
+
+const none = (capability: TaskSystemCapability, op: string) => async (): Promise<never> => {
+  throw new CapabilityNotSupportedError(capability, 'local', op);
+};
+
+/** El tablero de lo que no tiene ticket: sin capacidades, sin red y sin secretos. */
+const LOCAL_TASK_SYSTEM: TaskSystemAdapter = {
+  kind: 'local',
+  capabilities: new Set<TaskSystemCapability>(),
+  createEpic: none('create', 'createEpic'),
+  createStory: none('create', 'createStory'),
+  createSubtask: none('create', 'createSubtask'),
+  linkChildToParent: none('create', 'linkChildToParent'),
+  getItem: none('read', 'getItem'),
+  getItems: none('read', 'getItems'),
+  search: none('read', 'search'),
+  transition: none('transition', 'transition'),
+  annotate: none('comment', 'annotate'),
+};
+
+/**
+ * Dónde se escribe sobre `externalId` (la épica o una historia). La forma del id manda, no la
+ * configuración vigente: lo que nació sin ticket no resuelve el adapter del workspace.
+ */
+export async function taskSystemFor(
+  provider: TaskSystemProvider,
+  ctx: TenantCtx,
+  flow: Flow,
+  externalId: string,
+): Promise<TaskSystemAdapter> {
+  return isLocalId(externalId) ? LOCAL_TASK_SYSTEM : provider.resolve(ctx, flow);
 }

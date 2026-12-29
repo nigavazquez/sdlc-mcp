@@ -131,6 +131,33 @@ export function makeSubmitChangeNoteTool(
       }
       const components = validation.components;
 
+      // Las historias también se admiten antes de escribir: un rechazo tardío dejaba el epic creado.
+      for (const story of input.stories) {
+        const sinContenido = acceptanceCriteriaSinContenido(story.acceptance_criteria, story.title);
+        if (sinContenido) return { ok: false, error: sinContenido };
+      }
+
+      const byName = new Map(components.map((c) => [c.name, c]));
+      const soleComponent = components.length === 1 ? components[0] : undefined;
+      for (const story of input.stories) {
+        if (story.component && !byName.has(story.component)) {
+          return {
+            ok: false,
+            error:
+              `La story "${story.title}" apunta al componente "${story.component}", que la nota no declara. ` +
+              `Declarados: ${components.map((c) => c.name).join(', ')}.`,
+          };
+        }
+        if (!story.component && components.length > 1) {
+          return {
+            ok: false,
+            error:
+              `La story "${story.title}" tiene que declarar "component": la nota declara ${components.length} ` +
+              `(${components.map((c) => c.name).join(', ')}), y una story es un repo y un PR.`,
+          };
+        }
+      }
+
       const sha256 = createHash('sha256').update(input.change_note_markdown).digest('hex');
       const change_note_ref: {
         url?: string;
@@ -219,32 +246,6 @@ export function makeSubmitChangeNoteTool(
           ctx,
         );
         epicId = ref.external_id;
-      }
-
-      for (const story of input.stories) {
-        const sinContenido = acceptanceCriteriaSinContenido(story.acceptance_criteria, story.title);
-        if (sinContenido) return { ok: false, error: sinContenido };
-      }
-
-      const byName = new Map(components.map((c) => [c.name, c]));
-      const soleComponent = components.length === 1 ? components[0] : undefined;
-      for (const story of input.stories) {
-        if (story.component && !byName.has(story.component)) {
-          return {
-            ok: false,
-            error:
-              `La story "${story.title}" apunta al componente "${story.component}", que la nota no declara. ` +
-              `Declarados: ${components.map((c) => c.name).join(', ')}.`,
-          };
-        }
-        if (!story.component && components.length > 1) {
-          return {
-            ok: false,
-            error:
-              `La story "${story.title}" tiene que declarar "component": la nota declara ${components.length} ` +
-              `(${components.map((c) => c.name).join(', ')}), y una story es un repo y un PR.`,
-          };
-        }
       }
 
       const storyRefs = await crearStories(
