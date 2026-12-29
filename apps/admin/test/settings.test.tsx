@@ -19,13 +19,13 @@ import {
   TASK_PROVIDERS,
   toolFormFrom,
 } from '../src/settings/providers';
-import { processFormFrom } from '../src/process';
+import { byRepoFrom, normalizeIssues, processFormFrom, repoIssues, repoRowErrors, repoRowsFrom } from '../src/process';
 import { api, ApiError, DEFAULT_LABELS } from '../src/api';
 import { AdvancedSection, parseConfigJson } from '../src/pages/settings/AdvancedSection';
 import { DiffView, readFreshConfig, ToolFields } from '../src/pages/settings/shared';
 import { buildDocItems, docItemsFrom, DocsSection, ToolSection } from '../src/pages/settings/ToolSection';
 import { buildReview, GateSection, ReviewSection, reviewFormFrom } from '../src/pages/settings/ReviewGateSection';
-import { ProcessSection } from '../src/pages/settings/ProcessSection';
+import { CreationByRepoFields, ProcessSection, saveProcess } from '../src/pages/settings/ProcessSection';
 import { isSectionId, SettingsTabs, SETTINGS_SECTIONS } from '../src/pages/Settings';
 
 const noop = () => {};
@@ -325,5 +325,104 @@ describe('relectura antes de guardar (#531)', () => {
       expect(r.message).toMatch(/no se guardó/i);
       expect(r.message).toMatch(/probá de nuevo/);
     }
+  });
+});
+
+describe('Proceso: historias sin tareas en el tablero', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const labels = {
+    flow: { singular: 'flow', plural: 'flows' },
+    story: { singular: 'historia', plural: 'historias' },
+    workspace: { singular: 'workspace', plural: 'workspaces' },
+  } as never;
+  const stored = (creation: Record<string, unknown>) => ({ process: { creation } });
+  const form = (creation: Record<string, unknown>) => processFormFrom(stored(creation).process as never);
+  const section = (creation: Record<string, unknown>) =>
+    html(<ProcessSection workspaceId="w" labels={labels} config={stored(creation)} onSaved={noop} />);
+
+  /** Guarda con `server` como config vigente y devuelve el `creation` que salió en el PATCH. */
+  async function patched(server: Record<string, unknown>, loaded: ReturnType<typeof form>, edited: ReturnType<typeof form>) {
+    vi.spyOn(api, 'integration').mockResolvedValue({ integration: { config: stored(server) } } as never);
+    const patch = vi.spyOn(api, 'patchIntegration').mockResolvedValue({ integration: {}, warnings: [] } as never);
+    await saveProcess('w', loaded, edited);
+    return (patch.mock.calls[0]![1] as { process: { creation: unknown } }).process.creation;
+  }
+
+  it('criterio 1: se puede elegir none como default y el texto lo explica', () => {
+    const out = section({ default: 'none' });
+    expect(out).toMatch(/<option value="none" selected="">Sin tareas en el tablero<\/option>/);
+    expect(out).toContain('Las historias quedan sólo en sdlc-mcp.');
+  });
+
+  it('criterio 2: muestra una fila por repo, con agregar y quitar', () => {
+    const out = section({ default: 'managed', by_repo: { 'acme/app': { mode: 'none' } } });
+    expect(out).toContain('value="acme/app"');
+    expect(out).toContain('Quitar');
+    expect(out).toContain('Agregar repo');
+  });
+
+  it('criterio 2: agregar, cambiar y quitar entradas llega al PATCH', async () => {
+    const base = { default: 'managed', allow_override: false, by_repo: { 'a/uno': { mode: 'none' }, 'a/dos': { mode: 'none' } } };
+    const by_repo = byRepoFrom([
+      { repo: 'a/dos', mode: 'managed' },
+      { repo: ' a/tres ', mode: 'none' },
+    ]);
+    expect(await patched(base, form(base), form({ ...base, by_repo }))).toEqual({
+      default: 'managed',
+      allow_override: false,
+      by_repo: { 'a/dos': { mode: 'managed' }, 'a/tres': { mode: 'none' } },
+    });
+  });
+
+  it('criterio 2: quitar la última entrada saca by_repo', async () => {
+    const base = { default: 'managed', allow_override: false, by_repo: { 'a/uno': { mode: 'none' } } };
+    expect(await patched(base, form(base), form({ ...base, by_repo: {} }))).toEqual({ default: 'managed', allow_override: false });
+  });
+
+  it('criterio 2: los errores del server salen en su fila', () => {
+    const issues = normalizeIssues([{ path: ['process', 'creation', 'by_repo', 'Acme/App', 'mode'], message: 'con Jira no' }]);
+    expect(repoIssues(issues, 'acme/app')).toHaveLength(1);
+    expect(repoIssues(issues, 'acme/ap')).toHaveLength(0);
+    const out = html(
+      <CreationByRepoFields rows={[{ repo: 'acme/app', mode: 'managed' }]} errors={{}} issues={issues} onChange={noop} />,
+    );
+    expect(out).toContain('con Jira no');
+  });
+
+  it('criterio 2: filas sin repo o repetidas se marcan antes de guardar', () => {
+    expect(
+      repoRowErrors([
+        { repo: 'a/b', mode: 'none' },
+        { repo: ' ', mode: 'none' },
+        { repo: 'a/b', mode: 'managed' },
+      ]),
+    ).toEqual({ 1: 'Falta el repo', 2: 'Este repo ya está en la lista' });
+  });
+
+  it('criterio 3: sin tocar los campos se guarda lo mismo, con by_repo, con {} o sin él', async () => {
+    for (const creation of [
+      { default: 'none', allow_override: false, by_repo: { 'a/b': { mode: 'managed' } } },
+      { default: 'managed', allow_override: false, by_repo: {} },
+      { default: 'managed', allow_override: false },
+    ]) {
+      const loaded = form(creation);
+      const edited = { ...loaded, creation: { ...loaded.creation, by_repo: byRepoFrom(repoRowsFrom(loaded.creation.by_repo)) } };
+      expect(await patched(creation, loaded, edited)).toEqual(creation);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('criterio 3: no pisa default ni by_repo cambiados por fuera después de cargar la página', async () => {
+    const loaded = form({ default: 'managed', by_repo: { 'a/uno': { mode: 'none' }, 'a/dos': { mode: 'none' } } });
+    const server = { default: 'none', allow_override: true, by_repo: { 'a/uno': { mode: 'managed' }, 'a/tres': { mode: 'none' } } };
+    expect(await patched(server, loaded, { ...loaded, functional_qa: 'optional' })).toEqual(server);
+  });
+
+  it('criterio 3: si la relectura falla no se guarda nada', async () => {
+    vi.spyOn(api, 'integration').mockRejectedValue(new ApiError('boom', 500));
+    const patch = vi.spyOn(api, 'patchIntegration');
+    expect((await saveProcess('w', form({}), form({}))).ok).toBe(false);
+    expect(patch).not.toHaveBeenCalled();
   });
 });
