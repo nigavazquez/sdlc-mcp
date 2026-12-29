@@ -42,7 +42,7 @@ export const StartFlowInput = z.object({
    * Quién crea las tareas de este flow. Sólo vale si el workspace tiene
    * `process.creation.allow_override`; queda fijo en el flow.
    */
-  creation: FlowCreation.optional(),
+  creation: FlowCreation.exclude(['none']).optional(),
   /**
    * Destinos de documentos de este flow: un subconjunto de los `kind` configurados en el
    * workspace. Sólo vale con `process.docs.allow_override`; queda fijo en el flow.

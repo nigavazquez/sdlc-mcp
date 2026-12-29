@@ -214,3 +214,33 @@ describe('GET /admin/api/workspaces: active_flows y missing_config', () => {
     expect(ws.otro).toMatchObject({ active_flows: 1, missing_config: ['task_system', 'doc_store', 'pr_provider'] });
   });
 });
+
+describe('creation: none y by_repo por la API admin (historias-sin-tickets)', () => {
+  const put = (app: App, payload: object) => app.inject({ method: 'PUT', url, headers: { cookie }, payload });
+  const creation = { default: 'none', by_repo: { 'org/web': { mode: 'managed' } } };
+
+  it('criterio 1 y 4: PUT y PATCH guardan none y by_repo y avisan una clave que no es repo del workspace', async () => {
+    const { app, integrations } = await makeApp();
+    const task_system = { ...ado, settings: { project: 'Demo', owner: 'org', repo: 'web' } };
+    const res = await put(app, { task_system, process: { creation } });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect((await row(integrations))?.config.process?.creation).toMatchObject(creation);
+
+    const patched = await patch(app, { process: { creation: { default: 'none', by_repo: { 'org/wbe': { mode: 'none' } } } } });
+    expect(patched.statusCode, patched.body).toBe(200);
+    expect(patched.json().warnings).toEqual([expect.stringContaining('process.creation.by_repo.org/wbe')]);
+    const again = await put(app, { task_system, process: { creation: { by_repo: { 'org/wbe': { mode: 'none' } } } } });
+    expect(again.json().warnings).toEqual([expect.stringContaining('process.creation.by_repo.org/wbe')]);
+  });
+
+  it('criterio 1 y 2: claves repetidas y managed con Jira son 400 con el campo, sin escribir', async () => {
+    const { app, integrations } = await makeApp();
+    const dup = { by_repo: { 'org/web': { mode: 'none' }, 'https://github.com/org/web': { mode: 'none' } } };
+    expect((await put(app, { task_system: ado, process: { creation: dup } })).statusCode).toBe(400);
+    const res = await put(app, { task_system: jira, process: { creation } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().issues.map((i: { path: string }) => i.path)).toEqual(['process.creation.by_repo.org/web.mode']);
+    expect(await integrations.listIntegrations(TENANT)).toEqual([]);
+  });
+});

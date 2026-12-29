@@ -34,7 +34,7 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
       const allowed =
         issue.code === 'invalid_enum_value'
           ? issue.options.join(' | ')
-          : issue.code === 'custom' && /^process\.(review|gate)\.by_repo/.test(path)
+          : issue.code === 'custom' && /^process\.(review|gate|creation)\.by_repo/.test(path)
             ? 'una sola clave por repo (mayúsculas, URL y forma corta cuentan como el mismo)'
             : 'ver el esquema de process';
       errors.push(err(path, allowed, issue.message));
@@ -89,8 +89,14 @@ export function validateIntegrationConfig(config: IntegrationConfig): Integratio
     );
   }
 
-  if (isJira && process.creation.default === 'managed') {
-    errors.push(err('process.creation.default', 'external', 'con Jira sdlc-mcp no crea tareas en esta entrega'));
+  if (isJira) {
+    const problem = 'con Jira sdlc-mcp no crea tareas en esta entrega';
+    if (process.creation.default === 'managed') {
+      errors.push(err('process.creation.default', 'external | none', problem));
+    }
+    for (const [key, { mode }] of Object.entries(process.creation.by_repo ?? {})) {
+      if (mode === 'managed') errors.push(err(`process.creation.by_repo.${key}.mode`, 'none', problem));
+    }
   }
 
   const seen = new Set<string>();
@@ -138,21 +144,25 @@ export interface WarningsInput {
 }
 
 /**
- * Avisos (no errores) de la config: una clave de `process.gate.by_repo` que no coincide con
- * ningún repo del workspace no frena el guardado (el repo puede no estar en el `component_map`),
- * pero casi siempre es un error de tipeo y la puerta nunca se aplicaría. Sin repos declarados no
- * hay contra qué comparar y no avisa.
+ * Avisos (no errores) de la config: una clave de `process.gate.by_repo` o `process.creation.by_repo`
+ * que no coincide con ningún repo del workspace no frena el guardado (el repo puede no estar en el
+ * `component_map`), pero casi siempre es un error de tipeo y la entrada nunca se aplicaría. Sin
+ * repos declarados no hay contra qué comparar y no avisa.
  */
 export function integrationConfigWarnings(config: WarningsInput): string[] {
   const parsed = ProcessConfig.safeParse(config.process ?? {});
   if (!parsed.success) return [];
-  const keys = Object.keys(parsed.data.gate.by_repo);
   const repos = workspaceRepos(config);
-  if (keys.length === 0 || repos.length === 0) return [];
-  return keys
-    .filter((k) => !repos.some((r) => sameRepo(k, r)))
-    .map(
-      (k) =>
-        `process.gate.by_repo.${k}: no coincide con ningún repo del workspace (${[...new Set(repos)].join(', ')}); la puerta no se aplicaría.`,
-    );
+  if (repos.length === 0) return [];
+  const unknown = (field: string, byRepo: Record<string, unknown>, effect: string) =>
+    Object.keys(byRepo)
+      .filter((k) => !repos.some((r) => sameRepo(k, r)))
+      .map(
+        (k) =>
+          `${field}.${k}: no coincide con ningún repo del workspace (${[...new Set(repos)].join(', ')}); ${effect}.`,
+      );
+  return [
+    ...unknown('process.gate.by_repo', parsed.data.gate.by_repo, 'la puerta no se aplicaría'),
+    ...unknown('process.creation.by_repo', parsed.data.creation.by_repo ?? {}, 'la excepción no se aplicaría'),
+  ];
 }

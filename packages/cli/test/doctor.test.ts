@@ -435,6 +435,19 @@ describe('sdlc doctor: ramas protegidas (RFC jira-y-flujo-configurable)', () => 
     expect(out.exitCode).toBe(0);
   });
 
+  it('muestra creación none tal como la devuelve el server para el repo (historias-sin-tickets)', async () => {
+    withOrigin();
+    const { check } = await line(
+      repoConfigFetch(() =>
+        Response.json({
+          ok: true,
+          data: { protected_branches: ['main'], in_component_map: true, origin: 'standard', creation: 'none' },
+        }),
+      ),
+    );
+    expect(check?.detail).toContain('creación none');
+  });
+
   it('si el server protege ramas que el config no tiene, avisa que corra sdlc init', async () => {
     withOrigin();
     const { out, check } = await line(

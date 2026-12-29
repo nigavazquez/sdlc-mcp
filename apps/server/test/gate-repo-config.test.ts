@@ -117,6 +117,21 @@ describe('GET /gate/repo-config', () => {
   });
 });
 
+describe('GET /gate/repo-config: creación efectiva del repo (historias-sin-tickets)', () => {
+  it('criterio 4: devuelve el valor de by_repo del repo consultado y el default en los demás', async () => {
+    await integrations.upsertIntegration({
+      tenant_id: 't1',
+      project: 'prj',
+      config: {
+        process: ProcessConfig.parse({ creation: { default: 'managed', by_repo: { 'acme/backoffice': { mode: 'none' } } } }),
+      },
+    });
+    const creation = async (repo: string) => (await get(`workspace=prj&repo=${repo}`)).json().data.creation;
+    expect(await creation(BACKOFFICE)).toBe('none');
+    expect(await creation('github.com/acme/app')).toBe('managed');
+  });
+});
+
 describe('GET /gate/repo-config: process.gate (#427)', () => {
   const gate = {
     lock_repro_tests: true,

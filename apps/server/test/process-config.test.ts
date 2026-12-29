@@ -7,7 +7,8 @@ import { InMemoryIntegrationConfigStore } from '../src/integrations/in-memory.js
 import { ProcessConfig, parseStoredProcess, type IntegrationConfig, type IntegrationRef } from '../src/integrations/types.js';
 import { integrationConfigWarnings, validateIntegrationConfig } from '../src/integrations/validate.js';
 import { parseIntegrationsConfig } from '../src/integrations/seed.js';
-import { configInputWarnings } from '../src/integrations/config-io.js';
+import { configInputWarnings, validateConfigInput } from '../src/integrations/config-io.js';
+import { resolveCreation } from '../src/integrations/creation.js';
 import { makeStartFlowTool } from '../src/mcp/tools/start-flow.js';
 import { testCtx } from './helpers/tenant-ctx.js';
 
@@ -149,7 +150,7 @@ describe('validateIntegrationConfig', () => {
   it('rechaza creation.default = managed con Jira', () => {
     const errors = validateIntegrationConfig({ task_system: jira(), process: proc() });
     const e = errors.find((x) => x.path === 'process.creation.default');
-    expect(e?.allowed).toBe('external');
+    expect(e?.allowed).toBe('external | none');
     // sin process también aplica el default managed
     expect(paths({ task_system: jira() })).toContain('process.creation.default');
   });
@@ -484,5 +485,78 @@ describe('process.gate (#427)', () => {
     expect(configInputWarnings(cfg)).toEqual([
       expect.stringMatching(/^t\/w: process\.gate\.by_repo\.github\.com\/org\/typo: no coincide/),
     ]);
+  });
+});
+
+describe('creation: none y creation.by_repo (historias-sin-tickets)', () => {
+  const byRepo = (over: Record<string, unknown>) => ({ process: { creation: over } as never });
+  const file = (task_system: IntegrationRef, creation: unknown) => ({
+    tenants: [{ tenant_id: 't', projects: [{ project: 'p', task_system, process: { creation } }] }],
+  });
+  const github: IntegrationRef = { kind: 'github', secret_ref: 'aws-sm://g', settings: { owner: 'org', repo: 'web' } };
+
+  it('criterio 1: integrations apply acepta none y by_repo y guarda las claves en minúsculas', () => {
+    const creation = { default: 'none', by_repo: { 'GitHub.com/Org/Web': { mode: 'managed' } } };
+    const res = validateConfigInput(file(github, creation));
+    expect(res.problems).toEqual([]);
+    expect(res.config!.tenants[0]!.projects[0]!.process!.creation).toEqual({
+      default: 'none',
+      allow_override: false,
+      by_repo: { 'github.com/org/web': { mode: 'managed' } },
+    });
+  });
+
+  it('criterio 1: rechaza dos claves que son el mismo repo y un mode fuera de managed | none', () => {
+    const dup = byRepo({ by_repo: { 'org/web': { mode: 'none' }, 'https://github.com/Org/Web': { mode: 'managed' } } });
+    const errs = validateIntegrationConfig(dup);
+    expect(errs.map((e) => e.path)).toEqual(['process.creation.by_repo.https://github.com/Org/Web']);
+    expect(errs[0]!.message).toContain('mismo repo');
+    expect(errs[0]!.allowed).toContain('una sola clave por repo');
+    expect(paths(byRepo({ by_repo: { 'org/web': { mode: 'external' } } }))).toEqual(['process.creation.by_repo.org/web.mode']);
+    expect(validateConfigInput(file(github, { by_repo: { 'org/web': {} } })).problems).not.toEqual([]);
+  });
+
+  it('criterio 2: con Jira acepta none y rechaza managed, también dentro de by_repo, nombrando el campo', () => {
+    const conJira = (creation: unknown) => ({ task_system: jira(), ...byRepo(creation as Record<string, unknown>) });
+    expect(paths(conJira({ default: 'none', by_repo: { 'org/backoffice': { mode: 'none' } } }))).toEqual([]);
+    const errs = validateIntegrationConfig(conJira({ default: 'managed', by_repo: { 'org/backoffice': { mode: 'managed' } } }));
+    expect(errs.map((e) => e.path)).toEqual(['process.creation.default', 'process.creation.by_repo.org/backoffice.mode']);
+    for (const e of errs) expect(e.message).toContain(e.path);
+    expect(paths(conJira({ default: 'external', by_repo: { 'org/backoffice': { mode: 'managed' } } }))).toEqual([
+      'process.creation.by_repo.org/backoffice.mode',
+    ]);
+  });
+
+  it('criterio 3: external gana; si no, la entrada del repo; si no, el valor del flow; sin nada, managed', () => {
+    const p = proc({ creation: { default: 'managed', by_repo: { 'org/api': { mode: 'none' }, 'org/web': { mode: 'managed' } } } });
+    expect(resolveCreation(p, { creation: 'external' }, 'org/api')).toBe('external');
+    expect(resolveCreation(p, { creation: 'managed' }, 'https://github.com/Org/Api.git')).toBe('none');
+    expect(resolveCreation(p, { creation: 'none' }, 'github.com/org/web')).toBe('managed');
+    expect(resolveCreation(p, { creation: 'none' }, 'org/otro')).toBe('none');
+    expect(resolveCreation(p, { creation: 'none' }, undefined)).toBe('none');
+    expect(resolveCreation(p, {}, 'org/otro')).toBe('managed');
+    expect(resolveCreation(undefined, {}, 'org/api')).toBe('managed');
+  });
+
+  it('criterio 4: avisa al guardar una clave de creation.by_repo que no es ningún repo del workspace', () => {
+    const cfg = { task_system: github, ...byRepo({ by_repo: { 'org/web': { mode: 'none' }, 'org/wbe': { mode: 'none' } } }) };
+    expect(validateIntegrationConfig(cfg)).toEqual([]);
+    const warnings = integrationConfigWarnings(cfg);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('process.creation.by_repo.org/wbe');
+  });
+
+  it('start_flow fija none desde el default y no lo admite como override', async () => {
+    const integrations = new InMemoryIntegrationConfigStore();
+    integrations.seed('default', 'w', { process: proc({ creation: { default: 'none', allow_override: true } }) });
+    const flows = new InMemoryFlowStore();
+    const tool = makeStartFlowTool(flows, integrations);
+    const who = testCtx({ tenantId: 'default', userId: 'alice', roles: ['product-manager'], workspaces: ['w'] });
+    const res = (await tool.handler({ project: 'w', title: 'Sin tickets', initiative_type: 'feature' }, who)) as {
+      data: { flow_id: string };
+    };
+    expect((await flows.getFlow(res.data.flow_id))?.creation).toBe('none');
+    expect(tool.inputSchema.shape.creation.safeParse('none').success).toBe(false);
+    expect(tool.inputSchema.shape.creation.safeParse('external').success).toBe(true);
   });
 });

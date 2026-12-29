@@ -106,8 +106,11 @@ export function trackForFlow(flow: { origin?: FlowOrigin | undefined; initiative
 export const FlowOrigin = z.enum(['standard', 'ticket']);
 export type FlowOrigin = z.infer<typeof FlowOrigin>;
 
-/** Quién crea las tareas del flow: sdlc-mcp (`managed`) u otra herramienta (`external`). */
-export const FlowCreation = z.enum(['managed', 'external']);
+/**
+ * Quién crea las tareas del flow: sdlc-mcp (`managed`), otra herramienta (`external`) o nadie
+ * (`none`: las historias quedan sólo en sdlc-mcp, RFC historias-sin-tickets).
+ */
+export const FlowCreation = z.enum(['managed', 'external', 'none']);
 export type FlowCreation = z.infer<typeof FlowCreation>;
 
 /** Valores de `process.functional_qa` (la config vive en el server; el panel los lista desde acá). */

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { RoleId } from '@sdlc/core';
+import { FlowCreation, RoleId } from '@sdlc/core';
 import { isValidGlob } from './glob-valid.js';
 import { adoRepoIdentity, githubRepoIdentity, repoKey } from '../repos/identity.js';
 
@@ -111,6 +111,10 @@ export const GateProcess = z.object({
 });
 export type GateProcess = z.infer<typeof GateProcess>;
 
+/** Excepción por repo a quién crea las tareas. `external` es del flow entero y no va por repo. */
+export const CreationRepo = z.object({ mode: z.enum(['managed', 'none']) });
+export type CreationRepo = z.infer<typeof CreationRepo>;
+
 /**
  * Los tres ejes del proceso de un workspace (RFC jira-y-flujo-configurable). Nula/ausente es el
  * comportamiento de siempre: origen estándar, `managed` y el doc_store de hoy.
@@ -120,8 +124,10 @@ export const ProcessConfig = z.object({
   default_origin: z.enum(['standard', 'ticket']).default('standard'),
   creation: z
     .object({
-      default: z.enum(['managed', 'external']).default('managed'),
+      default: FlowCreation.default('managed'),
       allow_override: z.boolean().default(false),
+      // Opcional y sin default: sin `by_repo` la config queda igual que antes. Claves como en `gate.by_repo`.
+      by_repo: repoKeyed(CreationRepo).optional(),
     })
     .default({}),
   docs: z.object({ allow_override: z.boolean().default(false) }).default({}),

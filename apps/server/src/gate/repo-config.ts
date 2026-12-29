@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import type { FlowCreation } from '@sdlc/core';
 import type { TenantCtx } from '@sdlc/adapters-contracts';
 import { assertWorkspaceAccess } from '../mcp/tools/workspace-access.js';
 import type { IntegrationConfigStore, ProtectedPath } from '../integrations/types.js';
+import { resolveCreation } from '../integrations/creation.js';
 import { sameRepo } from '../repos/identity.js';
 
 /**
@@ -32,8 +34,8 @@ export interface RepoConfig {
   in_component_map: boolean;
   /** Origen por defecto de los flows del workspace (`standard` si no configuró `process`). */
   origin: 'standard' | 'ticket';
-  /** Quién crea las tareas por defecto (`managed` si no configuró `process`). */
-  creation: 'managed' | 'external';
+  /** Quién crea las tareas de este repo (`resolveCreation`; `managed` si no configuró `process`). */
+  creation: FlowCreation;
   /**
    * Puertas opcionales (`process.gate`, RFC playbook-metricas-evals-puertas). Ausentes = apagadas:
    * sin `process.gate` la respuesta no trae ninguna. El CLI las guarda en la config local del gate.
@@ -76,7 +78,7 @@ export async function repoConfig(
       ...(gateRepo?.release ? { release: { tag_patterns: gateRepo.release.tag_patterns } } : {}),
       in_component_map: inMap,
       origin: process?.default_origin ?? 'standard',
-      creation: process?.creation.default ?? 'managed',
+      creation: resolveCreation(process, { creation: process?.creation.default }, q.repo),
     },
   };
 }
