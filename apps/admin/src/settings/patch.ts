@@ -37,6 +37,28 @@ export function mergeReviewFromServer(
   return { ...current, enabled: edited.enabled, level: edited.level, inline: edited.inline };
 }
 
+type Creation = ProcessValue['creation'];
+
+/**
+ * El `process.creation` a guardar (tres vías): parte del server vigente, releído justo antes del
+ * PATCH, y aplica sólo lo que la persona cambió respecto de lo cargado con la página. Así lo que
+ * escribió `integrations apply` mientras tanto no se pisa.
+ */
+export function mergeCreationFromServer(current: Creation, loaded: Creation, edited: Creation): Creation {
+  const byRepo = { ...current.by_repo };
+  for (const k of Object.keys(loaded.by_repo ?? {})) if (!edited.by_repo?.[k]) delete byRepo[k];
+  for (const [k, v] of Object.entries(edited.by_repo ?? {})) {
+    if (loaded.by_repo?.[k]?.mode !== v.mode) byRepo[k] = v;
+  }
+  // Un `by_repo: {}` que ya estaba guardado se deja; si no, sin excepciones la clave no va.
+  const keep = Object.keys(byRepo).length > 0 || (current.by_repo !== undefined && Object.keys(current.by_repo).length === 0);
+  return {
+    default: edited.default !== loaded.default ? edited.default : current.default,
+    allow_override: edited.allow_override !== loaded.allow_override ? edited.allow_override : current.allow_override,
+    ...(keep ? { by_repo: byRepo } : {}),
+  };
+}
+
 /** Lo guardado de una sección, en la misma forma que el body que se va a mandar. */
 export function currentOf(section: PatchSection, config: Record<string, unknown> | undefined): unknown {
   const c = config ?? {};

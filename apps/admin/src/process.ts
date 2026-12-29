@@ -17,13 +17,23 @@ export const FUNCTIONAL_QA_VALUES: readonly FunctionalQa[] = FunctionalQaMode.op
 export const CREATION_VALUES: readonly CreationDefault[] = FlowCreation.options;
 
 /** Lo que guarda la API en `process` (mismo contrato que `ProcessConfig` del server). */
+export type CreationByRepo = NonNullable<ProcessValue['creation']['by_repo']>;
+export type RepoMode = CreationByRepo[string]['mode'];
+export const REPO_MODES: readonly RepoMode[] = ['managed', 'none'];
+
+/** Una fila de `process.creation.by_repo` tal como la edita la persona. */
+export interface RepoRow {
+  repo: string;
+  mode: RepoMode;
+}
+
 export interface ProcessValue {
   flow_origins: FlowOrigin[];
   default_origin: FlowOrigin;
   creation: {
     default: CreationDefault;
     allow_override: boolean;
-    /** Lo escribe `integrations apply`; el panel lo conserva al guardar. */
+    /** Excepciones por repo. Sin ninguna, la clave no va. */
     by_repo?: Record<string, { mode: 'managed' | 'none' }>;
   };
   docs: { allow_override: boolean };
@@ -88,6 +98,42 @@ export function toggleOrigin(form: ProcessValue, origin: FlowOrigin, on: boolean
     ? FLOW_ORIGINS.filter((o) => o === origin || form.flow_origins.includes(o))
     : form.flow_origins.filter((o) => o !== origin);
   return { ...form, flow_origins: next };
+}
+
+// --- creación por repo ---
+
+export function repoRowsFrom(byRepo: CreationByRepo | undefined): RepoRow[] {
+  return Object.entries(byRepo ?? {}).map(([repo, { mode }]) => ({ repo, mode }));
+}
+
+/** Las filas en la forma que se guarda. Las que no tienen repo no van (ver `repoRowErrors`). */
+export function byRepoFrom(rows: RepoRow[]): CreationByRepo {
+  return Object.fromEntries(rows.filter((r) => r.repo.trim()).map((r) => [r.repo.trim(), { mode: r.mode }]));
+}
+
+/**
+ * Lo que el server no puede ver porque se pierde al armar el objeto: filas sin repo y claves
+ * idénticas. El resto (dos formas del mismo repo, modo no admitido) lo valida el server.
+ */
+export function repoRowErrors(rows: RepoRow[]): Record<number, string> {
+  const errors: Record<number, string> = {};
+  const seen = new Set<string>();
+  rows.forEach((r, i) => {
+    const repo = r.repo.trim();
+    if (!repo) errors[i] = 'Falta el repo';
+    else if (seen.has(repo)) errors[i] = 'Este repo ya está en la lista';
+    seen.add(repo);
+  });
+  return errors;
+}
+
+/** Issues del server que caen en la fila de `repo` (el server guarda las claves en minúsculas). */
+export function repoIssues(issues: ServerIssue[], repo: string): ServerIssue[] {
+  const base = `process.creation.by_repo.${repo.trim()}`.toLowerCase();
+  return issues.filter((i) => {
+    const p = i.path.toLowerCase();
+    return p === base || p === `${base}.mode`;
+  });
 }
 
 // --- destinos de documentos ---
