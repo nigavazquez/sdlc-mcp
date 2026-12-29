@@ -6,6 +6,7 @@ import type { FlowStore } from '../../state/index.js';
 import { resolveStoryForCtx } from './flow-access.js';
 import { assertNotSelfSignoff, assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
+import { taskSystemFor } from '../../adapters/task-system-provider.js';
 
 export const BlockStoryInput = z.object({
   story_id: z.string().min(1),
@@ -78,7 +79,7 @@ export function makeBlockStoryTool(store: FlowStore, taskSystemProvider: TaskSys
         };
       }
 
-      const taskSystem = await taskSystemProvider.resolve(ctx, flow);
+      const taskSystem = await taskSystemFor(taskSystemProvider, ctx, flow, story.external_id);
       await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'block_story', flow, logger);
       const updated = await store.updateStory(story.story_id, {
         status: 'blocked',

@@ -8,6 +8,7 @@ import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
 import { canTransition, listAllowedTargets } from '../../stories/index.js';
 import { closeFlowIfSettled } from './flow-closure.js';
+import { taskSystemFor } from '../../adapters/task-system-provider.js';
 
 export const DiscardStoryInput = z.object({
   story_id: z.string().min(1),
@@ -97,7 +98,7 @@ export function makeDiscardStoryTool(store: FlowStore, taskSystemProvider: TaskS
         };
       }
 
-      const taskSystem = await taskSystemProvider.resolve(ctx, flow);
+      const taskSystem = await taskSystemFor(taskSystemProvider, ctx, flow, story.external_id);
       await transitionIfSupported(taskSystem, story.external_id, 'Removed', ctx, 'discard_story', flow, logger);
 
       const updated = await store.updateStory(story.story_id, { status: 'discarded' });

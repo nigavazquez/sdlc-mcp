@@ -21,6 +21,7 @@ import {
   QA_ENVELOPE_TEMPLATE,
   validateQaEnvelope,
 } from '../../validation/qa-envelope.js';
+import { taskSystemFor } from '../../adapters/task-system-provider.js';
 
 export const SubmitQaResultsInput = z.object({
   story_id: z.string().min(1),
@@ -514,7 +515,7 @@ export function makeSubmitQaResultsTool(
       }
 
       // --- A partir de acá, side-effects. La admisión ya pasó. ---------------
-      const taskSystem = await taskSystemProvider.resolve(ctx, flow);
+      const taskSystem = await taskSystemFor(taskSystemProvider, ctx, flow, story.external_id);
 
       // Firma propia: primero la marca afuera (etiqueta + comentario en issue y PR) y
       // recién después se persiste. Si no se puede anotar, se rechaza sin tocar la

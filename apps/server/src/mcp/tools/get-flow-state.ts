@@ -6,6 +6,7 @@ import type { AdminStore } from '../../admin/store.js';
 import { workspaceSelfSignoff } from '../../admin/self-signoff.js';
 import { approvalRefsOf, currentApprovals } from '@sdlc/core';
 import { docStatusOf } from '../../approvals/doc-status.js';
+import { isLocalId } from '../../integrations/creation.js';
 import { APPROVALS_OFF, pendingApprovalOf, type ApprovalPolicy } from '../../approvals/policy.js';
 
 export const GetFlowStateInput = z.object({
@@ -71,18 +72,20 @@ export function makeGetFlowStateTool(
       // Clave: lo que sigue al último `::` del story_id: el external_id, o `578~2` en una reabierta
       // (comparte external_id con la original, así que external_id solo pisaría una entrada).
       const story_status = Object.fromEntries(storyList.map((s) => [s.story_id.slice(s.story_id.lastIndexOf('::') + 2), s.status]));
+      // Las historias sin ticket (id local): la marca sale del id, no de la configuración vigente.
+      const sinTicket = storyList.filter((s) => isLocalId(s.external_id)).map((s) => ({ story_id: s.story_id, ticket: false }));
       // Historial de un workspace unido: cada historia con el link a su issue original,
       // que sigue donde estaba. Sólo viaja en flows archivados.
       const archived = flow.merged_from
         ? {
             merged_from: flow.merged_from,
             merged_into: flow.project,
-            stories: storyList.map((s) => ({ story_id: s.story_id, title: s.title, status: s.status, external_id: s.external_id, external_url: s.external_url })),
+            stories: storyList.map((s) => ({ story_id: s.story_id, title: s.title, status: s.status, external_id: s.external_id, external_url: s.external_url, ...(isLocalId(s.external_id) ? { ticket: false } : {}) })),
           }
         : undefined;
       return {
         ok: true,
-        data: { flow, workspace, approvals: approvalsView, pending_approval, stories, story_status, recent_events: events, ...(archived ? { archived } : {}) },
+        data: { flow, workspace, approvals: approvalsView, pending_approval, stories, story_status, ...(sinTicket.length > 0 ? { stories_without_ticket: sinTicket } : {}), recent_events: events, ...(archived ? { archived } : {}) },
         next_actions: nextActionsFor(flow.current_phase, flow.status, storyList.length > 0),
       };
     },

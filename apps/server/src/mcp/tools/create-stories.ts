@@ -6,6 +6,7 @@ import type { FlowStore } from '../../state/index.js';
 import { resolveFlowForCtx } from './flow-access.js';
 import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted } from './abort-flow.js';
+import { isLocalId } from '../../integrations/creation.js';
 import { crearStories } from './backlog-core.js';
 import { reopenPending } from './flow-closure.js';
 import { APPROVALS_OFF, backlogGuard, missingApproval, type ApprovalPolicy } from '../../approvals/policy.js';
@@ -371,7 +372,8 @@ export function makeCreateStoriesTool(
       return {
         ok: true,
         data: { story_refs: refs, ...(guard.confirmation ? { criteria_confirmed: guard.confirmation } : {}) },
-        next_actions: ['link_subtasks', 'sync_backlog'],
+        // link_subtasks no aplica a historias sin ticket.
+        next_actions: refs.every((r) => isLocalId(r.external_id)) ? ['sync_backlog'] : ['link_subtasks', 'sync_backlog'],
       };
     },
   };

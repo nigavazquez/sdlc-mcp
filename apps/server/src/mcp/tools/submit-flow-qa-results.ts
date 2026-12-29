@@ -14,6 +14,7 @@ import { evidenceHostAllowlist, evidenceProblem, MAX_QA_PAYLOAD_BYTES } from './
 import type { TaskSystemProvider } from '../../adapters/task-system-provider.js';
 import { publishQaComment, qaCommentEnabled, renderQaComment } from '../../signoff/qa-comment.js';
 import { QA_ENVELOPE_TEMPLATE, validateQaEnvelope } from '../../validation/qa-envelope.js';
+import { taskSystemFor } from '../../adapters/task-system-provider.js';
 
 /**
  * Entrada del QA funcional de la historia de usuario (RFC jira-y-flujo-configurable):
@@ -308,7 +309,7 @@ async function commentFlowQa(
   if (!deps.taskSystemProvider || !anchor) return 'skipped';
   const provider = deps.taskSystemProvider;
   try {
-    const adapter = await provider.resolve(ctx, flow);
+    const adapter = await taskSystemFor(provider, ctx, flow, anchor);
     if (!qaCommentEnabled(adapter)) return 'skipped';
     const annotation = renderQaComment({
       scope: 'flow',

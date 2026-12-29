@@ -14,6 +14,7 @@ import { SkillsHaveInput } from '../shape/skills-have.js';
 import { isValidRefName, issueStoryLease, type GateStore } from '../../gate/index.js';
 import type { IntegrationConfigStore } from '../../integrations/types.js';
 import { checkTicketClaim, readTicketSpecBundle, restampConfirmation } from '../../shaping/ticket-claim.js';
+import { taskSystemFor } from '../../adapters/task-system-provider.js';
 
 const claimDuration = lazyHistogram('claim_story_duration_ms', {
   description: 'Latencia de claim_story, por resultado (ok | rejected)',
@@ -195,7 +196,7 @@ export function makeClaimStoryTool(
       // story siga en in_review. Un resultado de QA saca a la story de in_review (passed → qa_passed,
       // blocked → blocked), así que en in_review nunca hay QA enviado.
       if (story.status === 'in_review' && story.assignee === input.developer_id && canTransition('in_review', 'in_progress')) {
-        const taskSystem = await taskSystemProvider.resolve(ctx, flow);
+        const taskSystem = await taskSystemFor(taskSystemProvider, ctx, flow, story.external_id);
         await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'claim_story', flow, logger);
         const reopened = await store.updateStory(story.story_id, { status: 'in_progress' });
         await store.appendEvent({
@@ -247,7 +248,7 @@ export function makeClaimStoryTool(
         await restampConfirmation(store, flow, story);
       }
 
-      const taskSystem = await taskSystemProvider.resolve(ctx, flow);
+      const taskSystem = await taskSystemFor(taskSystemProvider, ctx, flow, story.external_id);
       await transitionIfSupported(taskSystem, story.external_id, 'Active', ctx, 'claim_story', flow, logger);
       const updated = await store.updateStory(story.story_id, {
         status: 'claimed',
