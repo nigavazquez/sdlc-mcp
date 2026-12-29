@@ -36,8 +36,9 @@ describe('configuraciones de ejemplo', () => {
     const { problems, config } = validateConfigInput(JSON.parse(read('infra/integrations.example.json')));
     expect(problems).toEqual([]);
     const projects = config!.tenants.flatMap((t) => t.projects);
-    // Estándar sin cambios, estándar con dos destinos de documentos y Jira con tickets existentes.
-    expect(projects.map((p) => p.project)).toEqual(['platform', 'platform-docs', 'prj', 'backlog']);
+    // Estándar sin cambios, con dos destinos de documentos, con un repo sin tickets y Jira con tickets existentes.
+    expect(projects.map((p) => p.project)).toEqual(['platform', 'platform-docs', 'platform-sin-tickets', 'prj', 'backlog']);
+    expect(projects.find((p) => p.project === 'platform-sin-tickets')?.process?.creation.by_repo).toEqual({ 'org/platform': { mode: 'none' } });
     expect(projects.find((p) => p.project === 'platform')?.process).toBeUndefined();
     expect(Array.isArray(projects.find((p) => p.project === 'platform-docs')?.doc_store)).toBe(true);
     expect(projects.find((p) => p.project === 'prj')?.process?.creation.default).toBe('external');

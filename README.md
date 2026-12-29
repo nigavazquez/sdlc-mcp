@@ -135,10 +135,11 @@ Si no tenés el id de un flow, `find_flows` lo busca por palabras del título, p
   el server les dice qué hacer en cada fase y registra lo que hicieron.
 - **No es un método nuevo.** No es spec-driven development ni reemplaza tu proceso: es el
   SDLC clásico, con agentes en cada fase.
-- **No reemplaza a Jira, GitHub o Drive.** Escribe en ellos, salvo que el workspace use
-  `creation: external` (con Jira es lo único que admite): ahí **lee** los tickets que ya
-  existen y no crea ni mueve nada. Cada workspace elige los suyos: desde dónde arranca un
-  flow, dónde quedan los documentos y quién crea las tareas.
+- **No reemplaza a Jira, GitHub o Drive.** Escribe en ellos, salvo con `creation: external`
+  (**lee** los tickets que ya existen) o `none`
+  ([historias sin tickets](INSTALL.md#historias-sin-tickets), por workspace o por repo); con
+  Jira sólo se admiten esas dos. Cada workspace elige desde dónde arranca un flow, dónde
+  quedan los documentos y quién crea las tareas.
 - **No es sólo para equipos grandes.** Una persona sola puede firmar su propio QA y su
   propio review: queda marcado como firma propia en el issue y en el PR. Un workspace con
   equipo puede desactivarlo y exigir que firme otra persona.

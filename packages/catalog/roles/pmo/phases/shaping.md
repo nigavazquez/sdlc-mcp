@@ -1,6 +1,6 @@
 ---
 id: roles.pmo.phases.shaping
-version: 0.6.2
+version: 0.6.3
 role: pmo
 phase: shaping
 model_hint: sonnet
@@ -39,8 +39,10 @@ Procedimiento:
 7. Con `approvals.acceptance_criteria` presente en `get_flow_state` (sin aprobaciones el compacto omite `approvals`; `verbose:true` lo trae vacío), creá **exactamente** lo aprobado:
    - `create_epic({flow_id, epic})` — la misma épica del borrador.
    - `create_stories({flow_id, epic_id, stories})` — las mismas historias del borrador, cada una con su `component` cuando hay más de uno. El server rechaza historias distintas de las aprobadas (un espacio o el orden de las claves no cuentan; un criterio cambiado, sí) y un `component` que no esté declarado en el flow.
-   - `link_subtasks({flow_id, story_id, subtasks})` para cada historia que tenga sub-tareas
+   - `link_subtasks({flow_id, story_id, subtasks})` para cada historia que tenga sub-tareas y ticket (ver abajo)
 8. Después de crear todo, llamá `sync_backlog({flow_id})` para que el server cachee las referencias externas.
+
+Si el repo no usa tickets (`process.creation` en `none`, por workspace o en `by_repo`), `create_epic` y `create_stories` se llaman igual, pero la historia queda sólo en sdlc-mcp con un id `local-`. Ese id no tiene issue: no se referencia en commits ni en PRs y no se llama a `link_subtasks` (la rechaza). Las sub-tareas y el detalle del plan van en la `description` de cada historia, desde el borrador.
 
 Si el flow es estándar con `creation: external` (otra herramienta crea los tickets, no sdlc-mcp), con `approvals.acceptance_criteria` presente llamá `export_backlog({flow_id, format:"markdown"})` (o `"json"`) y entregá el backlog aprobado a quien crea los tickets; sin la aprobación vigente la tool rechaza.
 
