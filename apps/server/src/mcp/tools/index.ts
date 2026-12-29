@@ -135,7 +135,7 @@ export function buildToolRegistry(deps: BuildRegistryDeps): ToolRegistry {
     makeRequestApprovalTool(store, approvals) as unknown as ToolDef,
     makeRequestReleaseApprovalTool(store, deps.integrationConfig, approvals) as unknown as ToolDef,
     makeSubmitPrdTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,
-    makeSubmitChangeNoteTool(store, taskSystemProvider, docStoreProvider, adminStore) as unknown as ToolDef,
+    makeSubmitChangeNoteTool(store, taskSystemProvider, docStoreProvider, adminStore, deps.integrationConfig) as unknown as ToolDef,
     makeValidatePrdTool(store) as unknown as ToolDef,
     makeGenerateRfcSkeletonTool(store, catalog) as unknown as ToolDef,
     makeSubmitRfcTool(store, docStoreProvider, adminStore, approvals) as unknown as ToolDef,

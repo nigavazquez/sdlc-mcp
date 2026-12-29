@@ -275,6 +275,8 @@ const COMPACT: Record<string, ToolProjection> = {
         status: s.status,
         target_repo: data.target_repo,
         component_kind: data.component_kind,
+        // Sólo en historias sin ticket: sin tablero, es el detalle del plan que tiene el agente.
+        description: s.description,
         idempotent: data.idempotent,
         // El hook PostToolUse del CLI lee el lease de acá: el compacto lo conserva siempre.
         gate_lease: data.gate_lease,

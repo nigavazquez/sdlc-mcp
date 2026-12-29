@@ -329,6 +329,8 @@ export const Story = z.object({
   external_id: z.string().min(1),
   external_url: z.string().url(),
   title: z.string().min(1),
+  /** Sólo en historias sin ticket: en las demás la descripción vive en el tablero. */
+  description: z.string().optional(),
   acceptance_criteria: z.array(z.string().min(1)),
   status: StoryStatus,
   assignee: z.string().optional(),

@@ -165,6 +165,8 @@ export const stories = pgTable(
     external_id: text('external_id').notNull(),
     external_url: text('external_url').notNull(),
     title: text('title').notNull(),
+    /** Sólo en historias sin ticket (0025). */
+    description: text('description'),
     acceptance_criteria: jsonb('acceptance_criteria').notNull(),
     status: text('status').notNull(),
     assignee: text('assignee'),

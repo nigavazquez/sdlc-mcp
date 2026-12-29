@@ -15,6 +15,7 @@ import { assertRole } from './role-guard.js';
 import { assertFlowNotAborted, updateFlowUnlessAborted } from './abort-flow.js';
 import { crearEpic, crearStories } from './backlog-core.js';
 import { acceptanceCriteriaSinContenido } from '../../validation/acceptance-criteria.js';
+import type { IntegrationConfigStore } from '../../integrations/types.js';
 
 export const SubmitChangeNoteInput = z.object({
   flow_id: z.string().min(1),
@@ -43,6 +44,7 @@ export function makeSubmitChangeNoteTool(
   taskSystemProvider: TaskSystemProvider,
   docStoreProvider: DocStoreProvider,
   adminStore?: AdminStore,
+  integrations?: IntegrationConfigStore,
 ) {
   return {
     name: 'submit_change_note',
@@ -193,7 +195,10 @@ export function makeSubmitChangeNoteTool(
         console.warn('[submit_change_note] doc store publish failed:', publish_error);
       }
 
-      const taskSystem = await taskSystemProvider.resolve(ctx, flow);
+      const tickets = {
+        adapter: () => taskSystemProvider.resolve(ctx, flow),
+        process: await integrations?.getProcessConfig(ctx.tenantId, flow.project),
+      };
 
       // Idempotencia del epic: si una llamada anterior lo creó y murió antes de
       // avanzar el flow, el reintento lo reusa. Crear un segundo dejaría el backlog
@@ -202,8 +207,9 @@ export function makeSubmitChangeNoteTool(
       if (!epicId) {
         const { ref } = await crearEpic(
           store,
-          taskSystem,
-          flow,
+          tickets,
+          // Los componentes los declara la nota y todavía no están guardados en el flow.
+          { ...flow, components },
           {
             title: flow.title,
             description:
@@ -243,7 +249,7 @@ export function makeSubmitChangeNoteTool(
 
       const storyRefs = await crearStories(
         store,
-        taskSystem,
+        tickets,
         flow,
         epicId,
         input.stories.map((story) => ({

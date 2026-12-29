@@ -261,6 +261,7 @@ export class InMemoryFlowStore implements FlowStore {
       external_id: input.external_id,
       external_url: input.external_url,
       title: input.title,
+      ...(input.description !== undefined ? { description: input.description } : {}),
       acceptance_criteria: input.acceptance_criteria,
       status: 'created',
       ...(input.target_repo !== undefined ? { target_repo: input.target_repo } : {}),

@@ -17,13 +17,13 @@ function fakes() {
   return { sent, taskSystem, store };
 }
 
-const flow = { flow_id: 'f', project: 'p' } as any;
+const flow = { flow_id: 'f', project: 'p', slug: 'f' } as any;
 const story = { project_key: 'p', epic_id: 'e', title: 'T', description: 'd', acceptance_criteria: ['c'] };
 
 describe('crearStories y el componente (#635)', () => {
   it('pasa nombre y repo del componente al sistema de tareas', async () => {
     const { sent, taskSystem, store } = fakes();
-    await crearStories(store, taskSystem, flow, 'e', [
+    await crearStories(store, { adapter: async () => taskSystem }, flow, 'e', [
       { story, component: { name: 'api', kind: 'app', repo: 'https://github.com/o/api' } },
     ], ctx);
     expect(sent[0]!.component).toEqual({ name: 'api', repo: 'https://github.com/o/api' });
@@ -31,7 +31,7 @@ describe('crearStories y el componente (#635)', () => {
 
   it('sin componente no agrega la clave', async () => {
     const { sent, taskSystem, store } = fakes();
-    await crearStories(store, taskSystem, flow, 'e', [{ story }], ctx);
+    await crearStories(store, { adapter: async () => taskSystem }, flow, 'e', [{ story }], ctx);
     expect('component' in sent[0]!).toBe(false);
   });
 });
