@@ -331,6 +331,8 @@ export interface CreateStoryInput {
   external_id: string;
   external_url: string;
   title: string;
+  /** Sólo en historias sin ticket: es la única copia del detalle del plan. */
+  description?: string;
   acceptance_criteria: string[];
   target_repo?: string;
   component?: string;

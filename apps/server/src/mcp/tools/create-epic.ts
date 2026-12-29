@@ -32,7 +32,7 @@ export function makeCreateEpicTool(
   return {
     name: 'create_epic',
     description:
-      'Creates the epic for the flow in the external task system and persists its external id on the flow. Requires status=rfc_ready and, if the workspace requires phase approval, a current approval of the RFC. With `creation: external` it does not create anything: `external_ref` is the key of the existing epic, read in one batch and verified (project, approved title, key not taken). With backlog approval on, the epic must be the one in the backlog draft whose acceptance criteria the product-manager approved (submit_backlog_draft).',
+      'Creates the epic for the flow in the external task system (a local id if no component uses tickets, process.creation) and persists its external id on the flow. Requires status=rfc_ready and, if the workspace requires phase approval, a current approval of the RFC. With `creation: external` it does not create anything: `external_ref` is the key of the existing epic, read in one batch and verified (project, approved title, key not taken). With backlog approval on, the epic must be the one in the backlog draft whose acceptance criteria the product-manager approved (submit_backlog_draft).',
     inputSchema: CreateEpicInput,
     handler: async (input: CreateEpicInput, ctx: TenantCtx) => {
       const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
@@ -113,8 +113,11 @@ export function makeCreateEpicTool(
         return { ok: true, data: { epic_ref: registered.ref, flow: registered.flow }, next_actions: ['create_stories'] };
       }
 
-      const taskSystem = await taskSystemProvider.resolve(ctx, flow);
-      const { ref, flow: updated } = await crearEpic(store, taskSystem, flow, epic, ctx);
+      const tickets = {
+        adapter: () => taskSystemProvider.resolve(ctx, flow),
+        process: await integrations?.getProcessConfig(ctx.tenantId, flow.project),
+      };
+      const { ref, flow: updated } = await crearEpic(store, tickets, flow, epic, ctx);
 
       return {
         ok: true,

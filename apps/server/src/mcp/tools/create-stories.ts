@@ -51,7 +51,7 @@ export function makeCreateStoriesTool(
   return {
     name: 'create_stories',
     description:
-      'Creates user stories under the epic in the external task system and links them to the epic. Requires create_epic to have run (flow.epic_external_id present) and, if the workspace requires phase approval, a current approval of the RFC. With `creation: external` the stories are not created: each carries `external_ref` (or the ticket flow passes `from_draft`), the tickets are read in one batch and verified all-or-nothing (project, parent or link, Component, approved content, key not taken) and nothing is written to the task system. With backlog approval on, only the stories of the approved backlog draft can be created (compared canonically: whitespace and key order do not count), and each story records who confirmed its criteria and when.',
+      'Creates user stories under the epic in the external task system and links them to the epic (stories of a repo without tickets, process.creation `none`, get a `local-` id and are only stored). Requires create_epic to have run (flow.epic_external_id present) and, if the workspace requires phase approval, a current approval of the RFC. With `creation: external` the stories are not created: each carries `external_ref` (or the ticket flow passes `from_draft`), the tickets are read in one batch and verified all-or-nothing (project, parent or link, Component, approved content, key not taken) and nothing is written to the task system. With backlog approval on, only the stories of the approved backlog draft can be created (compared canonically: whitespace and key order do not count), and each story records who confirmed its criteria and when.',
     inputSchema: CreateStoriesInput,
     handler: async (input: CreateStoriesInput, ctx: TenantCtx) => {
       const resolved = await resolveFlowForCtx(store, ctx, input.flow_id);
@@ -330,10 +330,13 @@ export function makeCreateStoriesTool(
         };
       }
 
-      const taskSystem = await taskSystemProvider.resolve(ctx, flow);
+      const tickets = {
+        adapter: () => taskSystemProvider.resolve(ctx, flow),
+        process: await integrations?.getProcessConfig(ctx.tenantId, flow.project),
+      };
       const refs = await crearStories(
         store,
-        taskSystem,
+        tickets,
         flow,
         epicId,
         pedidas.map(({ reopen_of, ...story }) => {

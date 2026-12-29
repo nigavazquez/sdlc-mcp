@@ -129,6 +129,15 @@ describeIfDb('PostgresFlowStore (integration)', () => {
     expect(found.map((x) => x.story_id)).toEqual([live.st.story_id]);
   });
 
+  it('guarda la descripción de una historia sin ticket (0025)', async () => {
+    const f = await store.createFlow({ tenant_id: 'acme', project: 'checkout', slug: 'local', title: 'local' });
+    const base = { flow_id: f.flow_id, title: 'S', acceptance_criteria: ['ac1'] };
+    const local = await store.createStory({ ...base, external_id: 'local-local-1', external_url: 'sdlc:local-local-1', description: 'plan' });
+    const ticket = await store.createStory({ ...base, external_id: 'KAN-1', external_url: 'http://x/1' });
+    expect((await store.getStory(local.story_id))?.description).toBe('plan');
+    expect((await store.getStory(ticket.story_id))?.description).toBeUndefined();
+  });
+
   it('assigns monotonic per-flow seq', async () => {
     const flow = await store.createFlow({
       tenant_id: 'acme',
