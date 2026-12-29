@@ -258,7 +258,8 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const errors = validateIntegrationConfig(config);
     if (errors.length > 0) return reply.code(400).send({ error: 'invalid integration config', issues: errors });
     await deps.integrations.upsertIntegration({ tenant_id: tenantId, project: id, config });
-    return { ok: true };
+    const warnings = integrationConfigWarnings(config);
+    return { ok: true, ...(warnings.length > 0 ? { warnings } : {}) };
   });
 
   // Guardado parcial: el merge se hace en el server, en la misma operación que la escritura,

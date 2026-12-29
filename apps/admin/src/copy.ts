@@ -102,6 +102,7 @@ const ORIGIN: Record<FlowOrigin, Copy> = {
 const CREATION: Record<FlowCreation, Copy> = {
   managed: { label: 'Las crea sdlc-mcp', hint: 'El flow crea las tareas en tu herramienta.' },
   external: { label: 'Las crea tu equipo', hint: 'Las tareas ya existen o las crea tu equipo en su herramienta (por ejemplo Jira).' },
+  none: { label: 'Sin tareas en el tablero', hint: 'Las historias quedan sólo en sdlc-mcp.' },
 };
 
 // Fuente: `process.functional_qa` en apps/server/src/integrations/types.ts (core: FunctionalQaMode).

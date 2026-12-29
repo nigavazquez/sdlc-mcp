@@ -20,7 +20,12 @@ export const CREATION_VALUES: readonly CreationDefault[] = FlowCreation.options;
 export interface ProcessValue {
   flow_origins: FlowOrigin[];
   default_origin: FlowOrigin;
-  creation: { default: CreationDefault; allow_override: boolean };
+  creation: {
+    default: CreationDefault;
+    allow_override: boolean;
+    /** Lo escribe `integrations apply`; el panel lo conserva al guardar. */
+    by_repo?: Record<string, { mode: 'managed' | 'none' }>;
+  };
   docs: { allow_override: boolean };
   functional_qa: FunctionalQa;
   /**
