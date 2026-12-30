@@ -364,11 +364,12 @@ describe('benchmark del hook con 100 reglas', () => {
   const median = (t: number[]) => sorted(t)[Math.floor(t.length / 2)]!;
 
   // Con al menos una regla el commit corre un `git status` que sin reglas no existe. Comparar
-  // tiempos contra un repo sin reglas mide el arranque de ese proceso (≈15 ms en reposo, >50 ms
-  // con la máquina cargada), no el costo de las reglas. Por eso los tiempos se comparan contra
-  // 1 regla (los mismos procesos git de los dos lados), por la mediana de las diferencias de a
-  // pares (intercalados), y el proceso de más se verifica contándolo. El umbral estricto de p95
-  // respecto de un repo sin reglas (< 50 ms) corre con SDLC_BENCH=1, en máquina quieta.
+  // tiempos contra un repo sin reglas mide además el arranque de ese proceso (≈15 ms en reposo,
+  // >50 ms con la máquina cargada). Por eso se cronometra ese mismo `git status` suelto en la
+  // serie intercalada y se lo resta: lo que queda es lo que suman las reglas (< 50 ms, #428).
+  // Contra 1 regla se compara el costo que crece con la cantidad, y que el proceso de más sea
+  // uno solo se verifica contándolo. Siempre por mediana de las diferencias de a pares. El p95
+  // sin restar nada respecto de un repo sin reglas corre con SDLC_BENCH=1, en máquina quieta.
   it('suma poco por llamada (Edit + commit con -a) con 100 reglas', () => {
     clearLease();
     const none = { ...config, protected_paths: undefined };
@@ -383,13 +384,25 @@ describe('benchmark del hook con 100 reglas', () => {
       call(cfg);
       return performance.now() - s;
     };
-    const trace = join(mkdtempSync(join(tmpdir(), 'sdlc-protected-trace-')), 'git.jsonl');
+    // El proceso que agregan las reglas: el mismo `git status` que corre commitFiles.
+    const timeGitExtra = () => {
+      const s = performance.now();
+      git(wt, 'status', '--porcelain', '-z', '--untracked-files=all');
+      return performance.now() - s;
+    };
+    const traceDir = mkdtempSync(join(tmpdir(), 'sdlc-protected-trace-'));
+    const trace = join(traceDir, 'git.jsonl');
     const gitProcesses = (cfg: GateConfig) => {
       rmSync(trace, { force: true });
       vi.stubEnv('GIT_TRACE2_EVENT', trace);
-      call(cfg);
-      vi.unstubAllEnvs();
-      return readFileSync(trace, 'utf8').split('\n').filter((l) => l.includes('"event":"start"')).length;
+      try {
+        call(cfg);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      return readFileSync(trace, 'utf8')
+        .split('\n')
+        .filter((l) => l.includes('"event":"start"')).length;
     };
     // Con un archivo modificado el commit lleva algo contra lo cual evaluar las reglas.
     writeFileSync(join(wt, 'src', 'free.ts'), 'b');
@@ -398,18 +411,27 @@ describe('benchmark del hook con 100 reglas', () => {
       expect([gitProcesses(one), gitProcesses(on)]).toEqual([base + 1, base + 1]);
 
       const bench = process.env.SDLC_BENCH === '1';
-      const t = { none: [] as number[], one: [] as number[], on: [] as number[] };
+      const t = {
+        none: [] as number[],
+        gitExtra: [] as number[],
+        one: [] as number[],
+        on: [] as number[],
+      };
       // Intercaladas: el ruido de la máquina pega por igual a todas.
       for (let i = 0; i < 40; i++) {
-        if (bench) t.none.push(time(none));
+        t.none.push(time(none));
+        t.gitExtra.push(timeGitExtra());
         t.one.push(time(one));
         t.on.push(time(on));
       }
-      const diffs = t.on.map((v, i) => v - t.one[i]!);
-      expect(median(diffs)).toBeLessThan(50);
+      const overNone = t.one.map((v, i) => v - t.none[i]! - t.gitExtra[i]!);
+      expect(median(overNone)).toBeLessThan(50);
+      const overOne = t.on.map((v, i) => v - t.one[i]!);
+      expect(median(overOne)).toBeLessThan(50);
       if (bench) expect(p95(t.on) - p95(t.none)).toBeLessThan(50);
     } finally {
       writeFileSync(join(wt, 'src', 'free.ts'), 'a');
+      rmSync(traceDir, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 120_000);
 });
