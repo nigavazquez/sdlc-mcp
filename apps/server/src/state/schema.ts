@@ -1,4 +1,4 @@
-import { bigserial, boolean, jsonb, numeric, pgTable, primaryKey, smallint, text, timestamp, unique } from 'drizzle-orm/pg-core';
+import { bigserial, boolean, integer, jsonb, numeric, pgTable, primaryKey, smallint, text, timestamp, unique } from 'drizzle-orm/pg-core';
 
 export const tenants = pgTable('tenants', {
   id: text('id').primaryKey(),
@@ -164,6 +164,8 @@ export const stories = pgTable(
     flow_id: text('flow_id').notNull(),
     external_id: text('external_id').notNull(),
     external_url: text('external_url').notNull(),
+    /** Vuelta de la historia: 0 la original, 2+ las reaperturas (0026). */
+    rework: integer('rework').notNull().default(0),
     title: text('title').notNull(),
     /** Sólo en historias sin ticket (0025). */
     description: text('description'),
