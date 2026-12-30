@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cliDenial } from '../src/gate/cli-guard.js';
+import { cliDenial, variableRefs } from '../src/gate/cli-guard.js';
 import { decidePre, MAX_COMMAND_LENGTH } from '../src/gate/decide.js';
 
 // Entradas patológicas de ~60 KB (el tope es 64 KB) (una unidad repetida que dispara cada regex o lazo nuevo del guard y del lector): el costo
@@ -91,4 +91,31 @@ describe('rendimiento del guard con entradas patológicas', () => {
     expect(pre(`${'env '.repeat(40)}git commit -m x`).decision).toBe('deny');
     expect(pre('env env git status').decision).not.toBe('deny');
   });
+});
+
+describe('variables que usa una palabra', () => {
+  // La expresión que reemplazó `variableRefs`: la referencia de qué tiene que devolver.
+  const REFERENCE = /\$\{?(?:\([^)]*\))?[=~^#+@]*([A-Za-z_][A-Za-z0-9_]*)/g;
+  const reference = (text: string) => [...text.matchAll(REFERENCE)].map((m) => m[1]!);
+
+  it('devuelve lo mismo que la expresión original en todas las combinaciones de hasta 6 caracteres', () => {
+    const chars = ['$', '{', '(', ')', '=', '#', 'a', '1', '_', ' '];
+    const differ: string[] = [];
+    let words = [''];
+    for (let length = 1; length <= 6; length++) {
+      words = words.flatMap((w) => chars.map((c) => w + c));
+      for (const w of words) {
+        if (w.includes('$') && variableRefs(w).join() !== reference(w).join()) differ.push(w);
+      }
+    }
+    expect(differ.slice(0, 5)).toEqual([]);
+  }, 60_000);
+
+  // Con la expresión, cada `$(` sin `)` recorría la palabra hasta el final: 200.000 caracteres tardaban más de 10 s.
+  it.each(['$(', '${(', '$(a', '$#'])('200.000 caracteres de %j se leen en tiempo lineal', (unit) => {
+    const word = unit.repeat(Math.ceil(200_000 / unit.length));
+    const t = performance.now();
+    variableRefs(word);
+    expect(performance.now() - t).toBeLessThan(1000);
+  }, 60_000);
 });
