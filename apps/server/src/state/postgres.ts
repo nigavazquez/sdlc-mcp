@@ -374,6 +374,7 @@ export class PostgresFlowStore implements FlowStore {
         flow_id: input.flow_id,
         external_id: input.external_id,
         external_url: input.external_url,
+        rework: input.rework ?? 0,
         title: input.title,
         description: input.description ?? null,
         acceptance_criteria: input.acceptance_criteria,
