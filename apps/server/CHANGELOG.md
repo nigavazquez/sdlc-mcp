@@ -2,6 +2,25 @@
 
 Cubre las imágenes `ghcr.io/nigavazquez/sdlc-mcp` y `sdlc-diagrams`, e incluye el panel admin y el catálogo de prompts.
 
+## 0.5.0 — 2026-12-30
+
+### Al actualizar
+
+- **Migraciones `0025_story_description` y `0026_story_rework`**: las aplica `sdlc server upgrade` después del backup (o `dc --profile migrate run --rm migrate` en una instancia desde el repo). La 0025 suma la columna `stories.description`, nula. La 0026 suma `stories.rework` (0 en las filas existentes) y cambia la unicidad de `(flow_id, external_id)` por `(flow_id, external_id, rework)`. Ninguna borra filas y las dos son idempotentes.
+- **Antes de volver a una versión anterior, sacá `none` de la config.** Un server anterior no lo conoce: con `creation.default: "none"` descarta todo `process` del workspace y usa los defaults (se pierden también `review` y `gate`), y `creation.by_repo` lo ignora, así que crea tickets para esos repos. Además intentaría escribir en el tablero las historias `local-` que sigan abiertas. Seguí los pasos de [Volver atrás](https://github.com/nigavazquez/sdlc-mcp/blob/main/INSTALL.md#historias-sin-tickets) antes del rollback. Las columnas nuevas pueden quedar; con la versión anterior, reabrir una historia vuelve a fallar en Postgres (#713).
+
+### Nuevo
+
+- **Historias sin tickets: `process.creation` admite `none`** y suma `by_repo`, que pisa `default` por repo con `none` o `managed`. Esas historias quedan sólo en sdlc-mcp, con id `local-<slug>-<n>`, y no crean ni mueven nada en el tablero. La épica va al tablero si al menos un componente del flow usa tickets. Un flow `external` no aplica `by_repo`, y `start_flow` no recibe `none`. Con Jira se admite `external` o `none`. Ejemplo y reglas en [Historias sin tickets](https://github.com/nigavazquez/sdlc-mcp/blob/main/INSTALL.md#historias-sin-tickets).
+- **Las tools con historias sin ticket**: `claim_story` y `get_implementation_context` entregan la descripción, `get_flow_state` las lista en `stories_without_ticket` y `link_subtasks` las rechaza. `sdlc doctor` muestra el valor de `creation` que aplica al repo, y `sdlc server integrations validate` avisa una clave de `by_repo` que no coincide con ningún repo del workspace.
+- **Panel**: la sección Proceso permite elegir `none` y las excepciones por repo. Al guardar relee la config vigente y aplica sobre ella sólo lo que se cambió de `creation`.
+- **Catálogo 0.28.7**: las fases `shaping`, `change-note` e `implement` explican las historias sin ticket.
+
+### Arreglos
+
+- **Reabrir una historia en Postgres ya no falla**: `create_stories` con `reopen_of` chocaba con la unicidad de `external_id` (#713).
+- **`submit_change_note` valida las historias antes de escribir**: un criterio de aceptación sin contenido, o un `component` faltante o no declarado, se rechazan sin dejar la épica creada.
+
 ## 0.4.1 — 2026-12-26
 
 ### Al actualizar
