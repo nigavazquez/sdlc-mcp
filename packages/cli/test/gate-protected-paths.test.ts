@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGate } from '../scripts/build.mjs';
@@ -363,26 +363,53 @@ describe('benchmark del hook con 100 reglas', () => {
   const p95 = (t: number[]) => sorted(t)[Math.floor(t.length * 0.95)]!;
   const median = (t: number[]) => sorted(t)[Math.floor(t.length / 2)]!;
 
-  // Con la máquina cargada (tests en paralelo) un pico aislado mueve el p95 de cualquiera de las
-  // dos series. Por eso, por defecto se compara la mediana de las diferencias de a pares
-  // (off/on intercalados), que no se mueve por picos aislados pero sí si las 100 reglas agregan
-  // costo sostenido. El umbral estricto de p95 (< 50 ms) corre con SDLC_BENCH=1, en máquina quieta.
-  it('suma poco por llamada (Edit + commit con -a) respecto de un repo sin reglas', () => {
+  // Con al menos una regla el commit corre un `git status` que sin reglas no existe. Comparar
+  // tiempos contra un repo sin reglas mide el arranque de ese proceso (≈15 ms en reposo, >50 ms
+  // con la máquina cargada), no el costo de las reglas. Por eso los tiempos se comparan contra
+  // 1 regla (los mismos procesos git de los dos lados), por la mediana de las diferencias de a
+  // pares (intercalados), y el proceso de más se verifica contándolo. El umbral estricto de p95
+  // respecto de un repo sin reglas (< 50 ms) corre con SDLC_BENCH=1, en máquina quieta.
+  it('suma poco por llamada (Edit + commit con -a) con 100 reglas', () => {
     clearLease();
-    const off = { ...config, protected_paths: undefined };
+    const none = { ...config, protected_paths: undefined };
+    const one = { ...config, protected_paths: many.slice(0, 1) };
     const on = { ...config, protected_paths: many };
-    const t = { off: [] as number[], on: [] as number[] };
-    // Intercaladas: el ruido de la máquina pega por igual a las dos.
-    for (let i = 0; i < 40; i++) {
-      for (const [k, cfg] of [['off', off], ['on', on]] as const) {
-        const s = performance.now();
-        edit('src/free.ts', cfg);
-        bash('git commit -a -m x', cfg);
-        t[k].push(performance.now() - s);
+    const call = (cfg: GateConfig) => {
+      edit('src/free.ts', cfg);
+      bash('git commit -a -m x', cfg);
+    };
+    const time = (cfg: GateConfig) => {
+      const s = performance.now();
+      call(cfg);
+      return performance.now() - s;
+    };
+    const trace = join(mkdtempSync(join(tmpdir(), 'sdlc-protected-trace-')), 'git.jsonl');
+    const gitProcesses = (cfg: GateConfig) => {
+      rmSync(trace, { force: true });
+      vi.stubEnv('GIT_TRACE2_EVENT', trace);
+      call(cfg);
+      vi.unstubAllEnvs();
+      return readFileSync(trace, 'utf8').split('\n').filter((l) => l.includes('"event":"start"')).length;
+    };
+    // Con un archivo modificado el commit lleva algo contra lo cual evaluar las reglas.
+    writeFileSync(join(wt, 'src', 'free.ts'), 'b');
+    try {
+      const base = gitProcesses(none);
+      expect([gitProcesses(one), gitProcesses(on)]).toEqual([base + 1, base + 1]);
+
+      const bench = process.env.SDLC_BENCH === '1';
+      const t = { none: [] as number[], one: [] as number[], on: [] as number[] };
+      // Intercaladas: el ruido de la máquina pega por igual a todas.
+      for (let i = 0; i < 40; i++) {
+        if (bench) t.none.push(time(none));
+        t.one.push(time(one));
+        t.on.push(time(on));
       }
+      const diffs = t.on.map((v, i) => v - t.one[i]!);
+      expect(median(diffs)).toBeLessThan(50);
+      if (bench) expect(p95(t.on) - p95(t.none)).toBeLessThan(50);
+    } finally {
+      writeFileSync(join(wt, 'src', 'free.ts'), 'a');
     }
-    const diffs = t.on.map((v, i) => v - t.off[i]!);
-    expect(median(diffs)).toBeLessThan(50);
-    if (process.env.SDLC_BENCH === '1') expect(p95(t.on) - p95(t.off)).toBeLessThan(50);
   }, 60_000);
 });
