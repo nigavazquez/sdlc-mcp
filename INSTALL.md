@@ -819,8 +819,14 @@ y cae a todos los defaults, con lo que se pierden también `review` y `gate`.
    Los flows que se abran desde ahí usan tickets; los que se abrieron con `none` lo conservan.
 3. Antes de volver a una imagen anterior, que intentaría escribirlas en el tablero, terminá o
    descartá (`discard_story`) las historias `local-` abiertas y no dejes flows sin terminar con
-   épica local. Las historias se listan con
-   `SELECT story_id, status FROM stories WHERE external_id LIKE 'local-%' AND status NOT IN ('merged','discarded');`
+   épica local. Las historias se listan así, contra el contenedor de postgres de la instancia:
+
+   ```bash
+   docker compose -p sdlc-<instancia> exec -T postgres psql -U sdlc -d sdlc -c "SELECT story_id, status FROM stories WHERE external_id LIKE 'local-%' AND status NOT IN ('merged','discarded');"
+   ```
+
+   En una instancia desde el repo, cambiá `docker compose -p sdlc-<instancia>` por `dc` (el atajo
+   de [C](#c-instancia-propia-desde-el-repo)).
 4. Recién entonces volvé a la versión anterior (`sdlc server rollback --name <instancia>`). La
    columna `description` puede quedar.
 
