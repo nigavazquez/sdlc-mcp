@@ -428,6 +428,9 @@ describe('benchmark del hook con 100 reglas', () => {
       expect(median(overNone)).toBeLessThan(50);
       const overOne = t.on.map((v, i) => v - t.one[i]!);
       expect(median(overOne)).toBeLessThan(50);
+      // El total: dos tramos de 45 ms pasan por separado y suman 90.
+      const total = t.on.map((v, i) => v - t.none[i]! - t.gitExtra[i]!);
+      expect(median(total)).toBeLessThan(50);
       if (bench) expect(p95(t.on) - p95(t.none)).toBeLessThan(50);
     } finally {
       writeFileSync(join(wt, 'src', 'free.ts'), 'a');
