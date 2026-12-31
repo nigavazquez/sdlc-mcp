@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const RUNNER = fileURLToPath(new URL('../fixtures/fake-exec.sh', import.meta.url));
 
 // Paga la evaluación del script fijo al importar, fuera del límite de cualquier test.
-execFileSync(RUNNER);
+execFileSync(RUNNER, ['--precarga']);
 
 /** Binario falso en `path` que corre `body` (sh). */
 export function fakeExecutable(path: string, body: string): string {
