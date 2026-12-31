@@ -150,7 +150,9 @@ describe('desde el monorepo', () => {
       JSON.parse(readFileSync(join(repo, '.claude/sdlc/config.json'), 'utf8')).installed_with
         .origin,
     ).toBe('monorepo');
-  });
+    // Son unos 50 procesos en serie (git y el gate): 0,9 s con la máquina en reposo y 5,1 s con la suite entera en
+    // paralelo, más que los 5 s por defecto. Con 20 s el test sigue fallando si el proceso se cuelga.
+  }, 20_000);
 });
 
 describe('originOf', () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEvalCase } from '../src/eval/case.js';
@@ -12,6 +12,7 @@ import { runAgent, runEval, type SelectedCase } from '../src/eval/runner.js';
 import { selectCases } from '../src/eval/select.js';
 import { callTool, startMemoryServer } from '../src/eval/server.js';
 import { verifyEvents } from '../src/eval/verify.js';
+import { fakeExecutable } from './helpers/fake-exec.js';
 
 const tmp: string[] = [];
 const mk = () => {
@@ -600,8 +601,7 @@ describe('adaptadores: entorno y comando', () => {
   it('opencode run con un binario falso: parsea el stream grabado y emite eventos normalizados', async () => {
     const bin = mk();
     const fixture = new URL('./fixtures/eval/opencode-tool.jsonl', import.meta.url).pathname;
-    writeFileSync(join(bin, 'opencode'), `#!/bin/sh\ncat ${fixture}\n`);
-    chmodSync(join(bin, 'opencode'), 0o755);
+    fakeExecutable(join(bin, 'opencode'), `cat ${fixture}`);
     const oldPath = process.env.PATH;
     process.env.PATH = `${bin}:${oldPath}`;
     try {
@@ -625,8 +625,7 @@ describe('adaptadores: entorno y comando', () => {
       });
     // m1 aparece dos veces (un bloque por línea): se cuenta una sola vez. Nunca llega el `result`.
     const lines = [line('m1', 'a'), line('m1', 'b'), line('m2', 'c'), line('m3', 'd'), line('m4', 'e')];
-    writeFileSync(join(bin, 'claude'), `#!/bin/sh\ncat <<'EOF'\n${lines.join('\n')}\nEOF\nsleep 30\n`);
-    chmodSync(join(bin, 'claude'), 0o755);
+    fakeExecutable(join(bin, 'claude'), `cat <<'EOF'\n${lines.join('\n')}\nEOF\nsleep 30`);
     const oldPath = process.env.PATH;
     process.env.PATH = `${bin}:${oldPath}`;
     try {
@@ -651,8 +650,7 @@ describe('adaptadores: entorno y comando', () => {
       JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [], usage: { input_tokens: 5, output_tokens: 7 } } }),
       JSON.stringify({ type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 5, output_tokens: 7 }, total_cost_usd: 0.02 }),
     ];
-    writeFileSync(join(bin, 'claude'), `#!/bin/sh\ncat <<'EOF'\n${lines.join('\n')}\nEOF\n`);
-    chmodSync(join(bin, 'claude'), 0o755);
+    fakeExecutable(join(bin, 'claude'), `cat <<'EOF'\n${lines.join('\n')}\nEOF`);
     const oldPath = process.env.PATH;
     process.env.PATH = `${bin}:${oldPath}`;
     try {
@@ -670,8 +668,7 @@ describe('adaptadores: entorno y comando', () => {
 
   it('un agente que no emite nada es error de infraestructura', async () => {
     const bin = mk();
-    writeFileSync(join(bin, 'opencode'), '#!/bin/sh\nexit 3\n');
-    chmodSync(join(bin, 'opencode'), 0o755);
+    fakeExecutable(join(bin, 'opencode'), 'exit 3');
     const oldPath = process.env.PATH;
     process.env.PATH = `${bin}:${oldPath}`;
     try {

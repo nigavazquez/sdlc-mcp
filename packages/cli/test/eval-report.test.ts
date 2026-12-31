@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeCodeAdapter, claudeLiveUsage } from '../src/eval/adapters.js';
@@ -8,6 +8,7 @@ import { buildRunBodies, reportRuns } from '../src/eval/report.js';
 import { runAgent, type EvalReport } from '../src/eval/runner.js';
 import { runServerEvalToken } from '../src/server/eval-token.js';
 import type { DockerOps } from '../src/server/types.js';
+import { fakeExecutable } from './helpers/fake-exec.js';
 
 // Historia #424: `sdlc eval --report`, `sdlc server eval-token` y los nits del review de la 7.
 
@@ -208,8 +209,7 @@ describe('nits del review de la historia 7 (adapters.ts)', () => {
     const result = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 0, output_tokens: 0 } });
     const lines = [assistant('m1', { input_tokens: 10, output_tokens: 10 }), result, assistant('m2', { input_tokens: 20, output_tokens: 20 })];
     // printf sin \n final: la última línea queda en `pending` al cerrarse stdout.
-    writeFileSync(join(bin, 'claude'), `#!/bin/sh\nprintf '%s\\n%s\\n%s' '${lines[0]}' '${lines[1]}' '${lines[2]}'\n`);
-    chmodSync(join(bin, 'claude'), 0o755);
+    fakeExecutable(join(bin, 'claude'), `printf '%s\\n%s\\n%s' '${lines[0]}' '${lines[1]}' '${lines[2]}'`);
     const oldPath = process.env.PATH;
     process.env.PATH = `${bin}:${oldPath}`;
     try {

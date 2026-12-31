@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGateHook } from '../scripts/build.mjs';
 import { writeServerCredential } from '../src/credentials.js';
+import { fakeExecutable } from './helpers/fake-exec.js';
 import {
   LAUNCHABLE_AGENTS,
   findBinary,
@@ -414,9 +415,7 @@ describe('lanzador: señales, 126 y entorno (#571)', () => {
   };
   const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), 'sdlc-agent-sig-')));
   const script = (dir: string, body: string) => {
-    const f = join(dir, 'hijo');
-    writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-    return f;
+    return fakeExecutable(join(dir, 'hijo'), body);
   };
   const spawnStdio =
     (onChild?: (c: ChildProcess) => void) =>

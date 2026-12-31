@@ -108,13 +108,50 @@ let assignedVars: ReadonlySet<string> = new Set();
 let assignedValues: ReadonlyMap<string, readonly string[]> = new Map();
 
 /**
+ * Nombres de las variables que la palabra usa (`$X`, `${X}`, `${(f)X}`, `${#X}`). Recorre a mano, y no con una expresión
+ * regular, para que el costo sea lineal: con muchos `$(` sin cerrar, la expresión buscaba el `)` hasta el final desde cada uno.
+ */
+export function variableRefs(text: string): string[] {
+  const refs: string[] = [];
+  const flags = /[=~^#+@]*/y;
+  const name = /[A-Za-z_][A-Za-z0-9_]*/y;
+  // El próximo `)` y el fin de la última tanda de signos se recuerdan: varios `$` pueden compartirlos.
+  let close = -1;
+  let run = { from: 0, to: -1 };
+  for (let at = text.indexOf('$'); at !== -1; at = text.indexOf('$', at + 1)) {
+    let i = at + 1;
+    if (text[i] === '{') i++;
+    if (text[i] === '(') {
+      if (close !== Infinity && close <= i) {
+        const next = text.indexOf(')', i + 1);
+        close = next === -1 ? Infinity : next;
+      }
+      if (close === Infinity) continue;
+      i = close + 1;
+    }
+    if (i < run.from || i > run.to) {
+      flags.lastIndex = i;
+      flags.exec(text);
+      run = { from: i, to: flags.lastIndex };
+    }
+    name.lastIndex = run.to;
+    const found = name.exec(text);
+    if (!found) continue;
+    refs.push(found[0]);
+    // Lo ya leído no vuelve a contar: se sigue después del nombre.
+    at = name.lastIndex - 1;
+  }
+  return refs;
+}
+
+/**
  * ¿Una palabra dinámica en posición de comando puede ser el CLI? Si nombra el CLI (`$(which sdlc)`) sí. Si usa una variable que
  * la misma línea asigna, sólo si algún valor asignado nombra el CLI; con una variable que la línea no asigna (`$X init`) no se
  * sabe y cuenta. Lo que se arma al ejecutar sin nombrar el CLI (`BIN=$(which node); $BIN x.js`) es residuo y no cuenta.
  */
 function couldBeCliWord(text: string): boolean {
   if (/sdlc|cli\.mjs|@nigav\//i.test(text)) return true;
-  const refs = [...text.matchAll(/\$\{?(?:\([^)]*\))?[=~^#+@]*([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]!);
+  const refs = variableRefs(text);
   if (refs.length === 0) return true;
   return refs.some((r) => {
     const values = assignedValues.get(r);
@@ -123,10 +160,7 @@ function couldBeCliWord(text: string): boolean {
 }
 
 /** ¿La palabra se arma con una variable que la misma línea asigna? */
-const referencesAssigned = (text: string): boolean => {
-  for (const m of text.matchAll(/\$\{?(?:\([^)]*\))?[=~^#+@]*([A-Za-z_][A-Za-z0-9_]*)/g)) if (assignedVars.has(m[1]!)) return true;
-  return false;
-};
+const referencesAssigned = (text: string): boolean => variableRefs(text).some((r) => assignedVars.has(r));
 
 /** Una palabra con forma de CLI que cuenta como armador: tiene letras propias o se arma con una variable asignada en la línea. */
 const qualifiesAsCli = (w: Word): boolean => possibleCli(w) && ((/[sdlc]/i.test(pureLiteral(w.text)) && !pureLiteral(w.text).startsWith('.') && 'sdlc'.includes(pureLiteral(w.text).toLowerCase()) && pureLiteral(w.text).length >= 2) || referencesAssigned(w.text) || /[$`]/.test(w.text) && /`|\$\(/.test(w.text) && taintedVars.size > 0);
